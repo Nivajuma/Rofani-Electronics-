@@ -3,6 +3,7 @@ import { ClipboardList, CheckCircle2, AlertTriangle, RefreshCw, Scan, Save, Sear
 import { Product, StockCountItem, StockCountAudit } from '../../types';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { BarcodeScannerModal } from '../POS/BarcodeScannerModal';
+import { useCurrency } from '../../utils/currency';
 
 interface PhysicalStockCountViewProps {
   products: Product[];
@@ -13,6 +14,7 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
   products,
   onApplyStockAdjustment,
 }) => {
+  const { formatMoney, symbol, currency } = useCurrency();
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [scanNotification, setScanNotification] = useState<{
     productName: string;
@@ -246,7 +248,7 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
           <div>
             <h2 className="font-bold text-lg text-slate-100">Physical Stock Counting (Stocktaking)</h2>
             <p className="text-xs text-slate-400">
-              Conduct physical inventory audit in Kenya Shillings (KSh), detect shrinkage & auto-adjust stock
+              Conduct physical inventory audit in {currency} ({symbol}), detect shrinkage & auto-adjust stock
             </p>
           </div>
         </div>
@@ -298,9 +300,9 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
         </div>
 
         <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl">
-          <div className="text-xs text-slate-400 font-medium">Financial Impact / Variance Cost (KSh)</div>
+          <div className="text-xs text-slate-400 font-medium">Financial Impact / Variance Cost ({symbol})</div>
           <div className={`text-2xl font-extrabold font-mono mt-1 ${totalVarianceCost < 0 ? 'text-rose-400' : totalVarianceCost > 0 ? 'text-emerald-400' : 'text-slate-200'}`}>
-            KSh {Math.round(totalVarianceCost).toLocaleString()}
+            {formatMoney(Math.round(totalVarianceCost))}
           </div>
         </div>
       </div>
@@ -430,7 +432,7 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
                 <th className="p-3.5 text-center">System Stock</th>
                 <th className="p-3.5 text-center">Physical Count</th>
                 <th className="p-3.5 text-center">Variance (Units)</th>
-                <th className="p-3.5 text-right">Cost Variance (KSh)</th>
+                <th className="p-3.5 text-right">Cost Variance ({symbol})</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
@@ -491,7 +493,7 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
                               SKU: {item.sku} | Barcode: {item.barcode}
                             </div>
                             <div className="text-[11px] text-emerald-400 font-mono font-semibold mt-0.5">
-                              Price: KSh {Math.round(prod?.sellingPrice || 0).toLocaleString()} • Cost: KSh {Math.round(prod?.costPrice || 0).toLocaleString()}
+                              Price: {formatMoney(prod?.sellingPrice || 0)} • Cost: {formatMoney(prod?.costPrice || 0)}
                             </div>
                           </div>
                         </div>
@@ -536,7 +538,7 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
                         <span className="text-slate-500">—</span>
                       ) : (
                         <span className={item.varianceCost < 0 ? 'text-rose-400' : item.varianceCost > 0 ? 'text-emerald-400' : 'text-slate-400'}>
-                          KSh {Math.round(item.varianceCost).toLocaleString()}
+                          {formatMoney(Math.round(item.varianceCost))}
                         </span>
                       )}
                     </td>

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Product, Supplier } from '../../types';
 import { generateAutoBarcode } from '../../utils/barcode';
+import { useCurrency } from '../../utils/currency';
 
 interface SpreadsheetImportModalProps {
   isOpen: boolean;
@@ -31,6 +32,7 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
   categories,
   onImportProducts,
 }) => {
+  const { formatMoney } = useCurrency();
   const [activeTab, setActiveTab] = useState<'upload' | 'paste'>('upload');
   const [rawText, setRawText] = useState('');
   const [parsedProducts, setParsedProducts] = useState<Product[]>([]);
@@ -424,10 +426,10 @@ HP Laptop Core i5\tComputers\tLaptops\t15 Inch\tSKU-HP15\t78910002\t52000\t64000
                           {p.sku} | <span className="text-slate-300">{p.barcode}</span>
                         </td>
                         <td className="p-2.5 text-right text-slate-400">
-                          KSh {p.costPrice.toLocaleString()}
+                          {formatMoney(p.costPrice)}
                         </td>
                         <td className="p-2.5 text-right text-emerald-400 font-bold">
-                          KSh {p.sellingPrice.toLocaleString()}
+                          {formatMoney(p.sellingPrice)}
                         </td>
                         <td className="p-2.5 text-center font-bold text-slate-200">
                           {p.stockQuantity} {p.unit}

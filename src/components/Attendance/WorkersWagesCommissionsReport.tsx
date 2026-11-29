@@ -26,6 +26,7 @@ import {
   User as Employee,
   WorkerSalaryPayout,
 } from '../../types';
+import { formatMoney, useCurrency } from '../../utils/currency';
 
 interface WorkersWagesCommissionsReportProps {
   allUsers: Employee[];
@@ -107,7 +108,7 @@ function formatReadableDate(ymd: string): string {
 }
 
 function formatKsh(val: number): string {
-  return `KSh ${Math.round(val).toLocaleString()}`;
+  return formatMoney(Math.round(val));
 }
 
 function computeCommissionForWorkerTx(worker: Employee | undefined, staffTx: Transaction[]): {
@@ -136,7 +137,7 @@ function computeCommissionForWorkerTx(worker: Employee | undefined, staffTx: Tra
     const fixed = worker.fixedCommissionPerSale || 50;
     return {
       earnedCommission: Math.round(count * fixed),
-      modelLabel: `Fixed KSh ${fixed}/sale`,
+      modelLabel: `Fixed ${formatMoney(fixed)}/sale`,
     };
   }
 
@@ -212,6 +213,7 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
   activeStoreId,
   onAddExpense,
 }) => {
+  const { symbol } = useCurrency();
   const currentMonthBounds = useMemo(() => {
     const now = new Date();
     const y = now.getFullYear();
@@ -688,12 +690,12 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
       'Role',
       'Wage Days',
       'Wage Entries',
-      'Total Wages (KSh)',
+      `Total Wages (${symbol})`,
       'Sales Count',
-      'Attributed Sales (KSh)',
+      `Attributed Sales (${symbol})`,
       'Commission Model',
-      'Earned Commission (KSh)',
-      'Combined Total Due (KSh)',
+      `Earned Commission (${symbol})`,
+      `Combined Total Due (${symbol})`,
     ];
     const rows = workerRows.map((r) => [
       `"${r.workerName.replace(/"/g, '""')}"`,
@@ -968,7 +970,7 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
               onChange={(e) => setShowZeroActivityWorkers(e.target.checked)}
               className="rounded border-slate-700 bg-slate-950 text-sky-500 focus:ring-sky-500"
             />
-            <span>Include workers with KSh 0 activity in period</span>
+            <span>Include workers with {formatKsh(0)} activity in period</span>
           </label>
         </div>
       </div>
@@ -1474,7 +1476,7 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Amount (KSh) *</label>
+                  <label className="block text-slate-400 mb-1">Amount ({symbol}) *</label>
                   <input
                     type="number"
                     min="1"

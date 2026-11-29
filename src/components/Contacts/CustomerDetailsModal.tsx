@@ -38,7 +38,7 @@ import {
   exportCustomerReturnPDF,
   exportReceiptPDF,
 } from '../../utils/pdfGenerator';
-import { formatKSh } from '../../utils/currency';
+import { useCurrency } from '../../utils/currency';
 
 interface CustomerDetailsModalProps {
   isOpen: boolean;
@@ -71,6 +71,7 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
   onOpenComplaint,
   onOpenContactsList,
 }) => {
+  const { formatMoney } = useCurrency();
   const [activeSubTab, setActiveSubTab] = useState<
     'purchases' | 'deposits' | 'returns' | 'complaints' | 'profile'
   >('purchases');
@@ -105,8 +106,8 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
     const cleanPhone = customer.phone.replace(/[^0-9]/g, '');
     const message = encodeURIComponent(
       `Hello ${customer.name},\n\nThis is a friendly statement from *Rofani POS*.\n\n` +
-      `Your current outstanding balance is: *${formatKSh(balanceDue, { showDecimals: true })}*.\n` +
-      `Total Lifetime Purchases: ${formatKSh(totalSpent)}.\n\n` +
+      `Your current outstanding balance is: *${formatMoney(balanceDue, { showDecimals: true })}*.\n` +
+      `Total Lifetime Purchases: ${formatMoney(totalSpent)}.\n\n` +
       `You may settle via:\n• *M-Pesa Buy Goods Till:* 789012\n• *Paybill:* 247247 (Acc: 0180293)\n\n` +
       `Thank you for being our valued customer!`
     );
@@ -140,7 +141,7 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                 </span>
                 {balanceDue > 0 ? (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3" /> Credit Due: {formatKSh(balanceDue)}
+                    <AlertTriangle className="w-3 h-3" /> Credit Due: {formatMoney(balanceDue)}
                   </span>
                 ) : (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
@@ -258,7 +259,7 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
               Total Sales
             </span>
             <div className="text-sm font-extrabold text-slate-100 font-mono mt-1">
-              {formatKSh(totalSpent, { showDecimals: true })}
+              {formatMoney(totalSpent, { showDecimals: true })}
             </div>
             <span className="text-[10px] text-slate-500 mt-0.5 block">{customerTxs.length} sales</span>
           </div>
@@ -268,7 +269,7 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
               Deposit Credit
             </span>
             <div className="text-sm font-extrabold text-emerald-400 font-mono mt-1">
-              {formatKSh(depositBalance, { showDecimals: true })}
+              {formatMoney(depositBalance, { showDecimals: true })}
             </div>
             <span className="text-[10px] text-slate-500 mt-0.5 block">Advance wallet</span>
           </div>
@@ -278,10 +279,10 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
               Balance Due
             </span>
             <div className={`text-sm font-extrabold font-mono mt-1 ${balanceDue > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
-              {formatKSh(balanceDue, { showDecimals: true })}
+              {formatMoney(balanceDue, { showDecimals: true })}
             </div>
             <span className="text-[10px] text-slate-500 mt-0.5 block">
-              {creditUtilization}% of {formatKSh(creditLimit)} cap
+              {creditUtilization}% of {formatMoney(creditLimit)} cap
             </span>
           </div>
 
@@ -405,13 +406,13 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                             {tx.items.map((i) => `${i.product.name} (x${i.quantity})`).join(', ')}
                           </td>
                           <td className="p-3 text-right font-bold text-slate-100">
-                            {formatKSh(tx.grandTotal, { showDecimals: true })}
+                            {formatMoney(tx.grandTotal, { showDecimals: true })}
                           </td>
                           <td className="p-3 text-right text-emerald-400">
-                            {formatKSh(tx.amountPaid, { showDecimals: true })}
+                            {formatMoney(tx.amountPaid, { showDecimals: true })}
                           </td>
                           <td className={`p-3 text-right font-bold ${tx.balanceDue > 0 ? 'text-rose-400' : 'text-slate-500'}`}>
-                            {formatKSh(tx.balanceDue, { showDecimals: true })}
+                            {formatMoney(tx.balanceDue, { showDecimals: true })}
                           </td>
                           <td className="p-3 text-center">
                             <span
@@ -503,7 +504,7 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                         {dep.notes && <div className="text-[11px] text-slate-300 mt-0.5">{dep.notes}</div>}
                       </div>
                       <div className="text-right font-mono font-extrabold text-sm text-emerald-400">
-                        {formatKSh(dep.amount, { showDecimals: true })}
+                        {formatMoney(dep.amount, { showDecimals: true })}
                       </div>
                     </div>
                   ))}
@@ -535,7 +536,7 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="font-mono font-extrabold text-amber-300">
-                            {formatKSh(ret.totalRefundAmount, { showDecimals: true })}
+                            {formatMoney(ret.totalRefundAmount, { showDecimals: true })}
                           </span>
                           <button
                             type="button"
@@ -674,7 +675,7 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                   <div>
                     <span className="text-slate-500 block text-[10px]">Credit Facility Ceiling</span>
                     <span className="text-slate-200 font-mono">
-                      {customer.creditLimit ? `KSh ${customer.creditLimit.toLocaleString()}` : 'Standard (KSh 20,000)'}
+                      {customer.creditLimit ? formatMoney(customer.creditLimit) : `Standard (${formatMoney(20000)})`}
                     </span>
                   </div>
                   <div>

@@ -1,4 +1,5 @@
 import { Customer, Expense, Product, Supplier, Transaction, User } from '../types';
+import { formatMoney } from './currency';
 
 export type SyncConflictRecordType =
   | 'product'
@@ -236,10 +237,7 @@ export function formatConflictValue(key: string, val: any): string {
   if (typeof val === 'boolean') return val ? 'Yes' : 'No';
   if (typeof val === 'number') {
     if (CURRENCY_KEYS.has(key)) {
-      return `KSh ${val.toLocaleString('en-KE', {
-        minimumFractionDigits: Number.isInteger(val) ? 0 : 2,
-        maximumFractionDigits: 2,
-      })}`;
+      return formatMoney(val, { showDecimals: !Number.isInteger(val) });
     }
     if (key === 'commissionRate' || key === 'profitMargin' || key === 'profitShareRate') {
       return `${val}%`;
@@ -268,7 +266,7 @@ export function formatConflictValue(key: string, val: any): string {
     }
     if (key === 'payments') {
       return val
-        .map((p: any) => `${p?.method || 'pay'}: KSh ${Number(p?.amount || 0).toLocaleString()}`)
+        .map((p: any) => `${p?.method || 'pay'}: ${formatMoney(Number(p?.amount || 0))}`)
         .join(', ');
     }
     return `${val.length} entries`;
@@ -380,7 +378,7 @@ export function getRecordDisplayInfo(
     case 'expense':
       return {
         label: `${record.category || 'Expense'}: ${record.description || record.id}`,
-        sublabel: record.amount !== undefined ? `KSh ${Number(record.amount).toLocaleString()}` : undefined,
+        sublabel: record.amount !== undefined ? formatMoney(Number(record.amount || 0)) : undefined,
       };
     case 'user':
       return {

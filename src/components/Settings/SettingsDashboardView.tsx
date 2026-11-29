@@ -1814,7 +1814,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block font-semibold text-slate-200 mb-1">Default Customer Credit Limit (KSh)</label>
+                    <label className="block font-semibold text-slate-200 mb-1">Default Customer Credit Limit ({symbol})</label>
                     <input
                       type="number"
                       value={defaultCreditLimit}

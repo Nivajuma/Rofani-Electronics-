@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { FinancingFacility, FacilityRepayment, FacilityType, User, CashTransaction } from '../../types';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { useCurrency } from '../../utils/currency';
 
 interface LoansAndChamaViewProps {
   facilities: FinancingFacility[];
@@ -47,6 +48,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
   onDisburseFunds,
   onAddCashTransaction,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [searchTerm, setSearchTerm] = useState<string>(() =>
     safeGetJSON<string>('retail_pos_loans_search', '', (val) => typeof val === 'string')
   );
@@ -384,7 +386,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
             </div>
           </div>
           <div className="text-3xl font-black text-rose-400 font-mono tracking-tight">
-            KSh {totalOutstandingRemaining.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalOutstandingRemaining, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400 truncate">
             {activeCount} Active Debt Facilities Remaining
@@ -399,7 +401,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
             </div>
           </div>
           <div className="text-3xl font-black text-emerald-400 font-mono tracking-tight">
-            KSh {totalPrincipalBorrowed.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalPrincipalBorrowed, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400 truncate">
             Principal Received into Business Vault
@@ -414,7 +416,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
             </div>
           </div>
           <div className="text-3xl font-black text-sky-400 font-mono tracking-tight">
-            KSh {totalRepaidSoFar.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalRepaidSoFar, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400 truncate">
             {totalRepayable > 0 ? ((totalRepaidSoFar / totalRepayable) * 100).toFixed(1) : 0}% of Total Repayable Cleared
@@ -556,7 +558,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
                   <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800/80 space-y-2.5 font-mono text-xs">
                     <div className="flex justify-between items-center text-slate-400">
                       <span>Principal Disbursed:</span>
-                      <strong className="text-slate-200">KSh {fac.principalAmount.toLocaleString()}</strong>
+                      <strong className="text-slate-200">{formatMoney(fac.principalAmount)}</strong>
                     </div>
 
                     <div className="flex justify-between items-center text-slate-400">
@@ -566,20 +568,20 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
 
                     <div className="flex justify-between items-center text-slate-400">
                       <span>Total Repayable:</span>
-                      <strong className="text-slate-200">KSh {fac.totalRepayableAmount.toLocaleString()}</strong>
+                      <strong className="text-slate-200">{formatMoney(fac.totalRepayableAmount)}</strong>
                     </div>
 
                     <div className="pt-2 border-t border-slate-800 flex justify-between items-center">
                       <span className="text-slate-400 uppercase text-[10px] font-sans font-bold">Remaining Balance:</span>
                       <span className={`text-base font-black ${isCleared ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        KSh {(fac.balanceRemaining || 0).toLocaleString()}
+                        {formatMoney(fac.balanceRemaining || 0)}
                       </span>
                     </div>
 
                     {/* Progress Bar */}
                     <div className="space-y-1 pt-1">
                       <div className="flex justify-between text-[10px] text-slate-400">
-                        <span>Repaid: KSh {(fac.totalRepaid || 0).toLocaleString()}</span>
+                        <span>Repaid: {formatMoney(fac.totalRepaid || 0)}</span>
                         <span className="font-bold text-sky-400">{progressPercent}%</span>
                       </div>
                       <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
@@ -596,7 +598,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
                     {fac.installmentAmount && (
                       <div className="flex justify-between">
                         <span>Scheduled Installment:</span>
-                        <span className="text-slate-300 font-bold font-mono">KSh {fac.installmentAmount.toLocaleString()} / {fac.repaymentFrequency}</span>
+                        <span className="text-slate-300 font-bold font-mono">{formatMoney(fac.installmentAmount)} / {fac.repaymentFrequency}</span>
                       </div>
                     )}
                     {fac.contactPerson && (
@@ -790,7 +792,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-950 p-3 rounded-2xl border border-slate-800">
                 <div>
-                  <label className="block text-slate-300 mb-1">Principal Disbursed (KSh) *</label>
+                  <label className="block text-slate-300 mb-1">Principal Disbursed ({symbol}) *</label>
                   <input
                     type="number"
                     step="0.01"
@@ -852,7 +854,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-slate-300 mb-1">Monthly/Periodic Installment (KSh)</label>
+                  <label className="block text-slate-300 mb-1">Monthly/Periodic Installment ({symbol})</label>
                   <input
                     type="number"
                     step="0.01"
@@ -962,13 +964,13 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
             <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 font-mono text-xs flex justify-between items-center">
               <span className="text-slate-400">Current Balance Remaining:</span>
               <strong className="text-rose-400 text-base font-black">
-                KSh {(selectedFacilityForPay.balanceRemaining || 0).toLocaleString()}
+                {formatMoney(selectedFacilityForPay.balanceRemaining || 0)}
               </strong>
             </div>
 
             <form onSubmit={handleRepaymentSubmit} className="space-y-4 text-xs font-semibold">
               <div>
-                <label className="block text-slate-300 mb-1">Repayment Amount (KSh) *</label>
+                <label className="block text-slate-300 mb-1">Repayment Amount ({symbol}) *</label>
                 <input
                   type="number"
                   step="0.01"
@@ -985,7 +987,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
                       onClick={() => setRepayAmount(selectedFacilityForPay.installmentAmount!.toString())}
                       className="text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-2 py-1 rounded-lg transition font-bold"
                     >
-                      Monthly Installment (KSh {selectedFacilityForPay.installmentAmount.toLocaleString()})
+                      Monthly Installment ({formatMoney(selectedFacilityForPay.installmentAmount)})
                     </button>
                   )}
                   <button
@@ -1095,7 +1097,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
 
             <form onSubmit={handleDisburseSubmit} className="space-y-4 text-xs font-semibold">
               <div>
-                <label className="block text-slate-300 mb-1">Additional Principal Amount (KSh) *</label>
+                <label className="block text-slate-300 mb-1">Additional Principal Amount ({symbol}) *</label>
                 <input
                   type="number"
                   step="0.01"
@@ -1191,7 +1193,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
                 <div>
                   <span className="text-[10px] text-slate-500 block">Remaining Due:</span>
                   <strong className="text-rose-400 text-sm font-black">
-                    KSh {(selectedFacilityForStatement.balanceRemaining || 0).toLocaleString()}
+                    {formatMoney(selectedFacilityForStatement.balanceRemaining || 0)}
                   </strong>
                 </div>
               </div>
@@ -1210,7 +1212,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
                       <th className="p-3">Date</th>
                       <th className="p-3">Ref No</th>
                       <th className="p-3">Method</th>
-                      <th className="p-3 text-right">Amount (KSh)</th>
+                      <th className="p-3 text-right">Amount ({symbol})</th>
                       <th className="p-3">Recorded By</th>
                     </tr>
                   </thead>
@@ -1230,7 +1232,7 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
                           <td className="p-3 text-slate-400">{rep.referenceNo}</td>
                           <td className="p-3 capitalize text-slate-300">{rep.paymentMethod.replace('_', ' ')}</td>
                           <td className="p-3 text-right font-extrabold text-emerald-400">
-                            KSh {rep.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            {formatMoney(rep.amount, { showDecimals: true })}
                           </td>
                           <td className="p-3 text-slate-400 font-sans">{rep.recordedBy}</td>
                         </tr>

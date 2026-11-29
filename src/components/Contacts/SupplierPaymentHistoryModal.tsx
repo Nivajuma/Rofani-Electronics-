@@ -14,7 +14,7 @@ import {
   Search
 } from 'lucide-react';
 import { Supplier, CashTransaction } from '../../types';
-import { formatKSh } from '../../utils/currency';
+import { useCurrency } from '../../utils/currency';
 
 interface SupplierPaymentHistoryModalProps {
   isOpen: boolean;
@@ -31,6 +31,7 @@ export const SupplierPaymentHistoryModal: React.FC<SupplierPaymentHistoryModalPr
   cashTransactions,
   onOpenPayment,
 }) => {
+  const { formatMoney } = useCurrency();
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
 
@@ -111,7 +112,7 @@ export const SupplierPaymentHistoryModal: React.FC<SupplierPaymentHistoryModalPr
               Total Payments Made
             </span>
             <div className="text-xl font-black text-emerald-400 font-mono mt-1">
-              {formatKSh(totalPaidAmount, { showDecimals: true })}
+              {formatMoney(totalPaidAmount, { showDecimals: true })}
             </div>
             <span className="text-[10px] text-slate-500 block mt-0.5">{paymentTransactions.length} recorded payouts</span>
           </div>
@@ -121,7 +122,7 @@ export const SupplierPaymentHistoryModal: React.FC<SupplierPaymentHistoryModalPr
               Outstanding Payable Owed
             </span>
             <div className={`text-xl font-black font-mono mt-1 ${currentDebt > 0 ? 'text-rose-400' : 'text-slate-400'}`}>
-              {formatKSh(currentDebt, { showDecimals: true })}
+              {formatMoney(currentDebt, { showDecimals: true })}
             </div>
             <span className="text-[10px] text-slate-500 block mt-0.5">{currentDebt > 0 ? 'Balance due to vendor' : 'Fully settled'}</span>
           </div>
@@ -226,7 +227,7 @@ export const SupplierPaymentHistoryModal: React.FC<SupplierPaymentHistoryModalPr
 
                     <div className="text-right sm:shrink-0">
                       <div className="text-base font-black text-emerald-400 font-mono">
-                        -{formatKSh(tx.amount, { showDecimals: true })}
+                        -{formatMoney(tx.amount, { showDecimals: true })}
                       </div>
                       <span className="text-[10px] text-slate-500 block">
                         By {tx.recordedBy}

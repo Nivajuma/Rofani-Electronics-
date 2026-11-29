@@ -1,4 +1,5 @@
 import { Transaction, Product, Expense } from '../types';
+import { formatMoney, getActiveStoreCurrency } from './currency';
 
 /**
  * RFC 4180 compliant cell escaping for CSV generation
@@ -62,6 +63,7 @@ export const exportSalesToCSV = (
   transactions: Transaction[],
   filterLabel = 'All'
 ): string => {
+  const currCode = getActiveStoreCurrency();
   const headers = [
     'Receipt Number',
     'Date',
@@ -72,12 +74,12 @@ export const exportSalesToCSV = (
     'Sales Rep',
     'Items Count',
     'Items Summary',
-    'Subtotal (KSh)',
-    'Discount Total (KSh)',
-    'Tax Total (KSh)',
-    'Grand Total (KSh)',
-    'Amount Paid (KSh)',
-    'Balance Due (KSh)',
+    `Subtotal (${currCode})`,
+    `Discount Total (${currCode})`,
+    `Tax Total (${currCode})`,
+    `Grand Total (${currCode})`,
+    `Amount Paid (${currCode})`,
+    `Balance Due (${currCode})`,
     'Payment Status',
     'Payment Modes',
     'Store Name',
@@ -93,11 +95,11 @@ export const exportSalesToCSV = (
       : '';
 
     const itemsSummary = tx.items
-      .map((it) => `${it.quantity}x ${it.product.name} (KSh ${it.unitPrice})`)
+      .map((it) => `${it.quantity}x ${it.product.name} (${formatMoney(it.unitPrice)})`)
       .join('; ');
 
     const paymentModes = tx.payments && tx.payments.length > 0
-      ? tx.payments.map((p) => `${p.method.toUpperCase()} (KSh ${p.amount})`).join('; ')
+      ? tx.payments.map((p) => `${p.method.toUpperCase()} (${formatMoney(p.amount)})`).join('; ')
       : tx.paymentMethod || 'CASH';
 
     return [
@@ -138,6 +140,7 @@ export const exportInventoryToCSV = (
   products: Product[],
   velocityMap: Record<string, number> = {}
 ): string => {
+  const currCode = getActiveStoreCurrency();
   const headers = [
     'Product ID',
     'SKU',
@@ -150,12 +153,12 @@ export const exportInventoryToCSV = (
     'Current Stock Quantity',
     'Min Stock Alert Threshold',
     'Stock Status',
-    'Unit Cost Price (KSh)',
-    'Unit Selling Price (KSh)',
-    'Unit Profit Margin (KSh)',
+    `Unit Cost Price (${currCode})`,
+    `Unit Selling Price (${currCode})`,
+    `Unit Profit Margin (${currCode})`,
     'Margin Percentage (%)',
-    'Total Stock Valuation at Cost (KSh)',
-    'Total Potential Retail Value (KSh)',
+    `Total Stock Valuation at Cost (${currCode})`,
+    `Total Potential Retail Value (${currCode})`,
     'Units Sold (Lifetime / Filtered)',
     'Supplier Name',
     'Last Updated',
@@ -212,12 +215,13 @@ export const exportInventoryToCSV = (
  * 3. Exports current operating expenses data to archival CSV
  */
 export const exportExpensesToCSV = (expenses: Expense[]): string => {
+  const currCode = getActiveStoreCurrency();
   const headers = [
     'Expense ID',
     'Date',
     'Category',
     'Description / Purpose',
-    'Amount (KSh)',
+    `Amount (${currCode})`,
     'Payment Method',
     'Status',
     'Recorded By',
@@ -262,6 +266,7 @@ export const exportConsolidatedArchiveToCSV = (
 ): string => {
   const lines: string[] = [];
   const stamp = new Date().toLocaleString();
+  const currCode = getActiveStoreCurrency();
 
   // Document metadata header
   lines.push(`ROFANI POS - MASTER CONSOLIDATED ARCHIVE`);
@@ -276,9 +281,9 @@ export const exportConsolidatedArchiveToCSV = (
     'Date',
     'Customer',
     'Items Count',
-    'Grand Total (KSh)',
-    'Amount Paid (KSh)',
-    'Balance Due (KSh)',
+    `Grand Total (${currCode})`,
+    `Amount Paid (${currCode})`,
+    `Balance Due (${currCode})`,
     'Payment Status',
     'Payment Modes',
   ];
@@ -313,8 +318,8 @@ export const exportConsolidatedArchiveToCSV = (
     'Category',
     'Current Stock',
     'Unit',
-    'Cost Price (KSh)',
-    'Selling Price (KSh)',
+    `Cost Price (${currCode})`,
+    `Selling Price (${currCode})`,
     'Total Valuation (Cost)',
     'Total Valuation (Retail)',
     'Supplier',
@@ -347,7 +352,7 @@ export const exportConsolidatedArchiveToCSV = (
     'Date',
     'Category',
     'Description',
-    'Amount (KSh)',
+    `Amount (${currCode})`,
     'Payment Method',
     'Status',
     'Recorded By',

@@ -12,6 +12,7 @@ import {
   fetchEtimsConfigFromCloud,
 } from '../../lib/cloudSync';
 import { auth, isAuthorizedCloudUser } from '../../lib/firebase';
+import { useCurrency } from '../../utils/currency';
 import {
   FileText,
   Calendar,
@@ -67,6 +68,7 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
   activeStoreId,
   onUpdateTransaction,
 }) => {
+  const { formatMoney } = useCurrency();
   const [activeTab, setActiveTab] = useState<'schedule' | 'receipts' | 'etims' | 'guide'>('schedule');
   const [filings, setFilings] = useState<Record<string, MonthlyTotFilingRecord>>(() =>
     safeGetJSON<Record<string, MonthlyTotFilingRecord>>(STORAGE_KEY, {})
@@ -555,7 +557,7 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
             <Calendar className="w-4 h-4 text-sky-400" />
           </div>
           <div className="text-2xl font-black text-sky-400 font-mono mt-1">
-            KSh {currentMonthSummary.grossTurnover.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(currentMonthSummary.grossTurnover, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
             Across <strong className="text-slate-200">{currentMonthSummary.txCount}</strong> total retail sales (net of returns)
@@ -569,7 +571,7 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
             <CreditCard className="w-4 h-4 text-amber-400" />
           </div>
           <div className="text-2xl font-black text-amber-400 font-mono mt-1">
-            KSh {currentMonthSummary.totPayable.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(currentMonthSummary.totPayable, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
           <div className="text-[11px] text-amber-300/80 mt-1 flex items-center gap-1">
             <Clock className="w-3.5 h-3.5" />
@@ -600,10 +602,10 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
             <Building2 className="w-4 h-4 text-purple-400" />
           </div>
           <div className="text-2xl font-black text-purple-400 font-mono mt-1">
-            KSh {totalAllTurnover.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalAllTurnover, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            Total TOT Obligation: <strong className="text-slate-200">KSh {totalAllTotLiability.toLocaleString()}</strong>
+            Total TOT Obligation: <strong className="text-slate-200">{formatMoney(totalAllTotLiability)}</strong>
           </div>
         </div>
       </div>
@@ -719,11 +721,11 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
                     </td>
 
                     <td className="p-3.5 text-right font-bold text-white">
-                      KSh {item.grossTurnover.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {formatMoney(item.grossTurnover, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
 
                     <td className="p-3.5 text-right font-black text-amber-400">
-                      KSh {item.totPayable.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {formatMoney(item.totPayable, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
 
                     <td className="p-3.5 text-slate-300 font-sans">
@@ -900,10 +902,10 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
                         )}
                       </td>
                       <td className="p-3 text-right font-bold text-white">
-                        KSh {tx.grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        {formatMoney(tx.grandTotal, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
                       <td className="p-3 text-right text-emerald-400 font-bold">
-                        KSh {(tx.grandTotal * (totRate / 100)).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        {formatMoney(tx.grandTotal * (totRate / 100), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
                       <td className="p-3 text-center font-sans">
                         {!isEtims ? (
@@ -1204,7 +1206,7 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
                           <span className="text-amber-400 font-bold">{ret.damagedTotalUnits} dmg</span>
                         </td>
                         <td className="p-3 text-right font-bold text-rose-300">
-                          KSh {ret.totalRefundAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          {formatMoney(ret.totalRefundAmount, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
                         <td className="p-3 text-center font-sans">
                           <button

@@ -6,6 +6,7 @@ import { hasWorkerPermission } from '../../utils/permissions';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { MonthlyExpenseCategoryChart, CATEGORY_PALETTE } from './MonthlyExpenseCategoryChart';
 import { useI18n } from '../../utils/i18n';
+import { useCurrency } from '../../utils/currency';
 
 interface ExpensesViewProps {
   expenses: Expense[];
@@ -29,6 +30,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   activeStoreId,
 }) => {
   const { dir, t } = useI18n();
+  const { formatMoney, symbol } = useCurrency();
   const [showModal, setShowModal] = useState<boolean>(() =>
     safeGetJSON<boolean>('retail_pos_expenses_show_modal', false, (val) => typeof val === 'boolean')
   );
@@ -403,7 +405,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-1">
           <div className="text-xs text-slate-400 font-medium">Total Recorded Expenses</div>
           <div className="text-2xl font-extrabold text-rose-400 font-mono">
-            KSh {totalExpenseAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalExpenseAmount, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-500">{filteredExpenses.length} transaction entries</div>
         </div>
@@ -415,7 +417,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             <span>Est. Monthly Recurring</span>
           </div>
           <div className="text-2xl font-extrabold text-indigo-400 font-mono">
-            KSh {totalRecurringMonthlyEst.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalRecurringMonthlyEst, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400">{recurringExpensesList.length} active recurring schedules</div>
         </div>
@@ -427,7 +429,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             {topCategory ? topCategory[0] : 'None'}
           </div>
           <div className="text-xs font-mono text-amber-400">
-            KSh {topCategory ? topCategory[1].toLocaleString(undefined, { minimumFractionDigits: 2 }) : '0.00'}
+            {topCategory ? formatMoney(topCategory[1], { showDecimals: true }) : formatMoney(0, { showDecimals: true })}
           </div>
         </div>
 
@@ -439,7 +441,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               {categoryEntries.slice(0, 4).map(([cat, total]) => (
                 <div key={cat} className="flex justify-between">
                   <span className="text-slate-400 truncate">{cat}:</span>
-                  <span className="font-mono text-slate-200 ml-1">KSh {total.toLocaleString()}</span>
+                  <span className="font-mono text-slate-200 ml-1">{formatMoney(total)}</span>
                 </div>
               ))}
             </div>
@@ -480,7 +482,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">
               {filterCategory !== 'All'
-                ? `Showing ${filteredExpenses.length} ${filteredExpenses.length === 1 ? 'item' : 'items'} in "${filterCategory}" (Total: KSh ${totalExpenseAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })})`
+                ? `Showing ${filteredExpenses.length} ${filteredExpenses.length === 1 ? 'item' : 'items'} in "${filterCategory}" (Total: ${formatMoney(totalExpenseAmount, { showDecimals: true })})`
                 : 'Track standard operating costs & recurring scheduled expenses'}
             </p>
           </div>
@@ -540,7 +542,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                 <th className="p-3.5">Description</th>
                 <th className="p-3.5">Payment Method</th>
                 <th className="p-3.5">Recorded By</th>
-                <th className="p-3.5 text-right">Amount (KSh)</th>
+                <th className="p-3.5 text-right">Amount ({symbol})</th>
                 <th className="p-3.5 text-right">Action</th>
               </tr>
             </thead>
@@ -609,7 +611,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                     <td className="p-3.5 text-slate-400">{exp.recordedBy}</td>
 
                     <td className="p-3.5 text-right font-mono font-bold text-rose-400 text-sm">
-                      KSh {exp.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {formatMoney(exp.amount, { showDecimals: true })}
                     </td>
 
                     <td className="p-3.5 text-right flex items-center justify-end gap-1.5">
@@ -734,7 +736,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-400 mb-1">Amount (KSh) *</label>
+                <label className="block text-slate-400 mb-1">Amount ({symbol}) *</label>
                 <input
                   type="number"
                   step="1"
@@ -858,7 +860,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                               </span>
                             </span>
                             <span className="text-amber-400 font-extrabold font-mono text-[11px]">
-                              KSh {group.primaryExpense.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              {formatMoney(group.primaryExpense.amount, { showDecimals: true })}
                             </span>
                           </div>
 
@@ -872,7 +874,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                               <span className="text-[10px] text-slate-400 font-mono">({group.primaryExpense.receiptNo || 'N/A'})</span>
                             </div>
                             <span className="font-bold font-mono text-emerald-400">
-                              KSh {group.primaryExpense.amount.toLocaleString()}
+                              {formatMoney(group.primaryExpense.amount)}
                             </span>
                           </div>
 
@@ -888,7 +890,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                                   <span className="text-[10px] text-slate-400 font-mono">({dup.receiptNo || 'N/A'})</span>
                                 </div>
                                 <span className="font-bold font-mono text-rose-400">
-                                  KSh {dup.amount.toLocaleString()}
+                                  {formatMoney(dup.amount)}
                                 </span>
                               </div>
                             ))}

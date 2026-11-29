@@ -28,6 +28,7 @@ import {
   exportSalaryPayslipPDF,
   exportPayrollSummaryPDF
 } from '../../utils/pdfGenerator';
+import { useCurrency } from '../../utils/currency';
 
 interface WorkerPayrollViewProps {
   allUsers: Employee[];
@@ -111,6 +112,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
   onPaySalary,
   onUpdateUserSalarySettings,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [subTab, setSubTab] = useState<'roster' | 'history'>(() =>
     safeGetJSON<'roster' | 'history'>('retail_pos_payroll_subtab', 'roster', (v) =>
       v === 'roster' || v === 'history'
@@ -300,7 +302,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
       basePayRate: parsedRate,
       fixedAllowance: parsedAllowance,
     });
-    triggerToast(`Saved salary rate for ${editingWorker.name} (KSh ${parsedRate.toLocaleString()})`);
+    triggerToast(`Saved salary rate for ${editingWorker.name} (${formatMoney(parsedRate)})`);
     setEditingWorker(null);
   };
 
@@ -394,7 +396,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
     onPaySalary(payout);
     setPayingWorkerRow(null);
     setViewingPayslip(payout);
-    triggerToast(`Salary paid to ${payout.employeeName}: KSh ${payout.netPayPaid.toLocaleString()}`);
+    triggerToast(`Salary paid to ${payout.employeeName}: ${formatMoney(payout.netPayPaid)}`);
   };
 
   const handleExportCsv = () => {
@@ -492,7 +494,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-400 font-medium">Estimated Payroll ({period.label})</p>
           <p className="text-xl font-bold text-slate-100 font-mono tabular-nums mt-1">
-            KSh {summary.estimatedPayroll.toLocaleString()}
+            {formatMoney(summary.estimatedPayroll)}
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
             {summary.configuredCount} of {allUsers.length} workers configured
@@ -502,7 +504,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-400 font-medium">Net Paid in Selected Period</p>
           <p className="text-xl font-bold text-emerald-400 font-mono tabular-nums mt-1">
-            KSh {summary.paidInPeriod.toLocaleString()}
+            {formatMoney(summary.paidInPeriod)}
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
             {summary.paidWorkersCount} worker{summary.paidWorkersCount === 1 ? '' : 's'} settled
@@ -512,7 +514,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-400 font-medium">Recoverable Worker Advances</p>
           <p className="text-xl font-bold text-amber-400 font-mono tabular-nums mt-1">
-            KSh {summary.totalActiveLoans.toLocaleString()}
+            {formatMoney(summary.totalActiveLoans)}
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
             Deductible during salary disbursement
@@ -651,33 +653,33 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-200">
                           {row.baseRate > 0 ? (
-                            `KSh ${row.baseRate.toLocaleString()}`
+                            formatMoney(row.baseRate)
                           ) : (
                             <span className="text-slate-500">Not set</span>
                           )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
-                          KSh {row.allowance.toLocaleString()}
+                          {formatMoney(row.allowance)}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
                           {row.daysWorked}d · {row.hoursWorked}h
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-sky-300">
-                          KSh {row.estimatedGross.toLocaleString()}
+                          {formatMoney(row.estimatedGross)}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums">
                           {row.totalLoanBalance > 0 ? (
                             <span className="text-amber-400 font-semibold">
-                              KSh {row.totalLoanBalance.toLocaleString()}
+                              {formatMoney(row.totalLoanBalance)}
                             </span>
                           ) : (
-                            <span className="text-slate-500">KSh 0</span>
+                            <span className="text-slate-500">{formatMoney(0)}</span>
                           )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums">
                           {row.totalPaidInPeriod > 0 ? (
                             <span className="text-emerald-400 font-semibold">
-                              KSh {row.totalPaidInPeriod.toLocaleString()}
+                              {formatMoney(row.totalPaidInPeriod)}
                             </span>
                           ) : (
                             <span className="text-slate-500">Unpaid</span>
@@ -733,10 +735,10 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                       </div>
                       <div className="text-right font-mono tabular-nums">
                         <div className="text-sky-300 font-bold">
-                          Est. KSh {row.estimatedGross.toLocaleString()}
+                          Est. {formatMoney(row.estimatedGross)}
                         </div>
                         <div className="text-[11px] text-slate-400">
-                          Rate: KSh {row.baseRate.toLocaleString()}
+                          Rate: {formatMoney(row.baseRate)}
                         </div>
                       </div>
                     </div>
@@ -751,13 +753,13 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                       <div>
                         <span className="text-slate-500 block">Advance Due</span>
                         <span className={`font-mono tabular-nums ${row.totalLoanBalance > 0 ? 'text-amber-400 font-semibold' : 'text-slate-400'}`}>
-                          KSh {row.totalLoanBalance.toLocaleString()}
+                          {formatMoney(row.totalLoanBalance)}
                         </span>
                       </div>
                       <div className="text-right">
                         <span className="text-slate-500 block">Paid</span>
                         <span className={`font-mono tabular-nums ${row.totalPaidInPeriod > 0 ? 'text-emerald-400 font-semibold' : 'text-slate-400'}`}>
-                          KSh {row.totalPaidInPeriod.toLocaleString()}
+                          {formatMoney(row.totalPaidInPeriod)}
                         </span>
                       </div>
                     </div>
@@ -836,13 +838,13 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                         </div>
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-200">
-                        KSh {p.grossPay.toLocaleString()}
+                        {formatMoney(p.grossPay)}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-amber-400">
-                        - KSh {(p.loanDeduction + p.otherDeductions).toLocaleString()}
+                        - {formatMoney(p.loanDeduction + p.otherDeductions)}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-emerald-400">
-                        KSh {p.netPayPaid.toLocaleString()}
+                        {formatMoney(p.netPayPaid)}
                       </td>
                       <td className="py-3 px-4">
                         <div className="uppercase text-slate-200 font-medium">{p.paymentMethod}</div>
@@ -944,10 +946,10 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
               <div>
                 <label className="block text-slate-300 font-semibold mb-1.5">
                   {cfgPayType === 'monthly'
-                    ? 'Base Monthly Salary (KSh)'
+                    ? `Base Monthly Salary (${symbol})`
                     : cfgPayType === 'daily'
-                    ? 'Daily Shift Wage Rate (KSh / day)'
-                    : 'Hourly Wage Rate (KSh / hour)'}
+                    ? `Daily Shift Wage Rate (${symbol} / day)`
+                    : `Hourly Wage Rate (${symbol} / hour)`}
                 </label>
                 <input
                   type="number"
@@ -963,7 +965,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
 
               <div>
                 <label className="block text-slate-300 font-semibold mb-1.5">
-                  Fixed Allowance per Period (KSh) — Transport / Lunch / Housing
+                  Fixed Allowance per Period ({symbol}) — Transport / Lunch / Housing
                 </label>
                 <input
                   type="number"
@@ -1006,7 +1008,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                   Pay Salary / Wage — {payingWorkerRow.staff.name}
                 </h3>
                 <p className="text-xs text-slate-400">
-                  {period.label} · {formatPayType(payingWorkerRow.payType)} (KSh {payingWorkerRow.baseRate.toLocaleString()})
+                  {period.label} · {formatPayType(payingWorkerRow.payType)} ({formatMoney(payingWorkerRow.baseRate)})
                 </p>
               </div>
               <button
@@ -1021,7 +1023,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
             <form onSubmit={handleConfirmPaySalary} className="p-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto">
               {payingWorkerRow.baseRate <= 0 && (
                 <div className="p-3 rounded-lg bg-amber-950/60 border border-amber-700/60 text-amber-200 flex items-center justify-between gap-2">
-                  <span>Base rate is currently KSh 0. Set a rate first or enter bonus/overtime below.</span>
+                  <span>Base rate is currently {formatMoney(0)}. Set a rate first or enter bonus/overtime below.</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -1056,7 +1058,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Allowance (KSh)</label>
+                  <label className="block text-slate-300 font-semibold mb-1">Allowance ({symbol})</label>
                   <input
                     type="number"
                     min={0}
@@ -1068,7 +1070,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Bonus / Overtime (KSh)</label>
+                  <label className="block text-slate-300 font-semibold mb-1">Bonus / Overtime ({symbol})</label>
                   <input
                     type="number"
                     min={0}
@@ -1100,14 +1102,14 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                       >
                         {payingWorkerRow.activeLoans.map((l) => (
                           <option key={l.id} value={l.id}>
-                            {l.loanNumber} (Bal: KSh {l.balanceDue.toLocaleString()})
+                            {l.loanNumber} (Bal: {formatMoney(l.balanceDue)})
                           </option>
                         ))}
                       </select>
                     </div>
                     <div>
                       <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-300 font-semibold">Loan Deduction (KSh)</label>
+                        <label className="text-slate-300 font-semibold">Loan Deduction ({symbol})</label>
                         {payComputation.selectedLoan && (
                           <button
                             type="button"
@@ -1203,24 +1205,24 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
               {/* Net Summary */}
               <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-1.5 font-mono tabular-nums">
                 <div className="flex justify-between text-slate-400">
-                  <span>Base Pay ({payUnits || 0} unit × KSh {payingWorkerRow.baseRate.toLocaleString()})</span>
-                  <span>KSh {payComputation.baseEarned.toLocaleString()}</span>
+                  <span>Base Pay ({payUnits || 0} unit × {formatMoney(payingWorkerRow.baseRate)})</span>
+                  <span>{formatMoney(payComputation.baseEarned)}</span>
                 </div>
                 <div className="flex justify-between text-slate-400">
                   <span>Allowances + Bonus</span>
-                  <span>KSh {(payComputation.allowanceAmt + payComputation.bonusAmt).toLocaleString()}</span>
+                  <span>{formatMoney(payComputation.allowanceAmt + payComputation.bonusAmt)}</span>
                 </div>
                 <div className="flex justify-between text-slate-200 font-semibold border-t border-slate-800 pt-1">
                   <span>Gross Pay</span>
-                  <span>KSh {payComputation.gross.toLocaleString()}</span>
+                  <span>{formatMoney(payComputation.gross)}</span>
                 </div>
                 <div className="flex justify-between text-amber-400">
                   <span>Total Deductions</span>
-                  <span>- KSh {(payComputation.loanDed + payComputation.otherDed).toLocaleString()}</span>
+                  <span>- {formatMoney(payComputation.loanDed + payComputation.otherDed)}</span>
                 </div>
                 <div className="flex justify-between text-emerald-400 text-sm font-bold border-t border-slate-800 pt-1.5">
                   <span>NET SALARY TO PAY</span>
-                  <span>KSh {payComputation.net.toLocaleString()}</span>
+                  <span>{formatMoney(payComputation.net)}</span>
                 </div>
               </div>
 
@@ -1279,23 +1281,23 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
               <div className="border-t border-slate-800 pt-2 space-y-1.5 font-mono tabular-nums">
                 <div className="flex justify-between text-slate-300">
                   <span>Base Earned</span>
-                  <span>KSh {viewingPayslip.basePayEarned.toLocaleString()}</span>
+                  <span>{formatMoney(viewingPayslip.basePayEarned)}</span>
                 </div>
                 <div className="flex justify-between text-slate-300">
                   <span>Allowances &amp; Bonus</span>
-                  <span>KSh {(viewingPayslip.allowances + viewingPayslip.overtimeOrBonus).toLocaleString()}</span>
+                  <span>{formatMoney(viewingPayslip.allowances + viewingPayslip.overtimeOrBonus)}</span>
                 </div>
                 <div className="flex justify-between text-amber-400">
                   <span>Loan / Advance Deduction</span>
-                  <span>- KSh {viewingPayslip.loanDeduction.toLocaleString()}</span>
+                  <span>- {formatMoney(viewingPayslip.loanDeduction)}</span>
                 </div>
                 <div className="flex justify-between text-amber-400">
                   <span>Other Deductions</span>
-                  <span>- KSh {viewingPayslip.otherDeductions.toLocaleString()}</span>
+                  <span>- {formatMoney(viewingPayslip.otherDeductions)}</span>
                 </div>
                 <div className="flex justify-between text-emerald-400 font-bold text-sm border-t border-slate-800 pt-2">
                   <span>Net Paid ({(viewingPayslip.paymentMethod || 'cash').toUpperCase()})</span>
-                  <span>KSh {viewingPayslip.netPayPaid.toLocaleString()}</span>
+                  <span>{formatMoney(viewingPayslip.netPayPaid)}</span>
                 </div>
               </div>
               {viewingPayslip.referenceNo && (

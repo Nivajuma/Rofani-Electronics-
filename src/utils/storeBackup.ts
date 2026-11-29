@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { safeGetJSON, safeSetJSON } from './safeStorage';
 import { getActiveTenantStoreId } from './tenantScope';
+import { formatMoney, getActiveCurrencySymbol, getActiveStoreCurrency } from './currency';
 
 export const LAST_BACKUP_META_KEY = 'rofani_pos_last_backup_meta';
 
@@ -195,7 +196,10 @@ export function readCurrentStoreSettingsSnapshot(overrides?: Partial<StoreSettin
     ),
     enableVat: safeGetJSON<boolean>('rofani_settings_enable_vat', false),
     pricingMode: safeGetJSON<string>('rofani_settings_pricing_mode', 'tax_inclusive'),
-    currency: safeGetJSON<string>('rofani_settings_currency', 'KES (KSh)'),
+    currency: safeGetJSON<string>(
+      'rofani_settings_currency',
+      `${getActiveStoreCurrency()} (${getActiveCurrencySymbol()})`
+    ),
     taxMode: safeGetJSON<string>('rofani_settings_tax_mode', 'none'),
     mpesaShortcode: savedMpesa?.shortcode || '',
     mpesaStoreNumber: savedMpesa?.storeNumber || '',
@@ -287,6 +291,7 @@ export function buildHumanReadableStoreSummaryCSV(
 ): string {
   const lines: string[] = [];
   const { storeInfo, summary, data } = payload;
+  const currCode = getActiveStoreCurrency();
 
   lines.push('SECTION,ROFANI POS STORE BACKUP SUMMARY');
   lines.push(['Store Name', storeInfo.storeName].map(escapeCsvCell).join(','));
@@ -296,8 +301,8 @@ export function buildHumanReadableStoreSummaryCSV(
   lines.push(['Categories Count', summary.totalCategories].map(escapeCsvCell).join(','));
   lines.push(['Sales Receipts Count', summary.totalTransactions].map(escapeCsvCell).join(','));
   lines.push(['Customers Count', summary.totalCustomers].map(escapeCsvCell).join(','));
-  lines.push(['Inventory Retail Value (KSh)', summary.totalInventoryValueKSh].map(escapeCsvCell).join(','));
-  lines.push(['Cumulative Gross Sales (KSh)', summary.totalGrossSalesKSh].map(escapeCsvCell).join(','));
+  lines.push([`Inventory Retail Value (${currCode})`, summary.totalInventoryValueKSh].map(escapeCsvCell).join(','));
+  lines.push([`Cumulative Gross Sales (${currCode})`, summary.totalGrossSalesKSh].map(escapeCsvCell).join(','));
   lines.push('');
 
   lines.push('SECTION,INVENTORY PRODUCTS');
@@ -308,8 +313,8 @@ export function buildHumanReadableStoreSummaryCSV(
       'Category',
       'SKU',
       'Barcode',
-      'Cost Price (KSh)',
-      'Selling Price (KSh)',
+      `Cost Price (${currCode})`,
+      `Selling Price (${currCode})`,
       'Stock Quantity',
       'Unit',
     ]
@@ -342,11 +347,11 @@ export function buildHumanReadableStoreSummaryCSV(
       'Date',
       'Customer',
       'Items Count',
-      'Subtotal (KSh)',
-      'Discount (KSh)',
-      'Grand Total (KSh)',
-      'Amount Paid (KSh)',
-      'Balance Due (KSh)',
+      `Subtotal (${currCode})`,
+      `Discount (${currCode})`,
+      `Grand Total (${currCode})`,
+      `Amount Paid (${currCode})`,
+      `Balance Due (${currCode})`,
       'Payment Status',
       'Payment Methods',
     ]
@@ -451,8 +456,8 @@ export async function shareOrEmailStoreBackup(params: {
     `• Categories: ${payload.summary.totalCategories}`,
     `• Sales Receipts: ${payload.summary.totalTransactions}`,
     `• Customers: ${payload.summary.totalCustomers}`,
-    `• Stock Valuation: KSh ${payload.summary.totalInventoryValueKSh.toLocaleString()}`,
-    `• Cumulative Sales: KSh ${payload.summary.totalGrossSalesKSh.toLocaleString()}`,
+    `• Stock Valuation: ${formatMoney(payload.summary.totalInventoryValueKSh, { currency: payload.storeInfo.currency })}`,
+    `• Cumulative Sales: ${formatMoney(payload.summary.totalGrossSalesKSh, { currency: payload.storeInfo.currency })}`,
     '',
     `Keep this ${fileName} file safe. You can restore it anytime from Settings → Data Settings, Sync & Backups → Restore from File.`,
   ].join('\n');
@@ -508,8 +513,8 @@ export async function shareOrEmailStoreBackup(params: {
       `- Categories: ${payload.summary.totalCategories}`,
       `- Sales Receipts: ${payload.summary.totalTransactions}`,
       `- Customers: ${payload.summary.totalCustomers}`,
-      `- Inventory Valuation: KSh ${payload.summary.totalInventoryValueKSh.toLocaleString()}`,
-      `- Cumulative Sales: KSh ${payload.summary.totalGrossSalesKSh.toLocaleString()}`,
+      `- Inventory Valuation: ${formatMoney(payload.summary.totalInventoryValueKSh, { currency: payload.storeInfo.currency })}`,
+      `- Cumulative Sales: ${formatMoney(payload.summary.totalGrossSalesKSh, { currency: payload.storeInfo.currency })}`,
       ``,
       `IMPORTANT: Because your browser opened an email draft directly, please tap the paperclip (Attach) button and select "${fileName}" from your Downloads folder before tapping Send.`,
       ``,

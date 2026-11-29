@@ -21,7 +21,7 @@ import {
   Transaction,
   User,
 } from '../../types';
-import { formatKSh } from '../../utils/currency';
+import { useCurrency } from '../../utils/currency';
 import { exportCustomerReturnPDF } from '../../utils/pdfGenerator';
 
 interface CustomerReturnModalProps {
@@ -61,6 +61,7 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
   storeKraPin,
   onProcessReturn,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const customerTransactions = useMemo(() => {
     if (!customer) return transactions.slice(0, 30);
     const matched = transactions.filter(
@@ -304,7 +305,7 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
                   <div>
                     <div className="font-bold text-white">{it.productName}</div>
                     <div className="text-[11px] text-slate-400">
-                      Returned: {it.quantityReturned} {it.unit || 'pcs'} ({formatKSh(it.refundSubtotal)})
+                      Returned: {it.quantityReturned} {it.unit || 'pcs'} ({formatMoney(it.refundSubtotal)})
                     </div>
                   </div>
                   {it.addedBackToStock ? (
@@ -362,7 +363,7 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
                   )}
                   {customerTransactions.map((tx) => (
                     <option key={tx.id} value={tx.id}>
-                      {tx.receiptNumber} • {new Date(tx.date).toLocaleDateString()} • {formatKSh(tx.grandTotal)} ({tx.paymentStatus})
+                      {tx.receiptNumber} • {new Date(tx.date).toLocaleDateString()} • {formatMoney(tx.grandTotal)} ({tx.paymentStatus})
                     </option>
                   ))}
                 </select>
@@ -421,7 +422,7 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
                         <td className="p-3">
                           <div className="font-bold text-white">{row.item.product.name}</div>
                           <div className="text-[11px] text-slate-400 font-mono">
-                            @ {formatKSh(row.netUnitPrice)} • Current stock: {row.currentStock} {row.item.product.unit || 'pcs'}
+                            @ {formatMoney(row.netUnitPrice)} • Current stock: {row.currentStock} {row.item.product.unit || 'pcs'}
                           </div>
                         </td>
                         <td className="p-3 text-center font-mono">
@@ -494,7 +495,7 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
                           </div>
                         </td>
                         <td className="p-3 text-right font-mono font-extrabold text-amber-300">
-                          {formatKSh(row.refundSubtotal, { showDecimals: true })}
+                          {formatMoney(row.refundSubtotal, { showDecimals: true })}
                         </td>
                       </tr>
                     ))}
@@ -508,7 +509,7 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
               <div className="font-extrabold text-slate-200">
                 3. How Should Customer Refund of{' '}
                 <span className="text-amber-400 font-mono">
-                  {formatKSh(totalReturnValue, { showDecimals: true })}
+                  {formatMoney(totalReturnValue, { showDecimals: true })}
                 </span>{' '}
                 Be Settled?
               </div>
@@ -545,7 +546,7 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
                     <label className="block text-slate-400 mb-1">
-                      Cash / M-Pesa Portion Paid Now (KSh)
+                      Cash / M-Pesa Portion Paid Now ({symbol})
                     </label>
                     <input
                       type="number"
@@ -592,15 +593,15 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
                 </div>
                 <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                   <span className="text-slate-400 block">Cash/M-Pesa Paid Out</span>
-                  <strong className="text-amber-300 font-mono text-sm">{formatKSh(cashPaidOut)}</strong>
+                  <strong className="text-amber-300 font-mono text-sm">{formatMoney(cashPaidOut)}</strong>
                 </div>
                 <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                   <span className="text-slate-400 block">Debt Reduced</span>
-                  <strong className="text-sky-400 font-mono text-sm">{formatKSh(debtOffset)}</strong>
+                  <strong className="text-sky-400 font-mono text-sm">{formatMoney(debtOffset)}</strong>
                 </div>
                 <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                   <span className="text-slate-400 block">Store Deposit Issued</span>
-                  <strong className="text-emerald-300 font-mono text-sm">{formatKSh(storeCreditAdded)}</strong>
+                  <strong className="text-emerald-300 font-mono text-sm">{formatMoney(storeCreditAdded)}</strong>
                 </div>
               </div>
               {damagedUnits > 0 && (

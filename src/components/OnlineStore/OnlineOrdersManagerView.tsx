@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { WhatsAppMarketingHub } from './WhatsAppMarketingHub';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { useCurrency } from '../../utils/currency';
 
 interface OnlineOrdersManagerViewProps {
   orders: OnlineOrder[];
@@ -54,6 +55,7 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
   onDeleteOffer,
   onUpdateStoreWhatsApp
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const VALID_ONLINE_TABS = ['orders', 'offers', 'whatsapp'] as const;
   type OnlineTab = (typeof VALID_ONLINE_TABS)[number];
 
@@ -324,7 +326,7 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
                     <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-1">
                       <span className="text-[10px] text-slate-500 uppercase font-bold block">Payment & Total</span>
                       <p className="font-bold text-emerald-400 font-mono text-sm">
-                        KSh {order.grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        {formatMoney(order.grandTotal, { showDecimals: true })}
                       </p>
                       <p className="text-slate-400 font-mono text-[11px]">
                         {order.paymentMethod.toUpperCase()} ({order.paymentStatus})
@@ -341,7 +343,7 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
                           key={idx}
                           className="bg-slate-900 border border-slate-800 text-slate-200 px-2.5 py-1 rounded-lg font-mono text-[11px]"
                         >
-                          {item.product.name} × <strong>{item.quantity}</strong> (KSh {item.total.toLocaleString()})
+                          {item.product.name} × <strong>{item.quantity}</strong> ({formatMoney(item.total)})
                         </span>
                       ))}
                     </div>
@@ -399,14 +401,14 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
                         {offer.discountType === 'percentage'
                           ? `${offer.discountValue}% OFF`
                           : offer.discountType === 'fixed'
-                          ? `KSh ${offer.discountValue.toLocaleString()} OFF`
+                          ? `${formatMoney(offer.discountValue)} OFF`
                           : 'BOGO (Buy 1 Get 1)'}
                       </span>
                     </div>
                     {offer.minOrderAmount && (
                       <div className="flex justify-between">
                         <span className="text-slate-400">Min Purchase:</span>
-                        <span>KSh {offer.minOrderAmount.toLocaleString()}</span>
+                        <span>{formatMoney(offer.minOrderAmount)}</span>
                       </div>
                     )}
                   </div>
@@ -505,7 +507,7 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
                 <label className="text-slate-400 block mb-1">Offer Description</label>
                 <input
                   type="text"
-                  placeholder="e.g. Instant 20% discount on orders above KSh 2,000"
+                  placeholder={`e.g. Instant 20% discount on orders above ${formatMoney(2000)}`}
                   value={newDesc}
                   onChange={(e) => setNewDesc(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none"
@@ -521,7 +523,7 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2 py-2 text-slate-200 focus:outline-none"
                   >
                     <option value="percentage">Percentage (%)</option>
-                    <option value="fixed">Fixed Amount (KSh)</option>
+                    <option value="fixed">Fixed Amount ({symbol})</option>
                     <option value="bogo">BOGO Deal</option>
                   </select>
                 </div>
@@ -540,7 +542,7 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
                 </div>
 
                 <div>
-                  <label className="text-slate-400 block mb-1">Min Order (KSh)</label>
+                  <label className="text-slate-400 block mb-1">Min Order ({symbol})</label>
                   <input
                     type="number"
                     placeholder="0"

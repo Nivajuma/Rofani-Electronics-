@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import { auth, getFirebaseAuthConsoleUrl } from './firebase';
 import { resolveTenantStorageKey } from '../utils/tenantScope';
+import { formatMoney } from '../utils/currency';
 
 export const GMAIL_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
@@ -743,11 +744,11 @@ export const buildAndDispatchStoreBackup = async ({
             </div>
             <div class="stat-box">
               <div class="stat-label">Stock Valuation</div>
-              <div class="stat-value">KSh ${inventoryValue.toLocaleString()}</div>
+              <div class="stat-value">${formatMoney(inventoryValue)}</div>
             </div>
             <div class="stat-box">
               <div class="stat-label">Cumulative Sales</div>
-              <div class="stat-value">KSh ${grossSales.toLocaleString()}</div>
+              <div class="stat-value">${formatMoney(grossSales)}</div>
             </div>
           </div>
           <div style="background-color: #022c22; border: 1px solid #059669; border-radius: 10px; padding: 14px; margin-top: 16px;">

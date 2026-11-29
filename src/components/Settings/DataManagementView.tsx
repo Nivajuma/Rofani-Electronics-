@@ -87,6 +87,7 @@ import {
   shareOrEmailStoreBackup,
   parseStoreBackupFile,
 } from '../../utils/storeBackup';
+import { useCurrency } from '../../utils/currency';
 
 interface DataManagementViewProps {
   products: Product[];
@@ -223,6 +224,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onUpdateBusinessType,
   onLoadRecommendedCategories,
 }) => {
+  const { currency } = useCurrency();
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [aggressiveAutoSync, setAggressiveAutoSync] = useAggressiveAutoSync();
@@ -751,7 +753,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
   // 2. Export Products as CSV
   const handleExportProductsCSV = () => {
-    let csv = 'ID,Name,Category,SKU,Barcode,CostPrice(KSh),SellingPrice(KSh),StockQuantity,Unit,Supplier\n';
+    let csv = `ID,Name,Category,SKU,Barcode,CostPrice(${currency}),SellingPrice(${currency}),StockQuantity,Unit,Supplier\n`;
     products.forEach((p) => {
       csv += `"${p.id}","${p.name.replace(/"/g, '""')}","${p.category}","${p.sku || ''}","${p.barcode || ''}",${p.costPrice},${p.sellingPrice},${p.stockQuantity},"${p.unit}","${p.supplierId || ''}"\n`;
     });
@@ -770,7 +772,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
   // 3. Export Sales Transactions CSV
   const handleExportTransactionsCSV = () => {
-    let csv = 'ReceiptNumber,Date,Customer,ItemsCount,Subtotal(KSh),Discount(KSh),GrandTotal(KSh),AmountPaid(KSh),BalanceDue(KSh),Status,PaymentMethods\n';
+    let csv = `ReceiptNumber,Date,Customer,ItemsCount,Subtotal(${currency}),Discount(${currency}),GrandTotal(${currency}),AmountPaid(${currency}),BalanceDue(${currency}),Status,PaymentMethods\n`;
     transactions.forEach((tx) => {
       const pm = tx.payments.map((p) => `${p.method}:${p.amount}`).join(';');
       csv += `"${tx.receiptNumber}","${tx.date}","${tx.customerName || 'Walk-in'}",${tx.items.length},${tx.subtotal},${tx.discountTotal},${tx.grandTotal},${tx.amountPaid},${tx.balanceDue},"${tx.paymentStatus}","${pm}"\n`;

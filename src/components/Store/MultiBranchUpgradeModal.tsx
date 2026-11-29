@@ -37,6 +37,7 @@ import {
   resolveIsPrimaryBranch,
 } from '../../utils/branchLicensing';
 import { SUPPORT_WHATSAPP_NUMBER } from '../../utils/supportConfig';
+import { useCurrency } from '../../utils/currency';
 
 interface MultiBranchUpgradeModalProps {
   isOpen: boolean;
@@ -90,6 +91,7 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
   onOpenPlansPricing,
   isOwnerAccount = false,
 }) => {
+  const { formatMoney } = useCurrency();
   const isUpgraded = Boolean(primaryProfile?.isMultiBranch || groupBranches.length > 1);
 
   const [businessGroupName, setBusinessGroupName] = useState<string>(
@@ -864,7 +866,7 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
                         <div className="bg-slate-800/90 border border-slate-700/80 rounded-xl p-3">
                           <div className="text-[10px] font-bold uppercase text-slate-400">Combined Sales</div>
                           <div className="text-sm sm:text-base font-extrabold text-white font-mono mt-1">
-                            KSh {Math.round(report.totals.salesTotal).toLocaleString()}
+                            {formatMoney(Math.round(report.totals.salesTotal))}
                           </div>
                           <div className="text-[10px] text-slate-400 mt-0.5">
                             {report.totals.transactionsCount} receipts
@@ -873,10 +875,10 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
                         <div className="bg-slate-800/90 border border-slate-700/80 rounded-xl p-3">
                           <div className="text-[10px] font-bold uppercase text-slate-400">Expenses + Wages</div>
                           <div className="text-sm sm:text-base font-extrabold text-amber-300 font-mono mt-1">
-                            KSh {Math.round(report.totals.expensesTotal + report.totals.wagesTotal).toLocaleString()}
+                            {formatMoney(Math.round(report.totals.expensesTotal + report.totals.wagesTotal))}
                           </div>
                           <div className="text-[10px] text-slate-400 mt-0.5">
-                            Wages: KSh {Math.round(report.totals.wagesTotal).toLocaleString()}
+                            Wages: {formatMoney(Math.round(report.totals.wagesTotal))}
                           </div>
                         </div>
                         <div className="bg-slate-800/90 border border-slate-700/80 rounded-xl p-3">
@@ -886,14 +888,14 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
                               report.totals.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
-                            KSh {Math.round(report.totals.netProfit).toLocaleString()}
+                            {formatMoney(Math.round(report.totals.netProfit))}
                           </div>
                           <div className="text-[10px] text-slate-400 mt-0.5">After COGS, expenses &amp; wages</div>
                         </div>
                         <div className="bg-slate-800/90 border border-slate-700/80 rounded-xl p-3">
                           <div className="text-[10px] font-bold uppercase text-slate-400">Group Stock Value</div>
                           <div className="text-sm sm:text-base font-extrabold text-sky-300 font-mono mt-1">
-                            KSh {Math.round(report.totals.stockValue).toLocaleString()}
+                            {formatMoney(Math.round(report.totals.stockValue))}
                           </div>
                           <div className="text-[10px] text-slate-400 mt-0.5">
                             {report.totals.outlierCount > 0
@@ -963,19 +965,19 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
                               <div className="bg-slate-900/80 rounded-lg p-2">
                                 <div className="text-slate-400 text-[10px]">Sales</div>
                                 <div className="font-mono font-bold text-white">
-                                  KSh {Math.round(b.salesTotal).toLocaleString()}
+                                  {formatMoney(Math.round(b.salesTotal))}
                                 </div>
                               </div>
                               <div className="bg-slate-900/80 rounded-lg p-2">
                                 <div className="text-slate-400 text-[10px]">Expenses</div>
                                 <div className="font-mono font-bold text-rose-300">
-                                  KSh {Math.round(b.expensesTotal).toLocaleString()}
+                                  {formatMoney(Math.round(b.expensesTotal))}
                                 </div>
                               </div>
                               <div className="bg-slate-900/80 rounded-lg p-2">
                                 <div className="text-slate-400 text-[10px]">Wages</div>
                                 <div className="font-mono font-bold text-amber-300">
-                                  KSh {Math.round(b.wagesTotal).toLocaleString()}
+                                  {formatMoney(Math.round(b.wagesTotal))}
                                 </div>
                               </div>
                               <div className="bg-slate-900/80 rounded-lg p-2">
@@ -985,7 +987,7 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
                                     b.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
                                   }`}
                                 >
-                                  KSh {Math.round(b.netProfit).toLocaleString()}
+                                  {formatMoney(Math.round(b.netProfit))}
                                 </div>
                               </div>
                               <div className="bg-slate-900/80 rounded-lg p-2">

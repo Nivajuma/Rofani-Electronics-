@@ -25,6 +25,7 @@ import {
   parseContactFile,
   parseRawTextContacts,
 } from '../../utils/phoneContacts';
+import { useCurrency } from '../../utils/currency';
 
 interface CustomerEditModalProps {
   isOpen: boolean;
@@ -39,6 +40,7 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
   customer,
   onSave,
 }) => {
+  const { symbol } = useCurrency();
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -664,7 +666,7 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
           {/* Credit Limit */}
           <div>
             <label className="block text-slate-300 font-semibold mb-1">
-              Credit Limit (Maximum Allowed Debt) in KSh
+              Credit Limit (Maximum Allowed Debt) in {symbol}
             </label>
             <div className="relative">
               <CreditCard className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />

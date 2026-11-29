@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Product } from '../../types';
 import { calculateProfitMargin } from '../../utils/margin';
+import { useCurrency } from '../../utils/currency';
 
 export type AuditorPricingBasis = 'margin' | 'markup';
 export type AuditorRoundingRule = 'ceil_1' | 'exact' | 'ceil_5' | 'ceil_10' | 'ceil_50';
@@ -60,6 +61,7 @@ export const InventoryAuditorModal: React.FC<InventoryAuditorModalProps> = ({
   onQuickMarkupBatch,
   onEditProduct,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [minDesiredMargin, setMinDesiredMargin] = useState<string>('20');
   const [pricingBasis, setPricingBasis] = useState<AuditorPricingBasis>('margin');
   const [roundingRule, setRoundingRule] = useState<AuditorRoundingRule>('ceil_1');
@@ -162,7 +164,7 @@ export const InventoryAuditorModal: React.FC<InventoryAuditorModalProps> = ({
       await onQuickMarkupSingle(updatedProduct);
       setFixedCountSession((c) => c + 1);
       showNotice(
-        `Marked up "${item.product.name}" to KSh ${item.targetPrice.toLocaleString()} (${item.targetMarginPercent.toFixed(1)}% margin).`
+        `Marked up "${item.product.name}" to ${formatMoney(item.targetPrice)} (${item.targetMarginPercent.toFixed(1)}% margin).`
       );
     } finally {
       setBusyProductId(null);
@@ -252,7 +254,7 @@ export const InventoryAuditorModal: React.FC<InventoryAuditorModalProps> = ({
               Stock Loss Risk
             </div>
             <div className="text-lg sm:text-xl font-black font-mono tabular-nums text-amber-300 mt-0.5 truncate">
-              KSh {totalStockExposure.toLocaleString()}
+              {formatMoney(totalStockExposure)}
             </div>
             <div className="text-[10px] text-slate-400 truncate">
               Potential loss on shelf stock
@@ -341,10 +343,10 @@ export const InventoryAuditorModal: React.FC<InventoryAuditorModalProps> = ({
                 onChange={(e) => setRoundingRule(e.target.value as AuditorRoundingRule)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-sky-500"
               >
-                <option value="ceil_1">Round Up to Nearest KSh 1</option>
-                <option value="ceil_5">Round Up to Nearest KSh 5</option>
-                <option value="ceil_10">Round Up to Nearest KSh 10</option>
-                <option value="ceil_50">Round Up to Nearest KSh 50</option>
+                <option value="ceil_1">Round Up to Nearest {symbol} 1</option>
+                <option value="ceil_5">Round Up to Nearest {symbol} 5</option>
+                <option value="ceil_10">Round Up to Nearest {symbol} 10</option>
+                <option value="ceil_50">Round Up to Nearest {symbol} 50</option>
                 <option value="exact">Exact Price</option>
               </select>
             </div>
@@ -489,7 +491,7 @@ export const InventoryAuditorModal: React.FC<InventoryAuditorModalProps> = ({
                         </span>
                         {item.severity === 'loss' ? (
                           <span className="px-2 py-0.5 rounded-md bg-rose-950/90 border border-rose-700/70 text-rose-300 text-[10px] font-black font-mono">
-                            LOSS: -KSh {item.lossPerUnit.toLocaleString()}/unit
+                            LOSS: -{formatMoney(item.lossPerUnit)}/unit
                           </span>
                         ) : item.severity === 'breakeven' ? (
                           <span className="px-2 py-0.5 rounded-md bg-amber-950/90 border border-amber-700/70 text-amber-300 text-[10px] font-black font-mono">
@@ -497,7 +499,7 @@ export const InventoryAuditorModal: React.FC<InventoryAuditorModalProps> = ({
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold">
-                            COST IS KSh 0
+                            COST IS {formatMoney(0)}
                           </span>
                         )}
                       </div>
@@ -515,17 +517,17 @@ export const InventoryAuditorModal: React.FC<InventoryAuditorModalProps> = ({
                       {/* Current Cost / Selling -> New Price Comparison */}
                       <div className="flex flex-wrap items-center gap-2 pt-1 text-xs font-mono tabular-nums">
                         <span className="text-slate-400">
-                          Cost: <strong className="text-slate-200">KSh {item.cost.toLocaleString()}</strong>
+                          Cost: <strong className="text-slate-200">{formatMoney(item.cost)}</strong>
                         </span>
                         <span className="text-slate-600">|</span>
                         <span className="text-rose-300">
-                          Selling: <strong>KSh {item.selling.toLocaleString()}</strong>
+                          Selling: <strong>{formatMoney(item.selling)}</strong>
                         </span>
                         {item.canQuickMarkup && (
                           <>
                             <ArrowRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             <span className="text-emerald-400 font-black">
-                              New: KSh {item.targetPrice.toLocaleString()}
+                              New: {formatMoney(item.targetPrice)}
                             </span>
                             <span className="text-[10px] text-emerald-300 bg-emerald-950/80 border border-emerald-700/60 px-1.5 py-0.5 rounded">
                               {item.targetMarginPercent.toFixed(1)}% margin
@@ -557,8 +559,8 @@ export const InventoryAuditorModal: React.FC<InventoryAuditorModalProps> = ({
                       className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer transition"
                       title={
                         item.cost <= 0
-                          ? 'Set a cost price greater than KSh 0 first to auto-calculate margin'
-                          : `Update selling price to KSh ${item.targetPrice.toLocaleString()}`
+                          ? `Set a cost price greater than ${formatMoney(0)} first to auto-calculate margin`
+                          : `Update selling price to ${formatMoney(item.targetPrice)}`
                       }
                     >
                       {isBusy ? (

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { User } from '../../types';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { useCurrency } from '../../utils/currency';
 
 interface DenominationReconciliationViewProps {
   systemCashBalance: number;
@@ -30,22 +31,23 @@ interface Denomination {
 }
 
 const DENOMINATIONS: Denomination[] = [
-  { label: 'KSh 1,000 Note', value: 1000, type: 'note' },
-  { label: 'KSh 500 Note', value: 500, type: 'note' },
-  { label: 'KSh 200 Note', value: 200, type: 'note' },
-  { label: 'KSh 100 Note', value: 100, type: 'note' },
-  { label: 'KSh 50 Note', value: 50, type: 'note' },
-  { label: 'KSh 40 Coin', value: 40, type: 'coin' },
-  { label: 'KSh 20 Coin', value: 20, type: 'coin' },
-  { label: 'KSh 10 Coin', value: 10, type: 'coin' },
-  { label: 'KSh 5 Coin', value: 5, type: 'coin' },
-  { label: 'KSh 1 Coin', value: 1, type: 'coin' },
+  { label: '1,000 Note', value: 1000, type: 'note' },
+  { label: '500 Note', value: 500, type: 'note' },
+  { label: '200 Note', value: 200, type: 'note' },
+  { label: '100 Note', value: 100, type: 'note' },
+  { label: '50 Note', value: 50, type: 'note' },
+  { label: '40 Coin', value: 40, type: 'coin' },
+  { label: '20 Coin', value: 20, type: 'coin' },
+  { label: '10 Coin', value: 10, type: 'coin' },
+  { label: '5 Coin', value: 5, type: 'coin' },
+  { label: '1 Coin', value: 1, type: 'coin' },
 ];
 
 export const DenominationReconciliationView: React.FC<DenominationReconciliationViewProps> = ({
   systemCashBalance,
   currentUser,
 }) => {
+  const { formatMoney, symbol, currency } = useCurrency();
   const [counts, setCounts] = useState<{ [key: number]: number }>(() =>
     safeGetJSON<{ [key: number]: number }>(
       'retail_pos_denom_counts',
@@ -148,7 +150,7 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
           <div className="flex items-center gap-2 text-emerald-400 font-extrabold text-xs uppercase tracking-wider mb-1">
             <Coins className="w-4 h-4" /> Real-Time Till & Vault Reconciliation
           </div>
-          <h3 className="text-2xl font-black text-slate-100">Kenyan Shillings Physical Denomination Counter</h3>
+          <h3 className="text-2xl font-black text-slate-100">Physical Cash Denomination Counter ({currency})</h3>
           <p className="text-xs text-slate-400 mt-1">
             Perform physical cash audits by counting notes & coins to verify physical drawer funds against System Vault Balance
           </p>
@@ -194,7 +196,7 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
             </div>
           </div>
           <div className="text-3xl font-black text-slate-100 font-mono tracking-tight">
-            KSh {systemCashBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(systemCashBalance, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400">
             Recorded Inflows minus Outflows
@@ -210,10 +212,10 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
             </div>
           </div>
           <div className="text-3xl font-black text-emerald-400 font-mono tracking-tight">
-            KSh {physicalCashTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(physicalCashTotal, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400">
-            Notes: KSh {notesTotal.toLocaleString()} | Coins: KSh {coinsTotal.toLocaleString()}
+            Notes: {formatMoney(notesTotal)} | Coins: {formatMoney(coinsTotal)}
           </div>
         </div>
 
@@ -236,7 +238,7 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
             </div>
           </div>
           <div className="text-3xl font-black font-mono tracking-tight">
-            {variance > 0 ? '+' : ''}KSh {variance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {variance > 0 ? '+' : ''}{formatMoney(variance, { showDecimals: true })}
           </div>
           <div className="text-[11px] font-bold">
             {isBalanced
@@ -254,10 +256,10 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
         <div className="bg-slate-900 border border-slate-800 p-6 rounded-3xl space-y-4 shadow-xl">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <h4 className="font-extrabold text-base text-slate-100 flex items-center gap-2">
-              <span>Banknotes (Bank of Kenya Notes)</span>
+              <span>Banknotes ({currency})</span>
             </h4>
             <span className="text-xs font-mono font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-800/80 px-2.5 py-1 rounded-lg">
-              Notes Total: KSh {notesTotal.toLocaleString()}
+              Notes Total: {formatMoney(notesTotal)}
             </span>
           </div>
 
@@ -276,8 +278,8 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
                       {denom.value}
                     </div>
                     <div>
-                      <span className="font-bold text-slate-200 text-xs block">{denom.label}</span>
-                      <span className="text-[10px] text-slate-400 font-mono">x {denom.value} KSh</span>
+                      <span className="font-bold text-slate-200 text-xs block">{symbol} {denom.value.toLocaleString()} Note</span>
+                      <span className="text-[10px] text-slate-400 font-mono">x {denom.value} {symbol}</span>
                     </div>
                   </div>
 
@@ -294,7 +296,7 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
                       />
                     </div>
                     <div className="w-28 text-right font-mono font-bold text-xs text-slate-200">
-                      KSh {subtotal.toLocaleString()}
+                      {formatMoney(subtotal)}
                     </div>
                   </div>
                 </div>
@@ -307,10 +309,10 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
         <div className="bg-slate-900 border border-slate-800 p-6 rounded-3xl space-y-4 shadow-xl">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <h4 className="font-extrabold text-base text-slate-100 flex items-center gap-2">
-              <span>Coins (Kenyan Shilling Coins)</span>
+              <span>Coins ({currency})</span>
             </h4>
             <span className="text-xs font-mono font-bold text-amber-400 bg-amber-950/60 border border-amber-800/80 px-2.5 py-1 rounded-lg">
-              Coins Total: KSh {coinsTotal.toLocaleString()}
+              Coins Total: {formatMoney(coinsTotal)}
             </span>
           </div>
 
@@ -326,11 +328,11 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
                 >
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center font-mono font-extrabold text-xs text-amber-400 shadow-inner">
-                      {denom.value}/=
+                      {denom.value}
                     </div>
                     <div>
-                      <span className="font-bold text-slate-200 text-xs block">{denom.label}</span>
-                      <span className="text-[10px] text-slate-400 font-mono">x {denom.value} KSh</span>
+                      <span className="font-bold text-slate-200 text-xs block">{symbol} {denom.value.toLocaleString()} Coin</span>
+                      <span className="text-[10px] text-slate-400 font-mono">x {denom.value} {symbol}</span>
                     </div>
                   </div>
 
@@ -347,7 +349,7 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
                       />
                     </div>
                     <div className="w-28 text-right font-mono font-bold text-xs text-slate-200">
-                      KSh {subtotal.toLocaleString()}
+                      {formatMoney(subtotal)}
                     </div>
                   </div>
                 </div>
@@ -403,8 +405,8 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
                 <div className="font-bold text-[10px] uppercase text-slate-400 pb-1">Denomination Breakdown:</div>
                 {DENOMINATIONS.filter((d) => (counts[d.value] || 0) > 0).map((d) => (
                   <div key={d.value} className="flex justify-between text-[11px]">
-                    <span>{d.label} × {counts[d.value]}</span>
-                    <span className="text-slate-100 font-bold">KSh {((counts[d.value] || 0) * d.value).toLocaleString()}</span>
+                    <span>{symbol} {d.value.toLocaleString()} {d.type === 'note' ? 'Note' : 'Coin'} × {counts[d.value]}</span>
+                    <span className="text-slate-100 font-bold">{formatMoney((counts[d.value] || 0) * d.value)}</span>
                   </div>
                 ))}
               </div>
@@ -413,18 +415,18 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
               <div className="pt-3 border-t-2 border-slate-800 space-y-2">
                 <div className="flex justify-between text-slate-300">
                   <span>Total Physical Cash Count:</span>
-                  <strong className="text-emerald-400 font-bold text-sm">KSh {physicalCashTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong>
+                  <strong className="text-emerald-400 font-bold text-sm">{formatMoney(physicalCashTotal, { showDecimals: true })}</strong>
                 </div>
 
                 <div className="flex justify-between text-slate-400">
                   <span>System Expected Balance:</span>
-                  <span className="text-slate-200 font-bold">KSh {systemCashBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                  <span className="text-slate-200 font-bold">{formatMoney(safeSystemCashBalance, { showDecimals: true })}</span>
                 </div>
 
                 <div className="flex justify-between text-slate-200 pt-1 border-t border-slate-850">
                   <span>Variance (Shortage / Overage):</span>
                   <strong className={`font-black text-sm ${isBalanced ? 'text-emerald-400' : isOverage ? 'text-sky-400' : 'text-rose-400'}`}>
-                    {variance > 0 ? '+' : ''}KSh {variance.toLocaleString(undefined, { minimumFractionDigits: 2 })} ({isBalanced ? 'BALANCED' : isOverage ? 'OVERAGE' : 'SHORTAGE'})
+                    {variance > 0 ? '+' : ''}{formatMoney(variance, { showDecimals: true })} ({isBalanced ? 'BALANCED' : isOverage ? 'OVERAGE' : 'SHORTAGE'})
                   </strong>
                 </div>
               </div>

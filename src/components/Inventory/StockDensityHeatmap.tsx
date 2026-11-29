@@ -27,6 +27,7 @@ import {
   ListFilter
 } from 'lucide-react';
 import { Product, Transaction } from '../../types';
+import { useCurrency } from '../../utils/currency';
 
 export interface StockDensityHeatmapProps {
   products: Product[];
@@ -157,6 +158,7 @@ export const StockDensityHeatmap: React.FC<StockDensityHeatmapProps> = ({
   onFilterCatalogCategory,
   onSwitchToStandard
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const svgRef = useRef<SVGSVGElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -758,7 +760,7 @@ export const StockDensityHeatmap: React.FC<StockDensityHeatmapProps> = ({
             primaryText = `${units}`;
             secondaryText = 'units';
           } else if (metric === 'inventory_value') {
-            primaryText = `KSh ${Math.round(value).toLocaleString()}`;
+            primaryText = formatMoney(Math.round(value));
             secondaryText = `${count} itm`;
           }
 
@@ -1178,7 +1180,7 @@ export const StockDensityHeatmap: React.FC<StockDensityHeatmapProps> = ({
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Valuation (KSh)
+              Valuation ({symbol})
             </button>
             <button
               type="button"

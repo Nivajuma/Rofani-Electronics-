@@ -37,6 +37,7 @@ import { computeProductsPerformance } from '../../utils/salesPerformance';
 import { detectRepeatedItemPhotos, resolveRepeatedCatalogPhotos } from '../../utils/productImages';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useItemSettings } from '../../utils/itemSettings';
+import { useCurrency } from '../../utils/currency';
 
 interface ExcelSpreadsheetViewProps {
   products: Product[];
@@ -67,6 +68,7 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
   onViewProductHistory,
   activeStoreId,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [itemSettings] = useItemSettings(activeStoreId);
   const showImageUI = itemSettings.enableProductImages;
   const showBarcodeUI = itemSettings.barcodeScanning;
@@ -199,7 +201,7 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
     } else if (field === 'costPrice' || field === 'sellingPrice') {
       if (nextCost > 0 && nextSelling < nextCost && !canSellBelowCost) {
         setGridError(
-          `Blocked: Selling price (KSh ${nextSelling.toLocaleString()}) for "${p.name}" cannot be lower than buying price (KSh ${nextCost.toLocaleString()}).`
+          `Blocked: Selling price (${formatMoney(nextSelling)}) for "${p.name}" cannot be lower than buying price (${formatMoney(nextCost)}).`
         );
         setEditingCell(null);
         return;
@@ -611,7 +613,7 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
                   className="p-2.5 text-right min-w-[110px] border-r border-slate-800 cursor-pointer hover:bg-slate-900 transition bg-slate-950"
                 >
                   <div className="flex items-center justify-end gap-1">
-                    <span>G: Cost (KSh)</span>
+                    <span>G: Cost ({symbol})</span>
                     <ArrowUpDown className="w-3 h-3 text-slate-500" />
                   </div>
                 </th>
@@ -622,7 +624,7 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
                   className="p-2.5 text-right min-w-[110px] border-r border-slate-800 cursor-pointer hover:bg-slate-900 transition bg-slate-950"
                 >
                   <div className="flex items-center justify-end gap-1">
-                    <span>H: Price (KSh)</span>
+                    <span>H: Price ({symbol})</span>
                     <ArrowUpDown className="w-3 h-3 text-slate-500" />
                   </div>
                 </th>
@@ -645,7 +647,7 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
 
                 {/* Col K: Stock Value */}
                 <th className="p-2.5 text-right min-w-[120px] border-r border-slate-800 bg-slate-950 text-sky-400">
-                  K: Value (KSh)
+                  K: Value ({symbol})
                 </th>
 
                 {/* Col L: Velocity & Profit Tier */}
@@ -904,7 +906,7 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
                     <td className="p-2.5 text-right font-bold border-r border-slate-800/80 text-[11px]">
                       <span
                         className={`inline-block px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${marginInfo.badgeBg} ${marginInfo.badgeText} ${marginInfo.badgeBorder}`}
-                        title={`${marginInfo.label}: Margin ${marginInfo.marginPercent.toFixed(1)}% (KSh ${marginInfo.profitAmount.toFixed(2)} unit profit)`}
+                        title={`${marginInfo.label}: Margin ${marginInfo.marginPercent.toFixed(1)}% (${formatMoney(marginInfo.profitAmount, { showDecimals: true })} unit profit)`}
                       >
                         {marginInfo.marginPercent.toFixed(0)}%
                       </span>
@@ -943,7 +945,7 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
 
                     {/* Col K: Stock Value (Auto Formula) */}
                     <td className="p-2.5 text-right font-bold text-sky-400 border-r border-slate-800/80">
-                      KSh {stockVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {formatMoney(stockVal, { showDecimals: true })}
                     </td>
 
                     {/* Col L: Velocity & Profit Tier */}
@@ -951,7 +953,7 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
                       {perf && perf.tier !== 'unranked_no_sales' ? (
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-black border shadow-sm ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
-                          title={`${perf.tierLabel}: ${perf.unitsSold} sold • KSh ${perf.totalProfit.toLocaleString()} profit`}
+                          title={`${perf.tierLabel}: ${perf.unitsSold} sold • ${formatMoney(perf.totalProfit)} profit`}
                         >
                           {perf.tier === 'high_sales_high_profit' && <Star className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400 shrink-0" />}
                           {perf.tier === 'low_sales_low_profit' && <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" />}
@@ -1002,10 +1004,10 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
 
           <div className="flex items-center gap-4">
             <span className="text-slate-400">
-              Total Catalog Value: <strong className="text-sky-400 text-sm">KSh {totalCatalogValue.toLocaleString()}</strong>
+              Total Catalog Value: <strong className="text-sky-400 text-sm">{formatMoney(totalCatalogValue)}</strong>
             </span>
             <span className="text-slate-400">
-              Est. Profit: <strong className="text-emerald-400 text-sm">KSh {totalPotentialProfit.toLocaleString()}</strong>
+              Est. Profit: <strong className="text-emerald-400 text-sm">{formatMoney(totalPotentialProfit)}</strong>
             </span>
           </div>
         </div>

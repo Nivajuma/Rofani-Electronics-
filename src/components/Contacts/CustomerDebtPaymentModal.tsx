@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { X, CreditCard, DollarSign, CheckCircle2, AlertCircle, Phone, FileText, Smartphone } from 'lucide-react';
 import { Customer, PaymentMethod, User } from '../../types';
 import { MpesaPromptModal } from '../POS/MpesaPromptModal';
-import { formatKSh } from '../../utils/currency';
+import { useCurrency } from '../../utils/currency';
 
 interface CustomerDebtPaymentModalProps {
   isOpen: boolean;
@@ -25,15 +25,28 @@ export const CustomerDebtPaymentModal: React.FC<CustomerDebtPaymentModalProps> =
   currentUser,
   onRecordPayment,
 }) => {
-  if (!isOpen || !customer) return null;
-
-  const currentDebt = customer.currentBalanceDue || 0;
+  const { formatMoney, symbol } = useCurrency();
+  const currentDebt = customer?.currentBalanceDue || 0;
   const [amount, setAmount] = useState(currentDebt > 0 ? currentDebt.toString() : '0');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('mpesa');
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
   const [showMpesaPromptModal, setShowMpesaPromptModal] = useState(false);
+
+  React.useEffect(() => {
+    if (isOpen && customer) {
+      const debt = customer.currentBalanceDue || 0;
+      setAmount(debt > 0 ? debt.toString() : '0');
+      setPaymentMethod('mpesa');
+      setReference('');
+      setNotes('');
+      setError('');
+      setShowMpesaPromptModal(false);
+    }
+  }, [isOpen, customer?.id, customer?.currentBalanceDue]);
+
+  if (!isOpen || !customer) return null;
 
   const handleQuickAmount = (val: number) => {
     setAmount(val.toString());
@@ -51,7 +64,7 @@ export const CustomerDebtPaymentModal: React.FC<CustomerDebtPaymentModalProps> =
 
     if (parsedAmount > currentDebt && currentDebt > 0) {
       // allow partial or full settlement
-      if (!window.confirm(`The amount (${formatKSh(parsedAmount)}) exceeds the balance due (${formatKSh(currentDebt)}). Do you wish to continue and record advance credit?`)) {
+      if (!window.confirm(`The amount (${formatMoney(parsedAmount)}) exceeds the balance due (${formatMoney(currentDebt)}). Do you wish to continue and record advance credit?`)) {
         return;
       }
     }
@@ -103,7 +116,7 @@ export const CustomerDebtPaymentModal: React.FC<CustomerDebtPaymentModalProps> =
               Outstanding Debt Balance
             </span>
             <div className="text-2xl font-black text-rose-400 font-mono">
-              {formatKSh(currentDebt, { showDecimals: true })}
+              {formatMoney(currentDebt, { showDecimals: true })}
             </div>
           </div>
           <div className="text-right">
@@ -111,7 +124,7 @@ export const CustomerDebtPaymentModal: React.FC<CustomerDebtPaymentModalProps> =
               Lifetime Purchases
             </span>
             <div className="text-sm font-bold text-slate-200 font-mono">
-              {formatKSh(customer.totalPurchases)}
+              {formatMoney(customer.totalPurchases)}
             </div>
           </div>
         </div>
@@ -133,14 +146,14 @@ export const CustomerDebtPaymentModal: React.FC<CustomerDebtPaymentModalProps> =
                 onClick={() => handleQuickAmount(Math.round(currentDebt / 2))}
                 className="py-2 px-3 bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 rounded-xl font-semibold transition cursor-pointer"
               >
-                50% ({formatKSh(Math.round(currentDebt / 2))})
+                50% ({formatMoney(Math.round(currentDebt / 2))})
               </button>
               <button
                 type="button"
                 onClick={() => handleQuickAmount(1000)}
                 className="py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl font-semibold transition cursor-pointer"
               >
-                KSh 1,000
+                {formatMoney(1000)}
               </button>
             </div>
           </div>
@@ -148,7 +161,7 @@ export const CustomerDebtPaymentModal: React.FC<CustomerDebtPaymentModalProps> =
           {/* Amount Input */}
           <div>
             <label className="block text-slate-300 font-semibold mb-1">
-              Payment Amount (KSh) <span className="text-rose-400">*</span>
+              Payment Amount ({symbol}) <span className="text-rose-400">*</span>
             </label>
             <div className="relative">
               <input
@@ -230,7 +243,7 @@ export const CustomerDebtPaymentModal: React.FC<CustomerDebtPaymentModalProps> =
                 className="w-full bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-extrabold py-2.5 px-4 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/40"
               >
                 <Smartphone className="w-4 h-4 text-emerald-100" />
-                <span>📱 Prompt Customer's Phone (KSh {parseFloat(amount || '0').toLocaleString(undefined, { minimumFractionDigits: 2 })})</span>
+                <span>📱 Prompt Customer's Phone ({formatMoney(amount || 0, { showDecimals: true })})</span>
               </button>
             </div>
           )}

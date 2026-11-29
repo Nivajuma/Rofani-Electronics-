@@ -37,6 +37,7 @@ import {
 import { BarcodeScanLog, Product, User } from '../../types';
 import { printBarcodeLabels } from '../../utils/barcode';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import { useCurrency } from '../../utils/currency';
 
 export interface BarcodeScanHistoryProps {
   isOpen?: boolean;
@@ -63,6 +64,7 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
   onClearScanLogs,
   onSelectProductForEdit,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedUserFilter, setSelectedUserFilter] = useState<string>('all');
   const [selectedDateFilter, setSelectedDateFilter] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'custom'>('all');
@@ -437,7 +439,7 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
       'Product Name',
       'SKU',
       'Category',
-      'Selling Price (KSh)',
+      `Selling Price (${symbol})`,
       'Stock Quantity',
       'User Name',
       'User Role',
@@ -490,7 +492,7 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
           <td style="padding: 6px 8px; color: #64748b;">${log.sku || '-'}</td>
           <td style="padding: 6px 8px;">${log.userName} <span style="font-size: 9px; color: #64748b; display: block;">(${log.userRole || 'Staff'})</span></td>
           <td style="padding: 6px 8px; text-align: center;"><span style="background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 10px;">${log.scanLocation}</span></td>
-          <td style="padding: 6px 8px; text-align: right; font-weight: 600;">KSh ${(log.sellingPrice || 0).toLocaleString()}</td>
+          <td style="padding: 6px 8px; text-align: right; font-weight: 600;">${formatMoney(log.sellingPrice || 0)}</td>
         </tr>
       `;
       })
@@ -1257,7 +1259,7 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
                         <td className="p-3 whitespace-nowrap">
                           <div>
                             <span className="font-bold text-emerald-400 text-xs">
-                              KSh {(log.sellingPrice || 0).toLocaleString()}
+                              {formatMoney(log.sellingPrice || 0)}
                             </span>
                             <div className="text-[10px] text-slate-400">
                               {log.stockQuantity !== undefined ? (
@@ -1447,7 +1449,7 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
                   </p>
                   <div className="flex items-center gap-2 pt-0.5">
                     <span className="font-bold text-emerald-400">
-                      KSh {(selectedLogDetail.sellingPrice || 0).toLocaleString()}
+                      {formatMoney(selectedLogDetail.sellingPrice || 0)}
                     </span>
                     {selectedLogDetail.stockQuantity !== undefined && (
                       <span className="text-slate-400">• {selectedLogDetail.stockQuantity} in stock</span>

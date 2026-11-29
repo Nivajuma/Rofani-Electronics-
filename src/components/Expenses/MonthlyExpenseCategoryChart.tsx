@@ -29,6 +29,7 @@ import {
   Check,
 } from 'lucide-react';
 import { Expense } from '../../types';
+import { useCurrency } from '../../utils/currency';
 
 export interface MonthlyExpenseCategoryChartProps {
   expenses: Expense[];
@@ -56,6 +57,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
   activeCategoryFilter = 'All',
   onCategoryFilterChange,
 }) => {
+  const { formatMoney } = useCurrency();
   // 1. Determine all unique months in the dataset (format: YYYY-MM)
   const availableMonths = useMemo(() => {
     const monthSet = new Set<string>();
@@ -226,7 +228,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
           <div className="text-slate-300 font-mono text-xs">
             Spent:{' '}
             <strong className="text-emerald-400 font-bold">
-              KSh {data.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              {formatMoney(data.amount, { showDecimals: true })}
             </strong>
           </div>
           <div className="text-slate-400 text-[11px] flex items-center justify-between gap-4">
@@ -254,7 +256,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
           <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
             <span className="font-black text-white">{label}</span>
             <span className="font-mono font-bold text-emerald-400">
-              Total: KSh {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              Total: {formatMoney(total, { showDecimals: true })}
             </span>
           </div>
           <div className="space-y-1 max-h-48 overflow-y-auto">
@@ -267,7 +269,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
                     <span className="text-slate-300">{p.dataKey}</span>
                   </div>
                   <span className="font-mono font-bold text-slate-100">
-                    KSh {Number(p.value).toLocaleString()}
+                    {formatMoney(Number(p.value))}
                   </span>
                 </div>
               ))}
@@ -360,7 +362,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
             {selectedMonth === 'all' ? 'All-Time Outflow' : 'Selected Month Spend'}
           </span>
           <div className="text-xl sm:text-2xl font-black text-rose-400 font-mono">
-            KSh {categoryBreakdown.grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(categoryBreakdown.grandTotal, { showDecimals: true })}
           </div>
           <span className="text-[10px] text-slate-500 block">
             Across {categoryBreakdown.count} recorded entries
@@ -374,8 +376,8 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
           </div>
           <span className="text-[10px] font-mono text-amber-400 block">
             {categoryBreakdown.topCategory
-              ? `KSh ${categoryBreakdown.topCategory.amount.toLocaleString()} (${categoryBreakdown.topCategory.percentage.toFixed(1)}%)`
-              : '0.00'}
+              ? `${formatMoney(categoryBreakdown.topCategory.amount)} (${categoryBreakdown.topCategory.percentage.toFixed(1)}%)`
+              : formatMoney(0, { showDecimals: true })}
           </span>
         </div>
 
@@ -474,7 +476,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
                     {selectedCategoryItem.name}
                   </span>
                   <span className="text-xs sm:text-sm font-black font-mono text-emerald-400">
-                    KSh {Math.round(selectedCategoryItem.amount).toLocaleString()}
+                    {formatMoney(Math.round(selectedCategoryItem.amount))}
                   </span>
                   <span className="text-[10px] font-mono text-sky-300 font-bold">
                     {selectedCategoryItem.percentage.toFixed(1)}% of month
@@ -489,7 +491,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
                     Total
                   </span>
                   <span className="text-base sm:text-lg font-black font-mono text-white">
-                    KSh {Math.round(categoryBreakdown.grandTotal).toLocaleString()}
+                    {formatMoney(Math.round(categoryBreakdown.grandTotal))}
                   </span>
                   <span className="text-[10px] text-slate-500">
                     {categoryBreakdown.items.length} categories
@@ -553,7 +555,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
 
                       <div className="text-right shrink-0">
                         <span className="font-mono font-bold text-slate-100">
-                          KSh {cat.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          {formatMoney(cat.amount, { showDecimals: true })}
                         </span>
                         <span className="text-sky-400 font-mono text-[11px] font-bold ml-2">
                           ({cat.percentage.toFixed(1)}%)

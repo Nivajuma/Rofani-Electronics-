@@ -49,6 +49,7 @@ import {
   LabelSheetPreset
 } from '../../utils/barcode';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { useCurrency } from '../../utils/currency';
 
 export interface PrintBarcodesUtilityModalProps {
   isOpen: boolean;
@@ -83,6 +84,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
   preferredFormatId,
   onSelectFormatId,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [activeSource, setActiveSource] = useState<'scan_history' | 'catalog'>(() => {
     return safeGetJSON<'scan_history' | 'catalog'>(
       'retail_pos_print_active_source',
@@ -959,10 +961,10 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                       ? 'bg-emerald-950 text-emerald-300 border-emerald-600 shadow-sm'
                       : 'bg-slate-900 text-slate-300 border-slate-700/80 hover:text-white'
                   }`}
-                  title="Toggle between printing QR Code + Price (KSh) or QR Code Only on stickers"
+                  title={`Toggle between printing QR Code + Price (${symbol}) or QR Code Only on stickers`}
                 >
                   <Tag className="w-3 h-3 text-emerald-400" />
-                  <span>{includePrice ? 'QR Code + Price (KSh)' : 'QR Code Only'}</span>
+                  <span>{includePrice ? `QR Code + Price (${symbol})` : 'QR Code Only'}</span>
                   {includePrice && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>}
                 </button>
 
@@ -1098,7 +1100,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
-                        Name + Price (KSh, 0 Decimals)
+                        Name + Price ({symbol})
                       </button>
                     </div>
                   </div>
@@ -1444,7 +1446,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                                     </div>
                                     {includePrice && (
                                       <div className="text-[7.5px] font-black text-sky-700 leading-none mt-0.5">
-                                        KSh {Math.round(Number((customLabelPrices[item.barcode] !== null && customLabelPrices[item.barcode] !== undefined ? customLabelPrices[item.barcode] : item.price) || 0)).toLocaleString()}
+                                        {formatMoney((customLabelPrices[item.barcode] !== null && customLabelPrices[item.barcode] !== undefined ? customLabelPrices[item.barcode] : item.price) || 0)}
                                       </div>
                                     )}
                                   </div>
@@ -1616,11 +1618,11 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                           {/* Optional Selling Price */}
                           {includePrice && (
                             <div className="text-[11px] font-black text-sky-700 text-center font-mono my-0.5 leading-none flex-shrink-0">
-                              KSh {Math.round(Number(
+                              {formatMoney(
                                 (activePreviewItem && (customLabelPrices[activePreviewItem.barcode] !== null && customLabelPrices[activePreviewItem.barcode] !== undefined)
                                   ? customLabelPrices[activePreviewItem.barcode]
                                   : activePreviewItem?.price) || 0
-                              )).toLocaleString()}
+                              )}
                             </div>
                           )}
 
@@ -1703,7 +1705,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
 
                       {/* Sticker Content info */}
                       <span className="text-[10px] font-bold text-sky-300 bg-sky-950/60 border border-sky-800/80 px-2 py-0.5 rounded-lg font-mono">
-                        {includePrice ? 'QR Code + Price (KSh)' : 'QR Code Only'}
+                        {includePrice ? `QR Code + Price (${symbol})` : 'QR Code Only'}
                       </span>
                     </div>
                   </div>
@@ -1918,7 +1920,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                               onClick={(e) => e.stopPropagation()}
                               title="Sticker price in Kenya Shillings (blank before adding figure, zero decimals)"
                             >
-                              <span className="text-[10px] text-emerald-400 font-bold font-mono">KSh</span>
+                              <span className="text-[10px] text-emerald-400 font-bold font-mono">{symbol}</span>
                               <input
                                 type="number"
                                 min="0"
@@ -1961,7 +1963,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                             </div>
                           ) : (
                             <span className="text-emerald-400 font-bold font-sans">
-                              KSh {Math.round(Number((customLabelPrices[item.barcode] !== null && customLabelPrices[item.barcode] !== undefined ? customLabelPrices[item.barcode] : item.price) || 0)).toLocaleString()}
+                              {formatMoney((customLabelPrices[item.barcode] !== null && customLabelPrices[item.barcode] !== undefined ? customLabelPrices[item.barcode] : item.price) || 0)}
                             </span>
                           )}
                           <span className="text-slate-400 text-[10px] sm:text-[11px] font-sans">
@@ -2106,7 +2108,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                           className="flex items-center gap-1 bg-slate-950 px-1.5 py-0.5 rounded border border-emerald-500/40"
                           title="Price in Kenya Shillings (blank before adding figure, zero decimals)"
                         >
-                          <span className="text-[9px] text-emerald-400 font-bold font-mono">KSh</span>
+                          <span className="text-[9px] text-emerald-400 font-bold font-mono">{symbol}</span>
                           <input
                             type="number"
                             min="0"
@@ -2149,7 +2151,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                         </div>
                       ) : (
                         <span className="text-emerald-400 font-mono text-xs font-bold">
-                          KSh {Math.round(Number((customLabelPrices[item.barcode] !== null && customLabelPrices[item.barcode] !== undefined ? customLabelPrices[item.barcode] : item.price) || 0)).toLocaleString()}
+                          {formatMoney((customLabelPrices[item.barcode] !== null && customLabelPrices[item.barcode] !== undefined ? customLabelPrices[item.barcode] : item.price) || 0)}
                         </span>
                       )}
 
@@ -2250,7 +2252,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                             onClick={(e) => e.stopPropagation()}
                             title="Price in Kenya Shillings (blank before adding figure, zero decimals)"
                           >
-                            <span className="text-[10px] text-emerald-400 font-bold font-mono">KSh</span>
+                            <span className="text-[10px] text-emerald-400 font-bold font-mono">{symbol}</span>
                             <input
                               type="number"
                               min="0"
@@ -2293,7 +2295,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                           </div>
                         ) : (
                           <div className="text-xs sm:text-sm font-black text-emerald-400 font-mono">
-                            KSh {Math.round(Number((customLabelPrices[item.barcode] !== null && customLabelPrices[item.barcode] !== undefined ? customLabelPrices[item.barcode] : item.price) || 0)).toLocaleString()}
+                            {formatMoney((customLabelPrices[item.barcode] !== null && customLabelPrices[item.barcode] !== undefined ? customLabelPrices[item.barcode] : item.price) || 0)}
                           </div>
                         )}
                         <div className="text-[10px] text-slate-400 font-mono mt-0.5">
@@ -2404,7 +2406,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
               </span>
               <span className="text-slate-500">•</span>
               <span className="text-[11px] text-emerald-300 bg-emerald-950/80 border border-emerald-800/80 px-2 py-0.5 rounded-full font-sans font-semibold">
-                {includePrice ? 'QR Code + Price (KSh)' : 'QR Code Only'}
+                {includePrice ? `QR Code + Price (${symbol})` : 'QR Code Only'}
               </span>
             </span>
           </div>

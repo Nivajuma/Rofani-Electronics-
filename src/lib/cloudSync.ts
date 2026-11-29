@@ -31,7 +31,7 @@ import {
   isBranchLicenseUnlocked,
 } from '../utils/branchLicensing';
 import { AppLanguageCode, normalizeLanguageCode } from '../utils/i18n';
-import { StoreCurrencyCode, normalizeCurrencyCode } from '../utils/currency';
+import { StoreCurrencyCode, normalizeCurrencyCode, formatMoney } from '../utils/currency';
 import {
   Product,
   Transaction,
@@ -3409,7 +3409,7 @@ export async function fetchMultiBranchCombinedAnalytics(
     }
 
     if (b.netProfit < 0) {
-      reasons.push(`Operating at a net loss (-KSh ${Math.abs(Math.round(b.netProfit)).toLocaleString()})`);
+      reasons.push(`Operating at a net loss (${formatMoney(-Math.abs(Math.round(b.netProfit)))})`);
       severity = 'alert';
     } else if (b.salesTotal > 0 && b.expensesTotal + b.wagesTotal > b.salesTotal * 0.65) {
       reasons.push('Expenses & wages exceed 65% of branch revenue');

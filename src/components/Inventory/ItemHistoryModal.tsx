@@ -19,6 +19,7 @@ import { Product, RestockRecord, Transaction, Supplier, User } from '../../types
 import { calculateProfitMargin } from '../../utils/margin';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useItemSettings } from '../../utils/itemSettings';
+import { useCurrency } from '../../utils/currency';
 
 interface ItemHistoryModalProps {
   isOpen: boolean;
@@ -50,6 +51,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
   onAddRestock,
   activeStoreId,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [itemSettings] = useItemSettings(activeStoreId);
   const [activeTab, setActiveTab] = useState<'restock' | 'sales'>(() =>
     safeGetJSON<'restock' | 'sales'>('retail_pos_item_hist_tab', 'restock', (val) => val === 'restock' || val === 'sales')
@@ -225,28 +227,28 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
           <div className="bg-slate-900 border border-slate-800 p-3 rounded-2xl">
             <span className="text-slate-400 block text-[11px]">Cost Price</span>
             <span className="font-mono text-slate-200 font-bold text-sm">
-              KSh {product.costPrice.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              {formatMoney(product.costPrice, { showDecimals: true })}
             </span>
           </div>
 
           <div className="bg-slate-900 border border-slate-800 p-3 rounded-2xl">
             <span className="text-slate-400 block text-[11px]">Selling Price</span>
             <span className="font-mono text-emerald-400 font-extrabold text-sm">
-              KSh {product.sellingPrice.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              {formatMoney(product.sellingPrice, { showDecimals: true })}
             </span>
           </div>
 
           <div className="bg-slate-900 border border-slate-800 p-3 rounded-2xl">
             <span className="text-slate-400 block text-[11px]">Profit Per Unit</span>
             <span className="font-mono text-sky-400 font-bold text-sm">
-              KSh {(product.sellingPrice - product.costPrice).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              {formatMoney(product.sellingPrice - product.costPrice, { showDecimals: true })}
             </span>
           </div>
 
           <div className="bg-slate-900 border border-slate-800 p-3 rounded-2xl">
             <span className="text-slate-400 block text-[11px]">Total Lifetime Sales</span>
             <span className="font-mono text-amber-400 font-bold text-sm">
-              KSh {totalSalesRevenue.toLocaleString(undefined, { minimumFractionDigits: 2 })} ({totalUnitsSold} pcs)
+              {formatMoney(totalSalesRevenue, { showDecimals: true })} ({totalUnitsSold} pcs)
             </span>
           </div>
         </div>
@@ -321,7 +323,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-slate-400 mb-1">Unit Cost Price (KSh) *</label>
+                  <label className="block text-slate-400 mb-1">Unit Cost Price ({symbol}) *</label>
                   <input
                     type="number"
                     step="1"
@@ -361,7 +363,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                       <Tag className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                       <span>
                         Auto 0% Margin enabled: Saving this restock will also set Selling Price to{' '}
-                        <strong>KSh {parsedRestockCost.toLocaleString()}</strong>.
+                        <strong>{formatMoney(parsedRestockCost)}</strong>.
                       </span>
                     </div>
                   );
@@ -371,7 +373,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                     <div className="bg-amber-950/60 border border-amber-500/50 text-amber-200 rounded-xl p-2.5 text-[11px] flex items-center gap-2">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                       <span>
-                        Warning: Unit buying cost (KSh {parsedRestockCost.toLocaleString()}) is higher than current selling price (KSh {product.sellingPrice.toLocaleString()}) — update Selling Price to avoid negative profit.
+                        Warning: Unit buying cost ({formatMoney(parsedRestockCost)}) is higher than current selling price ({formatMoney(product.sellingPrice)}) — update Selling Price to avoid negative profit.
                       </span>
                     </div>
                   );
@@ -426,7 +428,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
             <div className="space-y-3">
               <div className="flex justify-between items-center text-xs text-slate-400">
                 <span>Total Restocked Volume: <strong className="text-slate-200 font-mono">{totalRestockedQty} pcs</strong></span>
-                <span>Total Restock Cost: <strong className="text-indigo-400 font-mono">KSh {totalRestockCost.toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong></span>
+                <span>Total Restock Cost: <strong className="text-indigo-400 font-mono">{formatMoney(totalRestockCost, { showDecimals: true })}</strong></span>
               </div>
 
               <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden">
@@ -465,11 +467,11 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                             </td>
 
                             <td className="p-3 font-mono text-slate-300">
-                              KSh {rst.unitCost.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              {formatMoney(rst.unitCost, { showDecimals: true })}
                             </td>
 
                             <td className="p-3 font-mono font-bold text-indigo-400">
-                              KSh {rst.totalCost.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              {formatMoney(rst.totalCost, { showDecimals: true })}
                             </td>
 
                             <td className="p-3 text-slate-200 font-medium">
@@ -503,11 +505,11 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                 </div>
                 <div>
                   <span className="text-slate-400 block text-[11px]">Total Revenue</span>
-                  <span className="font-mono text-emerald-400 font-bold text-sm">KSh {totalSalesRevenue.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                  <span className="font-mono text-emerald-400 font-bold text-sm">{formatMoney(totalSalesRevenue, { showDecimals: true })}</span>
                 </div>
                 <div>
                   <span className="text-slate-400 block text-[11px]">Total Gross Profit</span>
-                  <span className="font-mono text-sky-400 font-bold text-sm">KSh {totalSalesProfit.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                  <span className="font-mono text-sky-400 font-bold text-sm">{formatMoney(totalSalesProfit, { showDecimals: true })}</span>
                 </div>
               </div>
 
@@ -553,16 +555,16 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                               </td>
 
                               <td className="p-3 font-mono text-slate-300">
-                                KSh {s.unitSellingPrice.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                {formatMoney(s.unitSellingPrice, { showDecimals: true })}
                               </td>
 
                               <td className="p-3 font-mono font-bold text-emerald-400">
-                                KSh {s.totalRevenue.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                {formatMoney(s.totalRevenue, { showDecimals: true })}
                               </td>
 
                               <td className="p-3 font-mono">
                                 <div className="text-sky-400 font-bold">
-                                  +KSh {s.totalProfit.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                  +{formatMoney(s.totalProfit, { showDecimals: true })}
                                 </div>
                                 <span
                                   className={`inline-block mt-0.5 text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${itemMargin.badgeBg} ${itemMargin.badgeText} ${itemMargin.badgeBorder}`}

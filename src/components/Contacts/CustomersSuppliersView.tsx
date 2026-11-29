@@ -63,7 +63,7 @@ import {
   exportSupplierReportPDF,
   exportReceiptPDF,
 } from '../../utils/pdfGenerator';
-import { formatKSh } from '../../utils/currency';
+import { useCurrency } from '../../utils/currency';
 import { CustomerEditModal } from './CustomerEditModal';
 import { CustomerDebtPaymentModal } from './CustomerDebtPaymentModal';
 import { CustomerDetailsModal } from './CustomerDetailsModal';
@@ -165,6 +165,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   onImportSuppliers,
   onNavigateToRestock,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   // Main Tab: 'customers', 'suppliers', or 'whatsapp'
   const [activeTab, setActiveTab] = useState<'customers' | 'suppliers' | 'whatsapp'>(() =>
     safeGetJSON<'customers' | 'suppliers' | 'whatsapp'>('retail_pos_contacts_active_tab', 'customers', (val) =>
@@ -535,7 +536,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   const handleExportSelectedCSV = () => {
     const selectedList = customers.filter((c) => selectedCustomerIds.has(c.id));
     if (selectedList.length === 0) return;
-    const headers = ['Name', 'Phone', 'Email', 'Customer Type', 'Address', 'KRA PIN', 'Lifetime Purchases (KSh)', 'Current Balance Due (KSh)'];
+    const headers = ['Name', 'Phone', 'Email', 'Customer Type', 'Address', 'KRA PIN', `Lifetime Purchases (${symbol})`, `Current Balance Due (${symbol})`];
     const rows = selectedList.map((c) => [
       `"${(c.name || '').replace(/"/g, '""')}"`,
       `"${(c.phone || '').replace(/"/g, '""')}"`,
@@ -602,7 +603,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
     const clean = c.phone.replace(/[^0-9]/g, '');
     const debt = c.currentBalanceDue || 0;
     const msg = debt > 0
-      ? encodeURIComponent(`Hello ${c.name}, greeting from Rofani POS. Reminder of your pending balance: KSh ${debt.toLocaleString()}. Paybill 247247 Acc 0180293. Thank you!`)
+      ? encodeURIComponent(`Hello ${c.name}, greeting from Rofani POS. Reminder of your pending balance: ${formatMoney(debt)}. Paybill 247247 Acc 0180293. Thank you!`)
       : encodeURIComponent(`Hello ${c.name}, thank you for choosing Rofani POS! Let us know if you need any new arrivals.`);
     window.open(`https://wa.me/${clean}?text=${msg}`, '_blank');
   };
@@ -773,7 +774,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               <AlertTriangle className="w-4 h-4 text-rose-400" />
             </div>
             <div className="text-2xl font-black text-rose-400 font-mono mt-1">
-              {formatKSh(customerMetrics.totalDebt, { showDecimals: true })}
+              {formatMoney(customerMetrics.totalDebt, { showDecimals: true })}
             </div>
             <span className="text-[10px] text-rose-400/80 block mt-0.5">
               {customerMetrics.debtorsCount} customer{customerMetrics.debtorsCount !== 1 ? 's' : ''} owe credit
@@ -786,7 +787,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               <Wallet className="w-4 h-4 text-emerald-400" />
             </div>
             <div className="text-2xl font-black text-emerald-400 font-mono mt-1">
-              {formatKSh(customerMetrics.totalDepositsHeld, { showDecimals: true })}
+              {formatMoney(customerMetrics.totalDepositsHeld, { showDecimals: true })}
             </div>
             <span className="text-[10px] text-slate-500 block mt-0.5">
               {customerDeposits.length} deposit/partial ledger entries
@@ -875,7 +876,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               <AlertTriangle className="w-4 h-4 text-rose-400" />
             </div>
             <div className="text-2xl font-black text-rose-400 font-mono mt-1">
-              {formatKSh(supplierMetrics.totalPayable, { showDecimals: true })}
+              {formatMoney(supplierMetrics.totalPayable, { showDecimals: true })}
             </div>
             <span className="text-[10px] text-rose-400/80 block mt-0.5">
               {supplierMetrics.payablesCount} vendor credit balances
@@ -888,7 +889,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               <Package className="w-4 h-4 text-emerald-400" />
             </div>
             <div className="text-2xl font-black text-emerald-400 font-mono mt-1">
-              {formatKSh(supplierMetrics.totalSupplied, { showDecimals: true })}
+              {formatMoney(supplierMetrics.totalSupplied, { showDecimals: true })}
             </div>
             <span className="text-[10px] text-slate-500 block mt-0.5">Total inventory supply value</span>
           </div>
@@ -1373,13 +1374,13 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                             )}
                           </td>
                           <td className="p-3 text-right font-mono font-bold text-white">
-                            {formatKSh(tx.grandTotal, { showDecimals: true })}
+                            {formatMoney(tx.grandTotal, { showDecimals: true })}
                           </td>
                           <td className="p-3 text-right font-mono text-emerald-400">
-                            {formatKSh(tx.amountPaid, { showDecimals: true })}
+                            {formatMoney(tx.amountPaid, { showDecimals: true })}
                           </td>
                           <td className={`p-3 text-right font-mono font-extrabold ${tx.balanceDue > 0 ? 'text-rose-400' : 'text-slate-500'}`}>
-                            {formatKSh(tx.balanceDue, { showDecimals: true })}
+                            {formatMoney(tx.balanceDue, { showDecimals: true })}
                           </td>
                           <td className="p-3 text-center">
                             <span
@@ -1511,7 +1512,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                           {dep.notes || `By ${dep.recordedBy}`}
                         </td>
                         <td className="p-3 text-right font-mono font-extrabold text-emerald-400">
-                          {formatKSh(dep.amount, { showDecimals: true })}
+                          {formatMoney(dep.amount, { showDecimals: true })}
                         </td>
                       </tr>
                     ))}
@@ -1576,7 +1577,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="font-mono font-extrabold text-amber-300">
-                          {formatKSh(ret.totalRefundAmount, { showDecimals: true })}
+                          {formatMoney(ret.totalRefundAmount, { showDecimals: true })}
                         </span>
                         <button
                           type="button"
@@ -1591,9 +1592,9 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                     <div className="text-[11px] text-slate-400 flex flex-wrap gap-3">
                       <span>Date: {new Date(ret.date).toLocaleString()}</span>
                       <span>Mode: <strong className="text-slate-200">{ret.refundMode.replace(/_/g, ' ').toUpperCase()}</strong></span>
-                      {ret.cashRefundAmount > 0 && <span>Cash/M-Pesa Out: <strong className="text-amber-300">{formatKSh(ret.cashRefundAmount)}</strong></span>}
-                      {ret.creditIssuedAmount > 0 && <span>Deposit Credit: <strong className="text-emerald-300">{formatKSh(ret.creditIssuedAmount)}</strong></span>}
-                      {ret.debtReducedAmount > 0 && <span>Debt Reduced: <strong className="text-sky-300">{formatKSh(ret.debtReducedAmount)}</strong></span>}
+                      {ret.cashRefundAmount > 0 && <span>Cash/M-Pesa Out: <strong className="text-amber-300">{formatMoney(ret.cashRefundAmount)}</strong></span>}
+                      {ret.creditIssuedAmount > 0 && <span>Deposit Credit: <strong className="text-emerald-300">{formatMoney(ret.creditIssuedAmount)}</strong></span>}
+                      {ret.debtReducedAmount > 0 && <span>Debt Reduced: <strong className="text-sky-300">{formatMoney(ret.debtReducedAmount)}</strong></span>}
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-1">
@@ -1871,10 +1872,10 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
 
                           {/* Lifetime Purchases & Deposit Credit */}
                           <td className="p-4 text-right font-mono font-bold text-slate-100 text-sm">
-                            <div>{formatKSh(c.totalPurchases || 0, { showDecimals: true })}</div>
+                            <div>{formatMoney(c.totalPurchases || 0, { showDecimals: true })}</div>
                             {(c.depositBalance || 0) > 0 && (
                               <div className="text-[10px] text-emerald-400 font-bold">
-                                Deposit: {formatKSh(c.depositBalance || 0, { showDecimals: true })}
+                                Deposit: {formatMoney(c.depositBalance || 0, { showDecimals: true })}
                               </div>
                             )}
                           </td>
@@ -1883,10 +1884,10 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                           <td className="p-4 text-right font-mono font-black text-sm">
                             {debt > 0 ? (
                               <span className="text-rose-400">
-                                {formatKSh(debt, { showDecimals: true })}
+                                {formatMoney(debt, { showDecimals: true })}
                               </span>
                             ) : (
-                              <span className="text-slate-500 font-normal">KSh 0.00</span>
+                              <span className="text-slate-500 font-normal">{formatMoney(0, { showDecimals: true })}</span>
                             )}
                           </td>
 
@@ -2246,17 +2247,17 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
 
                           {/* Total Supplied Value */}
                           <td className="p-4 text-right font-mono font-bold text-slate-100 text-sm">
-                            {formatKSh(s.totalSuppliedValue || 0, { showDecimals: true })}
+                            {formatMoney(s.totalSuppliedValue || 0, { showDecimals: true })}
                           </td>
 
                           {/* Accounts Payable Owed */}
                           <td className="p-4 text-right font-mono font-black text-sm">
                             {debt > 0 ? (
                               <span className="text-rose-400">
-                                {formatKSh(debt, { showDecimals: true })}
+                                {formatMoney(debt, { showDecimals: true })}
                               </span>
                             ) : (
-                              <span className="text-slate-500 font-normal">KSh 0.00</span>
+                              <span className="text-slate-500 font-normal">{formatMoney(0, { showDecimals: true })}</span>
                             )}
                           </td>
 
@@ -2264,7 +2265,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                           <td className="p-4 text-center">
                             {debt > 0 ? (
                               <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1">
-                                <AlertTriangle className="w-3 h-3" /> Due: {formatKSh(debt)}
+                                <AlertTriangle className="w-3 h-3" /> Due: {formatMoney(debt)}
                               </span>
                             ) : (
                               <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
@@ -2615,7 +2616,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                 <div className="p-2.5 bg-rose-950/50 border border-rose-800/80 rounded-xl text-rose-300 text-xs flex items-center gap-2 mt-2">
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
                   <span>
-                    Warning: Customer has outstanding debt of <strong>KSh {(customerToDelete.currentBalanceDue || 0).toLocaleString()}</strong>.
+                    Warning: Customer has outstanding debt of <strong>{formatMoney(customerToDelete.currentBalanceDue || 0)}</strong>.
                   </span>
                 </div>
               )}

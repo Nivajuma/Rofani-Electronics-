@@ -48,6 +48,7 @@ import {
   isProtectedOwnerAccount,
 } from '../../utils/permissions';
 import { AssignedRolesPermissionsSection } from '../Auth/AssignedRolesPermissionsSection';
+import { useCurrency } from '../../utils/currency';
 
 interface WorkerDirectoryViewProps {
   allUsers: User[];
@@ -72,6 +73,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
   attendanceRecords = [],
   workerLoans = [],
 }) => {
+  const { formatMoney } = useCurrency();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<string>('all');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('all');
@@ -719,7 +721,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                 {totalLoanBal > 0 && (
                   <div className="bg-amber-950/40 border border-amber-900/40 px-3 py-1.5 rounded-xl text-[11px] text-amber-300 flex items-center justify-between">
                     <span>Active Loan Balance:</span>
-                    <strong className="font-mono">KSh {totalLoanBal.toLocaleString()}</strong>
+                    <strong className="font-mono">{formatMoney(totalLoanBal)}</strong>
                   </div>
                 )}
 

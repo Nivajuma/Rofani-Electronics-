@@ -34,6 +34,7 @@ import {
 } from '../../utils/transactionSettings';
 import { saveTransactionSettingsToCloud, saveItemSettingsToCloud } from '../../lib/cloudSync';
 import { loadItemSettings, saveItemSettingsLocal } from '../../utils/itemSettings';
+import { useCurrency } from '../../utils/currency';
 
 interface TransactionSettingsViewProps {
   onBack: () => void;
@@ -71,6 +72,7 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
   stores = [],
   requirePinOnStartup = true,
 }) => {
+  const { currency, symbol, formatMoney } = useCurrency();
   const effectiveStoreId = (activeStoreId || '').trim() || 'default';
   const [settings, setSettings] = useState<TransactionSettingsState>(() =>
     loadTransactionSettings(effectiveStoreId)
@@ -779,7 +781,7 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
               {renderToggleRow({
                 id: 'tx_wise_discount',
                 title: 'Transaction wise Discount',
-                info: 'Allows entering a whole-invoice KES discount inside the POS cart summary.',
+                info: `Allows entering a whole-invoice ${currency} discount inside the POS cart summary.`,
                 checked: settings.enableTransactionWiseDiscount,
                 onToggle: () =>
                   toggleBoolean('enableTransactionWiseDiscount', 'Transaction wise Discount'),
@@ -789,12 +791,12 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
               {renderToggleRow({
                 id: 'round_off_amount',
                 title: 'Round Off Transaction amount',
-                info: 'Automatically rounds the final Payable Grand Total to the nearest whole Kenyan Shilling (KES) and shows the round-off delta on the receipt.',
+                info: `Automatically rounds the final Payable Grand Total to the nearest whole unit (${currency}) and shows the round-off delta on the receipt.`,
                 checked: settings.roundOffTransactionAmount,
                 onToggle: () =>
                   toggleBoolean('roundOffTransactionAmount', 'Round Off Transaction amount'),
                 accent: 'blue',
-                subtext: 'Rounds grand total to nearest whole Shilling (e.g. KSh 1,249.60 → KSh 1,250)',
+                subtext: `Rounds grand total to nearest whole unit (e.g. ${formatMoney(1249.6, { showDecimals: true })} → ${formatMoney(1250, { showDecimals: false })})`,
               })}
             </div>
           </section>
@@ -1459,8 +1461,8 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-400">
-                          {settings.additionalCharges.defaultLabel} (Default: KSh{' '}
-                          {settings.additionalCharges.defaultAmount.toLocaleString()})
+                          {settings.additionalCharges.defaultLabel} (Default:{' '}
+                          {formatMoney(settings.additionalCharges.defaultAmount)})
                         </p>
                       </div>
                     </div>
@@ -1528,7 +1530,7 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
                         </div>
                         <div>
                           <label className="block text-[11px] text-slate-400 mb-1">
-                            Default Charge Amount (KSh)
+                            Default Charge Amount ({symbol})
                           </label>
                           <input
                             type="number"

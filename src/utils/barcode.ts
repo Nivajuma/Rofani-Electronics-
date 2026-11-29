@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
+import { formatMoney, getActiveCurrencySymbol } from './currency';
 
 export interface LabelSheetPreset {
   id: string;
@@ -31,7 +32,7 @@ export const LABEL_SHEET_PRESETS: LabelSheetPreset[] = [
     columns: 4,
     rows: 10,
     description: '4 cols × 10 rows (2×1 in). High-density A4 price & QR tags for everyday retail shelves.',
-    recommendedFor: 'Standard retail items, QR Code + KSh Price',
+    recommendedFor: 'Standard retail items, QR Code + Price',
   },
   {
     id: 'a4_10',
@@ -202,14 +203,15 @@ export const printBarcodeLabels = (
   const printWindow = window.open('', '_blank');
   if (!printWindow) return;
 
-  const modeTitle = includePrice ? 'QR Code + Price (KSh)' : 'QR Code Only';
+  const currencySymbol = getActiveCurrencySymbol();
+  const modeTitle = includePrice ? `QR Code + Price (${currencySymbol})` : 'QR Code Only';
 
   let labelsHtml = '';
   for (let i = 0; i < count; i++) {
     labelsHtml += `
       <div class="label-item">
         <div class="product-title">${productName}</div>
-        ${includePrice ? `<div class="product-price">KSh ${Math.round(numPrice).toLocaleString()}</div>` : ''}
+        ${includePrice ? `<div class="product-price">${formatMoney(numPrice)}</div>` : ''}
         <div class="qr-container">
           <img src="${dataUrl}" class="qr-code-img" alt="QR ${code}" />
         </div>
@@ -390,7 +392,7 @@ export const printBatchBarcodes = (
           </div>
           ${
             includePrice && item.price !== undefined
-              ? `<div class="product-price">KSh ${Math.round(Number(item.price)).toLocaleString()}</div>`
+              ? `<div class="product-price">${formatMoney(item.price)}</div>`
               : ''
           }
           <div class="qr-wrapper">
@@ -579,7 +581,7 @@ export const printBatchBarcodes = (
           <div>
             <h2>${title}</h2>
             <p>
-              Format: <strong>${preset.name}</strong> • Mode: <strong>${includePrice ? 'QR Code + Price (KSh)' : 'QR Code Only'}</strong> • Total Labels: <strong>${totalLabels}</strong> (${items.length} products)
+              Format: <strong>${preset.name}</strong> • Mode: <strong>${includePrice ? `QR Code + Price (${getActiveCurrencySymbol()})` : 'QR Code Only'}</strong> • Total Labels: <strong>${totalLabels}</strong> (${items.length} products)
             </p>
             <div class="instructions-box">
               💡 <strong>Printer Advice:</strong> Select <strong>Actual Size (Scale: 100%)</strong> rather than "Fit to Page" for exact alignment with pre-cut sticker lines.
@@ -755,7 +757,7 @@ export async function buildBatchBarcodeLabelsPdfBlob(params: {
         pdf.setFontSize(priceSize);
         pdf.setTextColor(2, 132, 199);
         pdf.text(
-          `KSh ${Math.round(Number(tag.price || 0)).toLocaleString()}`,
+          formatMoney(tag.price || 0),
           cellX + cellW / 2,
           cursorY + 1,
           { align: 'center' }

@@ -44,6 +44,7 @@ import {
   exportCommissionStatementPDF,
   exportCommissionPayoutSlipPDF
 } from '../../utils/pdfGenerator';
+import { useCurrency } from '../../utils/currency';
 
 interface StaffCommissionViewProps {
   transactions: Transaction[];
@@ -68,6 +69,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
   onUpdateUserCommissionSettings,
   onReattributeSale,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   // Active Navigation Sub-tab
   const [subTab, setSubTab] = useState<'roster' | 'per_sale_log' | 'payout_history' | 'rules_simulator'>(() =>
     safeGetJSON<'roster' | 'per_sale_log' | 'payout_history' | 'rules_simulator'>(
@@ -213,7 +215,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
       return {
         amount: fixed,
         rate: tx.grandTotal > 0 ? parseFloat(((fixed / tx.grandTotal) * 100).toFixed(2)) : 0,
-        modelName: `Fixed KSh ${fixed}/sale`
+        modelName: `Fixed ${formatMoney(fixed)}/sale`
       };
     }
 
@@ -282,7 +284,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
         const fixed = staff.fixedCommissionPerSale || 50;
         totalEarned = count * fixed;
         effectiveRate = totalSales > 0 ? parseFloat(((totalEarned / totalSales) * 100).toFixed(2)) : 0;
-        modelDescription = `Fixed KSh ${fixed}/sale`;
+        modelDescription = `Fixed ${formatMoney(fixed)}/sale`;
       } else if (commType === 'tiered' && staff.commissionTiers && staff.commissionTiers.length > 0) {
         // Find tier matching cumulative sales
         let activeTier = staff.commissionTiers[0];
@@ -297,7 +299,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
         }
         effectiveRate = activeTier.rate;
         totalEarned = Math.round(totalSales * (effectiveRate / 100));
-        modelDescription = `Tiered (${effectiveRate}% on KSh ${totalSales.toLocaleString()})`;
+        modelDescription = `Tiered (${effectiveRate}% on ${formatMoney(totalSales)})`;
       } else if (commType === 'profit_share') {
         const profitRate = staff.profitShareRate || 15;
         let cumulativeProfit = 0;
@@ -309,7 +311,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
         });
         totalEarned = Math.round(cumulativeProfit * (profitRate / 100));
         effectiveRate = totalSales > 0 ? parseFloat(((totalEarned / totalSales) * 100).toFixed(2)) : 0;
-        modelDescription = `${profitRate}% Profit Margin Share (Profit: KSh ${cumulativeProfit.toLocaleString()})`;
+        modelDescription = `${profitRate}% Profit Margin Share (Profit: ${formatMoney(cumulativeProfit)})`;
       } else {
         // Percentage
         effectiveRate = staff.commissionRate !== undefined ? staff.commissionRate : 5;
@@ -461,7 +463,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
 
     if (
       !window.confirm(
-        `Disburse commissions for ${unpaidItems.length} workers totaling KSh ${totalPendingCommission.toLocaleString()}?`
+        `Disburse commissions for ${unpaidItems.length} workers totaling ${formatMoney(totalPendingCommission)}?`
       )
     ) {
       return;
@@ -552,12 +554,12 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
       'Payout ID',
       'Date / Period',
       'Worker Name',
-      'Total Sales Volume (KSh)',
+      `Total Sales Volume (${symbol})`,
       'Sales Count',
       'Commission Rate (%)',
-      'Gross Commission (KSh)',
-      'Loan Deduction (KSh)',
-      'Net Paid (KSh)',
+      `Gross Commission (${symbol})`,
+      `Loan Deduction (${symbol})`,
+      `Net Paid (${symbol})`,
       'Payment Method',
       'Reference No',
       'Approved By',
@@ -617,7 +619,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-extrabold px-3.5 py-2.5 rounded-xl shadow-lg shadow-emerald-900/30 transition flex items-center gap-2"
             >
               <Send className="w-4 h-4" />
-              <span>Disburse All Pending (KSh {totalPendingCommission.toLocaleString()})</span>
+              <span>Disburse All Pending ({formatMoney(totalPendingCommission)})</span>
             </button>
           )}
 
@@ -752,7 +754,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
             <BarChart3 className="w-3.5 h-3.5 text-sky-400" />
           </div>
           <div className="text-2xl font-black text-sky-400 font-mono">
-            KSh {totalStoreSales.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalStoreSales, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-500 font-mono">
             {periodTransactions.length} total orders ({periodLabel})
@@ -768,7 +770,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
             <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
           </div>
           <div className="text-2xl font-black text-indigo-400 font-mono">
-            KSh {totalCommissionPool.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalCommissionPool, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400">
             Across {staffRosterData.length} staff on register
@@ -783,7 +785,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
             </span>
           </div>
           <div className="text-2xl font-black text-emerald-400 font-mono">
-            KSh {totalPaidCommission.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalPaidCommission, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-500">
             Recorded in store expense ledgers
@@ -798,7 +800,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
             </span>
           </div>
           <div className="text-2xl font-black text-amber-400 font-mono">
-            KSh {totalPendingCommission.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalPendingCommission, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-500">
             Ready for instant disbursal
@@ -830,14 +832,14 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
             <div>
               <div className="text-[10px] text-slate-400">Attributed Sales</div>
               <div className="font-bold text-sky-400 text-sm">
-                KSh {topPerformer.totalSales.toLocaleString()} ({topPerformer.count} orders)
+                {formatMoney(topPerformer.totalSales)} ({topPerformer.count} orders)
               </div>
             </div>
 
             <div>
               <div className="text-[10px] text-slate-400">Commission Earned</div>
               <div className="font-bold text-emerald-400 text-sm">
-                KSh {topPerformer.earnedCommission.toLocaleString()}
+                {formatMoney(topPerformer.earnedCommission)}
               </div>
             </div>
           </div>
@@ -920,8 +922,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                 <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800/80 space-y-1 text-xs">
                   <div className="flex justify-between items-center text-[11px]">
                     <span className="text-slate-400 flex items-center gap-1">
-                      <Target className="w-3 h-3 text-sky-400" /> Sales Target: KSh{' '}
-                      {item.target.toLocaleString()}
+                      <Target className="w-3 h-3 text-sky-400" /> Sales Target: {formatMoney(item.target)}
                     </span>
                     <span className="font-mono font-bold text-sky-400">{item.targetPercent}%</span>
                   </div>
@@ -944,7 +945,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                   <div>
                     <div className="text-[10px] text-slate-400 uppercase font-semibold">Attributed Sales</div>
                     <div className="text-sm font-black text-sky-400 font-mono mt-0.5">
-                      KSh {item.totalSales.toLocaleString()}
+                      {formatMoney(item.totalSales)}
                     </div>
                     <div className="text-[10px] text-slate-500">{item.count} orders</div>
                   </div>
@@ -955,14 +956,14 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                       {item.effectiveRate}%
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono">
-                      {item.count > 0 ? `~KSh ${Math.round(item.earnedCommission / item.count)}/sale` : '0/sale'}
+                      {item.count > 0 ? `~${formatMoney(Math.round(item.earnedCommission / item.count))}/sale` : '0/sale'}
                     </div>
                   </div>
 
                   <div>
                     <div className="text-[10px] text-slate-400 uppercase font-semibold">Earned Comm.</div>
                     <div className="text-sm font-black text-emerald-400 font-mono mt-0.5">
-                      KSh {item.earnedCommission.toLocaleString()}
+                      {formatMoney(item.earnedCommission)}
                     </div>
                     <div className="text-[10px] text-slate-500">Gross Pool</div>
                   </div>
@@ -974,7 +975,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                     <span className="flex items-center gap-1 font-semibold">
                       <CreditCard className="w-3.5 h-3.5 text-rose-400" /> Active Loan Balance:
                     </span>
-                    <span className="font-mono font-bold">KSh {item.activeLoan.balanceDue.toLocaleString()}</span>
+                    <span className="font-mono font-bold">{formatMoney(item.activeLoan.balanceDue)}</span>
                   </div>
                 )}
 
@@ -1035,7 +1036,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                       <span>
                         {item.totalSales === 0
                           ? 'No Sales'
-                          : `Pay (KSh ${item.earnedCommission.toLocaleString()})`}
+                          : `Pay (${formatMoney(item.earnedCommission)})`}
                       </span>
                     </button>
                   )}
@@ -1110,7 +1111,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                       <td className="p-3.5 text-slate-200">{tx.customerName || 'Walk-in'}</td>
                       <td className="p-3.5 text-slate-400">{tx.items.length} items</td>
                       <td className="p-3.5 font-bold text-slate-100">
-                        KSh {tx.grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        {formatMoney(tx.grandTotal, { showDecimals: true })}
                       </td>
                       <td className="p-3.5">
                         <div className="font-bold text-indigo-300 font-sans">{worker.name}</div>
@@ -1122,7 +1123,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                         {commDetails.modelName}
                       </td>
                       <td className="p-3.5 font-bold text-emerald-400">
-                        KSh {commDetails.amount.toLocaleString()}
+                        {formatMoney(commDetails.amount)}
                       </td>
                       <td className="p-3.5 text-right">
                         <button
@@ -1193,16 +1194,16 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                     <tr key={p.id} className="hover:bg-slate-800/40">
                       <td className="p-3.5 font-bold text-slate-200">{p.date}</td>
                       <td className="p-3.5 font-bold text-sky-400">{p.employeeName}</td>
-                      <td className="p-3.5">KSh {p.totalSalesAmount.toLocaleString()}</td>
+                      <td className="p-3.5">{formatMoney(p.totalSalesAmount)}</td>
                       <td className="p-3.5 font-bold text-indigo-400">{p.commissionRate}%</td>
                       <td className="p-3.5 font-bold text-slate-200">
-                        KSh {p.commissionEarned.toLocaleString()}
+                        {formatMoney(p.commissionEarned)}
                       </td>
                       <td className="p-3.5 text-rose-400 font-bold">
-                        {p.loanDeduction ? `- KSh ${p.loanDeduction.toLocaleString()}` : '—'}
+                        {p.loanDeduction ? `- ${formatMoney(p.loanDeduction)}` : '—'}
                       </td>
                       <td className="p-3.5 font-black text-emerald-400">
-                        KSh {p.paidAmount.toLocaleString()}
+                        {formatMoney(p.paidAmount)}
                       </td>
                       <td className="p-3.5">
                         <div className="uppercase text-[10px] font-bold text-slate-300">
@@ -1271,7 +1272,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               </div>
               <h4 className="font-extrabold text-sm text-slate-100">3. Fixed Bonus per Sale</h4>
               <p className="text-xs text-slate-400">
-                Workers receive a flat cash bonus (e.g. KSh 50, KSh 100) per order, irrespective of transaction size.
+                Workers receive a flat cash bonus (e.g. {formatMoney(50)}, {formatMoney(100)}) per order, irrespective of transaction size.
               </p>
             </div>
 
@@ -1302,7 +1303,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               <div className="bg-slate-950 border border-slate-800 px-4 py-2 rounded-xl text-right">
                 <div className="text-[10px] text-slate-400 uppercase font-semibold">Simulated Sales Base</div>
                 <div className="text-xl font-black text-amber-400 font-mono">
-                  KSh {simSalesVolume.toLocaleString()}
+                  {formatMoney(simSalesVolume)}
                 </div>
               </div>
             </div>
@@ -1319,11 +1320,11 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                 className="w-full h-2 bg-slate-950 rounded-lg appearance-none cursor-pointer accent-amber-400"
               />
               <div className="flex justify-between text-[11px] font-mono text-slate-400">
-                <span>KSh 5,000</span>
-                <span>KSh 50,000</span>
-                <span>KSh 100,000</span>
-                <span>KSh 175,000</span>
-                <span>KSh 250,000</span>
+                <span>{formatMoney(5000)}</span>
+                <span>{formatMoney(50000)}</span>
+                <span>{formatMoney(100000)}</span>
+                <span>{formatMoney(175000)}</span>
+                <span>{formatMoney(250000)}</span>
               </div>
             </div>
 
@@ -1382,7 +1383,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                         </td>
                         <td className="p-3.5 text-indigo-300">
                           {commType === 'fixed_per_sale'
-                            ? `Fixed KSh ${u.fixedCommissionPerSale || 50}/sale`
+                            ? `Fixed ${formatMoney(u.fixedCommissionPerSale || 50)}/sale`
                             : commType === 'tiered'
                             ? 'Tiered Volume Incentive'
                             : commType === 'profit_share'
@@ -1390,11 +1391,11 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                             : `${u.commissionRate || 5}% Standard Volume`}
                         </td>
                         <td className="p-3.5 font-bold text-sky-400">
-                          KSh {simSalesVolume.toLocaleString()}
+                          {formatMoney(simSalesVolume)}
                         </td>
                         <td className="p-3.5 text-indigo-400 font-bold">{simulatedRate}%</td>
                         <td className="p-3.5 font-black text-emerald-400 text-sm">
-                          KSh {simulatedEarned.toLocaleString()}
+                          {formatMoney(simulatedEarned)}
                         </td>
                         <td className="p-3.5 text-right">
                           <button
@@ -1447,7 +1448,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                 <div className="flex justify-between">
                   <span className="text-slate-400">Total Attributed Sales:</span>
                   <span className="font-mono text-sky-400 font-bold">
-                    KSh {payoutModalItem.totalSales.toLocaleString()} ({payoutModalItem.count} orders)
+                    {formatMoney(payoutModalItem.totalSales)} ({payoutModalItem.count} orders)
                   </span>
                 </div>
                 <div className="flex justify-between border-t border-slate-800 pt-2">
@@ -1457,7 +1458,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                 <div className="flex justify-between border-t border-slate-800 pt-2 font-bold text-slate-200">
                   <span>Gross Commission Earned:</span>
                   <span className="font-mono text-emerald-400 text-sm">
-                    KSh {payoutModalItem.earnedCommission.toLocaleString()}
+                    {formatMoney(payoutModalItem.earnedCommission)}
                   </span>
                 </div>
               </div>
@@ -1469,10 +1470,10 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                     <span className="flex items-center gap-1">
                       <CreditCard className="w-3.5 h-3.5" /> Deduct Outstanding Loan Repayment?
                     </span>
-                    <span>Bal: KSh {payoutModalItem.activeLoan.balanceDue.toLocaleString()}</span>
+                    <span>Bal: {formatMoney(payoutModalItem.activeLoan.balanceDue)}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-slate-400 text-[11px]">Deduct (KSh):</span>
+                    <span className="text-slate-400 text-[11px]">Deduct ({symbol}):</span>
                     <input
                       type="number"
                       min="0"
@@ -1491,7 +1492,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               <div className="bg-emerald-950/40 border border-emerald-800/60 p-3 rounded-xl flex items-center justify-between text-emerald-300">
                 <span className="text-xs font-bold uppercase tracking-wider">Net Amount to Disburse:</span>
                 <span className="text-lg font-black font-mono">
-                  KSh {Math.max(0, payoutModalItem.earnedCommission - deductLoanAmount).toLocaleString()}
+                  {formatMoney(Math.max(0, payoutModalItem.earnedCommission - deductLoanAmount))}
                 </span>
               </div>
 
@@ -1541,8 +1542,8 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                   <span>Automatic Financial Ledgers Sync:</span>
                 </div>
                 <p>
-                  Confirming this payout will automatically log an expense of KSh{' '}
-                  {Math.max(0, payoutModalItem.earnedCommission - deductLoanAmount).toLocaleString()} into store cash
+                  Confirming this payout will automatically log an expense of{' '}
+                  {formatMoney(Math.max(0, payoutModalItem.earnedCommission - deductLoanAmount))} into store cash
                   management and generate a signed audit record.
                 </p>
               </div>
@@ -1581,8 +1582,8 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                   <span>Sales Orders Attributed to {selectedStaffForSales.staff.name}</span>
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  {selectedStaffForSales.txList.length} orders totaling KSh{' '}
-                  {selectedStaffForSales.totalSales.toLocaleString()} ({periodLabel})
+                  {selectedStaffForSales.txList.length} orders totaling{' '}
+                  {formatMoney(selectedStaffForSales.totalSales)} ({periodLabel})
                 </p>
               </div>
               <button
@@ -1623,7 +1624,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                         <div>
                           <span className="text-[10px] text-slate-400 block">Grand Total</span>
                           <span className="font-bold text-slate-100">
-                            KSh {tx.grandTotal.toLocaleString()}
+                            {formatMoney(tx.grandTotal)}
                           </span>
                         </div>
 
@@ -1632,7 +1633,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                             Earned Commission ({comm.modelName})
                           </span>
                           <span className="font-bold text-emerald-400 text-sm">
-                            KSh {comm.amount.toLocaleString()}
+                            {formatMoney(comm.amount)}
                           </span>
                         </div>
                       </div>
@@ -1646,7 +1647,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               <div className="font-mono">
                 <span className="text-slate-400">Total Accrued: </span>
                 <span className="font-bold text-emerald-400 text-sm">
-                  KSh {selectedStaffForSales.earnedCommission.toLocaleString()}
+                  {formatMoney(selectedStaffForSales.earnedCommission)}
                 </span>
               </div>
               <button
@@ -1703,7 +1704,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                   {[
                     { id: 'percentage', label: 'Flat % of Sales', desc: 'Standard % on total bill' },
                     { id: 'tiered', label: 'Tiered Volume Incentive', desc: 'Higher % for higher volume' },
-                    { id: 'fixed_per_sale', label: 'Fixed Cash / Sale', desc: 'Flat KSh bonus per order' },
+                    { id: 'fixed_per_sale', label: 'Fixed Cash / Sale', desc: `Flat ${symbol} bonus per order` },
                     { id: 'profit_share', label: 'Gross Margin Share', desc: '% of item profit margin' }
                   ].map((m) => (
                     <button
@@ -1746,7 +1747,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               {planType === 'fixed_per_sale' && (
                 <div>
                   <label className="block text-slate-300 font-semibold mb-1">
-                    Fixed Cash Bonus per Sale (KSh)
+                    Fixed Cash Bonus per Sale ({symbol})
                   </label>
                   <input
                     type="number"
@@ -1789,7 +1790,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                   {planTiers.map((tier, idx) => (
                     <div key={idx} className="flex items-center gap-2 text-xs font-mono">
                       <span className="text-slate-400 w-12">Tier {idx + 1}:</span>
-                      <span className="text-slate-400">Min KSh</span>
+                      <span className="text-slate-400">Min {symbol}</span>
                       <input
                         type="number"
                         value={tier.minSales}
@@ -1819,7 +1820,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               {/* Target Sales */}
               <div>
                 <label className="block text-slate-300 font-semibold mb-1">
-                  Daily Sales Target Goal (KSh)
+                  Daily Sales Target Goal ({symbol})
                 </label>
                 <input
                   type="number"
@@ -1877,7 +1878,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                 <div className="flex justify-between">
                   <span className="text-slate-400">Sale Total:</span>
                   <span className="font-bold text-sky-400">
-                    KSh {reattributeTx.grandTotal.toLocaleString()}
+                    {formatMoney(reattributeTx.grandTotal)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -1966,7 +1967,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                   <div className="flex justify-between">
                     <span className="text-slate-500">Sales Base:</span>
                     <span>
-                      KSh {activeVoucher.totalSalesAmount.toLocaleString()} ({activeVoucher.salesCount} orders)
+                      {formatMoney(activeVoucher.totalSalesAmount)} ({activeVoucher.salesCount} orders)
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -1975,17 +1976,17 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500">Gross Commission:</span>
-                    <span>KSh {activeVoucher.commissionEarned.toLocaleString()}</span>
+                    <span>{formatMoney(activeVoucher.commissionEarned)}</span>
                   </div>
                   {activeVoucher.loanDeduction ? (
                     <div className="flex justify-between text-rose-600 font-bold">
                       <span>Loan Repayment Deduction:</span>
-                      <span>- KSh {activeVoucher.loanDeduction.toLocaleString()}</span>
+                      <span>- {formatMoney(activeVoucher.loanDeduction)}</span>
                     </div>
                   ) : null}
                   <div className="flex justify-between font-bold text-emerald-700 text-xs border-t border-slate-200 pt-1.5">
                     <span>Net Paid to Worker:</span>
-                    <span>KSh {activeVoucher.paidAmount.toLocaleString()}</span>
+                    <span>{formatMoney(activeVoucher.paidAmount)}</span>
                   </div>
                   <div className="flex justify-between text-[10px] text-slate-500">
                     <span>Payment Channel:</span>

@@ -26,6 +26,7 @@ import {
   X
 } from 'lucide-react';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { useCurrency } from '../../utils/currency';
 
 interface OnlineStorefrontViewProps {
   products: Product[];
@@ -42,6 +43,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
   onPlaceOrder,
   activeStore
 }) => {
+  const { formatMoney } = useCurrency();
   // Shopping Cart state
   const [cart, setCart] = useState<CartItem[]>(() =>
     safeGetJSON<CartItem[]>('retail_pos_online_cart', [], (val) => Array.isArray(val))
@@ -222,7 +224,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
     }
 
     if (found.minOrderAmount && subtotal < found.minOrderAmount) {
-      setPromoError(`Requires a minimum order of KSh ${found.minOrderAmount.toLocaleString()}`);
+      setPromoError(`Requires a minimum order of ${formatMoney(found.minOrderAmount)}`);
       return;
     }
 
@@ -233,7 +235,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
   const handleApplyOfferDirect = (offer: OfferDeal) => {
     setPromoCodeInput(offer.code);
     if (subtotal < (offer.minOrderAmount || 0)) {
-      setPromoError(`Add more items to reach min order KSh ${(offer.minOrderAmount || 0).toLocaleString()}`);
+      setPromoError(`Add more items to reach min order ${formatMoney(offer.minOrderAmount || 0)}`);
       setAppliedOffer(null);
     } else {
       setAppliedOffer(offer);
@@ -358,7 +360,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
 
               {offer.minOrderAmount && (
                 <div className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-800/80 font-mono">
-                  Min Order: KSh {offer.minOrderAmount.toLocaleString()}
+                  Min Order: {formatMoney(offer.minOrderAmount)}
                 </div>
               )}
             </div>
@@ -436,7 +438,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
                     <div>
                       <span className="text-[10px] text-slate-400 block font-medium">Online Price</span>
                       <span className="text-sm font-extrabold text-sky-400 font-mono">
-                        KSh {p.sellingPrice.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        {formatMoney(p.sellingPrice, { showDecimals: true })}
                       </span>
                     </div>
 
@@ -470,7 +472,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
                           onClick={() => {
                             const waPhone = (activeStore.whatsappPhone || activeStore.phone || '+254700111222').replace(/\D/g, '');
                             const cleanPhone = waPhone.startsWith('0') ? '254' + waPhone.substring(1) : waPhone;
-                            const msg = encodeURIComponent(`Hello ${activeStore.name}, I want to order: ${p.name} (KSh ${p.sellingPrice.toLocaleString()}) from your online store.`);
+                            const msg = encodeURIComponent(`Hello ${activeStore.name}, I want to order: ${p.name} (${formatMoney(p.sellingPrice)}) from your online store.`);
                             window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank');
                           }}
                           className="bg-emerald-600/20 hover:bg-emerald-600 text-emerald-400 hover:text-slate-950 border border-emerald-500/30 text-xs font-bold px-2.5 py-2 rounded-xl transition flex items-center gap-1"
@@ -520,13 +522,13 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
                     <div className="min-w-0 flex-1">
                       <h4 className="text-xs font-bold text-slate-200 truncate">{item.product.name}</h4>
                       <p className="text-[11px] text-slate-400 font-mono">
-                        KSh {item.unitPrice.toLocaleString()} × {item.quantity}
+                        {formatMoney(item.unitPrice)} × {item.quantity}
                       </p>
                     </div>
 
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-bold text-sky-400 font-mono">
-                        KSh {item.total.toLocaleString()}
+                        {formatMoney(item.total)}
                       </span>
                       <button
                         onClick={() => handleUpdateQuantity(item.product.id, 0)}
@@ -584,12 +586,12 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
             <div className="space-y-2 pt-2 border-t border-slate-800 text-xs font-mono text-slate-300">
               <div className="flex justify-between">
                 <span className="text-slate-400">Items Subtotal:</span>
-                <span>KSh {subtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                <span>{formatMoney(subtotal, { showDecimals: true })}</span>
               </div>
               {appliedOffer && (
                 <div className="flex justify-between text-amber-400">
                   <span>Offer Discount ({appliedOffer.code}):</span>
-                  <span>- KSh {discountAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                  <span>- {formatMoney(discountAmount, { showDecimals: true })}</span>
                 </div>
               )}
               <div className="flex justify-between">
@@ -598,14 +600,14 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
                   {deliveryFee === 0 ? (
                     <span className="text-emerald-400 font-bold">FREE</span>
                   ) : (
-                    `KSh ${deliveryFee.toLocaleString()}`
+                    formatMoney(deliveryFee)
                   )}
                 </span>
               </div>
               <div className="flex justify-between text-sm font-bold text-slate-100 pt-2 border-t border-slate-800 font-mono">
                 <span>Grand Total:</span>
                 <span className="text-sky-400">
-                  KSh {grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  {formatMoney(grandTotal, { showDecimals: true })}
                 </span>
               </div>
             </div>
@@ -788,7 +790,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
                 <div className="flex justify-between">
                   <span>Payable Total:</span>
                   <span className="text-sky-400 font-bold">
-                    KSh {grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney(grandTotal, { showDecimals: true })}
                   </span>
                 </div>
               </div>
@@ -842,7 +844,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
               </div>
               <div className="flex justify-between text-sky-400 font-bold pt-1 border-t border-slate-800">
                 <span>Amount:</span>
-                <span>KSh {createdOrder.grandTotal.toLocaleString()}</span>
+                <span>{formatMoney(createdOrder.grandTotal)}</span>
               </div>
             </div>
 

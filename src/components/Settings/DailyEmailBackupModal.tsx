@@ -42,6 +42,7 @@ import {
   shareOrEmailStoreBackup,
 } from '../../utils/storeBackup';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { useCurrency } from '../../utils/currency';
 import { ErrorBoundary } from '../ErrorBoundary';
 
 const asCleanString = (val: unknown): string => (typeof val === 'string' ? val.trim() : '');
@@ -82,6 +83,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
   onConfirmBackupEmail,
   onNotification,
 }) => {
+  const { formatMoney } = useCurrency();
   const [settings, setSettings] = useState<BackupSettings>(getBackupSettings);
   const [recipientInput, setRecipientInput] = useState<string>(() => {
     const initial = getBackupSettings();
@@ -333,8 +335,8 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
       day: 'numeric',
     });
 
-    const inventoryValue = payload.summary.totalInventoryValueKSh.toLocaleString();
-    const grossSales = payload.summary.totalGrossSalesKSh.toLocaleString();
+    const inventoryValue = formatMoney(payload.summary.totalInventoryValueKSh);
+    const grossSales = formatMoney(payload.summary.totalGrossSalesKSh);
 
     return `
       <!DOCTYPE html>
@@ -380,11 +382,11 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
             </div>
             <div class="stat-box">
               <div class="stat-label">Stock Valuation</div>
-              <div class="stat-value">KSh ${inventoryValue}</div>
+              <div class="stat-value">${inventoryValue}</div>
             </div>
             <div class="stat-box">
               <div class="stat-label">Cumulative Sales</div>
-              <div class="stat-value">KSh ${grossSales}</div>
+              <div class="stat-value">${grossSales}</div>
             </div>
           </div>
 

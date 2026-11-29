@@ -17,7 +17,7 @@ import {
   FileDown
 } from 'lucide-react';
 import { Product } from '../../types';
-import { formatKSh } from '../../utils/currency';
+import { formatKSh, useCurrency } from '../../utils/currency';
 import QRCode from 'qrcode';
 
 interface ProductQrCodeModalProps {
@@ -103,6 +103,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
   onOpenMiniPage,
   initialMode = 'qr_price',
 }) => {
+  const { symbol } = useCurrency();
   // Mode selection: 'qr_price' ("Show QR + Price") vs 'qr_only' ("QR Code Only")
   const [exportMode, setExportMode] = useState<'qr_price' | 'qr_only'>(initialMode);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -577,10 +578,10 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
                     ? 'bg-sky-600 text-white shadow-md'
                     : 'text-slate-400 hover:text-white'
                 }`}
-                title="Includes Item Name, SKU, and Price in KSh on the shelf tag"
+                title={`Includes Item Name, SKU, and Price in ${symbol} on the shelf tag`}
               >
                 <Tag className="w-3.5 h-3.5" />
-                <span>QR Code + Price (KSh)</span>
+                <span>QR Code + Price ({symbol})</span>
               </button>
 
               <button
@@ -629,7 +630,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
                 <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                 <span>
                   {exportMode === 'qr_price'
-                    ? 'Shelf Tag Preview (Name, SKU, KSh Price & QR)'
+                    ? `Shelf Tag Preview (Name, SKU, ${symbol} Price & QR)`
                     : 'Pure Symbol Preview (Direct Audit Target)'}
                 </span>
               </div>

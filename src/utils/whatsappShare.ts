@@ -6,6 +6,8 @@
  * and UTF-8 URI encoding.
  */
 
+import { getActiveStoreCurrency } from './currency';
+
 export interface WhatsAppProductDetails {
   itemName: string;
   price: number | string;
@@ -75,7 +77,7 @@ export function formatProductWhatsAppMessage(
   product: WhatsAppProductDetails,
   customerName?: string
 ): string {
-  const currency = product.currency || 'KES';
+  const currency = product.currency || getActiveStoreCurrency();
   const formattedPrice = typeof product.price === 'number' 
     ? product.price.toLocaleString() 
     : product.price;

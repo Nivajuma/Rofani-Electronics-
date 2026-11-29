@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { Customer, PaymentMethod, Transaction, User } from '../../types';
 import { MpesaPromptModal } from '../POS/MpesaPromptModal';
-import { formatKSh } from '../../utils/currency';
+import { useCurrency } from '../../utils/currency';
 
 interface CustomerDepositModalProps {
   isOpen: boolean;
@@ -43,6 +43,7 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
   initialTransactionId,
   onRecordDepositOrPayment,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [mode, setMode] = useState<'deposit' | 'partial_payment'>(initialMode);
   const [selectedTxId, setSelectedTxId] = useState<string>(initialTransactionId || '');
   const [amount, setAmount] = useState<string>('');
@@ -103,7 +104,7 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
         return;
       }
       if (parsedAmount > depositBalance) {
-        setError(`Amount exceeds available deposit balance (${formatKSh(depositBalance)}).`);
+        setError(`Amount exceeds available deposit balance (${formatMoney(depositBalance)}).`);
         return;
       }
     }
@@ -159,7 +160,7 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
               Advance Deposit Wallet
             </span>
             <span className="text-lg font-black font-mono text-emerald-400">
-              {formatKSh(depositBalance, { showDecimals: true })}
+              {formatMoney(depositBalance, { showDecimals: true })}
             </span>
           </div>
           <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800">
@@ -167,7 +168,7 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
               Outstanding Credit Debt
             </span>
             <span className={`text-lg font-black font-mono ${currentDebt > 0 ? 'text-rose-400' : 'text-slate-400'}`}>
-              {formatKSh(currentDebt, { showDecimals: true })}
+              {formatMoney(currentDebt, { showDecimals: true })}
             </span>
           </div>
         </div>
@@ -232,13 +233,13 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
                 <option value="">Auto-allocate across oldest open invoices (General Balance)</option>
                 {unpaidOrPartialInvoices.map((tx) => (
                   <option key={tx.id} value={tx.id}>
-                    {tx.receiptNumber} • {new Date(tx.date).toLocaleDateString()} • Due: {formatKSh(tx.balanceDue)} (Paid {formatKSh(tx.amountPaid)}/{formatKSh(tx.grandTotal)})
+                    {tx.receiptNumber} • {new Date(tx.date).toLocaleDateString()} • Due: {formatMoney(tx.balanceDue)} (Paid {formatMoney(tx.amountPaid)}/{formatMoney(tx.grandTotal)})
                   </option>
                 ))}
               </select>
               {selectedInvoice && (
                 <div className="mt-1.5 flex items-center gap-2 text-[11px] text-amber-300">
-                  <span>Selected balance: {formatKSh(selectedInvoice.balanceDue, { showDecimals: true })}</span>
+                  <span>Selected balance: {formatMoney(selectedInvoice.balanceDue, { showDecimals: true })}</span>
                   <button
                     type="button"
                     onClick={() => setAmount(String(Math.round(selectedInvoice.balanceDue / 2)))}
@@ -260,7 +261,7 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
 
           <div>
             <label className="block text-slate-300 font-semibold mb-1">
-              {mode === 'deposit' ? 'Advance Deposit Amount (KSh) *' : 'Partial / Settlement Amount (KSh) *'}
+              {mode === 'deposit' ? `Advance Deposit Amount (${symbol}) *` : `Partial / Settlement Amount (${symbol}) *`}
             </label>
             <input
               type="number"
@@ -286,7 +287,7 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
                   }}
                   className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-mono font-bold cursor-pointer"
                 >
-                  +{formatKSh(preset)}
+                  +{formatMoney(preset)}
                 </button>
               ))}
             </div>

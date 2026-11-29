@@ -102,6 +102,7 @@ import { LowStockTrendsCard } from './LowStockTrendsCard';
 import { BulkEditProductsModal } from './BulkEditProductsModal';
 import { InventoryAuditorModal } from './InventoryAuditorModal';
 import { useI18n } from '../../utils/i18n';
+import { useCurrency } from '../../utils/currency';
 
 interface InventoryViewProps {
   products: Product[];
@@ -182,6 +183,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   businessType = DEFAULT_BUSINESS_TYPE,
 }) => {
   const { dir, t } = useI18n();
+  const { formatMoney, symbol } = useCurrency();
   const businessTypeConfig = getBusinessTypeConfig(businessType);
   const [shopControls] = useShopProtectionSettings(activeStoreId);
   const [itemSettings] = useItemSettings(activeStoreId);
@@ -427,7 +429,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       effectiveCost > quickRestockModalProduct.sellingPrice
     ) {
       setQuickRestockError(
-        `Blocked: Buying cost (KSh ${effectiveCost.toLocaleString()}) cannot exceed selling price (KSh ${quickRestockModalProduct.sellingPrice.toLocaleString()}) while "Can Sell Below Buying Price" is OFF.`
+        `Blocked: Buying cost (${formatMoney(effectiveCost)}) cannot exceed selling price (${formatMoney(quickRestockModalProduct.sellingPrice)}) while "Can Sell Below Buying Price" is OFF.`
       );
       return;
     }
@@ -435,7 +437,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     handleQuickRestockProduct(quickRestockModalProduct.id, addQty, quickRestockReason, effectiveCost);
     setQuickRestockSuccessToast(
       `Successfully adjusted stock by +${addQty} ${quickRestockModalProduct.unit} for "${quickRestockModalProduct.name}"${
-        autoZeroMargin && effectiveCost > 0 ? ` (Selling price auto-set to KSh ${effectiveCost.toLocaleString()} at 0% margin)` : ''
+        autoZeroMargin && effectiveCost > 0 ? ` (Selling price auto-set to ${formatMoney(effectiveCost)} at 0% margin)` : ''
       }.`
     );
     setTimeout(() => setQuickRestockSuccessToast(null), 5000);
@@ -521,7 +523,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   );
 
   const handleAuditorQuickMarkupSingle = async (updatedProduct: Product) => {
-    const label = `Quick Mark-up: ${updatedProduct.name} → KSh ${updatedProduct.sellingPrice.toLocaleString()}`;
+    const label = `Quick Mark-up: ${updatedProduct.name} → ${formatMoney(updatedProduct.sellingPrice)}`;
     if (onBatchUpdateProducts) {
       await onBatchUpdateProducts([updatedProduct], label);
     } else {
@@ -1688,7 +1690,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         setScannedReviewItem(stagedDraftItem);
         setEditingProduct(null);
         setAutoAddSuccessToast(
-          `✨ Identified: "${stagedDraftItem.name}" (${stagedDraftItem.category})${stagedDraftItem.sellingPrice > 0 ? ` @ KSh ${stagedDraftItem.sellingPrice.toLocaleString()}` : ''}. Review details below or save.`
+          `✨ Identified: "${stagedDraftItem.name}" (${stagedDraftItem.category})${stagedDraftItem.sellingPrice > 0 ? ` @ ${formatMoney(stagedDraftItem.sellingPrice)}` : ''}. Review details below or save.`
         );
         setTimeout(() => setAutoAddSuccessToast(null), 8000);
       } else {
@@ -1733,7 +1735,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         setShowModal(true);
         setShowAiScanModal(false);
         setAiIdentifyResult(
-          `✨ AI Scanned: "${itemName}" (${itemCategory})${itemPrice > 0 ? ` - Est. KSh ${itemPrice.toLocaleString()}` : ''}`
+          `✨ AI Scanned: "${itemName}" (${itemCategory})${itemPrice > 0 ? ` - Est. ${formatMoney(itemPrice)}` : ''}`
         );
       }
     } catch (err: any) {
@@ -2494,7 +2496,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
     if (!canSellBelowCost && finalCost > 0 && finalSelling > 0 && finalSelling < finalCost) {
       setProductFormError(
-        `Blocked: Selling price (KSh ${finalSelling.toLocaleString()}) cannot be lower than buying price (KSh ${finalCost.toLocaleString()}) while "Can Sell Below Buying Price" is OFF.`
+        `Blocked: Selling price (${formatMoney(finalSelling)}) cannot be lower than buying price (${formatMoney(finalCost)}) while "Can Sell Below Buying Price" is OFF.`
       );
       return;
     }
@@ -2940,7 +2942,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       {item.category}
                     </span>
                     <div className="flex items-center gap-1">
-                      <span className="text-slate-400 font-mono">KSh</span>
+                      <span className="text-slate-400 font-mono">{symbol}</span>
                       <input
                         type="number"
                         value={item.sellingPrice || ''}
@@ -3181,7 +3183,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   High Sales & High Profit
                 </div>
                 <div className="text-[10px] text-slate-400 font-mono mt-1">
-                  KSh {performanceSummary.highSalesHighProfitProfit.toLocaleString()} profit
+                  {formatMoney(performanceSummary.highSalesHighProfitProfit)} profit
                 </div>
               </div>
             </button>
@@ -3449,7 +3451,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               <div className="flex items-center gap-3 shrink-0">
                                 <div className="text-right">
                                   <div className="font-mono font-bold text-xs text-sky-400">
-                                    KSh {p.sellingPrice.toLocaleString()}
+                                    {formatMoney(p.sellingPrice)}
                                   </div>
                                   <div className="text-[10px] font-mono">
                                     {isOut ? (
@@ -3630,7 +3632,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-400 mb-1 flex items-center gap-1">
                       <DollarSign className="w-3 h-3 text-emerald-400" />
-                      <span>Price Range (KSh)</span>
+                      <span>Price Range ({symbol})</span>
                     </label>
                     <select
                       value={priceRange}
@@ -3638,10 +3640,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       className="w-full bg-slate-900 border border-slate-700 text-white text-xs px-2.5 py-1.5 rounded-lg focus:outline-none focus:border-sky-500"
                     >
                       <option value="all">All Prices</option>
-                      <option value="under_500">Under KSh 500</option>
-                      <option value="500_2000">KSh 500 - 2,000</option>
-                      <option value="2000_10000">KSh 2,000 - 10,000</option>
-                      <option value="over_10000">Over KSh 10,000</option>
+                      <option value="under_500">Under {symbol} 500</option>
+                      <option value="500_2000">{symbol} 500 - 2,000</option>
+                      <option value="2000_10000">{symbol} 2,000 - 10,000</option>
+                      <option value="over_10000">Over {symbol} 10,000</option>
                     </select>
                   </div>
 
@@ -4189,7 +4191,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <p className="text-[11px] text-slate-400 font-medium mt-0.5">
                             Total Items: <strong className="text-slate-200">{allCatProducts.length}</strong> • Stock:{' '}
                             <strong className="text-emerald-400">{totalCatStock.toLocaleString()} units</strong> • Value:{' '}
-                            <strong className="text-sky-300">KSh {totalCatValue.toLocaleString()}</strong>
+                            <strong className="text-sky-300">{formatMoney(totalCatValue)}</strong>
                           </p>
                         </div>
                       </div>
@@ -4244,7 +4246,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                               <div className="text-[11px] text-slate-400 font-mono flex items-center gap-3">
                                 <span>Stock: <strong className="text-emerald-400">{subStockTotal} pcs</strong></span>
-                                <span>Valuation: <strong className="text-sky-300">KSh {subValuation.toLocaleString()}</strong></span>
+                                <span>Valuation: <strong className="text-sky-300">{formatMoney(subValuation)}</strong></span>
                               </div>
                             </div>
 
@@ -4386,11 +4388,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                           </td>
                                         )}
                                         <td className="p-2.5 text-right font-mono text-slate-400">
-                                          KSh {p.costPrice % 1 === 0 ? Math.round(p.costPrice).toLocaleString() : p.costPrice.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                          {formatMoney(p.costPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                                         </td>
                                         <td className="p-2.5 text-right font-mono font-bold text-sky-400">
                                           <div>
-                                            KSh {p.sellingPrice % 1 === 0 ? Math.round(p.sellingPrice).toLocaleString() : p.sellingPrice.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                            {formatMoney(p.sellingPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                                           </div>
                                           {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
                                             <span className="inline-block mt-0.5 text-[9px] px-1.5 py-0.2 rounded bg-rose-950 text-rose-300 border border-rose-500/40 font-bold">
@@ -4417,7 +4419,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                                 <span>{perf.tierShortLabel}</span>
                                               </span>
                                               <span className="text-[9px] font-mono text-slate-400">
-                                                {perf.unitsSold} sold • KSh {perf.totalProfit.toLocaleString()}
+                                                {perf.unitsSold} sold • {formatMoney(perf.totalProfit)}
                                               </span>
                                             </div>
                                           ) : (
@@ -4897,7 +4899,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <span className="text-[10px] text-slate-400 uppercase font-mono">Retail Price</span>
                           <div className="text-right">
                             <span className={`text-base font-black font-mono ${p.costPrice > 0 && p.sellingPrice < p.costPrice ? 'text-rose-400' : 'text-emerald-400'}`}>
-                              KSh {p.sellingPrice.toLocaleString()}
+                              {formatMoney(p.sellingPrice)}
                             </span>
                             {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
                               <div className="text-[9px] font-bold text-rose-300">Below Cost!</div>
@@ -4905,7 +4907,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           </div>
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                          <span>Cost: KSh {p.costPrice.toLocaleString()}</span>
+                          <span>Cost: {formatMoney(p.costPrice)}</span>
                           <span className="text-sky-300 font-bold">{margin.marginPercent.toFixed(0)}% Margin</span>
                         </div>
                         <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono pt-1 border-t border-slate-800/60">
@@ -5415,13 +5417,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                       {/* Cost Price */}
                       <td className="p-3.5 text-right font-mono font-medium text-slate-400">
-                        KSh {p.costPrice % 1 === 0 ? Math.round(p.costPrice).toLocaleString() : p.costPrice.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                        {formatMoney(p.costPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                       </td>
 
                       {/* Selling Price */}
                       <td className="p-3.5 text-right font-mono font-bold text-slate-100 text-sm">
                         <div>
-                          KSh {p.sellingPrice % 1 === 0 ? Math.round(p.sellingPrice).toLocaleString() : p.sellingPrice.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                          {formatMoney(p.sellingPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                         </div>
                         {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
                           <span className="inline-block mt-0.5 text-[9px] px-1.5 py-0.2 rounded bg-rose-950 text-rose-300 border border-rose-500/40 font-bold">
@@ -5868,7 +5870,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                            Est. Cost Price (KSh)
+                            Est. Cost Price ({symbol})
                           </label>
                           <input
                             type="number"
@@ -5884,7 +5886,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                            Est. Selling Price (KSh)
+                            Est. Selling Price ({symbol})
                           </label>
                           <input
                             type="number"
@@ -6210,7 +6212,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                 {/* Cost Price */}
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Cost Price (KSh)</label>
+                  <label className="block text-slate-300 font-semibold mb-1">Cost Price ({symbol})</label>
                   <input
                     type="number"
                     step="1"
@@ -6344,7 +6346,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       <div className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-300 font-mono text-xs flex items-center justify-between">
                         <span>Cost × (1 + Margin%)</span>
                         <span className="text-emerald-400 font-bold">
-                          KSh {(parseFloat(String(editingProduct.costPrice)) || 0).toLocaleString()} +{' '}
+                          {formatMoney(parseFloat(String(editingProduct.costPrice)) || 0)} +{' '}
                           {editingProduct.profitMargin !== undefined && editingProduct.profitMargin !== null && (editingProduct.profitMargin as any) !== ''
                             ? editingProduct.profitMargin
                             : autoZeroMargin
@@ -6359,7 +6361,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                 {/* Selling Price */}
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Selling Price (KSh)</label>
+                  <label className="block text-slate-300 font-semibold mb-1">Selling Price ({symbol})</label>
                   <input
                     type="number"
                     step="1"
@@ -6419,8 +6421,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                           <span>
                             {canSellBelowCost
-                              ? `Warning: Buying cost (KSh ${previewCost.toLocaleString()}) is higher than selling price (KSh ${previewSell.toLocaleString()}). Saving will create a negative profit of -KSh ${(previewCost - previewSell).toLocaleString()} per unit.`
-                              : `Blocked by Item Settings: Buying cost (KSh ${previewCost.toLocaleString()}) is higher than selling price (KSh ${previewSell.toLocaleString()}). Increase selling price or lower buying cost before saving.`}
+                              ? `Warning: Buying cost (${formatMoney(previewCost)}) is higher than selling price (${formatMoney(previewSell)}). Saving will create a negative profit of -${formatMoney(previewCost - previewSell)} per unit.`
+                              : `Blocked by Item Settings: Buying cost (${formatMoney(previewCost)}) is higher than selling price (${formatMoney(previewSell)}). Increase selling price or lower buying cost before saving.`}
                           </span>
                         </div>
                       )}
@@ -7067,7 +7069,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-slate-400 bg-slate-900/80 px-3 py-2 rounded-xl border border-slate-800 font-mono">
                     <span>SKU / Barcode: <strong className="text-sky-300">{editingProduct.sku || editingProduct.barcode || 'Will auto-generate on save'}</strong></span>
-                    <span>Retail Price: <strong className="text-emerald-400">KSh {editingProduct.sellingPrice || 0}</strong></span>
+                    <span>Retail Price: <strong className="text-emerald-400">{formatMoney(editingProduct.sellingPrice || 0)}</strong></span>
                   </div>
                 </div>
                 )}
@@ -7557,7 +7559,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                   </span>
                                   <span className="font-semibold truncate">{resolved.primaryItem.name}</span>
                                   <span className="text-[10px] text-slate-400 font-mono">
-                                    ({resolved.primaryItem.sku}) • KSh {resolved.primaryItem.sellingPrice}
+                                    ({resolved.primaryItem.sku}) • {formatMoney(resolved.primaryItem.sellingPrice)}
                                   </span>
                                 </div>
                                 <span className="font-bold font-mono text-emerald-400 shrink-0">
@@ -7577,7 +7579,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                         </span>
                                         <span className="truncate">{dup.name}</span>
                                         <span className="text-[10px] text-slate-400 font-mono">
-                                          ({dup.sku}) • KSh {dup.sellingPrice}
+                                          ({dup.sku}) • {formatMoney(dup.sellingPrice)}
                                         </span>
                                       </div>
                                       <div className="flex items-center gap-2 shrink-0">
@@ -7707,7 +7709,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                     />
                                     <span className="truncate font-semibold">{item.name}</span>
                                     <span className="text-[10px] text-slate-400 font-mono shrink-0">
-                                      {item.sku} • Stock: {getStockNum(item)} • KSh {item.sellingPrice}
+                                      {item.sku} • Stock: {getStockNum(item)} • {formatMoney(item.sellingPrice)}
                                     </span>
                                   </label>
                                   <div className="flex items-center gap-1.5 shrink-0">
@@ -7801,7 +7803,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                   </div>
                                 </div>
                                 <div className="text-right font-mono text-[11px] shrink-0">
-                                  <div className="text-sky-300 font-bold">KSh {item.sellingPrice}</div>
+                                  <div className="text-sky-300 font-bold">{formatMoney(item.sellingPrice)}</div>
                                   <div className="text-slate-400">Qty: {getStockNum(item)}</div>
                                 </div>
                               </label>
@@ -8105,7 +8107,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                         <div>
                           <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
-                            Selling Price (KSh)
+                            Selling Price ({symbol})
                           </label>
                           <input
                             type="number"
@@ -8121,7 +8123,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                         <div>
                           <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
-                            Cost Price (KSh)
+                            Cost Price ({symbol})
                           </label>
                           <input
                             type="number"
@@ -8384,7 +8386,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           )}
                           <div className="min-w-0">
                             <p className="font-bold text-slate-100 truncate text-[11px]">{d.name}</p>
-                            <p className="text-[10px] text-slate-400 font-mono">KSh {d.sellingPrice.toLocaleString()} • {d.category}</p>
+                            <p className="text-[10px] text-slate-400 font-mono">{formatMoney(d.sellingPrice)} • {d.category}</p>
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
@@ -8650,7 +8652,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-300 block">
-                  Buying / Unit Cost (KSh)
+                  Buying / Unit Cost ({symbol})
                 </label>
                 <input
                   type="number"
@@ -8675,7 +8677,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     return (
                       <div className="text-[11px] bg-indigo-950/60 border border-indigo-500/40 text-indigo-200 rounded-xl px-3 py-2 flex items-center gap-2">
                         <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                        <span>Auto 0% Margin is ON: Selling price will update to KSh {effectiveCost.toLocaleString()} (0% margin).</span>
+                        <span>Auto 0% Margin is ON: Selling price will update to {formatMoney(effectiveCost)} (0% margin).</span>
                       </div>
                     );
                   }
@@ -8685,8 +8687,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                         <span>
                           {canSellBelowCost
-                            ? `Warning: Buying cost (KSh ${effectiveCost.toLocaleString()}) is higher than current selling price (KSh ${currentSell.toLocaleString()}).`
-                            : `Blocked: Buying cost (KSh ${effectiveCost.toLocaleString()}) exceeds selling price (KSh ${currentSell.toLocaleString()}) while "Can Sell Below Buying Price" is OFF.`}
+                            ? `Warning: Buying cost (${formatMoney(effectiveCost)}) is higher than current selling price (${formatMoney(currentSell)}).`
+                            : `Blocked: Buying cost (${formatMoney(effectiveCost)}) exceeds selling price (${formatMoney(currentSell)}) while "Can Sell Below Buying Price" is OFF.`}
                         </span>
                       </div>
                     );

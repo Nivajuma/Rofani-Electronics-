@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { Customer, Product, User } from '../../types';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { useCurrency } from '../../utils/currency';
 
 interface CustomerPromotionGeneratorModalProps {
   isOpen: boolean;
@@ -76,6 +77,7 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
   storePhone = '0700 000 000',
   currentUser
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   // Campaign Setup State
   const [audience, setAudience] = useState<AudienceType>(initialCustomer ? 'single' : 'all');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(initialCustomer?.id || '');
@@ -392,7 +394,7 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
                     {customers.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} ({c.phone || 'No phone'}) - {c.customerType || 'Individual'}
-                        {(c.currentBalanceDue || 0) > 0 ? ` [Owes KSh ${c.currentBalanceDue}]` : ''}
+                        {(c.currentBalanceDue || 0) > 0 ? ` [Owes ${formatMoney(c.currentBalanceDue)}]` : ''}
                       </option>
                     ))}
                   </select>
@@ -400,7 +402,7 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
                   {targetCustomer && (
                     <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1 border-t border-slate-800/80">
                       <span>Phone: <strong className="text-white">{targetCustomer.phone || 'N/A'}</strong></span>
-                      <span>Total Spent: <strong className="text-emerald-400">KSh {(targetCustomer.totalPurchases || 0).toLocaleString()}</strong></span>
+                      <span>Total Spent: <strong className="text-emerald-400">{formatMoney(targetCustomer.totalPurchases || 0)}</strong></span>
                     </div>
                   )}
                 </div>
@@ -419,7 +421,7 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
                   className="w-full bg-slate-800 border border-slate-700 text-white text-xs rounded-xl p-2 focus:outline-none focus:border-purple-500"
                 >
                   <option value="percentage">Percentage Discount (%)</option>
-                  <option value="fixed_voucher">Fixed KSh Cash Voucher</option>
+                  <option value="fixed_voucher">Fixed {symbol} Cash Voucher</option>
                   <option value="bogo">Buy 1 Get 1 (BOGO)</option>
                   <option value="clearance">Clearance Blowout</option>
                   <option value="free_gift">Discount + Free Gift/Delivery</option>
@@ -428,7 +430,7 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
 
               <div>
                 <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
-                  {offerType === 'fixed_voucher' ? 'Voucher Amount (KSh)' : 'Discount Value (%)'}
+                  {offerType === 'fixed_voucher' ? `Voucher Amount (${symbol})` : 'Discount Value (%)'}
                 </label>
                 <input
                   type="number"

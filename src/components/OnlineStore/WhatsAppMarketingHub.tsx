@@ -22,6 +22,7 @@ import {
   Building2,
   Search
 } from 'lucide-react';
+import { useCurrency } from '../../utils/currency';
 
 interface WhatsAppMarketingHubProps {
   offers: OfferDeal[];
@@ -40,6 +41,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
   activeStore,
   onUpdateStoreWhatsApp
 }) => {
+  const { formatMoney, currency } = useCurrency();
   // WhatsApp Number Config
   const [businessWhatsApp, setBusinessWhatsApp] = useState(
     activeStore.whatsappPhone || activeStore.phone || '+254 700 111 222'
@@ -74,20 +76,20 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
       const discountTxt =
         selectedOffer.discountType === 'percentage'
           ? `${selectedOffer.discountValue}% OFF`
-          : `KSh ${selectedOffer.discountValue.toLocaleString()} OFF`;
+          : `${formatMoney(selectedOffer.discountValue)} OFF`;
 
       return `🔥 *SPECIAL OFFER FROM ${storeName.toUpperCase()}!* 🔥\n\n` +
         `Hey there! We have an exclusive deal for you:\n\n` +
         `🎁 *${selectedOffer.title}*\n` +
         `💰 *Discount:* ${discountTxt}\n` +
         `🎟️ *Use Promo Code:* \`${selectedOffer.code}\`\n` +
-        `${selectedOffer.minOrderAmount ? `📌 Min Order: KSh ${selectedOffer.minOrderAmount.toLocaleString()}\n` : ''}\n` +
+        `${selectedOffer.minOrderAmount ? `📌 Min Order: ${formatMoney(selectedOffer.minOrderAmount)}\n` : ''}\n` +
         `🛍️ *Shop & Apply Online:* ${storeLink}\n\n` +
         `Hurry while stock lasts! Reply to this WhatsApp message or call us at ${businessWhatsApp} to order directly!`;
     }
 
     if (templateType === 'new_arrival') {
-      const topProducts = products.slice(0, 3).map(p => `• *${p.name}* - KSh ${p.sellingPrice.toLocaleString()}`).join('\n');
+      const topProducts = products.slice(0, 3).map(p => `• *${p.name}* - ${formatMoney(p.sellingPrice)}`).join('\n');
       return `✨ *NEW STOCK ARRIVALS AT ${storeName.toUpperCase()}!* ✨\n\n` +
         `Check out our latest premium items in stock:\n\n` +
         `${topProducts}\n\n` +
@@ -98,7 +100,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
     if (templateType === 'debt_reminder' && selectedCustomer) {
       return `👋 *Hello ${selectedCustomer.name},*\n\n` +
         `This is a friendly statement update from *${storeName}*.\n\n` +
-        `💰 *Current Balance Due:* KSh ${selectedCustomer.currentBalanceDue.toLocaleString()}\n\n` +
+        `💰 *Current Balance Due:* ${formatMoney(selectedCustomer.currentBalanceDue)}\n\n` +
         `You can conveniently settle via M-Pesa Buy Goods / Till Number or visit our store branch. Reply here if you need any assistance!\n\n` +
         `Thank you for shopping with us! 🙏`;
     }
@@ -111,6 +113,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
   };
 
   const [customMessage, setCustomMessage] = useState(generateInitialMessage());
+  const [hasManualEdit, setHasManualEdit] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
 
   // Update message when parameters change
@@ -127,18 +130,18 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
       const discountTxt =
         offerObj.discountType === 'percentage'
           ? `${offerObj.discountValue}% OFF`
-          : `KSh ${offerObj.discountValue.toLocaleString()} OFF`;
+          : `${formatMoney(offerObj.discountValue)} OFF`;
 
       msg = `🔥 *SPECIAL OFFER FROM ${storeName.toUpperCase()}!* 🔥\n\n` +
         `Hey there! We have an exclusive deal for you:\n\n` +
         `🎁 *${offerObj.title}*\n` +
         `💰 *Discount:* ${discountTxt}\n` +
         `🎟️ *Use Promo Code:* *${offerObj.code}*\n` +
-        `${offerObj.minOrderAmount ? `📌 Min Order: KSh ${offerObj.minOrderAmount.toLocaleString()}\n` : ''}\n` +
+        `${offerObj.minOrderAmount ? `📌 Min Order: ${formatMoney(offerObj.minOrderAmount)}\n` : ''}\n` +
         `🛍️ *Shop & Apply Online:* ${storeLink}\n\n` +
         `Hurry while stock lasts! Reply to this WhatsApp message or call us at ${businessWhatsApp} to order directly!`;
     } else if (typeToUse === 'new_arrival') {
-      const topProducts = products.slice(0, 3).map(p => `• *${p.name}* - KSh ${p.sellingPrice.toLocaleString()}`).join('\n');
+      const topProducts = products.slice(0, 3).map(p => `• *${p.name}* - ${formatMoney(p.sellingPrice)}`).join('\n');
       msg = `✨ *NEW STOCK ARRIVALS AT ${storeName.toUpperCase()}!* ✨\n\n` +
         `Check out our latest premium items in stock:\n\n` +
         `${topProducts}\n\n` +
@@ -151,7 +154,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
 
       msg = `👋 *Hello ${custName},*\n\n` +
         `This is a friendly statement update from *${storeName}*.\n\n` +
-        `💰 *Current Balance Due:* KSh ${balance.toLocaleString()}\n\n` +
+        `💰 *Current Balance Due:* ${formatMoney(balance)}\n\n` +
         `You can conveniently settle via M-Pesa Buy Goods / Till Number or visit our store branch. Reply here if you need any assistance!\n\n` +
         `Thank you for shopping with us! 🙏`;
     } else {
@@ -162,8 +165,15 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
         `Fast delivery & instant digital receipts with every purchase!`;
     }
 
+    setHasManualEdit(false);
     setCustomMessage(msg);
   };
+
+  React.useEffect(() => {
+    if (!hasManualEdit) {
+      handleRegenerateMessage();
+    }
+  }, [currency]);
 
   // Clean phone number for wa.me API
   const formatPhoneForWhatsApp = (phoneStr: string) => {
@@ -347,7 +357,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
                     <span className="text-xs font-mono font-bold text-amber-400 bg-slate-900 px-2 py-1 rounded-md">
                       {offer.discountType === 'percentage'
                         ? `${offer.discountValue}% OFF`
-                        : `KSh ${offer.discountValue}`}
+                        : formatMoney(offer.discountValue)}
                     </span>
                   </div>
                 ))}
@@ -377,7 +387,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
                   <option value="all">📢 General Broadcast / Any Contact</option>
                   {customers.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} ({c.phone}) {c.currentBalanceDue > 0 ? `- Debt: KSh ${c.currentBalanceDue}` : ''}
+                      {c.name} ({c.phone}) {c.currentBalanceDue > 0 ? `- Debt: ${formatMoney(c.currentBalanceDue)}` : ''}
                     </option>
                   ))}
                 </select>
@@ -422,7 +432,10 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
               <textarea
                 rows={11}
                 value={customMessage}
-                onChange={(e) => setCustomMessage(e.target.value)}
+                onChange={(e) => {
+                  setHasManualEdit(true);
+                  setCustomMessage(e.target.value);
+                }}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-200 font-sans focus:outline-none focus:border-emerald-500 leading-relaxed"
               />
             </div>
@@ -479,7 +492,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
                   <div className="flex items-center gap-2">
                     {c.currentBalanceDue > 0 && (
                       <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px] font-mono px-2 py-0.5 rounded-md">
-                        Due: KSh {c.currentBalanceDue.toLocaleString()}
+                        Due: {formatMoney(c.currentBalanceDue)}
                       </span>
                     )}
 

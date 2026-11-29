@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { Product } from '../../types';
+import { useCurrency } from '../../utils/currency';
 
 export type PriceAdjustmentMode =
   | 'fixed'
@@ -53,6 +54,7 @@ export const BulkEditProductsModal: React.FC<BulkEditProductsModalProps> = ({
   onClose,
   onApplyBatch,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   // Price Update State
   const [enablePriceUpdate, setEnablePriceUpdate] = useState<boolean>(true);
   const [priceMode, setPriceMode] = useState<PriceAdjustmentMode>('percent');
@@ -202,12 +204,12 @@ export const BulkEditProductsModal: React.FC<BulkEditProductsModalProps> = ({
         return;
       }
       if (priceMode === 'fixed' && parsedNumericInput <= 0) {
-        setFormError('Fixed selling price must be greater than KSh 0.');
+        setFormError(`Fixed selling price must be greater than ${formatMoney(0)}.`);
         return;
       }
       if (zeroPriceCount > 0) {
         setFormError(
-          `${zeroPriceCount} selected item(s) would drop to KSh 0 or below. Adjust your reduction amount.`
+          `${zeroPriceCount} selected item(s) would drop to ${formatMoney(0)} or below. Adjust your reduction amount.`
         );
         return;
       }
@@ -261,14 +263,14 @@ export const BulkEditProductsModal: React.FC<BulkEditProductsModalProps> = ({
     const summaryParts: string[] = [];
     if (enablePriceUpdate && hasValidNumericInput) {
       if (priceMode === 'fixed') {
-        summaryParts.push(`Price set to KSh ${parsedNumericInput.toLocaleString()}`);
+        summaryParts.push(`Price set to ${formatMoney(parsedNumericInput)}`);
       } else if (priceMode === 'percent') {
         summaryParts.push(
           `Price adjusted by ${parsedNumericInput >= 0 ? '+' : ''}${parsedNumericInput}%`
         );
       } else if (priceMode === 'amount') {
         summaryParts.push(
-          `Price adjusted by ${parsedNumericInput >= 0 ? '+' : ''}KSh ${parsedNumericInput.toLocaleString()}`
+          `Price adjusted by ${parsedNumericInput >= 0 ? '+' : '-'}${formatMoney(Math.abs(parsedNumericInput))}`
         );
       } else if (priceMode === 'cost_markup') {
         summaryParts.push(`Price set to ${parsedNumericInput}% markup over cost`);
@@ -394,7 +396,7 @@ export const BulkEditProductsModal: React.FC<BulkEditProductsModalProps> = ({
                         : 'text-slate-300 hover:text-white hover:bg-slate-800'
                     }`}
                   >
-                    <span>± Fixed KSh</span>
+                    <span>± Fixed {symbol}</span>
                   </button>
                   <button
                     type="button"
@@ -425,13 +427,13 @@ export const BulkEditProductsModal: React.FC<BulkEditProductsModalProps> = ({
                   <div className="sm:col-span-7 space-y-1">
                     <label className="text-[11px] font-semibold text-slate-300 block">
                       {priceMode === 'percent' && 'Percentage Change (e.g., 10 for +10%, -15 for -15%)'}
-                      {priceMode === 'amount' && 'Amount Adjustment in KSh (e.g., 100 or -50)'}
-                      {priceMode === 'fixed' && 'New Selling Price for All Selected Items (KSh)'}
+                      {priceMode === 'amount' && `Amount Adjustment in ${symbol} (e.g., 100 or -50)`}
+                      {priceMode === 'fixed' && `New Selling Price for All Selected Items (${symbol})`}
                       {priceMode === 'cost_markup' && 'Markup % Above Cost Price (e.g., 25 for +25%)'}
                     </label>
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-slate-400">
-                        {priceMode === 'percent' || priceMode === 'cost_markup' ? '%' : 'KSh'}
+                        {priceMode === 'percent' || priceMode === 'cost_markup' ? '%' : symbol}
                       </span>
                       <input
                         type="number"
@@ -462,10 +464,10 @@ export const BulkEditProductsModal: React.FC<BulkEditProductsModalProps> = ({
                       className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-medium text-white focus:outline-none focus:border-sky-500"
                     >
                       <option value="exact">Exact Value</option>
-                      <option value="5">Nearest KSh 5</option>
-                      <option value="10">Nearest KSh 10</option>
-                      <option value="50">Nearest KSh 50</option>
-                      <option value="100">Nearest KSh 100</option>
+                      <option value="5">Nearest {symbol} 5</option>
+                      <option value="10">Nearest {symbol} 10</option>
+                      <option value="50">Nearest {symbol} 50</option>
+                      <option value="100">Nearest {symbol} 100</option>
                     </select>
                   </div>
                 </div>
@@ -698,7 +700,7 @@ export const BulkEditProductsModal: React.FC<BulkEditProductsModalProps> = ({
                         )}
                       </td>
                       <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-400">
-                        KSh {row.product.sellingPrice.toLocaleString()}
+                        {formatMoney(row.product.sellingPrice)}
                       </td>
                       <td className="px-3 py-2 text-right font-mono tabular-nums font-bold">
                         {row.priceChanged ? (
@@ -711,11 +713,11 @@ export const BulkEditProductsModal: React.FC<BulkEditProductsModalProps> = ({
                                 : 'text-emerald-400'
                             }
                           >
-                            KSh {row.nextPrice.toLocaleString()}
+                            {formatMoney(row.nextPrice)}
                           </span>
                         ) : (
                           <span className="text-slate-500">
-                            KSh {row.nextPrice.toLocaleString()}
+                            {formatMoney(row.nextPrice)}
                           </span>
                         )}
                       </td>

@@ -32,6 +32,7 @@ import {
   ReplenishmentSummary,
   ReplenishmentUrgency
 } from '../../utils/replenishment';
+import { useCurrency } from '../../utils/currency';
 
 interface PredictiveRestockModalProps {
   isOpen: boolean;
@@ -61,6 +62,7 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
   onOpenAiAssistantWithPrompt,
   currentUser
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [targetDaysCover, setTargetDaysCover] = useState<number>(21);
   const [activeTab, setActiveTab] = useState<'all' | 'critical' | 'reorder_soon' | 'overstocked'>('critical');
   const [searchQuery, setSearchQuery] = useState('');
@@ -197,8 +199,8 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
       'Days Runway Left',
       'Urgency',
       'Recommended Order Qty',
-      'Unit Cost (KSh)',
-      'Total Estimated Cost (KSh)',
+      `Unit Cost (${symbol})`,
+      `Total Estimated Cost (${symbol})`,
       'Supplier',
     ];
 
@@ -366,7 +368,7 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
               <DollarSign className="w-4 h-4" />
             </div>
             <div className="flex items-baseline gap-1">
-              <span className="text-xs font-bold text-indigo-300">KSh</span>
+              <span className="text-xs font-bold text-indigo-300">{symbol}</span>
               <span className="text-xl sm:text-2xl font-black text-white">
                 {summary.totalWorkingCapitalNeeded.toLocaleString()}
               </span>
@@ -773,10 +775,10 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
                       {/* Cost Details */}
                       <td className="py-3 px-3 text-right">
                         <div className="font-bold text-white">
-                          KSh {itemTotalCost.toLocaleString()}
+                          {formatMoney(itemTotalCost)}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          @ KSh {item.costPrice.toLocaleString()} cost
+                          @ {formatMoney(item.costPrice)} cost
                         </div>
                       </td>
 
@@ -850,7 +852,7 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
             <div>
               <span className="text-slate-400">Total Purchase Value:</span>{' '}
               <span className="font-black text-emerald-400">
-                KSh {totalAdjustedCost.toLocaleString()}
+                {formatMoney(totalAdjustedCost)}
               </span>
             </div>
           </div>

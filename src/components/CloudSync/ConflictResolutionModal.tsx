@@ -21,6 +21,7 @@ import {
   formatPreciseTimestamp,
 } from '../../utils/syncConflicts';
 import { playButtonSound } from '../../utils/uiFeedback';
+import { formatMoney } from '../../utils/currency';
 
 interface ConflictResolutionModalProps {
   isOpen: boolean;
@@ -47,10 +48,7 @@ function formatDeltaLabel(diff: ConflictFieldDiff): string | null {
   const sign = diff.numericDelta > 0 ? '+' : '-';
   const abs = Math.abs(diff.numericDelta);
   if (diff.isCurrency) {
-    return `${sign}KSh ${abs.toLocaleString('en-KE', {
-      minimumFractionDigits: Number.isInteger(abs) ? 0 : 2,
-      maximumFractionDigits: 2,
-    })}`;
+    return `${sign}${formatMoney(abs, { showDecimals: !Number.isInteger(abs) })}`;
   }
   return `${sign}${abs.toLocaleString()}`;
 }

@@ -32,6 +32,7 @@ import {
   getAiWelcomeText,
   useI18n,
 } from '../../utils/i18n';
+import { useCurrency } from '../../utils/currency';
 
 interface AIAssistantModalProps {
   isOpen: boolean;
@@ -242,6 +243,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
   onOpenPredictiveRestock,
 }) => {
   const { lang, langConfig, dir, t } = useI18n();
+  const { formatMoney } = useCurrency();
   const [messages, setMessages] = useState<Message[]>(() =>
     safeGetJSON<Message[]>(
       'retail_pos_ai_messages',
@@ -500,7 +502,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             </span>
             <span className="hidden sm:inline text-slate-600 shrink-0">•</span>
             <span className="hidden sm:inline text-slate-400 shrink-0 whitespace-nowrap text-[11px]">
-              Today: <strong className="text-emerald-400 font-mono">KSh {totalSalesToday.toLocaleString()}</strong>
+              Today: <strong className="text-emerald-400 font-mono">{formatMoney(totalSalesToday)}</strong>
             </span>
           </div>
 

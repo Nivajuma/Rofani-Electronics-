@@ -23,7 +23,7 @@ import {
   User as UserIcon
 } from 'lucide-react';
 import { PurchaseOrder, PurchaseOrderItem, Supplier, Product, User } from '../../types';
-import { formatKSh } from '../../utils/currency';
+import { formatKSh, useCurrency } from '../../utils/currency';
 import { useItemSettings } from '../../utils/itemSettings';
 
 interface PurchasingViewProps {
@@ -47,6 +47,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   currentUser,
   activeStoreId,
 }) => {
+  const { symbol } = useCurrency();
   const [itemSettings] = useItemSettings(activeStoreId);
   const showImageUI = itemSettings.enableProductImages;
   const autoZeroMargin = itemSettings.autoSetSellingPriceZeroMargin;
@@ -836,7 +837,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                           </div>
 
                           <div className="w-32">
-                            <label className="block text-[10px] text-slate-400 mb-1">Unit Cost (KSh)</label>
+                            <label className="block text-[10px] text-slate-400 mb-1">Unit Cost ({symbol})</label>
                             <input
                               type="number"
                               min="0"

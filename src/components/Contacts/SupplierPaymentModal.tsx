@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, DollarSign, CheckCircle2, Building2, Phone, CreditCard, FileText } from 'lucide-react';
 import { Supplier, PaymentMethod, User } from '../../types';
+import { useCurrency } from '../../utils/currency';
 
 interface SupplierPaymentModalProps {
   isOpen: boolean;
@@ -23,14 +24,26 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
   currentUser,
   onRecordPayment,
 }) => {
-  if (!isOpen || !supplier) return null;
-
-  const currentDebt = supplier.currentBalanceDue || 0;
+  const { formatMoney, symbol } = useCurrency();
+  const currentDebt = supplier?.currentBalanceDue || 0;
   const [amount, setAmount] = useState(currentDebt > 0 ? currentDebt.toString() : '0');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('mpesa');
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
+
+  React.useEffect(() => {
+    if (isOpen && supplier) {
+      const debt = supplier.currentBalanceDue || 0;
+      setAmount(debt > 0 ? debt.toString() : '0');
+      setPaymentMethod('mpesa');
+      setReference('');
+      setNotes('');
+      setError('');
+    }
+  }, [isOpen, supplier?.id, supplier?.currentBalanceDue]);
+
+  if (!isOpen || !supplier) return null;
 
   const handleQuickAmount = (val: number) => {
     setAmount(val.toString());
@@ -93,7 +106,7 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
               Outstanding Accounts Payable
             </span>
             <div className="text-2xl font-black text-rose-400 font-mono">
-              KSh {currentDebt.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              {formatMoney(currentDebt, { showDecimals: true })}
             </div>
           </div>
           <div className="text-right">
@@ -101,7 +114,7 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
               Total Lifetime Restock
             </span>
             <div className="text-sm font-bold text-slate-200 font-mono">
-              KSh {supplier.totalSuppliedValue.toLocaleString()}
+              {formatMoney(supplier.totalSuppliedValue || 0)}
             </div>
           </div>
         </div>
@@ -130,14 +143,14 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
                 onClick={() => handleQuickAmount(Math.round(currentDebt / 2))}
                 className="py-2 px-3 bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 rounded-xl font-semibold transition"
               >
-                50% (KSh {Math.round(currentDebt / 2).toLocaleString()})
+                50% ({formatMoney(Math.round(currentDebt / 2))})
               </button>
               <button
                 type="button"
                 onClick={() => handleQuickAmount(10000)}
                 className="py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl font-semibold transition"
               >
-                KSh 10,000
+                {formatMoney(10000)}
               </button>
             </div>
           </div>
@@ -145,7 +158,7 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
           {/* Amount Input */}
           <div>
             <label className="block text-slate-300 font-semibold mb-1">
-              Payment Amount (KSh) <span className="text-rose-400">*</span>
+              Payment Amount ({symbol}) <span className="text-rose-400">*</span>
             </label>
             <div className="relative">
               <input

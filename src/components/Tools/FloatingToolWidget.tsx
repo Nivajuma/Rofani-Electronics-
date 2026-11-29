@@ -14,16 +14,12 @@ import {
   GripVertical
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { STORE_CURRENCIES, useCurrency } from '../../utils/currency';
 
 const CURRENCIES: Record<string, { symbol: string; rateToUSD: number; name: string }> = {
-  USD: { symbol: '$', rateToUSD: 1, name: 'US Dollar' },
-  EUR: { symbol: '€', rateToUSD: 0.92, name: 'Euro' },
-  GBP: { symbol: '£', rateToUSD: 0.78, name: 'British Pound' },
-  KES: { symbol: 'KSh', rateToUSD: 129.50, name: 'Kenyan Shilling (M-Pesa)' },
-  INR: { symbol: '₹', rateToUSD: 83.50, name: 'Indian Rupee (UPI)' },
-  NGN: { symbol: '₦', rateToUSD: 1520.00, name: 'Nigerian Naira' },
-  ZAR: { symbol: 'R', rateToUSD: 18.20, name: 'South African Rand' },
-  AED: { symbol: 'AED', rateToUSD: 3.67, name: 'UAE Dirham' },
+  ...Object.fromEntries(
+    STORE_CURRENCIES.map((c) => [c.code, { symbol: c.symbol, rateToUSD: c.defaultRatePerUSD, name: c.name }])
+  ),
   CAD: { symbol: 'C$', rateToUSD: 1.36, name: 'Canadian Dollar' },
   AUD: { symbol: 'A$', rateToUSD: 1.51, name: 'Australian Dollar' },
 };
@@ -33,6 +29,7 @@ interface FloatingToolWidgetProps {
 }
 
 export const FloatingToolWidget: React.FC<FloatingToolWidgetProps> = ({ onNavigateTab }) => {
+  const { currency: storeCurrency, symbol, formatMoney } = useCurrency();
   const [isOpen, setIsOpen] = useState<boolean>(() =>
     safeGetJSON<boolean>('retail_pos_float_tool_open', false, (val) => typeof val === 'boolean')
   );
@@ -75,18 +72,29 @@ export const FloatingToolWidget: React.FC<FloatingToolWidgetProps> = ({ onNaviga
 
   // Currency Converter State
   const [fromCurr, setFromCurr] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_float_from_curr', 'USD', (val) => typeof val === 'string')
+    safeGetJSON<string>('retail_pos_float_from_curr', storeCurrency || 'KES', (val) => typeof val === 'string')
   );
   useEffect(() => {
     safeSetJSON('retail_pos_float_from_curr', fromCurr);
   }, [fromCurr]);
 
   const [toCurr, setToCurr] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_float_to_curr', 'KES', (val) => typeof val === 'string')
+    safeGetJSON<string>(
+      'retail_pos_float_to_curr',
+      storeCurrency === 'USD' ? 'KES' : 'USD',
+      (val) => typeof val === 'string'
+    )
   );
   useEffect(() => {
     safeSetJSON('retail_pos_float_to_curr', toCurr);
   }, [toCurr]);
+
+  useEffect(() => {
+    if (storeCurrency && CURRENCIES[storeCurrency]) {
+      setFromCurr(storeCurrency);
+      setToCurr((prev) => (prev === storeCurrency ? (storeCurrency === 'USD' ? 'KES' : 'USD') : prev));
+    }
+  }, [storeCurrency]);
 
   const [currAmount, setCurrAmount] = useState<string>(() =>
     safeGetJSON<string>('retail_pos_float_curr_amount', '100', (val) => typeof val === 'string')
@@ -370,7 +378,7 @@ export const FloatingToolWidget: React.FC<FloatingToolWidgetProps> = ({ onNaviga
                           title="Switch to POS / Sell view"
                         >
                           <ShoppingBag className="w-3 h-3 text-blue-400" />
-                          <span>Use in Sell (${calcDisplay})</span>
+                          <span>Use in Sell ({symbol} {calcDisplay})</span>
                         </button>
 
                         <button
@@ -454,7 +462,7 @@ export const FloatingToolWidget: React.FC<FloatingToolWidgetProps> = ({ onNaviga
                     <div className="flex gap-2">
                       <input
                         type="number"
-                        placeholder="Cash tendered (KSh)"
+                        placeholder={`Cash tendered (${symbol})`}
                         value={calcTotalPaid === '0' ? '' : calcTotalPaid}
                         onFocus={(e) => e.target.select()}
                         onChange={(e) => setCalcTotalPaid(e.target.value)}
@@ -469,7 +477,7 @@ export const FloatingToolWidget: React.FC<FloatingToolWidgetProps> = ({ onNaviga
                     </div>
                     {calcChangeDue !== null && (
                       <div className={`p-2 rounded-lg text-center font-semibold text-xs ${calcChangeDue >= 0 ? 'bg-emerald-950/60 border border-emerald-800/80 text-emerald-400' : 'bg-red-950/60 border border-red-800/80 text-red-400'}`}>
-                        {calcChangeDue >= 0 ? `Change to return: KSh ${calcChangeDue.toLocaleString(undefined, { minimumFractionDigits: 2 })}` : `Shortfall amount: KSh ${Math.abs(calcChangeDue).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
+                        {calcChangeDue >= 0 ? `Change to return: ${formatMoney(calcChangeDue, { showDecimals: true })}` : `Shortfall amount: ${formatMoney(Math.abs(calcChangeDue), { showDecimals: true })}`}
                       </div>
                     )}
                   </div>

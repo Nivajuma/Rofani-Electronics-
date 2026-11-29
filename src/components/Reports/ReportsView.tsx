@@ -42,6 +42,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useTransactionSettings } from '../../utils/transactionSettings';
 import { useI18n } from '../../utils/i18n';
+import { useCurrency } from '../../utils/currency';
 
 interface ReportsViewProps {
   transactions: Transaction[];
@@ -100,6 +101,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onOpenMultiBranch,
 }) => {
   const { dir, t } = useI18n();
+  const { symbol, formatMoney } = useCurrency();
   const [txSettings] = useTransactionSettings(activeStoreId);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedReport, setSelectedReport] = useState<ReportItem | null>(null);
@@ -568,7 +570,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const handleShareWhatsApp = async () => {
-    const rawText = `📊 Rofani POS - ${selectedReport?.title}\nPeriod: ${datePreset.toUpperCase()}\nRevenue: KSh ${reportData?.totalRev.toLocaleString()}`;
+    const rawText = `📊 Rofani POS - ${selectedReport?.title}\nPeriod: ${datePreset.toUpperCase()}\nRevenue: ${formatMoney(reportData?.totalRev || 0)}`;
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({ title: selectedReport?.title || 'Sales Report', text: rawText });
@@ -610,11 +612,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       doc.setFontSize(14);
       doc.text(`Rofani POS - Sales Report (${dateGroup.dateStr})`, 14, 16);
       doc.setFontSize(10);
-      doc.text(`Receipts: ${dateGroup.transactions.length}   |   Total Sales: KSh ${totalDateRevenue.toLocaleString()}`, 14, 23);
+      doc.text(`Receipts: ${dateGroup.transactions.length}   |   Total Sales: ${formatMoney(totalDateRevenue)}`, 14, 23);
 
       autoTable(doc, {
         startY: 28,
-        head: [['Item Name', 'SKU', 'Qty Sold', 'Avg Price (KSh)', 'Total (KSh)']],
+        head: [['Item Name', 'SKU', 'Qty Sold', `Avg Price (${symbol})`, `Total (${symbol})`]],
         body: items.map((item) => {
           const avgPrice = item.prices.length > 0 ? item.prices.reduce((a, b) => a + b, 0) / item.prices.length : 0;
           return [
@@ -637,7 +639,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     try {
       const items = getAggregatedSaleDateItems(dateGroup);
       const rows = [
-        ['Date', 'Item Name', 'SKU', 'Qty Sold', 'Avg Price (KSh)', 'Total Revenue (KSh)'].join(','),
+        ['Date', 'Item Name', 'SKU', 'Qty Sold', `Avg Price (${symbol})`, `Total Revenue (${symbol})`].join(','),
         ...items.map((item) => {
           const avgPrice = item.prices.length > 0 ? Math.round(item.prices.reduce((a, b) => a + b, 0) / item.prices.length) : 0;
           const safeName = `"${String(item.name).replace(/"/g, '""')}"`;
@@ -661,7 +663,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const handleShareDailySales = async (dateGroup: { dateStr: string; transactions: Transaction[] }, totalDateRevenue: number) => {
-    const rawText = `📊 Rofani POS - Sales on ${dateGroup.dateStr}\nTotal Sales: KSh ${totalDateRevenue.toLocaleString()}\nTransactions: ${dateGroup.transactions.length}`;
+    const rawText = `📊 Rofani POS - Sales on ${dateGroup.dateStr}\nTotal Sales: ${formatMoney(totalDateRevenue)}\nTransactions: ${dateGroup.transactions.length}`;
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({ title: `Sales on ${dateGroup.dateStr}`, text: rawText });
@@ -917,14 +919,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
                         <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Combined Group Sales</p>
                         <p className="text-base sm:text-lg font-black text-sky-400 font-mono mt-1">
-                          KSh {Math.round(multiBranchReport.totals.salesTotal).toLocaleString()}
+                          {formatMoney(Math.round(multiBranchReport.totals.salesTotal))}
                         </p>
                         <p className="text-[10px] text-slate-400 mt-0.5">{multiBranchReport.totals.transactionsCount} receipts</p>
                       </div>
                       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
                         <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Expenses &amp; Wages</p>
                         <p className="text-base sm:text-lg font-black text-amber-400 font-mono mt-1">
-                          KSh {Math.round(multiBranchReport.totals.expensesTotal + multiBranchReport.totals.wagesTotal).toLocaleString()}
+                          {formatMoney(Math.round(multiBranchReport.totals.expensesTotal + multiBranchReport.totals.wagesTotal))}
                         </p>
                         <p className="text-[10px] text-slate-400 mt-0.5">
                           Exp {Math.round(multiBranchReport.totals.expensesTotal).toLocaleString()} • Wages {Math.round(multiBranchReport.totals.wagesTotal).toLocaleString()}
@@ -933,14 +935,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
                         <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Combined Net Profit</p>
                         <p className={`text-base sm:text-lg font-black font-mono mt-1 ${multiBranchReport.totals.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          KSh {Math.round(multiBranchReport.totals.netProfit).toLocaleString()}
+                          {formatMoney(Math.round(multiBranchReport.totals.netProfit))}
                         </p>
                         <p className="text-[10px] text-slate-400 mt-0.5">After COGS, expenses &amp; wages</p>
                       </div>
                       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
                         <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Group Stock Valuation</p>
                         <p className="text-base sm:text-lg font-black text-purple-400 font-mono mt-1">
-                          KSh {Math.round(multiBranchReport.totals.stockValue).toLocaleString()}
+                          {formatMoney(Math.round(multiBranchReport.totals.stockValue))}
                         </p>
                         <p className="text-[10px] text-slate-400 mt-0.5">
                           {multiBranchReport.totals.outlierCount > 0 ? `${multiBranchReport.totals.outlierCount} variance alert(s)` : 'All branches healthy'}
@@ -1006,25 +1008,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                 <div>
                                   <p className="text-[10px] text-slate-400">Sales</p>
                                   <p className="font-mono font-bold text-sky-400">
-                                    KSh {Math.round(branchSummary.salesTotal).toLocaleString()}
+                                    {formatMoney(Math.round(branchSummary.salesTotal))}
                                   </p>
                                 </div>
                                 <div>
                                   <p className="text-[10px] text-slate-400">Exp + Wages</p>
                                   <p className="font-mono font-bold text-amber-400">
-                                    KSh {Math.round(branchSummary.expensesTotal + branchSummary.wagesTotal).toLocaleString()}
+                                    {formatMoney(Math.round(branchSummary.expensesTotal + branchSummary.wagesTotal))}
                                   </p>
                                 </div>
                                 <div>
                                   <p className="text-[10px] text-slate-400">Net Profit</p>
                                   <p className={`font-mono font-bold ${branchSummary.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                    KSh {Math.round(branchSummary.netProfit).toLocaleString()}
+                                    {formatMoney(Math.round(branchSummary.netProfit))}
                                   </p>
                                 </div>
                               </div>
 
                               <div className="flex items-center justify-between text-[11px] text-slate-400">
-                                <span>Stock Value: <strong className="text-slate-200 font-mono">KSh {Math.round(branchSummary.stockValue).toLocaleString()}</strong></span>
+                                <span>Stock Value: <strong className="text-slate-200 font-mono">{formatMoney(Math.round(branchSummary.stockValue))}</strong></span>
                                 <span>Low Stock: <strong className={branchSummary.lowStockCount > 0 ? 'text-amber-400' : 'text-slate-300'}>{branchSummary.lowStockCount}</strong> • Out: <strong className={branchSummary.outOfStockCount > 0 ? 'text-rose-400' : 'text-slate-300'}>{branchSummary.outOfStockCount}</strong></span>
                               </div>
 
@@ -1086,7 +1088,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="grid grid-cols-3 gap-3">
                   <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-400 font-semibold">Total Revenue</div>
-                    <div className="text-base font-extrabold text-blue-400 font-mono">KSh {reportData.totalRev.toLocaleString()}</div>
+                    <div className="text-base font-extrabold text-blue-400 font-mono">{formatMoney(reportData.totalRev)}</div>
                   </div>
                   <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-400 font-semibold">Transactions Count</div>
@@ -1094,7 +1096,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                   <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-400 font-semibold">Gross Profit</div>
-                    <div className="text-base font-extrabold text-emerald-400 font-mono">KSh {reportData.grossProfit.toLocaleString()}</div>
+                    <div className="text-base font-extrabold text-emerald-400 font-mono">{formatMoney(reportData.grossProfit)}</div>
                   </div>
                 </div>
 
@@ -1123,7 +1125,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             </div>
                             <div className="text-slate-300 text-center font-bold">{group.totalCount} Transactions</div>
                             <div className="text-right font-extrabold text-blue-400 flex items-center justify-end gap-2">
-                              <span>KSh {group.totalRev.toLocaleString()}</span>
+                              <span>{formatMoney(group.totalRev)}</span>
                               <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-0.5 transition-transform" />
                             </div>
                           </div>
@@ -1142,7 +1144,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-400 font-semibold">Total Purchases Cost</div>
                     <div className="text-base font-extrabold text-purple-400 font-mono">
-                      KSh {reportData.purchasesByDate.reduce((s, p) => s + p.totalCost, 0).toLocaleString()}
+                      {formatMoney(reportData.purchasesByDate.reduce((s, p) => s + p.totalCost, 0))}
                     </div>
                   </div>
                   <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
@@ -1178,7 +1180,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             </div>
                             <div className="text-slate-300 text-center font-bold">{group.totalCount} Purchase Orders</div>
                             <div className="text-right font-extrabold text-purple-400 flex items-center justify-end gap-2">
-                              <span>KSh {group.totalCost.toLocaleString()}</span>
+                              <span>{formatMoney(group.totalCost)}</span>
                               <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-0.5 transition-transform" />
                             </div>
                           </div>
@@ -1234,8 +1236,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             </span>
                           </span>
                           <span className="text-slate-600">{party.phone || 'N/A'}</span>
-                          <span className="font-bold text-emerald-600">KSh {party.totalSales.toLocaleString()}</span>
-                          <span className="text-right font-extrabold text-rose-600">KSh {(party.currentBalanceDue || 0).toLocaleString()}</span>
+                          <span className="font-bold text-emerald-600">{formatMoney(party.totalSales)}</span>
+                          <span className="text-right font-extrabold text-rose-600">{formatMoney(party.currentBalanceDue || 0)}</span>
                         </div>
                       ))}
                     </div>
@@ -1254,15 +1256,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-500 font-semibold">Principal / Opening</div>
-                    <div className="text-sm font-extrabold text-slate-800 font-mono">KSh 150,000</div>
+                    <div className="text-sm font-extrabold text-slate-800 font-mono">{formatMoney(150000)}</div>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-500 font-semibold">Payments Made</div>
-                    <div className="text-sm font-extrabold text-emerald-600 font-mono">KSh 95,000</div>
+                    <div className="text-sm font-extrabold text-emerald-600 font-mono">{formatMoney(95000)}</div>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-500 font-semibold">Net Balance Due</div>
-                    <div className="text-sm font-extrabold text-rose-600 font-mono">KSh 55,000</div>
+                    <div className="text-sm font-extrabold text-rose-600 font-mono">{formatMoney(55000)}</div>
                   </div>
                 </div>
 
@@ -1284,10 +1286,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         <div key={idx} className="p-3 grid grid-cols-6 gap-2 items-center hover:bg-slate-100 transition font-mono text-xs w-full">
                           <span className="font-bold text-slate-800 font-sans">{item.name}</span>
                           <span className="text-slate-600">{item.acc}</span>
-                          <span>KSh {item.principal.toLocaleString()}</span>
+                          <span>{formatMoney(item.principal)}</span>
                           <span className="text-slate-600">{item.interest}</span>
-                          <span className="text-emerald-600">KSh {item.paid.toLocaleString()}</span>
-                          <span className="text-right font-extrabold text-rose-600">KSh {item.balance.toLocaleString()}</span>
+                          <span className="text-emerald-600">{formatMoney(item.paid)}</span>
+                          <span className="text-right font-extrabold text-rose-600">{formatMoney(item.balance)}</span>
                         </div>
                       ))}
                     </div>
@@ -1313,7 +1315,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-500 font-semibold">Total Stock Valuation</div>
                     <div className="text-base font-extrabold text-purple-600 font-mono">
-                      KSh {reportData.products.reduce((s, p) => s + (p.stockQuantity * (p.costPrice || p.sellingPrice)), 0).toLocaleString()}
+                      {formatMoney(reportData.products.reduce((s, p) => s + (p.stockQuantity * (p.costPrice || p.sellingPrice)), 0))}
                     </div>
                   </div>
                 </div>
@@ -1348,9 +1350,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             </span>
                           </span>
                           <span className="text-center font-bold text-blue-600">{p.stockQuantity} {p.unit}</span>
-                          <span className="text-right">KSh {(p.costPrice || 0).toLocaleString()} / {p.sellingPrice.toLocaleString()}</span>
+                          <span className="text-right">{formatMoney(p.costPrice || 0)} / {p.sellingPrice.toLocaleString()}</span>
                           <span className="text-right font-extrabold text-purple-600">
-                            KSh {(p.stockQuantity * (p.costPrice || p.sellingPrice)).toLocaleString()}
+                            {formatMoney(p.stockQuantity * (p.costPrice || p.sellingPrice))}
                           </span>
                         </div>
                       ))}
@@ -1398,7 +1400,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="grid grid-cols-3 gap-3">
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-500 font-semibold">Total Discounts Granted</div>
-                    <div className="text-base font-extrabold text-amber-600 font-mono">KSh {reportData.totalItemDiscounts.toLocaleString()}</div>
+                    <div className="text-base font-extrabold text-amber-600 font-mono">{formatMoney(reportData.totalItemDiscounts)}</div>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-500 font-semibold">Active Categories</div>
@@ -1424,9 +1426,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         <div key={idx} className="p-3 grid grid-cols-5 gap-2 items-center hover:bg-slate-100 transition font-mono text-xs w-full">
                           <span className="font-bold text-slate-800 font-sans">{cat.category}</span>
                           <span className="text-blue-600 font-bold">{cat.count} Items</span>
-                          <span className="text-amber-600">KSh {Math.round(reportData.totalItemDiscounts / Math.max(1, reportData.categories.length)).toLocaleString()}</span>
-                          <span className="text-emerald-600 font-bold">KSh {Math.round(reportData.totalRev / Math.max(1, reportData.categories.length)).toLocaleString()}</span>
-                          <span className="text-right font-extrabold text-purple-600">KSh {cat.value.toLocaleString()}</span>
+                          <span className="text-amber-600">{formatMoney(Math.round(reportData.totalItemDiscounts / Math.max(1, reportData.categories.length)))}</span>
+                          <span className="text-emerald-600 font-bold">{formatMoney(Math.round(reportData.totalRev / Math.max(1, reportData.categories.length)))}</span>
+                          <span className="text-right font-extrabold text-purple-600">{formatMoney(cat.value)}</span>
                         </div>
                       ))}
                     </div>
@@ -1441,7 +1443,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl flex items-center justify-between">
                   <div>
                     <div className="text-[11px] text-slate-500 font-semibold">Total Operating Expenses</div>
-                    <div className="text-base font-extrabold text-rose-600 font-mono">KSh {reportData.totalExpenses.toLocaleString()}</div>
+                    <div className="text-base font-extrabold text-rose-600 font-mono">{formatMoney(reportData.totalExpenses)}</div>
                   </div>
                   <div className="text-right text-[11px] text-slate-400">Tracked across recurrent vendor bills & utilities</div>
                 </div>
@@ -1451,7 +1453,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <span>Expense Title</span>
                     <span>Category</span>
                     <span>Date</span>
-                    <span className="text-right">Amount (KSh)</span>
+                    <span className="text-right">Amount ({symbol})</span>
                   </div>
                   <div className="w-full overflow-x-auto">
                     <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[600px]">
@@ -1464,7 +1466,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             </span>
                           </span>
                           <span className="text-slate-600">{new Date(e.date).toLocaleDateString()}</span>
-                          <span className="text-right font-bold text-rose-600">KSh {e.amount.toLocaleString()}</span>
+                          <span className="text-right font-bold text-rose-600">{formatMoney(e.amount)}</span>
                         </div>
                       ))}
                     </div>
@@ -1498,7 +1500,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <span className="text-[10px] text-blue-600 font-bold group-hover:underline">Tap &gt;</span>
                     </div>
                     <div className="text-base font-extrabold text-blue-600 font-mono">
-                      KSh {reportData.totalRev.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {formatMoney(reportData.totalRev, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                     <div className="text-[10px] text-slate-400">{reportData.txCount} transactions</div>
                   </div>
@@ -1512,9 +1514,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <span className="text-[10px] text-emerald-600 font-bold group-hover:underline">Tap &gt;</span>
                     </div>
                     <div className="text-base font-extrabold text-emerald-600 font-mono">
-                      KSh {reportData.grossProfit.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {formatMoney(reportData.grossProfit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
-                    <div className="text-[10px] text-slate-400">COGS: KSh {reportData.totalCogs.toLocaleString()}</div>
+                    <div className="text-[10px] text-slate-400">COGS: {formatMoney(reportData.totalCogs)}</div>
                   </div>
 
                   <div
@@ -1526,7 +1528,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <span className="text-[10px] text-amber-700 font-bold group-hover:underline">Tap &gt;</span>
                     </div>
                     <div className="text-base font-extrabold text-amber-600 font-mono">
-                      KSh {reportData.totalItemDiscounts.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {formatMoney(reportData.totalItemDiscounts, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                     <div className="text-[10px] text-amber-500">Promos & Markdowns</div>
                   </div>
@@ -1540,7 +1542,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <span className="text-[10px] text-emerald-600 font-bold group-hover:underline">Tap &gt;</span>
                     </div>
                     <div className={`text-base font-extrabold font-mono ${reportData.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                      {reportData.totalRev === 0 ? 'KSh 0.00' : `KSh ${reportData.netProfit.toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
+                      {reportData.totalRev === 0 ? formatMoney(0, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : formatMoney(reportData.netProfit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                     <div className="text-[10px] text-slate-400">
                       {reportData.totalRev === 0 ? 'No sales recorded for this period' : 'After Expenses & Tax'}
@@ -1584,7 +1586,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                               </div>
                               <div className="flex items-center gap-3">
                                 <div className="text-right">
-                                  <div className="font-mono font-bold text-emerald-600">KSh {p.sellingPrice.toLocaleString()}</div>
+                                  <div className="font-mono font-bold text-emerald-600">{formatMoney(p.sellingPrice)}</div>
                                   <div className="text-[10px] text-slate-500 font-mono font-bold">Stock: {p.stockQuantity} {p.unit}</div>
                                 </div>
                                 <ChevronRight className="w-4 h-4 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
@@ -1621,7 +1623,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                               </div>
                               <div className="flex items-center gap-3">
                                 <div className="text-right font-mono font-bold text-blue-600">
-                                  KSh {tx.grandTotal.toLocaleString()}
+                                  {formatMoney(tx.grandTotal)}
                                 </div>
                                 <button
                                   type="button"
@@ -1724,11 +1726,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                 <div className="text-slate-500 font-semibold">Selling Price</div>
-                <div className="text-sm font-bold text-emerald-600 font-mono">KSh {selectedProductAudit.sellingPrice.toLocaleString()}</div>
+                <div className="text-sm font-bold text-emerald-600 font-mono">{formatMoney(selectedProductAudit.sellingPrice)}</div>
               </div>
               <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                 <div className="text-slate-500 font-semibold">Cost Price (COGS)</div>
-                <div className="text-sm font-bold text-slate-700 font-mono">KSh {(selectedProductAudit.costPrice || 0).toLocaleString()}</div>
+                <div className="text-sm font-bold text-slate-700 font-mono">{formatMoney(selectedProductAudit.costPrice || 0)}</div>
               </div>
               <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                 <div className="text-slate-500 font-semibold">Current Stock Qty</div>
@@ -1736,7 +1738,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
               <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                 <div className="text-slate-500 font-semibold">Stock Valuation</div>
-                <div className="text-sm font-bold text-purple-600 font-mono">KSh {(selectedProductAudit.stockQuantity * (selectedProductAudit.costPrice || selectedProductAudit.sellingPrice)).toLocaleString()}</div>
+                <div className="text-sm font-bold text-purple-600 font-mono">{formatMoney(selectedProductAudit.stockQuantity * (selectedProductAudit.costPrice || selectedProductAudit.sellingPrice))}</div>
               </div>
             </div>
 
@@ -1803,11 +1805,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                 <div className="text-slate-500 font-semibold">Total Trade Volume</div>
-                <div className="text-sm font-bold text-emerald-600 font-mono">KSh {selectedPartyLedger.totalSales.toLocaleString()}</div>
+                <div className="text-sm font-bold text-emerald-600 font-mono">{formatMoney(selectedPartyLedger.totalSales)}</div>
               </div>
               <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                 <div className="text-slate-500 font-semibold">Outstanding Balance Due</div>
-                <div className="text-sm font-bold text-rose-600 font-mono">KSh {(selectedPartyLedger.currentBalanceDue || 0).toLocaleString()}</div>
+                <div className="text-sm font-bold text-rose-600 font-mono">{formatMoney(selectedPartyLedger.currentBalanceDue || 0)}</div>
               </div>
             </div>
 
@@ -1828,7 +1830,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <p className="text-[10px] text-slate-500">Store Counter Checkout</p>
                   </div>
                   <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded">Settled</span>
-                  <span className="text-right font-bold text-blue-600">KSh 15,400</span>
+                  <span className="text-right font-bold text-blue-600">{formatMoney(15400)}</span>
                 </div>
               </div>
             </div>
@@ -1882,7 +1884,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <div className="text-[10px] text-slate-500 font-mono">SKU: {item.product.sku}</div>
                   </div>
                   <div className="font-mono text-right">
-                    {item.quantity} × {item.unitPrice.toLocaleString()} = <span className="font-bold text-blue-600">KSh {(item.quantity * item.unitPrice).toLocaleString()}</span>
+                    {item.quantity} × {item.unitPrice.toLocaleString()} = <span className="font-bold text-blue-600">{formatMoney(item.quantity * item.unitPrice)}</span>
                   </div>
                 </div>
               ))}
@@ -1895,11 +1897,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
               <div className="flex justify-between text-slate-600">
                 <span>Amount Paid:</span>
-                <span className="font-bold text-emerald-600">KSh {selectedTransactionDetail.amountPaid.toLocaleString()}</span>
+                <span className="font-bold text-emerald-600">{formatMoney(selectedTransactionDetail.amountPaid)}</span>
               </div>
               <div className="flex justify-between text-slate-600 border-t border-slate-200 pt-2 font-bold text-sm">
                 <span>Grand Total:</span>
-                <span className="text-blue-600">KSh {selectedTransactionDetail.grandTotal.toLocaleString()}</span>
+                <span className="text-blue-600">{formatMoney(selectedTransactionDetail.grandTotal)}</span>
               </div>
             </div>
           </div>
@@ -1980,33 +1982,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3 font-mono w-full">
               {selectedMetricDetail === 'revenue' && (
                 <>
-                  <div className="flex justify-between"><span>Cash Collected:</span><span className="font-bold text-emerald-600">KSh {reportData.totalCollected.toLocaleString()}</span></div>
-                  <div className="flex justify-between"><span>Credit / Balance Due:</span><span className="font-bold text-amber-600">KSh {reportData.totalBalance.toLocaleString()}</span></div>
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Total Revenue:</span><span className="text-blue-600">KSh {reportData.totalRev.toLocaleString()}</span></div>
+                  <div className="flex justify-between"><span>Cash Collected:</span><span className="font-bold text-emerald-600">{formatMoney(reportData.totalCollected)}</span></div>
+                  <div className="flex justify-between"><span>Credit / Balance Due:</span><span className="font-bold text-amber-600">{formatMoney(reportData.totalBalance)}</span></div>
+                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Total Revenue:</span><span className="text-blue-600">{formatMoney(reportData.totalRev)}</span></div>
                 </>
               )}
               {selectedMetricDetail === 'profit' && (
                 <>
-                  <div className="flex justify-between"><span>Total Revenue:</span><span className="font-bold text-blue-600">KSh {reportData.totalRev.toLocaleString()}</span></div>
-                  <div className="flex justify-between"><span>Cost of Goods Sold (COGS):</span><span className="font-bold text-rose-600">- KSh {reportData.totalCogs.toLocaleString()}</span></div>
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Gross Profit Margin:</span><span className="text-emerald-600">KSh {reportData.grossProfit.toLocaleString()}</span></div>
+                  <div className="flex justify-between"><span>Total Revenue:</span><span className="font-bold text-blue-600">{formatMoney(reportData.totalRev)}</span></div>
+                  <div className="flex justify-between"><span>Cost of Goods Sold (COGS):</span><span className="font-bold text-rose-600">- {formatMoney(reportData.totalCogs)}</span></div>
+                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Gross Profit Margin:</span><span className="text-emerald-600">{formatMoney(reportData.grossProfit)}</span></div>
                 </>
               )}
               {selectedMetricDetail === 'discounts' && (
                 <>
-                  <div className="flex justify-between"><span>Item-Level Promos:</span><span className="font-bold text-amber-600">KSh {reportData.totalItemDiscounts.toLocaleString()}</span></div>
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Total Discounts:</span><span className="font-bold text-amber-700">KSh {reportData.totalItemDiscounts.toLocaleString()}</span></div>
+                  <div className="flex justify-between"><span>Item-Level Promos:</span><span className="font-bold text-amber-600">{formatMoney(reportData.totalItemDiscounts)}</span></div>
+                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Total Discounts:</span><span className="font-bold text-amber-700">{formatMoney(reportData.totalItemDiscounts)}</span></div>
                 </>
               )}
               {selectedMetricDetail === 'netprofit' && (
                 <>
-                  <div className="flex justify-between"><span>Gross Profit:</span><span className="font-bold text-emerald-600">KSh {reportData.grossProfit.toLocaleString()}</span></div>
-                  <div className="flex justify-between"><span>Operating Expenses:</span><span className="font-bold text-rose-600">- KSh {reportData.totalExpenses.toLocaleString()}</span></div>
-                  <div className="flex justify-between"><span>KRA Turnover Tax (1.5%):</span><span className="font-bold text-rose-600">- KSh {reportData.kraTot.toLocaleString()}</span></div>
+                  <div className="flex justify-between"><span>Gross Profit:</span><span className="font-bold text-emerald-600">{formatMoney(reportData.grossProfit)}</span></div>
+                  <div className="flex justify-between"><span>Operating Expenses:</span><span className="font-bold text-rose-600">- {formatMoney(reportData.totalExpenses)}</span></div>
+                  <div className="flex justify-between"><span>KRA Turnover Tax (1.5%):</span><span className="font-bold text-rose-600">- {formatMoney(reportData.kraTot)}</span></div>
                   <div className="flex justify-between border-t pt-2 font-bold text-sm">
                     <span>Net Profit:</span>
                     <span className={reportData.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
-                      {reportData.totalRev === 0 ? 'KSh 0.00 (No Sales)' : `KSh ${reportData.netProfit.toLocaleString()}`}
+                      {reportData.totalRev === 0 ? `${formatMoney(0, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (No Sales)` : formatMoney(reportData.netProfit)}
                     </span>
                   </div>
                 </>
@@ -2059,7 +2061,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div>
                   <div className="text-[11px] text-slate-400 font-semibold">Total Sales for this Date</div>
                   <div className="font-extrabold text-blue-400 font-mono text-base">
-                    KSh {totalDateRevenue.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney(totalDateRevenue, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -2131,8 +2133,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             <span className="font-bold text-slate-100 font-sans">{item.name}</span>
                             <span className="text-slate-400">{item.sku}</span>
                             <span className="text-center font-bold text-blue-400">{item.qty}</span>
-                            <span className="text-right text-slate-300">KSh {avgPrice.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
-                            <span className="text-right font-extrabold text-emerald-400">KSh {item.revenue.toLocaleString()}</span>
+                            <span className="text-right text-slate-300">{formatMoney(avgPrice, { maximumFractionDigits: 0 })}</span>
+                            <span className="text-right font-extrabold text-emerald-400">{formatMoney(item.revenue)}</span>
                           </div>
                         );
                       });
@@ -2256,7 +2258,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         <span className="text-slate-500">{item.sku}</span>
                         <span className="text-center font-bold text-purple-600">{item.qty}</span>
                         <span className="text-slate-700">{item.supplier}</span>
-                        <span className="text-right font-extrabold text-rose-600">KSh {item.cost.toLocaleString()}</span>
+                        <span className="text-right font-extrabold text-rose-600">{formatMoney(item.cost)}</span>
                       </div>
                     ));
                   })()}
@@ -2372,7 +2374,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         />
                       </div>
                       <div>
-                        <span className="text-[10px] text-slate-500 block font-semibold">Unit Price (KSh)</span>
+                        <span className="text-[10px] text-slate-500 block font-semibold">Unit Price ({symbol})</span>
                         <input
                           type="number"
                           placeholder="0"

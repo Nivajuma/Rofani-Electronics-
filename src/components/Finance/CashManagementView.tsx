@@ -54,6 +54,7 @@ import {
 import { LoansAndChamaView } from './LoansAndChamaView';
 import { DenominationReconciliationView } from './DenominationReconciliationView';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { useCurrency } from '../../utils/currency';
 
 interface CashManagementViewProps {
   cashTransactions: CashTransaction[];
@@ -128,6 +129,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
   onDisburseFacilityFunds,
   onBack,
 }) => {
+  const { formatMoney, symbol, currency } = useCurrency();
   // Main Tab Navigation
   const VALID_CASH_TABS = ['ledger', 'loans', 'payables', 'denominations', 'balancesheet'] as const;
   type CashTab = (typeof VALID_CASH_TABS)[number];
@@ -509,7 +511,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
 
   // Export Ledger to CSV
   const handleExportCSV = () => {
-    const headers = ['ID', 'Type', 'Category', 'Amount (KSh)', 'Date', 'Source/Destination', 'Reference No', 'Payment Method', 'Description', 'Recorded By', 'Status', 'Notes'];
+    const headers = ['ID', 'Type', 'Category', `Amount (${currency})`, 'Date', 'Source/Destination', 'Reference No', 'Payment Method', 'Description', 'Recorded By', 'Status', 'Notes'];
     const rows = filteredTransactions.map((tx) => [
       tx.id,
       tx.type,
@@ -649,10 +651,10 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
             </div>
           </div>
           <div className="text-3xl font-black text-emerald-400 font-mono tracking-tight">
-            KSh {netVaultBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(netVaultBalance, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1">
-            <span>POS Sales: KSh {posCashSales.toLocaleString()}</span>
+            <span>POS Sales: {formatMoney(posCashSales)}</span>
             <span className="text-emerald-400 font-bold">Liquid Float</span>
           </div>
         </div>
@@ -666,10 +668,10 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
             </div>
           </div>
           <div className="text-3xl font-black text-sky-400 font-mono tracking-tight">
-            KSh {totalCashIn.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalCashIn, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400 truncate">
-            Loans & Chama: KSh {totalFinancingInflows.toLocaleString()}
+            Loans & Chama: {formatMoney(totalFinancingInflows)}
           </div>
         </div>
 
@@ -682,10 +684,10 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
             </div>
           </div>
           <div className="text-3xl font-black text-rose-400 font-mono tracking-tight">
-            KSh {totalCashOut.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalCashOut, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400 truncate">
-            Debt & Chama Repaid: KSh {totalFinancingRepayments.toLocaleString()}
+            Debt & Chama Repaid: {formatMoney(totalFinancingRepayments)}
           </div>
         </div>
 
@@ -698,7 +700,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
             </div>
           </div>
           <div className="text-3xl font-black text-amber-400 font-mono tracking-tight">
-            KSh {totalOutstandingLoanDebt.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatMoney(totalOutstandingLoanDebt, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400 truncate">
             {financingFacilities.filter((f) => (f.balanceRemaining || 0) > 0).length} Active Facilities
@@ -751,7 +753,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
           <Truck className="w-4 h-4 text-purple-400" />
           <span>Supplier Payables & Invoices</span>
           <span className="bg-purple-950 text-purple-300 border border-purple-800 px-2 py-0.5 rounded-full text-[10px] font-mono">
-            KSh {totalSupplierPayables.toLocaleString()}
+            {formatMoney(totalSupplierPayables)}
           </span>
         </button>
 
@@ -875,7 +877,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                     <th className="p-4">Source / Destination</th>
                     <th className="p-4">Reference No</th>
                     <th className="p-4">Payment Method</th>
-                    <th className="p-4 text-right">Amount (KSh)</th>
+                    <th className="p-4 text-right">Amount ({symbol})</th>
                     <th className="p-4">Date & Time</th>
                     <th className="p-4">Recorded By</th>
                     <th className="p-4 text-center">Actions</th>
@@ -938,7 +940,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                               isIn ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
-                            {isIn ? '+' : '-'}KSh {safeNum(tx.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            {isIn ? '+' : '-'}{formatMoney(safeNum(tx.amount), { showDecimals: true })}
                           </td>
 
                           {/* Date */}
@@ -1014,7 +1016,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
             <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl font-mono text-xs text-right">
               <span className="text-slate-400 block text-[10px]">Total Supplier Credit Outstanding:</span>
               <strong className="text-2xl font-black text-rose-400">
-                KSh {totalSupplierPayables.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                {formatMoney(totalSupplierPayables, { showDecimals: true })}
               </strong>
             </div>
           </div>
@@ -1054,7 +1056,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                       <div className="pt-1 border-t border-slate-850 flex justify-between items-center">
                         <span className="text-slate-400 uppercase text-[10px] font-sans font-bold">Outstanding Owed:</span>
                         <strong className={`text-base font-black ${owesBalance ? 'text-rose-400' : 'text-emerald-400'}`}>
-                          KSh {safeNum(sup.currentBalance).toLocaleString()}
+                          {formatMoney(safeNum(sup.currentBalance))}
                         </strong>
                       </div>
                     </div>
@@ -1121,7 +1123,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                   <ArrowDownLeft className="w-5 h-5" /> CURRENT ASSETS
                 </h4>
                 <span className="text-xs font-mono font-bold text-emerald-400 bg-emerald-950/80 border border-emerald-800 px-3 py-1 rounded-xl">
-                  Total: KSh {(netVaultBalance + totalCustomerReceivables + totalInventoryCost).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  Total: {formatMoney(netVaultBalance + totalCustomerReceivables + totalInventoryCost, { showDecimals: true })}
                 </span>
               </div>
 
@@ -1132,7 +1134,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                     <span className="text-[10px] text-slate-400 font-sans">Physical and till liquid funds</span>
                   </div>
                   <strong className="text-emerald-400 text-base font-black">
-                    KSh {netVaultBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney(netVaultBalance, { showDecimals: true })}
                   </strong>
                 </div>
 
@@ -1142,7 +1144,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                     <span className="text-[10px] text-slate-400 font-sans">Debts owed by store customers</span>
                   </div>
                   <strong className="text-emerald-400 text-base font-black">
-                    KSh {totalCustomerReceivables.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney(totalCustomerReceivables, { showDecimals: true })}
                   </strong>
                 </div>
 
@@ -1152,7 +1154,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                     <span className="text-[10px] text-slate-400 font-sans">{products.reduce((s, p) => s + safeNum(p.stock), 0)} items in stock</span>
                   </div>
                   <strong className="text-emerald-400 text-base font-black">
-                    KSh {totalInventoryCost.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney(totalInventoryCost, { showDecimals: true })}
                   </strong>
                 </div>
               </div>
@@ -1165,7 +1167,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                   <ArrowUpRight className="w-5 h-5" /> CURRENT LIABILITIES
                 </h4>
                 <span className="text-xs font-mono font-bold text-rose-400 bg-rose-950/80 border border-rose-800 px-3 py-1 rounded-xl">
-                  Total: KSh {(totalOutstandingLoanDebt + totalSupplierPayables).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  Total: {formatMoney(totalOutstandingLoanDebt + totalSupplierPayables, { showDecimals: true })}
                 </span>
               </div>
 
@@ -1176,7 +1178,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                     <span className="text-[10px] text-slate-400 font-sans">KCB, Chamas, SACCOs & Mobile facilities</span>
                   </div>
                   <strong className="text-rose-400 text-base font-black">
-                    KSh {totalOutstandingLoanDebt.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney(totalOutstandingLoanDebt, { showDecimals: true })}
                   </strong>
                 </div>
 
@@ -1186,7 +1188,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                     <span className="text-[10px] text-slate-400 font-sans">Invoices owed to stock suppliers</span>
                   </div>
                   <strong className="text-rose-400 text-base font-black">
-                    KSh {totalSupplierPayables.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney(totalSupplierPayables, { showDecimals: true })}
                   </strong>
                 </div>
               </div>
@@ -1199,7 +1201,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                     <span className="text-[10px] text-slate-400 font-sans">Total Assets minus Total Current Liabilities</span>
                   </div>
                   <strong className="text-indigo-300 text-lg font-black">
-                    KSh {((netVaultBalance + totalCustomerReceivables + totalInventoryCost) - (totalOutstandingLoanDebt + totalSupplierPayables)).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney((netVaultBalance + totalCustomerReceivables + totalInventoryCost) - (totalOutstandingLoanDebt + totalSupplierPayables), { showDecimals: true })}
                   </strong>
                 </div>
               </div>
@@ -1301,7 +1303,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-slate-300 mb-1">Amount (KSh) *</label>
+                  <label className="block text-slate-300 mb-1">Amount ({symbol}) *</label>
                   <input
                     type="number"
                     step="1"
@@ -1490,7 +1492,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-slate-300 mb-1">Amount (KSh) *</label>
+                  <label className="block text-slate-300 mb-1">Amount ({symbol}) *</label>
                   <input
                     type="number"
                     step="1"
@@ -1655,7 +1657,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                     selectedTxForVoucher.type === 'CASH_IN' ? 'text-emerald-400' : 'text-rose-400'
                   }`}
                 >
-                  KSh {safeNum(selectedTxForVoucher.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  {formatMoney(safeNum(selectedTxForVoucher.amount), { showDecimals: true })}
                 </strong>
               </div>
 
@@ -1717,13 +1719,13 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
             <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 font-mono text-xs flex justify-between items-center">
               <span className="text-slate-400">Current Balance Owed:</span>
               <strong className="text-rose-400 text-base font-black">
-                KSh {(selectedSupplierForPay.currentBalance || 0).toLocaleString()}
+                {formatMoney(selectedSupplierForPay.currentBalance || 0)}
               </strong>
             </div>
 
             <form onSubmit={handleSupplierPaymentSubmit} className="space-y-4 text-xs font-semibold">
               <div>
-                <label className="block text-slate-300 mb-1">Payment Amount (KSh) *</label>
+                <label className="block text-slate-300 mb-1">Payment Amount ({symbol}) *</label>
                 <input
                   type="number"
                   step="1"

@@ -1,6 +1,7 @@
 // Utility for Full Data Snapshot Generation & AES-256-GCM Encryption / Decryption
 
 import { Product, Transaction, Customer, Supplier, Expense, AttendanceRecord, User, StoreLocation } from '../types';
+import { getActiveStoreCurrency } from './currency';
 
 export interface FullDataSnapshotPayload {
   version: string;
@@ -213,6 +214,7 @@ export const decryptSnapshotData = async (
  */
 export const generateConsolidatedCsvSnapshot = (snapshot: FullDataSnapshotPayload): string => {
   const parts: string[] = [];
+  const currCode = getActiveStoreCurrency();
 
   // Section 1: Snapshot Header Info
   parts.push(`# ========================================================`);
@@ -226,7 +228,7 @@ export const generateConsolidatedCsvSnapshot = (snapshot: FullDataSnapshotPayloa
 
   // Section 2: Products Collection
   parts.push(`[COLLECTION: PRODUCTS]`);
-  parts.push(`ID,Name,Category,Subcategory,SKU,Barcode,CostPrice(KSh),SellingPrice(KSh),StockQuantity,Unit,SupplierName,CreatedAt`);
+  parts.push(`ID,Name,Category,Subcategory,SKU,Barcode,CostPrice(${currCode}),SellingPrice(${currCode}),StockQuantity,Unit,SupplierName,CreatedAt`);
   snapshot.collections.products.forEach((p) => {
     parts.push(
       `"${p.id}","${(p.name || '').replace(/"/g, '""')}","${(p.category || '').replace(/"/g, '""')}","${(p.subcategory || '').replace(/"/g, '""')}","${p.sku || ''}","${p.barcode || ''}",${p.costPrice || 0},${p.sellingPrice || 0},${p.stockQuantity || 0},"${p.unit || 'pcs'}","${(p.supplierName || '').replace(/"/g, '""')}","${p.createdAt || ''}"`
@@ -236,7 +238,7 @@ export const generateConsolidatedCsvSnapshot = (snapshot: FullDataSnapshotPayloa
 
   // Section 3: Transactions Collection
   parts.push(`[COLLECTION: TRANSACTIONS]`);
-  parts.push(`ID,ReceiptNumber,Date,CustomerName,CustomerPhone,ItemsCount,Subtotal(KSh),Discount(KSh),GrandTotal(KSh),AmountPaid(KSh),BalanceDue(KSh),PaymentStatus,CashierName,SalesRepName,Payments`);
+  parts.push(`ID,ReceiptNumber,Date,CustomerName,CustomerPhone,ItemsCount,Subtotal(${currCode}),Discount(${currCode}),GrandTotal(${currCode}),AmountPaid(${currCode}),BalanceDue(${currCode}),PaymentStatus,CashierName,SalesRepName,Payments`);
   snapshot.collections.transactions.forEach((tx) => {
     const paymentsStr = (tx.payments || []).map((p) => `${p.method}:${p.amount}${p.reference ? `(${p.reference})` : ''}`).join(';');
     parts.push(
@@ -247,7 +249,7 @@ export const generateConsolidatedCsvSnapshot = (snapshot: FullDataSnapshotPayloa
 
   // Section 4: Customers Collection
   parts.push(`[COLLECTION: CUSTOMERS]`);
-  parts.push(`ID,Name,Phone,Email,Address,TotalPurchases(KSh),CurrentBalanceDue(KSh),CustomerType,Notes`);
+  parts.push(`ID,Name,Phone,Email,Address,TotalPurchases(${currCode}),CurrentBalanceDue(${currCode}),CustomerType,Notes`);
   snapshot.collections.customers.forEach((c) => {
     parts.push(
       `"${c.id}","${(c.name || '').replace(/"/g, '""')}","${c.phone || ''}","${c.email || ''}","${(c.address || '').replace(/"/g, '""')}",${c.totalPurchases || 0},${c.currentBalanceDue || 0},"${c.customerType || 'Individual'}","${(c.notes || '').replace(/"/g, '""')}"`

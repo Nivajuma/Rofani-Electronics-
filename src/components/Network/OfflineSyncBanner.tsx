@@ -20,6 +20,7 @@ import {
   useAggressiveAutoSync,
   SyncRetryResult,
 } from '../../utils/offlineSync';
+import { useCurrency } from '../../utils/currency';
 
 interface OfflineSyncBannerProps {
   compact?: boolean;
@@ -36,6 +37,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
   conflictCount = 0,
   onOpenConflictAssistant,
 }) => {
+  const { formatMoney } = useCurrency();
   const {
     isOnline,
     pendingCount,
@@ -222,7 +224,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
             </span>
             {hasPendingSales && pendingSalesTotalAmount > 0 && (
               <span className="text-[10px] font-mono tabular-nums text-emerald-300 bg-emerald-950/70 border border-emerald-700/50 px-1.5 py-0.5 rounded">
-                KSh {pendingSalesTotalAmount.toLocaleString()}
+                {formatMoney(pendingSalesTotalAmount)}
               </span>
             )}
           </div>

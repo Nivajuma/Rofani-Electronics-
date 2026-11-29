@@ -29,7 +29,7 @@ import {
   Loader2
 } from 'lucide-react';
 import { Product, RestockRecord, Transaction, User } from '../../types';
-import { formatKSh } from '../../utils/currency';
+import { formatKSh, useCurrency } from '../../utils/currency';
 import { calculateProfitMargin } from '../../utils/margin';
 import { ProductQrCodeModal } from './ProductQrCodeModal';
 import { exportItemAuditReportPDF } from '../../utils/pdfGenerator';
@@ -75,6 +75,7 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
   onAdjustStockQuantity,
   activeStoreId,
 }) => {
+  const { symbol } = useCurrency();
   const [itemSettings] = useItemSettings(activeStoreId);
   const showImageUI = itemSettings.enableProductImages;
   const showBarcodeUI = itemSettings.barcodeScanning;
@@ -1109,7 +1110,7 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-slate-300 font-bold block mb-1">
-                    Unit Cost Price (KSh) *
+                    Unit Cost Price ({symbol}) *
                   </label>
                   <input
                     type="number"

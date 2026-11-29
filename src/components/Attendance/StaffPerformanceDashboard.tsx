@@ -38,6 +38,7 @@ import {
   AttendanceRecord,
   StaffCommissionPayout
 } from '../../types';
+import { useCurrency } from '../../utils/currency';
 
 export interface StaffPerformanceDashboardProps {
   allUsers: Employee[];
@@ -80,6 +81,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
   currentUser,
   onNavigateToTab,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   // Filters & State
   const [timeframe, setTimeframe] = useState<TimeframePreset>(() =>
     safeGetJSON<TimeframePreset>('retail_pos_perf_timeframe', 'all', (val) =>
@@ -212,7 +214,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
       if (commType === 'fixed_per_sale') {
         const fixed = worker.fixedCommissionPerSale || 50;
         totalCommission = salesCount * fixed;
-        commissionModelName = `Fixed KSh ${fixed}/sale`;
+        commissionModelName = `Fixed ${formatMoney(fixed)}/sale`;
       } else if (commType === 'tiered' && worker.commissionTiers && worker.commissionTiers.length > 0) {
         let activeTier = worker.commissionTiers[0];
         for (const t of worker.commissionTiers) {
@@ -493,7 +495,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-black text-white font-mono">
-              KSh {teamAggregates.totalSales.toLocaleString()}
+              {formatMoney(teamAggregates.totalSales)}
             </span>
           </div>
           <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
@@ -517,11 +519,11 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-black text-emerald-400 font-mono">
-              KSh {teamAggregates.totalCommissions.toLocaleString()}
+              {formatMoney(teamAggregates.totalCommissions)}
             </span>
           </div>
           <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
-            <span>Avg: KSh {avgCommission.toLocaleString()}/worker</span>
+            <span>Avg: {formatMoney(avgCommission)}/worker</span>
             <span>•</span>
             <span className="text-emerald-400 font-semibold truncate">
               Top: {teamAggregates.topEarner?.worker.name || 'N/A'}
@@ -570,7 +572,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
               {teamAggregates.topSeller?.worker.name || 'All Active Workers'}
             </div>
             <div className="text-[11px] text-indigo-300 font-mono mt-0.5">
-              KSh {(teamAggregates.topSeller?.totalSales || 0).toLocaleString()} Sales • {teamAggregates.topSeller?.reliabilityScore || 0}% Reliability
+              {formatMoney(teamAggregates.topSeller?.totalSales || 0)} Sales • {teamAggregates.topSeller?.reliabilityScore || 0}% Reliability
             </div>
           </div>
           <div className="mt-1 text-[10px] text-slate-400 flex items-center gap-1">
@@ -738,13 +740,13 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
             {(metricMode === 'all_grouped' || metricMode === 'sales') && (
               <div className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded-sm bg-sky-500 shadow-sm shadow-sky-500/30" />
-                <span className="text-slate-300">Sales Generated (KSh)</span>
+                <span className="text-slate-300">Sales Generated ({symbol})</span>
               </div>
             )}
             {(metricMode === 'all_grouped' || metricMode === 'commission') && (
               <div className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded-sm bg-emerald-500 shadow-sm shadow-emerald-500/30" />
-                <span className="text-slate-300">Commissions Earned (KSh)</span>
+                <span className="text-slate-300">Commissions Earned ({symbol})</span>
               </div>
             )}
             {(metricMode === 'all_grouped' || metricMode === 'reliability') && (
@@ -792,19 +794,19 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
               <div className="absolute inset-0 pointer-events-none flex flex-col justify-between text-[10px] font-mono text-slate-600">
                 <div className="border-b border-slate-800/60 w-full flex justify-between pr-2">
                   <span>100% / Max</span>
-                  <span>{metricMode === 'reliability' ? '100%' : `Max KSh ${maxSales.toLocaleString()}`}</span>
+                  <span>{metricMode === 'reliability' ? '100%' : `Max ${formatMoney(maxSales)}`}</span>
                 </div>
                 <div className="border-b border-slate-800/40 w-full flex justify-between pr-2">
                   <span>75%</span>
-                  <span>{metricMode === 'reliability' ? '75%' : `KSh ${Math.round(maxSales * 0.75).toLocaleString()}`}</span>
+                  <span>{metricMode === 'reliability' ? '75%' : formatMoney(Math.round(maxSales * 0.75))}</span>
                 </div>
                 <div className="border-b border-slate-800/40 w-full flex justify-between pr-2">
                   <span>50%</span>
-                  <span>{metricMode === 'reliability' ? '50%' : `KSh ${Math.round(maxSales * 0.5).toLocaleString()}`}</span>
+                  <span>{metricMode === 'reliability' ? '50%' : formatMoney(Math.round(maxSales * 0.5))}</span>
                 </div>
                 <div className="border-b border-slate-800/40 w-full flex justify-between pr-2">
                   <span>25%</span>
-                  <span>{metricMode === 'reliability' ? '25%' : `KSh ${Math.round(maxSales * 0.25).toLocaleString()}`}</span>
+                  <span>{metricMode === 'reliability' ? '25%' : formatMoney(Math.round(maxSales * 0.25))}</span>
                 </div>
                 <div className="w-full flex justify-between pr-2 text-slate-700">
                   <span>0%</span>
@@ -821,7 +823,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
                   className="absolute left-0 right-0 border-b-2 border-dashed border-indigo-400/60 z-10 pointer-events-none flex items-center justify-end pr-2"
                 >
                   <span className="bg-indigo-950 text-indigo-300 text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border border-indigo-800 shadow">
-                    Avg: KSh {avgSales.toLocaleString()}
+                    Avg: {formatMoney(avgSales)}
                   </span>
                 </div>
               )}
@@ -848,15 +850,15 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
                             setHoveredBarInfo({
                               workerName: item.worker.name,
                               metricLabel: 'Sales Generated',
-                              metricValue: `KSh ${item.totalSales.toLocaleString()}`,
-                              secondaryInfo: `${item.salesCount} sales • Avg Ticket KSh ${item.avgTicket.toLocaleString()}`,
+                              metricValue: formatMoney(item.totalSales),
+                              secondaryInfo: `${item.salesCount} sales • Avg Ticket ${formatMoney(item.avgTicket)}`,
                             })
                           }
                           onMouseLeave={() => setHoveredBarInfo(null)}
                         >
                           {/* Value tag on hover */}
                           <div className="opacity-0 group-hover:opacity-100 transition-opacity absolute -top-7 bg-slate-950 text-sky-400 font-mono text-[9px] font-black px-1 py-0.5 rounded shadow pointer-events-none border border-sky-500/30 whitespace-nowrap z-30">
-                            KSh {item.totalSales >= 1000 ? `${(item.totalSales / 1000).toFixed(1)}k` : item.totalSales}
+                            {formatMoney(item.totalSales, { compact: true })}
                           </div>
 
                           <div
@@ -874,14 +876,14 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
                             setHoveredBarInfo({
                               workerName: item.worker.name,
                               metricLabel: 'Commission Earned',
-                              metricValue: `KSh ${item.totalCommission.toLocaleString()}`,
+                              metricValue: formatMoney(item.totalCommission),
                               secondaryInfo: `Model: ${item.commissionModelName}`,
                             })
                           }
                           onMouseLeave={() => setHoveredBarInfo(null)}
                         >
                           <div className="opacity-0 group-hover:opacity-100 transition-opacity absolute -top-7 bg-slate-950 text-emerald-400 font-mono text-[9px] font-black px-1 py-0.5 rounded shadow pointer-events-none border border-emerald-500/30 whitespace-nowrap z-30">
-                            KSh {item.totalCommission >= 1000 ? `${(item.totalCommission / 1000).toFixed(1)}k` : item.totalCommission}
+                            {formatMoney(item.totalCommission, { compact: true })}
                           </div>
 
                           <div
@@ -962,11 +964,11 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
 
                     <div className="flex items-center gap-3 text-xs font-mono">
                       <span className="text-sky-400 font-bold">
-                        KSh {item.totalSales.toLocaleString()}
+                        {formatMoney(item.totalSales)}
                       </span>
                       <span className="text-slate-600">•</span>
                       <span className="text-emerald-400 font-bold">
-                        KSh {item.totalCommission.toLocaleString()}
+                        {formatMoney(item.totalCommission)}
                       </span>
                       <span className="text-slate-600">•</span>
                       <span className="text-amber-300 font-bold">
@@ -980,7 +982,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
                     {/* Sales Track */}
                     {(metricMode === 'all_grouped' || metricMode === 'sales') && (
                       <div className="flex items-center gap-2">
-                        <span className="w-20 text-slate-400 font-medium shrink-0">Sales (KSh)</span>
+                        <span className="w-20 text-slate-400 font-medium shrink-0">Sales ({symbol})</span>
                         <div className="flex-1 bg-slate-900 rounded-full h-3 overflow-hidden p-0.5 border border-slate-800">
                           <div
                             style={{ width: `${Math.max(2, salesPct)}%` }}
@@ -988,7 +990,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
                           />
                         </div>
                         <span className="w-24 text-right font-mono font-bold text-sky-300 shrink-0">
-                          KSh {item.totalSales.toLocaleString()}
+                          {formatMoney(item.totalSales)}
                         </span>
                       </div>
                     )}
@@ -1004,7 +1006,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
                           />
                         </div>
                         <span className="w-24 text-right font-mono font-bold text-emerald-300 shrink-0">
-                          KSh {item.totalCommission.toLocaleString()}
+                          {formatMoney(item.totalCommission)}
                         </span>
                       </div>
                     )}
@@ -1116,7 +1118,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
                     </td>
 
                     <td className="py-3 px-4 text-right font-mono font-black text-sky-400 text-sm">
-                      KSh {item.totalSales.toLocaleString()}
+                      {formatMoney(item.totalSales)}
                     </td>
 
                     <td className="py-3 px-4 text-right font-mono text-slate-300">
@@ -1125,7 +1127,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
 
                     <td className="py-3 px-4 text-right">
                       <div className="font-mono font-black text-emerald-400 text-sm">
-                        KSh {item.totalCommission.toLocaleString()}
+                        {formatMoney(item.totalCommission)}
                       </div>
                       <div className="text-[10px] text-slate-400">
                         {item.commissionModelName}
@@ -1235,7 +1237,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
               <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                 <div className="text-[10px] text-slate-400 uppercase font-bold">Sales Generated</div>
                 <div className="text-lg font-black text-sky-400 font-mono mt-0.5">
-                  KSh {selectedWorkerDetail.totalSales.toLocaleString()}
+                  {formatMoney(selectedWorkerDetail.totalSales)}
                 </div>
                 <div className="text-[10px] text-slate-500 mt-0.5">
                   {selectedWorkerDetail.salesCount} receipts
@@ -1245,7 +1247,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
               <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                 <div className="text-[10px] text-slate-400 uppercase font-bold">Commission Earned</div>
                 <div className="text-lg font-black text-emerald-400 font-mono mt-0.5">
-                  KSh {selectedWorkerDetail.totalCommission.toLocaleString()}
+                  {formatMoney(selectedWorkerDetail.totalCommission)}
                 </div>
                 <div className="text-[10px] text-slate-500 mt-0.5">
                   {selectedWorkerDetail.commissionModelName}

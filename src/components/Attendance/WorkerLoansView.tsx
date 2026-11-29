@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { WorkerLoan, WorkerLoanRepayment, User as Employee, PaymentMethod } from '../../types';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { useCurrency } from '../../utils/currency';
 
 interface WorkerLoansViewProps {
   loans: WorkerLoan[];
@@ -40,6 +41,7 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
   onRepayLoan,
   onUpdateLoanStatus,
 }) => {
+  const { formatMoney, symbol } = useCurrency();
   const [searchTerm, setSearchTerm] = useState<string>(() =>
     safeGetJSON<string>('retail_pos_worker_loans_search', '', (val) => typeof val === 'string')
   );
@@ -215,7 +217,7 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
             </span>
           </div>
           <div className="text-xl font-black text-slate-100">
-            KSh {totalPrincipalIssued.toLocaleString()}
+            {formatMoney(totalPrincipalIssued)}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">Cumulative principal advances</div>
         </div>
@@ -228,7 +230,7 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
             </span>
           </div>
           <div className="text-xl font-black text-emerald-400">
-            KSh {totalRepaidAll.toLocaleString()}
+            {formatMoney(totalRepaidAll)}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
             {totalPrincipalIssued > 0
@@ -245,7 +247,7 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
             </span>
           </div>
           <div className="text-xl font-black text-amber-400">
-            KSh {totalOutstandingBalance.toLocaleString()}
+            {formatMoney(totalOutstandingBalance)}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">Worker debt remaining to collect</div>
         </div>
@@ -353,17 +355,17 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
                       </td>
 
                       <td className="p-3.5 text-right font-mono font-bold text-slate-200">
-                        KSh {loan.principalAmount.toLocaleString()}
+                        {formatMoney(loan.principalAmount)}
                       </td>
 
                       <td className="p-3.5 text-right font-mono font-bold text-emerald-400">
-                        KSh {loan.totalRepaid.toLocaleString()}
+                        {formatMoney(loan.totalRepaid)}
                       </td>
 
                       <td className="p-3.5 text-right font-mono font-extrabold">
                         {loan.balanceDue > 0 ? (
                           <span className="text-amber-400 bg-amber-950/60 px-2 py-0.5 rounded border border-amber-800/80">
-                            KSh {loan.balanceDue.toLocaleString()}
+                            {formatMoney(loan.balanceDue)}
                           </span>
                         ) : (
                           <span className="text-emerald-400">Cleared (0)</span>
@@ -470,7 +472,7 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-300 font-bold mb-1">Loan Amount (KSh) *</label>
+                  <label className="block text-slate-300 font-bold mb-1">Loan Amount ({symbol}) *</label>
                   <input
                     type="number"
                     min="1"
@@ -604,13 +606,13 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
                 <div className="text-right">
                   <div className="text-slate-400 text-[10px]">Remaining Balance</div>
                   <div className="font-mono font-extrabold text-amber-400 text-sm">
-                    KSh {selectedLoanForRepay.balanceDue.toLocaleString()}
+                    {formatMoney(selectedLoanForRepay.balanceDue)}
                   </div>
                 </div>
               </div>
 
               <div>
-                <label className="block text-slate-300 font-bold mb-1">Repayment Amount (KSh) *</label>
+                <label className="block text-slate-300 font-bold mb-1">Repayment Amount ({symbol}) *</label>
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
@@ -747,19 +749,19 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
                 <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <div className="text-slate-400 text-[10px]">Principal Loan</div>
                   <div className="font-mono font-bold text-slate-100 text-sm">
-                    KSh {selectedLoanForStatement.principalAmount.toLocaleString()}
+                    {formatMoney(selectedLoanForStatement.principalAmount)}
                   </div>
                 </div>
                 <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <div className="text-slate-400 text-[10px]">Total Repaid</div>
                   <div className="font-mono font-bold text-emerald-400 text-sm">
-                    KSh {selectedLoanForStatement.totalRepaid.toLocaleString()}
+                    {formatMoney(selectedLoanForStatement.totalRepaid)}
                   </div>
                 </div>
                 <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <div className="text-slate-400 text-[10px]">Balance Owed</div>
                   <div className="font-mono font-extrabold text-amber-400 text-sm">
-                    KSh {selectedLoanForStatement.balanceDue.toLocaleString()}
+                    {formatMoney(selectedLoanForStatement.balanceDue)}
                   </div>
                 </div>
               </div>
@@ -778,7 +780,7 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
                       <th className="p-2.5">Method</th>
                       <th className="p-2.5">Reference #</th>
                       <th className="p-2.5">Recorded By</th>
-                      <th className="p-2.5 text-right">Amount (KSh)</th>
+                      <th className="p-2.5 text-right">Amount ({symbol})</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
@@ -796,7 +798,7 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
                           <td className="p-2.5 font-mono text-slate-400">{rep.referenceNo || '-'}</td>
                           <td className="p-2.5 text-slate-400">{rep.recordedBy}</td>
                           <td className="p-2.5 text-right font-mono font-bold text-emerald-400">
-                            KSh {rep.amount.toLocaleString()}
+                            {formatMoney(rep.amount)}
                           </td>
                         </tr>
                       ))

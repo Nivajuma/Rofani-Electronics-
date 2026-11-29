@@ -31,6 +31,14 @@ import {
 } from 'lucide-react';
 import { Transaction } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  useExportShareLock,
+  downloadBlobFile,
+  triggerNativeOrWhatsAppShare,
+} from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 export interface DailySalesPerformanceCardProps {
   transactions: Transaction[];
@@ -92,6 +100,8 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
   onRangeChange,
 }) => {
   const { symbol, formatMoney } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   // Today's local date string
   const todayStr = useMemo(() => toDateStr(new Date()), []);
 
@@ -350,6 +360,70 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
 
   const isTodayActive = isSingleDay && startDate === todayStr;
 
+  const handleExportRangePdf = () =>
+    runLockedAction('pdf', () => {
+      const rangeLabel = isSingleDay ? startDate : `${startDate}_to_${endDate}`;
+      const doc = new jsPDF();
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 26, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text('CALENDAR & PERIOD SALES REPORT', 14, 12);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(203, 213, 225);
+      doc.text(
+        `Range: ${isSingleDay ? formatReadableDate(startDate) : `${formatReadableDate(startDate)} - ${formatReadableDate(endDate)}`} | Orders: ${totalOrders} | Revenue: ${formatMoney(totalRevenue)}`,
+        14,
+        20
+      );
+
+      autoTable(doc, {
+        startY: 32,
+        head: [['Receipt #', 'Date / Time', 'Customer', 'Items', 'Payment', 'Total']],
+        body: rangeTransactions.map((tx) => [
+          tx.receiptNumber,
+          new Date(tx.date).toLocaleString(),
+          tx.customerName || 'Walk-in',
+          String(tx.items?.reduce((s, it) => s + (it.quantity || 1), 0) || 0),
+          (tx.paymentMethod || 'cash').toUpperCase(),
+          formatMoney(tx.grandTotal || tx.total || 0, { showDecimals: true }),
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+        styles: { fontSize: 8, cellPadding: 2.5 },
+      });
+      doc.save(`Sales_Performance_${rangeLabel}.pdf`);
+    });
+
+  const handleExportRangeCsv = () =>
+    runLockedAction('excel', () => {
+      const rangeLabel = isSingleDay ? startDate : `${startDate}_to_${endDate}`;
+      const headers = ['Receipt Number', 'Date', 'Customer', 'Items Qty', 'Payment Method', 'Total'];
+      const rows = rangeTransactions.map((tx) => [
+        tx.receiptNumber,
+        new Date(tx.date).toISOString(),
+        tx.customerName || 'Walk-in',
+        tx.items?.reduce((s, it) => s + (it.quantity || 1), 0) || 0,
+        tx.paymentMethod || 'cash',
+        Number(tx.grandTotal || tx.total || 0).toFixed(2),
+      ]);
+      const csv = [headers, ...rows]
+        .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      downloadBlobFile(csv, `Sales_Performance_${rangeLabel}.csv`);
+    });
+
+  const handleShareRange = () =>
+    runLockedAction('share', async () => {
+      const periodText = isSingleDay
+        ? formatReadableDate(startDate)
+        : `${formatReadableDate(startDate)} – ${formatReadableDate(endDate)} (${activeDaysCount} days)`;
+      const text = `*Sales Performance (${periodText})*\nTotal Revenue: ${formatMoney(totalRevenue)}\nOrders: ${totalOrders}\nItems Sold: ${totalItems}\nAvg Order Value: ${formatMoney(averageOrderValue)}`;
+      await triggerNativeOrWhatsAppShare({ title: `Sales Summary - ${periodText}`, text });
+    });
+
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl space-y-6">
       {/* Top Header & Date Range Picker */}
@@ -384,46 +458,53 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
             </div>
           </div>
 
-          {/* DATE RANGE PRESET BUTTONS (Today | Last 7 Days | Custom Range) */}
-          <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs shrink-0 self-start lg:self-auto">
-            <button
-              type="button"
-              onClick={() => handleSelectPreset('today')}
-              className={`px-3 py-1.5 rounded-lg font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                rangePreset === 'today'
-                  ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>Today</span>
-            </button>
+          {/* DATE RANGE PRESET BUTTONS + EXPORT BAR */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start lg:self-auto">
+            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
+              <button
+                type="button"
+                onClick={() => handleSelectPreset('today')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                  rangePreset === 'today'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Today</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => handleSelectPreset('7days')}
-              className={`px-3 py-1.5 rounded-lg font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                rangePreset === '7days'
-                  ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Calendar className="w-3.5 h-3.5" />
-              <span>Last 7 Days</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => handleSelectPreset('7days')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                  rangePreset === '7days'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                <span>Last 7 Days</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => handleSelectPreset('custom')}
-              className={`px-3 py-1.5 rounded-lg font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                rangePreset === 'custom'
-                  ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Custom Range</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => handleSelectPreset('custom')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                  rangePreset === 'custom'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Custom Range</span>
+              </button>
+            </div>
+
+            <HeaderDownloadButton
+              onClick={() => setIsDownloadModalOpen(true)}
+              isBusy={isExportBusy}
+            />
           </div>
         </div>
 
@@ -890,6 +971,21 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
           </div>
         </div>
       )}
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={
+          isSingleDay
+            ? formatReadableDate(startDate)
+            : `${formatReadableDate(startDate)} – ${formatReadableDate(endDate)}`
+        }
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={handleExportRangeCsv}
+        onExportPdf={handleExportRangePdf}
+        onShare={handleShareRange}
+      />
     </div>
   );
 };

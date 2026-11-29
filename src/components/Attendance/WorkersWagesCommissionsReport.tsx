@@ -27,6 +27,15 @@ import {
   WorkerSalaryPayout,
 } from '../../types';
 import { formatMoney, useCurrency } from '../../utils/currency';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  useExportShareLock,
+  downloadBlobFile,
+  triggerNativeOrWhatsAppShare,
+} from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 interface WorkersWagesCommissionsReportProps {
   allUsers: Employee[];
@@ -214,6 +223,7 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
   onAddExpense,
 }) => {
   const { symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const currentMonthBounds = useMemo(() => {
     const now = new Date();
     const y = now.getFullYear();
@@ -627,21 +637,27 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
     return lines.join('\n');
   };
 
-  const handleOpenShareStatement = () => {
-    setCopiedFlag(false);
-    setShareModalState({
-      title: 'Share Wages & Commissions Statement',
-      text: buildFullStatementText(),
-    });
-  };
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
 
-  const handleOpenShareWorker = (row: WorkerSummaryRow) => {
-    setCopiedFlag(false);
-    setShareModalState({
-      title: `Share Statement — ${row.workerName}`,
-      text: buildWorkerStatementText(row),
+  const handleShareStatementDirect = () =>
+    runLockedAction('share', async () => {
+      const result = await triggerNativeOrWhatsAppShare({
+        title: `${storeName || 'Rofani POS'} — Wages & Commissions`,
+        text: buildFullStatementText(),
+      });
+      if (result !== 'cancelled') {
+        showToast('Statement shared.');
+      }
     });
-  };
+
+  const handleOpenShareWorker = (row: WorkerSummaryRow) =>
+    runLockedAction(`share-worker-${row.workerKey}`, () => {
+      setCopiedFlag(false);
+      setShareModalState({
+        title: `Share Statement — ${row.workerName}`,
+        text: buildWorkerStatementText(row),
+      });
+    });
 
   const handleCopyText = async (text: string) => {
     try {
@@ -654,18 +670,24 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
     }
   };
 
-  const handleNativeShare = async (title: string, text: string) => {
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({ title, text });
+  const handleNativeShare = (title: string, text: string) =>
+    runLockedAction('share-native', async () => {
+      const result = await triggerNativeOrWhatsAppShare({ title, text });
+      if (result !== 'cancelled') {
         showToast('Statement shared.');
-        return;
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
       }
-    }
-    await handleCopyText(text);
-  };
+    });
+
+  const handleShareWhatsAppDirect = (text: string) =>
+    runLockedAction('share-whatsapp', () => {
+      const link = document.createElement('a');
+      link.href = `https://wa.me/?text=${encodeURIComponent(text)}`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    });
 
   const handlePrintStatement = () => {
     if (typeof document !== 'undefined') {
@@ -684,54 +706,97 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
     }
   };
 
-  const handleExportCsv = () => {
-    const header = [
-      'Worker Name',
-      'Role',
-      'Wage Days',
-      'Wage Entries',
-      `Total Wages (${symbol})`,
-      'Sales Count',
-      `Attributed Sales (${symbol})`,
-      'Commission Model',
-      `Earned Commission (${symbol})`,
-      `Combined Total Due (${symbol})`,
-    ];
-    const rows = workerRows.map((r) => [
-      `"${r.workerName.replace(/"/g, '""')}"`,
-      `"${r.role.replace(/"/g, '""')}"`,
-      r.distinctWageDays,
-      r.wageEntriesCount,
-      r.totalWages,
-      r.salesCount,
-      r.attributedSales,
-      `"${r.commissionModelLabel.replace(/"/g, '""')}"`,
-      r.earnedCommission,
-      r.combinedTotalDue,
-    ]);
-    rows.push([
-      '"GRAND TOTAL"',
-      `"${grandTotals.workersCount} Workers"`,
-      '""',
-      grandTotals.totalWageEntries,
-      grandTotals.totalWages,
-      grandTotals.totalSalesCount,
-      grandTotals.totalAttributedSales,
-      '""',
-      grandTotals.totalEarnedCommission,
-      grandTotals.grandTotalDue,
-    ]);
+  const handleExportPdf = () =>
+    runLockedAction('pdf', () => {
+      const doc = new jsPDF();
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 26, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`${storeName.toUpperCase()} — WAGES & COMMISSIONS`, 14, 12);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(203, 213, 225);
+      doc.text(
+        `Period: ${formatReadableDate(effectiveFrom)} to ${formatReadableDate(effectiveTo)} | Generated: ${new Date().toLocaleString()}`,
+        14,
+        20
+      );
 
-    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `workers-wages-commissions-${effectiveFrom}-to-${effectiveTo}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-    showToast('CSV exported successfully.');
-  };
+      autoTable(doc, {
+        startY: 32,
+        head: [['Worker', 'Role', 'Days', 'Wages', 'Sales', 'Commission', 'Total Due']],
+        body: workerRows.map((r) => [
+          r.workerName,
+          r.role,
+          `${r.distinctWageDays}d (${r.wageEntriesCount})`,
+          formatKsh(r.totalWages),
+          `${formatKsh(r.attributedSales)} (${r.salesCount})`,
+          `${formatKsh(r.earnedCommission)} (${r.commissionModelLabel})`,
+          formatKsh(r.combinedTotalDue),
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+        styles: { fontSize: 8, cellPadding: 2.5 },
+      });
+
+      const finalY = ((doc as any).lastAutoTable?.finalY || 40) + 8;
+      doc.setTextColor(15, 23, 42);
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'bold');
+      doc.text(
+        `Grand Total Due (${grandTotals.workersCount} Workers): ${formatKsh(grandTotals.grandTotalDue)}`,
+        14,
+        finalY
+      );
+      doc.save(`workers-wages-commissions-${effectiveFrom}-to-${effectiveTo}.pdf`);
+      showToast('PDF statement downloaded.');
+    });
+
+  const handleExportCsv = () =>
+    runLockedAction('excel', () => {
+      const header = [
+        'Worker Name',
+        'Role',
+        'Wage Days',
+        'Wage Entries',
+        `Total Wages (${symbol})`,
+        'Sales Count',
+        `Attributed Sales (${symbol})`,
+        'Commission Model',
+        `Earned Commission (${symbol})`,
+        `Combined Total Due (${symbol})`,
+      ];
+      const rows = workerRows.map((r) => [
+        `"${r.workerName.replace(/"/g, '""')}"`,
+        `"${r.role.replace(/"/g, '""')}"`,
+        r.distinctWageDays,
+        r.wageEntriesCount,
+        r.totalWages,
+        r.salesCount,
+        r.attributedSales,
+        `"${r.commissionModelLabel.replace(/"/g, '""')}"`,
+        r.earnedCommission,
+        r.combinedTotalDue,
+      ]);
+      rows.push([
+        '"GRAND TOTAL"',
+        `"${grandTotals.workersCount} Workers"`,
+        '""',
+        grandTotals.totalWageEntries,
+        grandTotals.totalWages,
+        grandTotals.totalSalesCount,
+        grandTotals.totalAttributedSales,
+        '""',
+        grandTotals.totalEarnedCommission,
+        grandTotals.grandTotalDue,
+      ]);
+
+      const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      downloadBlobFile(csv, `workers-wages-commissions-${effectiveFrom}-to-${effectiveTo}.csv`);
+      showToast('Excel/CSV exported successfully.');
+    });
 
   const handleSaveQuickWage = (e: React.FormEvent) => {
     e.preventDefault();
@@ -835,31 +900,17 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
 
             <button
               type="button"
-              onClick={handleExportCsv}
-              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold rounded-xl transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              title="Export CSV"
-            >
-              <Download className="w-3.5 h-3.5 text-slate-300" />
-              <span>CSV</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleOpenShareStatement}
-              className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
-            >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>Share</span>
-            </button>
-
-            <button
-              type="button"
               onClick={handlePrintStatement}
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print Statement</span>
             </button>
+
+            <HeaderDownloadButton
+              onClick={() => setIsDownloadModalOpen(true)}
+              isBusy={isExportBusy}
+            />
           </div>
         </div>
 
@@ -1109,11 +1160,18 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
                               <button
                                 type="button"
                                 onClick={() => handleOpenShareWorker(row)}
-                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer"
+                                disabled={isExportBusy}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                                 title={`Share statement for ${row.workerName}`}
                               >
-                                <Share2 className="w-3 h-3" />
-                                <span>Send</span>
+                                {exportAction === `share-worker-${row.workerKey}` ? (
+                                  <DownProgressLabel text="Sharing..." />
+                                ) : (
+                                  <>
+                                    <Share2 className="w-3 h-3" />
+                                    <span>Send</span>
+                                  </>
+                                )}
                               </button>
                               <button
                                 type="button"
@@ -1266,10 +1324,17 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
                       <button
                         type="button"
                         onClick={() => handleOpenShareWorker(row)}
-                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        disabled={isExportBusy}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                       >
-                        <Share2 className="w-3.5 h-3.5" />
-                        <span>Send Summary</span>
+                        {exportAction === `share-worker-${row.workerKey}` ? (
+                          <DownProgressLabel text="Sharing..." />
+                        ) : (
+                          <>
+                            <Share2 className="w-3.5 h-3.5" />
+                            <span>Send Summary</span>
+                          </>
+                        )}
                       </button>
                       <button
                         type="button"
@@ -1387,23 +1452,36 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
                 <span>{copiedFlag ? 'Copied' : 'Copy Text'}</span>
               </button>
 
-              <a
-                href={`https://wa.me/?text=${encodeURIComponent(shareModalState.text)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              <button
+                type="button"
+                onClick={() => handleShareWhatsAppDirect(shareModalState.text)}
+                disabled={isExportBusy}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                <MessageCircle className="w-3.5 h-3.5" />
-                <span>Send via WhatsApp</span>
-              </a>
+                {exportAction === 'share-whatsapp' ? (
+                  <DownProgressLabel text="Sharing..." />
+                ) : (
+                  <>
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Send via WhatsApp</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"
                 onClick={() => handleNativeShare(shareModalState.title, shareModalState.text)}
-                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                disabled={isExportBusy}
+                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                <Share2 className="w-3.5 h-3.5" />
-                <span>Share</span>
+                {exportAction === 'share-native' ? (
+                  <DownProgressLabel text="Sharing..." />
+                ) : (
+                  <>
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Share</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -1534,6 +1612,17 @@ export const WorkersWagesCommissionsReport: React.FC<WorkersWagesCommissionsRepo
           </div>
         </div>
       )}
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Wages & Commissions • ${formatReadableDate(effectiveFrom)} – ${formatReadableDate(effectiveTo)}`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={handleExportCsv}
+        onExportPdf={handleExportPdf}
+        onShare={handleShareStatementDirect}
+      />
     </div>
   );
 };

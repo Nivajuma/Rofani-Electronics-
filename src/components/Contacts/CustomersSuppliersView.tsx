@@ -64,6 +64,9 @@ import {
   exportReceiptPDF,
 } from '../../utils/pdfGenerator';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 import { CustomerEditModal } from './CustomerEditModal';
 import { CustomerDebtPaymentModal } from './CustomerDebtPaymentModal';
 import { CustomerDetailsModal } from './CustomerDetailsModal';
@@ -166,6 +169,8 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   onNavigateToRestock,
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
+  const [isHeaderDownloadOpen, setIsHeaderDownloadOpen] = useState(false);
   // Main Tab: 'customers', 'suppliers', or 'whatsapp'
   const [activeTab, setActiveTab] = useState<'customers' | 'suppliers' | 'whatsapp'>(() =>
     safeGetJSON<'customers' | 'suppliers' | 'whatsapp'>('retail_pos_contacts_active_tab', 'customers', (val) =>
@@ -533,35 +538,31 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
     setActiveTab('whatsapp');
   };
 
-  const handleExportSelectedCSV = () => {
-    const selectedList = customers.filter((c) => selectedCustomerIds.has(c.id));
-    if (selectedList.length === 0) return;
-    const headers = ['Name', 'Phone', 'Email', 'Customer Type', 'Address', 'KRA PIN', `Lifetime Purchases (${symbol})`, `Current Balance Due (${symbol})`];
-    const rows = selectedList.map((c) => [
-      `"${(c.name || '').replace(/"/g, '""')}"`,
-      `"${(c.phone || '').replace(/"/g, '""')}"`,
-      `"${(c.email || '').replace(/"/g, '""')}"`,
-      `"${(c.customerType || 'Individual').replace(/"/g, '""')}"`,
-      `"${(c.address || '').replace(/"/g, '""')}"`,
-      `"${(c.kraPin || '').replace(/"/g, '""')}"`,
-      (c.totalPurchases || 0).toString(),
-      (c.currentBalanceDue || 0).toString(),
-    ]);
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Selected_Customers_${new Date().toISOString().split('T')[0]}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const handleExportSelectedCSV = () =>
+    runLockedAction('bulk-excel', () => {
+      const selectedList = customers.filter((c) => selectedCustomerIds.has(c.id));
+      if (selectedList.length === 0) return;
+      const headers = ['Name', 'Phone', 'Email', 'Customer Type', 'Address', 'KRA PIN', `Lifetime Purchases (${symbol})`, `Current Balance Due (${symbol})`];
+      const rows = selectedList.map((c) => [
+        `"${(c.name || '').replace(/"/g, '""')}"`,
+        `"${(c.phone || '').replace(/"/g, '""')}"`,
+        `"${(c.email || '').replace(/"/g, '""')}"`,
+        `"${(c.customerType || 'Individual').replace(/"/g, '""')}"`,
+        `"${(c.address || '').replace(/"/g, '""')}"`,
+        `"${(c.kraPin || '').replace(/"/g, '""')}"`,
+        (c.totalPurchases || 0).toString(),
+        (c.currentBalanceDue || 0).toString(),
+      ]);
+      const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      downloadBlobFile(csvContent, `Selected_Customers_${new Date().toISOString().split('T')[0]}.csv`);
+    });
 
-  const handleExportSelectedPDF = () => {
-    const selectedList = customers.filter((c) => selectedCustomerIds.has(c.id));
-    if (selectedList.length === 0) return;
-    exportCustomerReportPDF(selectedList);
-  };
+  const handleExportSelectedPDF = () =>
+    runLockedAction('bulk-pdf', () => {
+      const selectedList = customers.filter((c) => selectedCustomerIds.has(c.id));
+      if (selectedList.length === 0) return;
+      exportCustomerReportPDF(selectedList);
+    });
 
   // 4. Filtered Suppliers
   const filteredSuppliers = useMemo(() => {
@@ -963,19 +964,10 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               <span>Import / Export CSV</span>
             </button>
 
-            <button
-              onClick={() => {
-                if (activeTab === 'customers') {
-                  exportCustomerReportPDF(customers);
-                } else {
-                  exportSupplierReportPDF(suppliers);
-                }
-              }}
-              className="px-3.5 py-2.5 bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-slate-300 rounded-2xl text-xs font-semibold transition flex items-center gap-1.5"
-            >
-              <Download className="w-4 h-4 text-emerald-400" />
-              <span>Export PDF Report</span>
-            </button>
+            <HeaderDownloadButton
+              onClick={() => setIsHeaderDownloadOpen(true)}
+              isBusy={isExportBusy}
+            />
 
             {activeTab === 'customers' && (
               <>
@@ -1243,20 +1235,34 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
 
             <button
               type="button"
+              disabled={isExportBusy}
               onClick={handleExportSelectedCSV}
-              className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+              className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-semibold transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-sky-400" />
-              <span>Export CSV</span>
+              {exportAction === 'bulk-excel' ? (
+                <DownProgressLabel text="Excel..." />
+              ) : (
+                <>
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Export CSV</span>
+                </>
+              )}
             </button>
 
             <button
               type="button"
+              disabled={isExportBusy}
               onClick={handleExportSelectedPDF}
-              className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+              className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-semibold transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Export PDF</span>
+              {exportAction === 'bulk-pdf' ? (
+                <DownProgressLabel text="PDF..." />
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Export PDF</span>
+                </>
+              )}
             </button>
 
             <button
@@ -2766,6 +2772,74 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
           </div>
         </div>
       )}
+
+      <DownloadAsModal
+        isOpen={isHeaderDownloadOpen}
+        onClose={() => setIsHeaderDownloadOpen(false)}
+        subtitle={
+          activeTab === 'suppliers'
+            ? `Suppliers Directory (${suppliers.length})`
+            : `Customers Directory (${customers.length})`
+        }
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        actionKeys={{
+          excel: 'header-excel',
+          pdf: 'header-pdf',
+          share: 'header-share',
+        }}
+        onExportExcel={() =>
+          runLockedAction('header-excel', () => {
+            const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+            if (activeTab === 'suppliers') {
+              const headers = ['Supplier Name', 'Contact Person', 'Phone', 'Email', 'Address', 'Terms', `Balance Due (${symbol})`];
+              const rows = suppliers.map((s) => [
+                esc(s.name),
+                esc(s.contactPerson || ''),
+                esc(s.phone || ''),
+                esc(s.email || ''),
+                esc(s.address || ''),
+                esc(s.paymentTerms || 'Net 30'),
+                Number(s.currentBalanceDue || 0).toFixed(2),
+              ]);
+              downloadBlobFile([headers.join(','), ...rows.map((r) => r.join(','))].join('\n'), `Suppliers_Directory_${new Date().toISOString().slice(0, 10)}.csv`);
+            } else {
+              const headers = ['Customer Name', 'Phone', 'Email', 'Type', `Total Purchases (${symbol})`, `Balance Due (${symbol})`];
+              const rows = customers.map((c) => [
+                esc(c.name),
+                esc(c.phone || ''),
+                esc(c.email || ''),
+                esc(c.customerType || 'Individual'),
+                Number(c.totalPurchases || 0).toFixed(2),
+                Number(c.currentBalanceDue || 0).toFixed(2),
+              ]);
+              downloadBlobFile([headers.join(','), ...rows.map((r) => r.join(','))].join('\n'), `Customers_Directory_${new Date().toISOString().slice(0, 10)}.csv`);
+            }
+          })
+        }
+        onExportPdf={() =>
+          runLockedAction('header-pdf', () => {
+            if (activeTab === 'suppliers') {
+              exportSupplierReportPDF(suppliers);
+            } else {
+              exportCustomerReportPDF(customers);
+            }
+          })
+        }
+        onShare={() =>
+          runLockedAction('header-share', async () => {
+            if (activeTab === 'suppliers') {
+              const totalDue = suppliers.reduce((s, sup) => s + Number(sup.currentBalanceDue || 0), 0);
+              const text = `*${storeName || 'Rofani POS'} — Suppliers Summary*\nTotal Suppliers: ${suppliers.length}\nTotal Payable Due: ${formatMoney(totalDue)}`;
+              await triggerNativeOrWhatsAppShare({ title: 'Suppliers Directory Summary', text });
+            } else {
+              const totalDue = customers.reduce((s, c) => s + Number(c.currentBalanceDue || 0), 0);
+              const text = `*${storeName || 'Rofani POS'} — Customers Summary*\nTotal Customers: ${customers.length}\nTotal Credit Receivables: ${formatMoney(totalDue)}`;
+              await triggerNativeOrWhatsAppShare({ title: 'Customers Directory Summary', text });
+            }
+          })
+        }
+      />
     </div>
   );
 };

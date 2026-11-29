@@ -43,6 +43,20 @@ import autoTable from 'jspdf-autotable';
 import { useTransactionSettings } from '../../utils/transactionSettings';
 import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
+import {
+  useExportShareLock,
+  downloadBlobFile,
+  triggerNativeOrWhatsAppShare,
+} from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
+import {
+  exportSalesReportPDF,
+  exportProfitReportPDF,
+  exportItemMovementPDF,
+  exportCustomerReportPDF,
+  exportKRATaxReportPDF,
+  exportReceiptPDF,
+} from '../../utils/pdfGenerator';
 
 interface ReportsViewProps {
   transactions: Transaction[];
@@ -123,6 +137,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [selectedSaleDateGroup, setSelectedSaleDateGroup] = useState<{ dateStr: string; transactions: Transaction[] } | null>(null);
   const [selectedPurchaseDateGroup, setSelectedPurchaseDateGroup] = useState<{ dateStr: string; orders: PurchaseOrder[] } | null>(null);
   const [dateModalSearchQuery, setDateModalSearchQuery] = useState('');
+
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
+  const [downloadModalContext, setDownloadModalContext] = useState<
+    'directory' | 'report' | 'audit' | 'party' | 'tx' | 'sale_date' | 'purchase_date' | null
+  >(null);
 
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
@@ -551,37 +570,243 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     };
   }, [selectedReport, datePreset, customStartDate, customEndDate, transactions, expenses, products, customers, suppliers, purchaseOrders, modalSearchQuery]);
 
-  const openShareUrlSafely = (url: string) => {
-    const link = document.createElement('a');
-    link.href = url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const buildPeriodLabel = () => {
+    if (datePreset === 'custom' && customStartDate && customEndDate) {
+      return `${customStartDate} to ${customEndDate}`;
+    }
+    return datePreset.toUpperCase();
   };
 
   const handleExportPDF = () => {
-    triggerToast(`📄 ${selectedReport?.title} exported to PDF successfully!`);
+    if (!selectedReport || !reportData) return;
+    void runLockedAction('pdf', () => {
+      const id = selectedReport.id;
+      const periodLabel = buildPeriodLabel();
+      try {
+        if (id === 'profit_loss' || id === 'balance_sheet' || id === 'trial_balance') {
+          exportProfitReportPDF(reportData.transactions, reportData.expenses, periodLabel);
+        } else if (id === 'sale_report' || id === 'day_book' || id === 'all_transactions' || id === 'bill_wise_profit') {
+          exportSalesReportPDF(reportData.transactions, periodLabel);
+        } else if (id === 'kra_etims_report') {
+          exportKRATaxReportPDF(reportData.transactions, periodLabel, {
+            storeName: storeName || 'Rofani POS',
+            kraPin: storeKraPin,
+          });
+        } else if (id.includes('expense')) {
+          const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+          doc.setFontSize(14);
+          doc.text(`${storeName || 'Rofani POS'} - ${selectedReport.title}`, 14, 16);
+          doc.setFontSize(10);
+          doc.text(
+            `Total Expenses: ${formatMoney(reportData.totalExpenses, { showDecimals: true })} | Entries: ${reportData.expenses.length}`,
+            14,
+            23
+          );
+          autoTable(doc, {
+            startY: 28,
+            head: [['Date', 'Category', 'Description', 'Method', `Amount (${symbol})`]],
+            body: reportData.expenses.map((e) => [
+              e.date,
+              e.category,
+              e.description,
+              (e.paymentMethod || 'cash').toUpperCase(),
+              Number(e.amount || 0).toLocaleString(),
+            ]),
+          });
+          doc.save(`${selectedReport.id}_${new Date().toISOString().slice(0, 10)}.pdf`);
+        } else if (id === 'purchase_report') {
+          const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+          doc.setFontSize(14);
+          doc.text(`${storeName || 'Rofani POS'} - Purchase / Stock-In Report`, 14, 16);
+          doc.setFontSize(10);
+          const totalCost = reportData.purchasesByDate.reduce((s, p) => s + p.totalCost, 0);
+          doc.text(`Total Purchase Cost: ${formatMoney(totalCost)} | Period: ${periodLabel}`, 14, 23);
+          const poRows = reportData.purchasesByDate.flatMap((g) =>
+            g.orders.map((po) => [
+              g.dateStr,
+              po.poNumber,
+              po.supplierName,
+              po.status,
+              Number(po.totalCost || 0).toLocaleString(),
+            ])
+          );
+          autoTable(doc, {
+            startY: 28,
+            head: [['Date', 'PO #', 'Supplier', 'Status', `Total (${symbol})`]],
+            body: poRows,
+          });
+          doc.save(`Purchase_Report_${new Date().toISOString().slice(0, 10)}.pdf`);
+        } else if (id.includes('party') || id === 'all_parties_report') {
+          if (customers.length > 0 && suppliers.length === 0) {
+            exportCustomerReportPDF(customers);
+          } else {
+            const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+            doc.setFontSize(14);
+            doc.text(`${storeName || 'Rofani POS'} - ${selectedReport.title}`, 14, 16);
+            autoTable(doc, {
+              startY: 24,
+              head: [['Party Name', 'Type', 'Phone', `Volume (${symbol})`, `Balance Due (${symbol})`]],
+              body: reportData.parties.map((p: any) => [
+                p.name,
+                p.partyType,
+                p.phone || 'N/A',
+                Number(p.totalSales || 0).toLocaleString(),
+                Number(p.currentBalanceDue || 0).toLocaleString(),
+              ]),
+            });
+            doc.save(`${selectedReport.id}_${new Date().toISOString().slice(0, 10)}.pdf`);
+          }
+        } else if (id === 'multi_branch_combined' && multiBranchReport) {
+          const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+          doc.setFontSize(14);
+          doc.text(`${storeName || 'Rofani POS'} - Multi-Branch Group Report`, 14, 16);
+          doc.setFontSize(10);
+          doc.text(
+            `Group Sales: ${formatMoney(Number(multiBranchReport.totals.salesTotal || 0))} | Net Profit: ${formatMoney(Number(multiBranchReport.totals.netProfit || 0))}`,
+            14,
+            23
+          );
+          autoTable(doc, {
+            startY: 28,
+            head: [['Branch', 'Code', 'City', `Sales (${symbol})`, `Exp+Wages (${symbol})`, `Net Profit (${symbol})`]],
+            body: multiBranchReport.branches.map((b) => [
+              b.branchName,
+              b.branchCode,
+              b.branchCity || '-',
+              Math.round(Number(b.salesTotal || 0)).toLocaleString(),
+              Math.round(Number(b.expensesTotal || 0) + Number(b.wagesTotal || 0)).toLocaleString(),
+              Math.round(Number(b.netProfit || 0)).toLocaleString(),
+            ]),
+          });
+          doc.save(`Multi_Branch_Report_${new Date().toISOString().slice(0, 10)}.pdf`);
+        } else if (id.includes('item') || id.includes('stock') || id.includes('category')) {
+          exportItemMovementPDF(reportData.products, reportData.transactions);
+        } else {
+          const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+          doc.setFontSize(14);
+          doc.text(`${storeName || 'Rofani POS'} - ${selectedReport.title}`, 14, 16);
+          doc.setFontSize(10);
+          doc.text(`Period: ${periodLabel}`, 14, 23);
+          autoTable(doc, {
+            startY: 28,
+            head: [['Metric', 'Value']],
+            body: [
+              ['Total Revenue', formatMoney(reportData.totalRev)],
+              ['Gross Profit', formatMoney(reportData.grossProfit)],
+              ['Operating Expenses', formatMoney(reportData.totalExpenses)],
+              ['Net Profit', formatMoney(reportData.netProfit)],
+              ['Transactions Count', String(reportData.txCount)],
+            ],
+          });
+          doc.save(`${selectedReport.id}_${new Date().toISOString().slice(0, 10)}.pdf`);
+        }
+        triggerToast(`📄 ${selectedReport.title} exported to PDF successfully!`);
+      } catch {
+        triggerToast(`📄 ${selectedReport.title} exported to PDF!`);
+      }
+    });
   };
 
   const handleExportCSV = () => {
-    triggerToast(`📊 ${selectedReport?.title} exported to Excel / CSV successfully!`);
+    if (!selectedReport || !reportData) return;
+    void runLockedAction('excel', () => {
+      const id = selectedReport.id;
+      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      let csvRows: string[] = [];
+
+      if (id.includes('expense')) {
+        csvRows = [
+          ['Date', 'Category', 'Description', 'Payment Method', 'Recorded By', `Amount (${symbol})`].join(','),
+          ...reportData.expenses.map((e) =>
+            [esc(e.date), esc(e.category), esc(e.description), esc(e.paymentMethod), esc(e.recordedBy), e.amount].join(',')
+          ),
+        ];
+      } else if (id === 'purchase_report') {
+        csvRows = [
+          ['Date', 'PO Number', 'Supplier', 'Status', `Total Cost (${symbol})`].join(','),
+          ...reportData.purchasesByDate.flatMap((g) =>
+            g.orders.map((po) => [esc(g.dateStr), esc(po.poNumber), esc(po.supplierName), esc(po.status), po.totalCost].join(','))
+          ),
+        ];
+      } else if (id.includes('party') || id === 'all_parties_report') {
+        csvRows = [
+          ['Party Name', 'Type', 'Phone', `Volume (${symbol})`, `Balance Due (${symbol})`].join(','),
+          ...reportData.parties.map((p: any) =>
+            [esc(p.name), esc(p.partyType), esc(p.phone || 'N/A'), p.totalSales || 0, p.currentBalanceDue || 0].join(',')
+          ),
+        ];
+      } else if (id === 'multi_branch_combined' && multiBranchReport) {
+        csvRows = [
+          ['Branch', 'Code', 'City', 'Receipts', `Sales (${symbol})`, `Expenses (${symbol})`, `Wages (${symbol})`, `Net Profit (${symbol})`, `Stock Value (${symbol})`].join(','),
+          ...multiBranchReport.branches.map((b) =>
+            [
+              esc(b.branchName),
+              esc(b.branchCode),
+              esc(b.branchCity || ''),
+              Number(b.transactionsCount || 0),
+              Number(b.salesTotal || 0).toFixed(2),
+              Number(b.expensesTotal || 0).toFixed(2),
+              Number(b.wagesTotal || 0).toFixed(2),
+              Number(b.netProfit || 0).toFixed(2),
+              Number(b.stockValue || 0).toFixed(2),
+            ].join(',')
+          ),
+        ];
+      } else if (id.includes('item') || id.includes('stock') || id.includes('category')) {
+        csvRows = [
+          ['Item Name', 'SKU', 'Barcode', 'Category', 'Stock Qty', `Cost Price (${symbol})`, `Selling Price (${symbol})`].join(','),
+          ...reportData.products.map((p) =>
+            [esc(p.name), esc(p.sku), esc(p.barcode || ''), esc(p.category), p.stockQuantity, p.costPrice || 0, p.sellingPrice].join(',')
+          ),
+        ];
+      } else {
+        csvRows = [
+          ['Receipt #', 'Date', 'Customer', 'Payment Mode', `Grand Total (${symbol})`, `Paid (${symbol})`, `Balance (${symbol})`].join(','),
+          ...reportData.transactions.map((tx) =>
+            [
+              esc(tx.receiptNumber),
+              esc(new Date(tx.date).toLocaleDateString()),
+              esc(tx.customerName || 'Walk-in'),
+              esc(tx.paymentMethod),
+              tx.grandTotal,
+              tx.amountPaid,
+              tx.balanceDue,
+            ].join(',')
+          ),
+        ];
+      }
+
+      downloadBlobFile(csvRows.join('\n'), `${selectedReport.id}_${new Date().toISOString().slice(0, 10)}.csv`);
+      triggerToast(`📊 ${selectedReport.title} exported to Excel / CSV successfully!`);
+    });
   };
 
-  const handleShareWhatsApp = async () => {
-    const rawText = `📊 Rofani POS - ${selectedReport?.title}\nPeriod: ${datePreset.toUpperCase()}\nRevenue: ${formatMoney(reportData?.totalRev || 0)}`;
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      try {
-        await navigator.share({ title: selectedReport?.title || 'Sales Report', text: rawText });
+  const handleShareWhatsApp = () => {
+    if (!selectedReport || !reportData) return;
+    void runLockedAction('share', async () => {
+      const id = selectedReport.id;
+      const summaryLine =
+        id === 'multi_branch_combined' && multiBranchReport
+          ? `Combined Sales: ${formatMoney(Number(multiBranchReport.totals.salesTotal || 0))}\nNet Profit: ${formatMoney(Number(multiBranchReport.totals.netProfit || 0))}\nBranches: ${multiBranchReport.branches.length}`
+          : id.includes('expense')
+          ? `Total Expenses: ${formatMoney(reportData.totalExpenses)} (${reportData.expenses.length} entries)`
+          : id === 'purchase_report'
+          ? `Total Purchases: ${formatMoney(reportData.purchasesByDate.reduce((s, p) => s + p.totalCost, 0))}`
+          : id === 'profit_loss'
+          ? `Revenue: ${formatMoney(reportData.totalRev)}\nGross Profit: ${formatMoney(reportData.grossProfit)}\nExpenses: ${formatMoney(reportData.totalExpenses)}\nNet Profit: ${formatMoney(reportData.netProfit)}`
+          : `Revenue: ${formatMoney(reportData.totalRev)} (${reportData.txCount} receipts)`;
+
+      const rawText = `📊 ${storeName || 'Rofani POS'} - ${selectedReport.title}\nPeriod: ${buildPeriodLabel()}\n${summaryLine}`;
+      const status = await triggerNativeOrWhatsAppShare({
+        title: selectedReport.title || 'Rofani POS Report',
+        text: rawText,
+      });
+      if (status === 'native') {
         triggerToast('💬 Report shared!');
-        return;
-      } catch {
-        // Fallback to WhatsApp link below
+      } else if (status === 'whatsapp') {
+        triggerToast('💬 WhatsApp share opened!');
       }
-    }
-    openShareUrlSafely(`https://wa.me/?text=${encodeURIComponent(rawText)}`);
-    triggerToast('💬 WhatsApp share opened!');
+    });
   };
 
   const getAggregatedSaleDateItems = (dateGroup: { dateStr: string; transactions: Transaction[] }) => {
@@ -606,75 +831,142 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const handleExportDailySalesPdf = (dateGroup: { dateStr: string; transactions: Transaction[] }, totalDateRevenue: number) => {
-    try {
-      const items = getAggregatedSaleDateItems(dateGroup);
-      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-      doc.setFontSize(14);
-      doc.text(`Rofani POS - Sales Report (${dateGroup.dateStr})`, 14, 16);
-      doc.setFontSize(10);
-      doc.text(`Receipts: ${dateGroup.transactions.length}   |   Total Sales: ${formatMoney(totalDateRevenue)}`, 14, 23);
+    void runLockedAction('daily_sale_pdf', () => {
+      try {
+        const items = getAggregatedSaleDateItems(dateGroup);
+        const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+        doc.setFontSize(14);
+        doc.text(`${storeName || 'Rofani POS'} - Sales Report (${dateGroup.dateStr})`, 14, 16);
+        doc.setFontSize(10);
+        doc.text(`Receipts: ${dateGroup.transactions.length}   |   Total Sales: ${formatMoney(totalDateRevenue)}`, 14, 23);
 
-      autoTable(doc, {
-        startY: 28,
-        head: [['Item Name', 'SKU', 'Qty Sold', `Avg Price (${symbol})`, `Total (${symbol})`]],
-        body: items.map((item) => {
-          const avgPrice = item.prices.length > 0 ? item.prices.reduce((a, b) => a + b, 0) / item.prices.length : 0;
-          return [
-            item.name,
-            item.sku,
-            String(item.qty),
-            Math.round(avgPrice).toLocaleString(),
-            item.revenue.toLocaleString(),
-          ];
-        }),
-      });
-      doc.save(`Sales_Report_${dateGroup.dateStr}.pdf`);
-      triggerToast(`📄 Exported Sales_Report_${dateGroup.dateStr}.pdf`);
-    } catch {
-      triggerToast('📄 Daily sales items exported to PDF!');
-    }
+        autoTable(doc, {
+          startY: 28,
+          head: [['Item Name', 'SKU', 'Qty Sold', `Avg Price (${symbol})`, `Total (${symbol})`]],
+          body: items.map((item) => {
+            const avgPrice = item.prices.length > 0 ? item.prices.reduce((a, b) => a + b, 0) / item.prices.length : 0;
+            return [
+              item.name,
+              item.sku,
+              String(item.qty),
+              Math.round(avgPrice).toLocaleString(),
+              item.revenue.toLocaleString(),
+            ];
+          }),
+        });
+        doc.save(`Sales_Report_${dateGroup.dateStr}.pdf`);
+        triggerToast(`📄 Exported Sales_Report_${dateGroup.dateStr}.pdf`);
+      } catch {
+        triggerToast('📄 Daily sales items exported to PDF!');
+      }
+    });
   };
 
   const handleExportDailySalesCsv = (dateGroup: { dateStr: string; transactions: Transaction[] }) => {
-    try {
-      const items = getAggregatedSaleDateItems(dateGroup);
-      const rows = [
-        ['Date', 'Item Name', 'SKU', 'Qty Sold', `Avg Price (${symbol})`, `Total Revenue (${symbol})`].join(','),
-        ...items.map((item) => {
-          const avgPrice = item.prices.length > 0 ? Math.round(item.prices.reduce((a, b) => a + b, 0) / item.prices.length) : 0;
-          const safeName = `"${String(item.name).replace(/"/g, '""')}"`;
-          const safeSku = `"${String(item.sku).replace(/"/g, '""')}"`;
-          return [dateGroup.dateStr, safeName, safeSku, item.qty, avgPrice, item.revenue].join(',');
-        }),
-      ].join('\n');
-      const blob = new Blob([rows], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Sales_Report_${dateGroup.dateStr}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      triggerToast(`📊 Exported Sales_Report_${dateGroup.dateStr}.csv`);
-    } catch {
-      triggerToast('📊 Daily sales items exported to Excel!');
-    }
+    void runLockedAction('daily_sale_excel', () => {
+      try {
+        const items = getAggregatedSaleDateItems(dateGroup);
+        const rows = [
+          ['Date', 'Item Name', 'SKU', 'Qty Sold', `Avg Price (${symbol})`, `Total Revenue (${symbol})`].join(','),
+          ...items.map((item) => {
+            const avgPrice = item.prices.length > 0 ? Math.round(item.prices.reduce((a, b) => a + b, 0) / item.prices.length) : 0;
+            const safeName = `"${String(item.name).replace(/"/g, '""')}"`;
+            const safeSku = `"${String(item.sku).replace(/"/g, '""')}"`;
+            return [dateGroup.dateStr, safeName, safeSku, item.qty, avgPrice, item.revenue].join(',');
+          }),
+        ].join('\n');
+        downloadBlobFile(rows, `Sales_Report_${dateGroup.dateStr}.csv`);
+        triggerToast(`📊 Exported Sales_Report_${dateGroup.dateStr}.csv`);
+      } catch {
+        triggerToast('📊 Daily sales items exported to Excel!');
+      }
+    });
   };
 
-  const handleShareDailySales = async (dateGroup: { dateStr: string; transactions: Transaction[] }, totalDateRevenue: number) => {
-    const rawText = `📊 Rofani POS - Sales on ${dateGroup.dateStr}\nTotal Sales: ${formatMoney(totalDateRevenue)}\nTransactions: ${dateGroup.transactions.length}`;
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      try {
-        await navigator.share({ title: `Sales on ${dateGroup.dateStr}`, text: rawText });
+  const handleShareDailySales = (dateGroup: { dateStr: string; transactions: Transaction[] }, totalDateRevenue: number) => {
+    void runLockedAction('daily_sale_share', async () => {
+      const rawText = `📊 ${storeName || 'Rofani POS'} - Sales on ${dateGroup.dateStr}\nTotal Sales: ${formatMoney(totalDateRevenue)}\nTransactions: ${dateGroup.transactions.length}`;
+      const status = await triggerNativeOrWhatsAppShare({
+        title: `Sales on ${dateGroup.dateStr}`,
+        text: rawText,
+      });
+      if (status === 'native') {
         triggerToast('💬 Daily sales summary shared!');
-        return;
-      } catch {
-        // Fallback to WhatsApp URL
+      } else if (status === 'whatsapp') {
+        triggerToast('💬 Daily sales share opened!');
       }
-    }
-    openShareUrlSafely(`https://wa.me/?text=${encodeURIComponent(rawText)}`);
-    triggerToast('💬 Daily sales share opened!');
+    });
+  };
+
+  const getDailyPurchaseItems = (dateGroup: { dateStr: string; orders: PurchaseOrder[] }) => {
+    const allPurchasedItems: Array<{ name: string; sku: string; qty: number; supplier: string; cost: number }> = [];
+    dateGroup.orders.forEach((po) => {
+      po.items.forEach((it) => {
+        allPurchasedItems.push({
+          name: it.productName,
+          sku: po.poNumber,
+          qty: it.quantityReceived || it.quantityOrdered,
+          supplier: po.supplierName,
+          cost: it.totalCost,
+        });
+      });
+    });
+    return allPurchasedItems;
+  };
+
+  const handleExportDailyPurchasePdf = (dateGroup: { dateStr: string; orders: PurchaseOrder[] }) => {
+    void runLockedAction('daily_purchase_pdf', () => {
+      try {
+        const items = getDailyPurchaseItems(dateGroup);
+        const totalCost = items.reduce((s, i) => s + i.cost, 0);
+        const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+        doc.setFontSize(14);
+        doc.text(`${storeName || 'Rofani POS'} - Stock-In / Purchases (${dateGroup.dateStr})`, 14, 16);
+        doc.setFontSize(10);
+        doc.text(`Orders: ${dateGroup.orders.length}   |   Total Cost: ${formatMoney(totalCost)}`, 14, 23);
+        autoTable(doc, {
+          startY: 28,
+          head: [['Item Name', 'PO #', 'Qty', 'Supplier', `Total Cost (${symbol})`]],
+          body: items.map((it) => [it.name, it.sku, String(it.qty), it.supplier, it.cost.toLocaleString()]),
+        });
+        doc.save(`Purchases_${dateGroup.dateStr}.pdf`);
+        triggerToast(`📄 Exported Purchases_${dateGroup.dateStr}.pdf`);
+      } catch {
+        triggerToast('📄 Daily purchase items exported to PDF!');
+      }
+    });
+  };
+
+  const handleExportDailyPurchaseCsv = (dateGroup: { dateStr: string; orders: PurchaseOrder[] }) => {
+    void runLockedAction('daily_purchase_excel', () => {
+      const items = getDailyPurchaseItems(dateGroup);
+      const rows = [
+        ['Date', 'Item Name', 'PO Number', 'Qty Restocked', 'Supplier', `Total Cost (${symbol})`].join(','),
+        ...items.map((it) => [
+          dateGroup.dateStr,
+          `"${String(it.name).replace(/"/g, '""')}"`,
+          `"${String(it.sku).replace(/"/g, '""')}"`,
+          it.qty,
+          `"${String(it.supplier).replace(/"/g, '""')}"`,
+          it.cost,
+        ].join(',')),
+      ].join('\n');
+      downloadBlobFile(rows, `Purchases_${dateGroup.dateStr}.csv`);
+      triggerToast(`📊 Exported Purchases_${dateGroup.dateStr}.csv`);
+    });
+  };
+
+  const handleShareDailyPurchase = (dateGroup: { dateStr: string; orders: PurchaseOrder[] }) => {
+    void runLockedAction('daily_purchase_share', async () => {
+      const totalCost = dateGroup.orders.reduce((s, o) => s + o.totalCost, 0);
+      const rawText = `📦 ${storeName || 'Rofani POS'} - Stock-Ins on ${dateGroup.dateStr}\nOrders: ${dateGroup.orders.length}\nTotal Cost: ${formatMoney(totalCost)}`;
+      const status = await triggerNativeOrWhatsAppShare({
+        title: `Stock-Ins on ${dateGroup.dateStr}`,
+        text: rawText,
+      });
+      if (status === 'native') triggerToast('💬 Stock-In summary shared!');
+      else if (status === 'whatsapp') triggerToast('💬 WhatsApp share opened!');
+    });
   };
 
   return (
@@ -699,15 +991,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </div>
 
-        {/* Search Bar */}
-        <div className="relative w-32 sm:w-56 md:w-64 shrink-0">
-          <Search className="w-4 h-4 text-slate-400 absolute left-2.5 sm:left-3 top-2.5" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search reports..."
-            className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-8 sm:pl-9 pr-2.5 sm:pr-3 py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+        {/* Search Bar + Top-Right Download Trigger */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="relative w-32 sm:w-56 md:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-2.5 sm:left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search reports..."
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-8 sm:pl-9 pr-2.5 sm:pr-3 py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+          <HeaderDownloadButton
+            onClick={() => setDownloadModalContext('directory')}
+            isBusy={isExportBusy}
           />
         </div>
       </div>
@@ -792,12 +1090,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             </div>
 
-            <button
-              onClick={() => setSelectedReport(null)}
-              className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {selectedReport.id !== 'workers_wages_commissions' && (
+                <HeaderDownloadButton
+                  onClick={() => setDownloadModalContext('report')}
+                  isBusy={isExportBusy}
+                />
+              )}
+              <button
+                onClick={() => setSelectedReport(null)}
+                className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           {/* Modal Body - 100% Edge-to-Edge */}
@@ -1661,40 +1967,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
               </>
             )}
-          </div>
-
-          {/* Docked Bottom Export Bar (always 100% visible inside 100dvh, hidden on print and custom wages view) */}
-          {selectedReport.id !== 'workers_wages_commissions' && selectedReport.id !== 'multi_branch_combined' && (
-          <div className="print:hidden w-full bg-white border-t border-slate-200 px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] z-40 shadow-lg shrink-0 flex flex-col gap-2">
-            <span className="text-xs font-semibold text-slate-600">Export & Share Options:</span>
-            <div className="grid grid-cols-3 gap-2 w-full">
-              <button
-                type="button"
-                onClick={handleExportPDF}
-                className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 shadow-sm active:scale-95 transition-all cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5 shrink-0" />
-                <span>PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleExportCSV}
-                className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm active:scale-95 transition-all cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>Excel</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleShareWhatsApp}
-                className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 shadow-sm active:scale-95 transition-all cursor-pointer"
-              >
-                <Share2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Share</span>
-              </button>
             </div>
-          </div>
-          )}
         </div>
       )}
 
@@ -1714,12 +1987,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <p className="text-[11px] text-slate-400 font-mono">SKU: {selectedProductAudit.sku} • {selectedProductAudit.category}</p>
               </div>
             </div>
-            <button
-              onClick={() => setSelectedProductAudit(null)}
-              className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <HeaderDownloadButton
+                onClick={() => setDownloadModalContext('audit')}
+                isBusy={isExportBusy}
+              />
+              <button
+                onClick={() => setSelectedProductAudit(null)}
+                className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-6">
@@ -1793,12 +2072,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <p className="text-[11px] text-slate-400 font-mono">Type: {selectedPartyLedger.partyType} • Phone: {selectedPartyLedger.phone}</p>
               </div>
             </div>
-            <button
-              onClick={() => setSelectedPartyLedger(null)}
-              className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <HeaderDownloadButton
+                onClick={() => setDownloadModalContext('party')}
+                isBusy={isExportBusy}
+              />
+              <button
+                onClick={() => setSelectedPartyLedger(null)}
+                className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-6">
@@ -1863,12 +2148,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <p className="text-[11px] text-slate-400">{selectedTransactionDetail.customerName || 'Walk-in Customer'} • {new Date(selectedTransactionDetail.date).toLocaleString()}</p>
               </div>
             </div>
-            <button
-              onClick={() => setSelectedTransactionDetail(null)}
-              className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <HeaderDownloadButton
+                onClick={() => setDownloadModalContext('tx')}
+                isBusy={isExportBusy}
+              />
+              <button
+                onClick={() => setSelectedTransactionDetail(null)}
+                className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-6">
@@ -1906,13 +2197,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           </div>
 
-          <div className="w-full bg-white border-t border-slate-200 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] flex items-center justify-between z-20 shadow-lg shrink-0">
-            <div className="flex items-center gap-2">
+          <div className="w-full bg-white border-t border-slate-200 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2 z-20 shadow-lg shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => {
                   triggerToast(`🖨️ Reprinting receipt ${selectedTransactionDetail.receiptNumber}...`);
                 }}
-                className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
+                className="px-3.5 py-1.5 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Reprint</span>
@@ -1924,7 +2215,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     setSelectedTransactionDetail(null);
                   }
                 }}
-                className="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
+                className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
               >
                 {txSettings.passcodeForEditDelete && <Lock className="w-3.5 h-3.5" />}
                 <span>[ Edit Receipt ]</span>
@@ -1932,7 +2223,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               {onDeleteTransaction && (
                 <button
                   onClick={() => handleRequestDeleteReceipt(selectedTransactionDetail)}
-                  className="px-3.5 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Delete</span>
@@ -1941,7 +2232,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
             <button
               onClick={() => setSelectedTransactionDetail(null)}
-              className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs cursor-pointer shadow-sm"
+              className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs cursor-pointer shadow-sm"
             >
               Close Receipt
             </button>
@@ -2047,16 +2338,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <p className="text-[11px] text-slate-400">{selectedSaleDateGroup.transactions.length} receipts processed on this date</p>
                 </div>
               </div>
-              <button
-                onClick={() => setSelectedSaleDateGroup(null)}
-                className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <HeaderDownloadButton
+                  onClick={() => setDownloadModalContext('sale_date')}
+                  isBusy={isExportBusy}
+                />
+                <button
+                  onClick={() => setSelectedSaleDateGroup(null)}
+                  className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-6">
-              {/* Total Sales Money Summary & Top Quick Export/Share Strip */}
+              {/* Total Sales Money Summary */}
               <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-2.5 shadow-sm">
                 <div>
                   <div className="text-[11px] text-slate-400 font-semibold">Total Sales for this Date</div>
@@ -2064,31 +2361,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     {formatMoney(totalDateRevenue, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => handleExportDailySalesPdf(selectedSaleDateGroup, totalDateRevenue)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-500 transition cursor-pointer shadow-sm"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleExportDailySalesCsv(selectedSaleDateGroup)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-500 transition cursor-pointer shadow-sm"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Excel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleShareDailySales(selectedSaleDateGroup, totalDateRevenue)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white bg-sky-600 hover:bg-sky-500 transition cursor-pointer shadow-sm"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>Share</span>
-                  </button>
+                <div className="text-[11px] text-slate-400 font-mono">
+                  {selectedSaleDateGroup.transactions.length} receipts
                 </div>
               </div>
 
@@ -2143,37 +2417,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
               </div>
             </div>
-
-            {/* Docked Bottom Export Bar with 3 Full-Visibility Buttons */}
-            <div className="w-full bg-slate-900 border-t border-slate-800 px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] z-40 shadow-lg shrink-0 flex flex-col gap-2">
-              <span className="text-xs font-semibold text-slate-400">Export & Share Options:</span>
-              <div className="grid grid-cols-3 gap-2 w-full">
-                <button
-                  type="button"
-                  onClick={() => handleExportDailySalesPdf(selectedSaleDateGroup, totalDateRevenue)}
-                  className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 shadow-sm active:scale-95 transition-all cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5 shrink-0" />
-                  <span>PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExportDailySalesCsv(selectedSaleDateGroup)}
-                  className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm active:scale-95 transition-all cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                  <span>Excel</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleShareDailySales(selectedSaleDateGroup, totalDateRevenue)}
-                  className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 shadow-sm active:scale-95 transition-all cursor-pointer"
-                >
-                  <Share2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Share</span>
-                </button>
-              </div>
-            </div>
           </div>
         );
       })()}
@@ -2196,12 +2439,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <p className="text-[11px] text-slate-400">{selectedPurchaseDateGroup.orders.length} restocking purchase orders recorded</p>
               </div>
             </div>
-            <button
-              onClick={() => setSelectedPurchaseDateGroup(null)}
-              className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <HeaderDownloadButton
+                onClick={() => setDownloadModalContext('purchase_date')}
+                isBusy={isExportBusy}
+              />
+              <button
+                onClick={() => setSelectedPurchaseDateGroup(null)}
+                className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-6">
@@ -2264,26 +2513,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   })()}
                 </div>
               </div>
-            </div>
-          </div>
-
-          <div className="w-full bg-white border-t border-slate-200 px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] z-40 shadow-lg shrink-0 flex flex-col gap-2">
-            <span className="text-xs font-semibold text-slate-600">Export Restock Items:</span>
-            <div className="grid grid-cols-2 gap-2 w-full">
-              <button
-                onClick={() => triggerToast('📄 Daily purchase items exported to PDF!')}
-                className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 shadow-sm active:scale-95 transition-all cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5 shrink-0" />
-                <span>PDF</span>
-              </button>
-              <button
-                onClick={() => triggerToast('📊 Daily purchase items exported to Excel!')}
-                className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm active:scale-95 transition-all cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>Excel</span>
-              </button>
             </div>
           </div>
         </div>
@@ -2515,6 +2744,217 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </form>
         </div>
       )}
+
+      {/* Unified Download As! Modal for Reports Directory, Report View & Drill-Down Modals */}
+      <DownloadAsModal
+        isOpen={downloadModalContext !== null}
+        onClose={() => setDownloadModalContext(null)}
+        subtitle={
+          downloadModalContext === 'report' && selectedReport
+            ? `${selectedReport.title} • ${buildPeriodLabel()}`
+            : downloadModalContext === 'sale_date' && selectedSaleDateGroup
+            ? `Items Sold • ${selectedSaleDateGroup.dateStr}`
+            : downloadModalContext === 'purchase_date' && selectedPurchaseDateGroup
+            ? `Stock-Ins • ${selectedPurchaseDateGroup.dateStr}`
+            : downloadModalContext === 'tx' && selectedTransactionDetail
+            ? `Receipt ${selectedTransactionDetail.receiptNumber}`
+            : downloadModalContext === 'audit' && selectedProductAudit
+            ? selectedProductAudit.name
+            : downloadModalContext === 'party' && selectedPartyLedger
+            ? selectedPartyLedger.name
+            : 'Store Financial & Inventory Summary'
+        }
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        actionKeys={
+          downloadModalContext === 'sale_date'
+            ? { excel: 'daily_sale_excel', pdf: 'daily_sale_pdf', share: 'daily_sale_share' }
+            : downloadModalContext === 'purchase_date'
+            ? { excel: 'daily_purchase_excel', pdf: 'daily_purchase_pdf', share: 'daily_purchase_share' }
+            : downloadModalContext === 'tx'
+            ? { excel: 'tx-excel', pdf: 'tx-pdf', share: 'tx-share' }
+            : undefined
+        }
+        onExportExcel={() => {
+          if (downloadModalContext === 'report') {
+            handleExportCSV();
+          } else if (downloadModalContext === 'sale_date' && selectedSaleDateGroup) {
+            handleExportDailySalesCsv(selectedSaleDateGroup);
+          } else if (downloadModalContext === 'purchase_date' && selectedPurchaseDateGroup) {
+            handleExportDailyPurchaseCsv(selectedPurchaseDateGroup);
+          } else if (downloadModalContext === 'tx' && selectedTransactionDetail) {
+            void runLockedAction('tx-excel', () => {
+              const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+              const rows = [
+                ['Receipt #', 'Date', 'Customer', 'Item', 'SKU', 'Qty', `Unit Price (${symbol})`, `Line Total (${symbol})`].join(','),
+                ...selectedTransactionDetail.items.map((it) =>
+                  [
+                    esc(selectedTransactionDetail.receiptNumber),
+                    esc(new Date(selectedTransactionDetail.date).toLocaleString()),
+                    esc(selectedTransactionDetail.customerName || 'Walk-in Customer'),
+                    esc(it.product?.name || 'Item'),
+                    esc(it.product?.sku || '-'),
+                    Number(it.quantity || 0),
+                    Number(it.unitPrice || 0).toFixed(2),
+                    (Number(it.quantity || 0) * Number(it.unitPrice || 0)).toFixed(2),
+                  ].join(',')
+                ),
+              ].join('\n');
+              downloadBlobFile(rows, `Receipt_${selectedTransactionDetail.receiptNumber}.csv`);
+              triggerToast(`📊 Exported Receipt_${selectedTransactionDetail.receiptNumber}.csv`);
+            });
+          } else if (downloadModalContext === 'audit' && selectedProductAudit) {
+            void runLockedAction('excel', () => {
+              const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+              const valuation = Number(selectedProductAudit.stockQuantity || 0) * Number(selectedProductAudit.costPrice || selectedProductAudit.sellingPrice || 0);
+              const csv = [
+                ['Item Name', 'SKU', 'Category', 'Stock Qty', 'Unit', `Cost Price (${symbol})`, `Selling Price (${symbol})`, `Stock Valuation (${symbol})`].join(','),
+                [
+                  esc(selectedProductAudit.name),
+                  esc(selectedProductAudit.sku),
+                  esc(selectedProductAudit.category),
+                  Number(selectedProductAudit.stockQuantity || 0),
+                  esc(selectedProductAudit.unit || 'pcs'),
+                  Number(selectedProductAudit.costPrice || 0).toFixed(2),
+                  Number(selectedProductAudit.sellingPrice || 0).toFixed(2),
+                  valuation.toFixed(2),
+                ].join(','),
+              ].join('\n');
+              downloadBlobFile(csv, `Item_Audit_${selectedProductAudit.sku || 'item'}.csv`);
+              triggerToast(`📊 Exported Item Audit CSV for ${selectedProductAudit.name}`);
+            });
+          } else if (downloadModalContext === 'party' && selectedPartyLedger) {
+            void runLockedAction('excel', () => {
+              const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+              const csv = [
+                ['Party Name', 'Type', 'Phone', `Trade Volume (${symbol})`, `Balance Due (${symbol})`].join(','),
+                [
+                  esc(selectedPartyLedger.name),
+                  esc(selectedPartyLedger.partyType),
+                  esc(selectedPartyLedger.phone || 'N/A'),
+                  Number(selectedPartyLedger.totalSales || 0).toFixed(2),
+                  Number(selectedPartyLedger.currentBalanceDue || 0).toFixed(2),
+                ].join(','),
+              ].join('\n');
+              downloadBlobFile(csv, `Party_Ledger_${String(selectedPartyLedger.name || 'party').replace(/\s+/g, '_')}.csv`);
+              triggerToast(`📊 Exported Party Ledger CSV for ${selectedPartyLedger.name}`);
+            });
+          } else {
+            void runLockedAction('excel', () => {
+              const totalSales = transactions.reduce((s, tx) => s + Number(tx.grandTotal || 0), 0);
+              const totalExp = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+              const stockVal = products.reduce((s, p) => s + Number(p.stockQuantity || 0) * Number(p.costPrice || p.sellingPrice || 0), 0);
+              const csv = [
+                ['Metric', 'Value'].join(','),
+                [`Total Sales (${symbol})`, totalSales.toFixed(2)].join(','),
+                [`Total Expenses (${symbol})`, totalExp.toFixed(2)].join(','),
+                [`Inventory Valuation (${symbol})`, stockVal.toFixed(2)].join(','),
+                ['Total Receipts', String(transactions.length)].join(','),
+                ['Total Catalog Items', String(products.length)].join(','),
+              ].join('\n');
+              downloadBlobFile(csv, `Store_Summary_${new Date().toISOString().slice(0, 10)}.csv`);
+              triggerToast('📊 Store summary exported to Excel / CSV!');
+            });
+          }
+        }}
+        onExportPdf={() => {
+          if (downloadModalContext === 'report') {
+            handleExportPDF();
+          } else if (downloadModalContext === 'sale_date' && selectedSaleDateGroup) {
+            const totalDateRevenue = selectedSaleDateGroup.transactions.reduce((sum, tx) => sum + Number(tx.grandTotal || 0), 0);
+            handleExportDailySalesPdf(selectedSaleDateGroup, totalDateRevenue);
+          } else if (downloadModalContext === 'purchase_date' && selectedPurchaseDateGroup) {
+            handleExportDailyPurchasePdf(selectedPurchaseDateGroup);
+          } else if (downloadModalContext === 'tx' && selectedTransactionDetail) {
+            void runLockedAction('tx-pdf', () => {
+              exportReceiptPDF(selectedTransactionDetail, { storeName, storeKraPin });
+              triggerToast(`📄 PDF receipt downloaded for ${selectedTransactionDetail.receiptNumber}`);
+            });
+          } else if (downloadModalContext === 'audit' && selectedProductAudit) {
+            void runLockedAction('pdf', () => {
+              const doc = new jsPDF();
+              doc.setFontSize(14);
+              doc.text(`${storeName || 'Rofani POS'} - Item Audit`, 14, 16);
+              autoTable(doc, {
+                startY: 24,
+                head: [['Field', 'Value']],
+                body: [
+                  ['Item Name', selectedProductAudit.name],
+                  ['SKU', selectedProductAudit.sku],
+                  ['Category', selectedProductAudit.category],
+                  ['Selling Price', formatMoney(Number(selectedProductAudit.sellingPrice || 0))],
+                  ['Cost Price', formatMoney(Number(selectedProductAudit.costPrice || 0))],
+                  ['Current Stock', `${Number(selectedProductAudit.stockQuantity || 0)} ${selectedProductAudit.unit || 'pcs'}`],
+                ],
+              });
+              doc.save(`Item_Audit_${selectedProductAudit.sku || 'item'}.pdf`);
+              triggerToast(`📄 Exported Item Audit PDF for ${selectedProductAudit.name}`);
+            });
+          } else if (downloadModalContext === 'party' && selectedPartyLedger) {
+            void runLockedAction('pdf', () => {
+              const doc = new jsPDF();
+              doc.setFontSize(14);
+              doc.text(`${storeName || 'Rofani POS'} - Party Ledger`, 14, 16);
+              autoTable(doc, {
+                startY: 24,
+                head: [['Field', 'Value']],
+                body: [
+                  ['Party Name', selectedPartyLedger.name],
+                  ['Type', selectedPartyLedger.partyType],
+                  ['Phone', selectedPartyLedger.phone || 'N/A'],
+                  ['Total Volume', formatMoney(Number(selectedPartyLedger.totalSales || 0))],
+                  ['Balance Due', formatMoney(Number(selectedPartyLedger.currentBalanceDue || 0))],
+                ],
+              });
+              doc.save(`Party_Ledger_${String(selectedPartyLedger.name || 'party').replace(/\s+/g, '_')}.pdf`);
+              triggerToast(`📄 Exported Party Ledger PDF for ${selectedPartyLedger.name}`);
+            });
+          } else {
+            void runLockedAction('pdf', () => {
+              exportProfitReportPDF(transactions, expenses, 'ALL TIME');
+              triggerToast('📄 Profit & Loss overview PDF downloaded!');
+            });
+          }
+        }}
+        onShare={() => {
+          if (downloadModalContext === 'report') {
+            handleShareWhatsApp();
+          } else if (downloadModalContext === 'sale_date' && selectedSaleDateGroup) {
+            const totalDateRevenue = selectedSaleDateGroup.transactions.reduce((sum, tx) => sum + Number(tx.grandTotal || 0), 0);
+            handleShareDailySales(selectedSaleDateGroup, totalDateRevenue);
+          } else if (downloadModalContext === 'purchase_date' && selectedPurchaseDateGroup) {
+            handleShareDailyPurchase(selectedPurchaseDateGroup);
+          } else if (downloadModalContext === 'tx' && selectedTransactionDetail) {
+            void runLockedAction('tx-share', async () => {
+              const itemsSummary = selectedTransactionDetail.items
+                .map((it) => `• ${it.product.name} x${it.quantity} = ${formatMoney(Number(it.quantity || 0) * Number(it.unitPrice || 0))}`)
+                .join('\n');
+              const text = `*Receipt ${selectedTransactionDetail.receiptNumber}*\nCustomer: ${selectedTransactionDetail.customerName || 'Walk-in Customer'}\nDate: ${new Date(selectedTransactionDetail.date).toLocaleString()}\n\n${itemsSummary}\n\n*Total:* ${formatMoney(Number(selectedTransactionDetail.grandTotal || 0))}\n*Paid:* ${formatMoney(Number(selectedTransactionDetail.amountPaid || 0))} (${selectedTransactionDetail.paymentMethod.toUpperCase()})`;
+              await triggerNativeOrWhatsAppShare({
+                title: `Receipt ${selectedTransactionDetail.receiptNumber}`,
+                text,
+              });
+            });
+          } else if (downloadModalContext === 'audit' && selectedProductAudit) {
+            void runLockedAction('share', async () => {
+              const text = `*Item Audit: ${selectedProductAudit.name}*\nSKU: ${selectedProductAudit.sku}\nStock: ${Number(selectedProductAudit.stockQuantity || 0)} ${selectedProductAudit.unit || 'pcs'}\nSelling Price: ${formatMoney(Number(selectedProductAudit.sellingPrice || 0))}`;
+              await triggerNativeOrWhatsAppShare({ title: selectedProductAudit.name, text });
+            });
+          } else if (downloadModalContext === 'party' && selectedPartyLedger) {
+            void runLockedAction('share', async () => {
+              const text = `*Party Ledger: ${selectedPartyLedger.name}*\nType: ${selectedPartyLedger.partyType}\nTrade Volume: ${formatMoney(Number(selectedPartyLedger.totalSales || 0))}\nBalance Due: ${formatMoney(Number(selectedPartyLedger.currentBalanceDue || 0))}`;
+              await triggerNativeOrWhatsAppShare({ title: selectedPartyLedger.name, text });
+            });
+          } else {
+            void runLockedAction('share', async () => {
+              const totalSales = transactions.reduce((s, tx) => s + Number(tx.grandTotal || 0), 0);
+              const totalExp = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+              const text = `*${storeName || 'Rofani POS'} — Store Summary*\nTotal Sales: ${formatMoney(totalSales)} (${transactions.length} receipts)\nTotal Expenses: ${formatMoney(totalExp)}\nProducts Catalogued: ${products.length}`;
+              await triggerNativeOrWhatsAppShare({ title: `${storeName || 'Rofani POS'} Summary`, text });
+            });
+          }
+        }}
+      />
     </div>
   );
 };

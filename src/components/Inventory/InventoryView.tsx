@@ -103,6 +103,8 @@ import { BulkEditProductsModal } from './BulkEditProductsModal';
 import { InventoryAuditorModal } from './InventoryAuditorModal';
 import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface InventoryViewProps {
   products: Product[];
@@ -184,6 +186,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const businessTypeConfig = getBusinessTypeConfig(businessType);
   const [shopControls] = useShopProtectionSettings(activeStoreId);
   const [itemSettings] = useItemSettings(activeStoreId);
@@ -7027,43 +7030,63 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
+                        disabled={isExportBusy}
+                        aria-busy={isActionActive('label-pdf')}
                         onClick={() => {
-                          const code = editingProduct.sku || editingProduct.barcode || generateAutoBarcode();
-                          if (!editingProduct.sku && !editingProduct.barcode) {
-                            setEditingProduct(prev => prev ? { ...prev, sku: code, barcode: code } : prev);
-                          }
-                          printBatchBarcodes(
-                            [{ name: editingProduct.name || 'New Product', price: editingProduct.sellingPrice || 0, barcode: code, count: 1 }],
-                            `${editingProduct.name || 'Product'} Barcode Label`,
-                            true,
-                            safeGetJSON<string>('retail_pos_print_format_id', 'a4_40')
-                          );
+                          void runLockedAction('label-pdf', () => {
+                            const code = editingProduct.sku || editingProduct.barcode || generateAutoBarcode();
+                            if (!editingProduct.sku && !editingProduct.barcode) {
+                              setEditingProduct(prev => prev ? { ...prev, sku: code, barcode: code } : prev);
+                            }
+                            printBatchBarcodes(
+                              [{ name: editingProduct.name || 'New Product', price: editingProduct.sellingPrice || 0, barcode: code, count: 1 }],
+                              `${editingProduct.name || 'Product'} Barcode Label`,
+                              true,
+                              safeGetJSON<string>('retail_pos_print_format_id', 'a4_40')
+                            );
+                          });
                         }}
-                        className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer"
+                        className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:cursor-not-allowed"
                         title="Download printable PDF label for this item"
                       >
-                        <Download className="w-3.5 h-3.5" /> Download PDF Label
+                        {isActionActive('label-pdf') ? (
+                          <DownProgressLabel text="PDF..." />
+                        ) : (
+                          <>
+                            <Download className="w-3.5 h-3.5" /> Download PDF Label
+                          </>
+                        )}
                       </button>
                       <button
                         type="button"
+                        disabled={isExportBusy}
+                        aria-busy={isActionActive('bulk-label-pdf')}
                         onClick={() => {
-                          const batchData = products.slice(0, 20).map(p => ({
-                            name: p.name,
-                            price: p.sellingPrice,
-                            barcode: p.sku || p.barcode,
-                            count: 1
-                          }));
-                          printBatchBarcodes(
-                            batchData,
-                            `Inventory Bulk Barcode Labels (${products.length} Items)`,
-                            true,
-                            safeGetJSON<string>('retail_pos_print_format_id', 'a4_40')
-                          );
+                          void runLockedAction('bulk-label-pdf', () => {
+                            const batchData = products.slice(0, 20).map(p => ({
+                              name: p.name,
+                              price: p.sellingPrice,
+                              barcode: p.sku || p.barcode,
+                              count: 1
+                            }));
+                            printBatchBarcodes(
+                              batchData,
+                              `Inventory Bulk Barcode Labels (${products.length} Items)`,
+                              true,
+                              safeGetJSON<string>('retail_pos_print_format_id', 'a4_40')
+                            );
+                          });
                         }}
-                        className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer"
+                        className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:cursor-not-allowed"
                         title="Download bulk PDF sheets for all recent inventory products"
                       >
-                        <Layers className="w-3.5 h-3.5 text-sky-400" /> Bulk PDF Sheet
+                        {isActionActive('bulk-label-pdf') ? (
+                          <DownProgressLabel text="PDF..." />
+                        ) : (
+                          <>
+                            <Layers className="w-3.5 h-3.5 text-sky-400" /> Bulk PDF Sheet
+                          </>
+                        )}
                       </button>
                     </div>
                   </div>

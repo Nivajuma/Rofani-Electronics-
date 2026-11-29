@@ -48,6 +48,8 @@ import {
 import { Product, User, Transaction, Customer, Supplier, Expense } from '../../types';
 import { useNetworkStatus, SyncRetryResult } from '../../utils/offlineSync';
 import { findRecoverableBackups } from '../../utils/backupRecovery';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface CloudSyncModalProps {
   isOpen: boolean;
@@ -118,6 +120,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [isPulling, setIsPulling] = useState(false);
   const [isRetryingPending, setIsRetryingPending] = useState(false);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [showRedirectOption, setShowRedirectOption] = useState(false);
   const [copiedHost, setCopiedHost] = useState(false);
   const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{
@@ -1201,19 +1204,41 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <a
-                  href={`https://wa.me/?text=${encodeURIComponent(
-                    includePinInWhatsApp
-                      ? `Here is our ROFANI POS store terminal link: ${shareUrl}\nStore Master PIN: ${masterPin}`
-                      : `Here is our ROFANI POS store terminal link: ${shareUrl}\n\n(Protected POS Terminal. Please sign in with your assigned employee PIN.)`
-                  )}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-center py-2.5 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm active:scale-95 cursor-pointer"
+                <button
+                  type="button"
+                  disabled={isExportBusy}
+                  aria-busy={isActionActive('share')}
+                  onClick={() =>
+                    runLockedAction(
+                      'share',
+                      () => {
+                        const waUrl = `https://wa.me/?text=${encodeURIComponent(
+                          includePinInWhatsApp
+                            ? `Here is our ROFANI POS store terminal link: ${shareUrl}\nStore Master PIN: ${masterPin}`
+                            : `Here is our ROFANI POS store terminal link: ${shareUrl}\n\n(Protected POS Terminal. Please sign in with your assigned employee PIN.)`
+                        )}`;
+                        const a = document.createElement('a');
+                        a.href = waUrl;
+                        a.target = '_blank';
+                        a.rel = 'noopener noreferrer';
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                      },
+                      { deferMs: 0 }
+                    )
+                  }
+                  className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-center py-2.5 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm active:scale-95 cursor-pointer disabled:cursor-not-allowed"
                 >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>Share via WhatsApp</span>
-                </a>
+                  {isActionActive('share') ? (
+                    <DownProgressLabel text="Sharing..." />
+                  ) : (
+                    <>
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Share via WhatsApp</span>
+                    </>
+                  )}
+                </button>
 
                 <button
                   onClick={() => window.open(shareUrl, '_blank')}

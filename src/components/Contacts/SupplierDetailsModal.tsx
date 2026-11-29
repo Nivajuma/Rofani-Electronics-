@@ -9,8 +9,6 @@ import {
   DollarSign,
   Package,
   Layers,
-  Download,
-  MessageCircle,
   Edit2,
   CheckCircle2,
   AlertTriangle,
@@ -22,6 +20,8 @@ import {
 import { Supplier, Product } from '../../types';
 import { exportSupplierAccountStatementPDF } from '../../utils/pdfGenerator';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 interface SupplierDetailsModalProps {
   isOpen: boolean;
@@ -44,7 +44,9 @@ export const SupplierDetailsModal: React.FC<SupplierDetailsModalProps> = ({
   onNavigateToRestock,
   onDeleteSupplier,
 }) => {
-  const { formatMoney } = useCurrency();
+  const { formatMoney, symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'profile'>('catalog');
 
   if (!isOpen || !supplier) return null;
@@ -60,35 +62,59 @@ export const SupplierDetailsModal: React.FC<SupplierDetailsModalProps> = ({
   const currentDebt = supplier.currentBalanceDue || 0;
   const totalSupplied = supplier.totalSuppliedValue || 0;
 
-  // WhatsApp Restock PO Generator
-  const handleSendWhatsAppOrder = () => {
-    if (!supplier.phone || supplier.phone === 'N/A') {
-      alert('This supplier does not have a phone number configured.');
-      return;
-    }
-    const cleanPhone = supplier.phone.replace(/[^0-9]/g, '');
-    
-    let itemsText = '';
-    if (lowStockItems.length > 0) {
-      itemsText = lowStockItems.map((p) => `• ${p.name} (SKU: ${p.sku}) - Current Stock: ${p.stockQuantity} ${p.unit}`).join('\n');
-    } else if (supplierProducts.length > 0) {
-      itemsText = supplierProducts.slice(0, 5).map((p) => `• ${p.name} (SKU: ${p.sku})`).join('\n');
-    } else {
-      itemsText = '• (Please provide latest wholesale catalog & price list)';
-    }
+  // WhatsApp / Native Share Restock PO Generator
+  const handleShareSupplierOrder = () =>
+    runLockedAction('share', async () => {
+      let itemsText = '';
+      if (lowStockItems.length > 0) {
+        itemsText = lowStockItems.map((p) => `• ${p.name} (SKU: ${p.sku}) - Current Stock: ${p.stockQuantity} ${p.unit}`).join('\n');
+      } else if (supplierProducts.length > 0) {
+        itemsText = supplierProducts.slice(0, 5).map((p) => `• ${p.name} (SKU: ${p.sku})`).join('\n');
+      } else {
+        itemsText = '• (Please provide latest wholesale catalog & price list)';
+      }
 
-    const message = encodeURIComponent(
-      `Hello ${supplier.contactPerson || supplier.name},\n\n` +
-      `This is *Rofani POS* placing an inquiry / restock purchase order for the following items:\n\n` +
-      `${itemsText}\n\n` +
-      `Please send us the proforma invoice and estimated delivery schedule.\n\nThank you!`
-    );
-    window.open(`https://wa.me/${cleanPhone}?text=${message}`, '_blank');
-  };
+      const text =
+        `Hello ${supplier.contactPerson || supplier.name},\n\n` +
+        `This is *Rofani POS* placing an inquiry / restock purchase order for the following items:\n\n` +
+        `${itemsText}\n\n` +
+        `Please send us the proforma invoice and estimated delivery schedule.\n\nThank you!`;
 
-  const handleDownloadStatement = () => {
-    exportSupplierAccountStatementPDF(supplier, supplierProducts);
-  };
+      const cleanPhone = (supplier.phone || '').replace(/[^0-9]/g, '');
+      if (cleanPhone && supplier.phone !== 'N/A') {
+        const link = document.createElement('a');
+        link.href = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        return;
+      }
+      await triggerNativeOrWhatsAppShare({ title: `Supplier Order - ${supplier.name}`, text });
+    });
+
+  const handleExportSupplierCsv = () =>
+    runLockedAction('excel', () => {
+      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const headers = ['Product Name', 'SKU', 'Category', 'Stock Qty', 'Min Alert', `Cost Price (${symbol})`, `Selling Price (${symbol})`];
+      const rows = supplierProducts.map((p) => [
+        esc(p.name),
+        esc(p.sku),
+        esc(p.category || 'General'),
+        Number(p.stockQuantity || 0),
+        Number(p.minStockAlert || 0),
+        Number(p.costPrice || p.buyingPrice || 0).toFixed(2),
+        Number(p.sellingPrice || 0).toFixed(2),
+      ]);
+      const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      downloadBlobFile(csv, `Supplier_Statement_${supplier.name.replace(/\s+/g, '_')}.csv`);
+    });
+
+  const handleDownloadStatement = () =>
+    runLockedAction('pdf', () => {
+      exportSupplierAccountStatementPDF(supplier, supplierProducts);
+    });
 
   return (
     <div
@@ -148,23 +174,10 @@ export const SupplierDetailsModal: React.FC<SupplierDetailsModalProps> = ({
               </button>
             )}
 
-            {supplier.phone && (
-              <button
-                onClick={handleSendWhatsAppOrder}
-                title="Send Restock Order via WhatsApp"
-                className="px-3 py-2 bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-700/80 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
-              >
-                <MessageCircle className="w-4 h-4 text-emerald-400" /> Order via WhatsApp
-              </button>
-            )}
-
-            <button
-              onClick={handleDownloadStatement}
-              title="Download Statement & Catalog PDF"
-              className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5"
-            >
-              <Download className="w-4 h-4 text-indigo-400" /> Statement PDF
-            </button>
+            <HeaderDownloadButton
+              onClick={() => setIsDownloadModalOpen(true)}
+              isBusy={isExportBusy}
+            />
 
             <button
               onClick={() => {
@@ -391,6 +404,17 @@ export const SupplierDetailsModal: React.FC<SupplierDetailsModalProps> = ({
           )}
         </div>
       </div>
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Supplier Statement • ${supplier.name}`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={handleExportSupplierCsv}
+        onExportPdf={handleDownloadStatement}
+        onShare={handleShareSupplierOrder}
+      />
     </div>
   );
 };

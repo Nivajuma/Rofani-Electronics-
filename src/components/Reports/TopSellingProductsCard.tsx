@@ -24,6 +24,14 @@ import {
 } from 'lucide-react';
 import { Transaction, Product } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  useExportShareLock,
+  downloadBlobFile,
+  triggerNativeOrWhatsAppShare,
+} from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 interface TopSellingProductsCardProps {
   transactions: Transaction[];
@@ -91,6 +99,8 @@ export const TopSellingProductsCard: React.FC<TopSellingProductsCardProps> = ({
   const { symbol, formatMoney } = useCurrency();
   const [metricMode, setMetricMode] = useState<'quantity' | 'revenue'>('quantity');
   const [topLimit, setTopLimit] = useState<number>(10);
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
 
   // Map product inventory stocks for quick lookup
   const productStockMap = useMemo(() => {
@@ -198,6 +208,73 @@ export const TopSellingProductsCard: React.FC<TopSellingProductsCardProps> = ({
     ? formatReadableDate(startDate)
     : `${formatReadableDate(startDate)} – ${formatReadableDate(endDate)}`;
 
+  const handleExportItemsCsv = () =>
+    runLockedAction('excel', () => {
+      const headers = ['Rank', 'Item Name', 'SKU', 'Category', 'Qty Sold', 'Unit', `Revenue (${symbol})`, 'Receipts', 'Current Stock'];
+      const rows = topProducts.map((item, idx) => [
+        idx + 1,
+        item.name,
+        item.sku,
+        item.category,
+        Number(item.quantitySold || 0),
+        item.unit,
+        Number(item.revenue || 0).toFixed(2),
+        Number(item.ordersCount || 0),
+        Number(item.currentStock || 0),
+      ]);
+      const csv = [headers, ...rows]
+        .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      downloadBlobFile(csv, `Items_Sold_${startDate}_to_${endDate}.csv`);
+    });
+
+  const handleExportItemsPdf = () =>
+    runLockedAction('pdf', () => {
+      const doc = new jsPDF();
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 26, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text('TOP SELLING PRODUCTS & ITEMS SOLD', 14, 12);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(203, 213, 225);
+      doc.text(
+        `Period: ${periodLabel} | Units Sold: ${Number(totalUnitsSold || 0)} | Revenue: ${formatMoney(Number(totalRevenueFromItems || 0))}`,
+        14,
+        20
+      );
+
+      autoTable(doc, {
+        startY: 32,
+        head: [['#', 'Product', 'SKU', 'Category', 'Qty Sold', 'Revenue', 'Stock']],
+        body: topProducts.map((item, idx) => [
+          String(idx + 1),
+          item.name,
+          item.sku,
+          item.category,
+          `${Number(item.quantitySold || 0)} ${item.unit}`,
+          formatMoney(Number(item.revenue || 0), { showDecimals: true }),
+          String(Number(item.currentStock || 0)),
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+        styles: { fontSize: 8, cellPadding: 2.5 },
+      });
+      doc.save(`Items_Sold_${startDate}_to_${endDate}.pdf`);
+    });
+
+  const handleShareItems = () =>
+    runLockedAction('share', async () => {
+      const topLines = topProducts
+        .slice(0, 5)
+        .map((item, idx) => `${idx + 1}. ${item.name} — ${Number(item.quantitySold || 0)} ${item.unit} (${formatMoney(Number(item.revenue || 0))})`)
+        .join('\n');
+      const text = `*Items Sold Summary (${periodLabel})*\nTotal Units Sold: ${Number(totalUnitsSold || 0)}\nUnique Products: ${uniqueProductsCount}\nItem Revenue: ${formatMoney(Number(totalRevenueFromItems || 0))}${topLines ? `\n\n*Top Items:*\n${topLines}` : ''}`;
+      await triggerNativeOrWhatsAppShare({ title: `Items Sold - ${periodLabel}`, text });
+    });
+
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl space-y-6">
       {/* Header and Controls */}
@@ -268,6 +345,11 @@ export const TopSellingProductsCard: React.FC<TopSellingProductsCardProps> = ({
               </button>
             ))}
           </div>
+
+          <HeaderDownloadButton
+            onClick={() => setIsDownloadModalOpen(true)}
+            isBusy={isExportBusy}
+          />
         </div>
       </div>
 
@@ -449,6 +531,17 @@ export const TopSellingProductsCard: React.FC<TopSellingProductsCardProps> = ({
           })}
         </div>
       )}
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Items Sold • ${periodLabel}`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={handleExportItemsCsv}
+        onExportPdf={handleExportItemsPdf}
+        onShare={handleShareItems}
+      />
     </div>
   );
 };

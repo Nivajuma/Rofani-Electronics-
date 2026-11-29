@@ -25,6 +25,14 @@ import {
 import { PurchaseOrder, PurchaseOrderItem, Supplier, Product, User } from '../../types';
 import { formatKSh, useCurrency } from '../../utils/currency';
 import { useItemSettings } from '../../utils/itemSettings';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  useExportShareLock,
+  downloadBlobFile,
+  triggerNativeOrWhatsAppShare,
+} from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 interface PurchasingViewProps {
   purchaseOrders: PurchaseOrder[];
@@ -47,7 +55,9 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   currentUser,
   activeStoreId,
 }) => {
-  const { symbol } = useCurrency();
+  const { symbol, formatMoney } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
+  const [downloadModalTarget, setDownloadModalTarget] = useState<'list' | 'po_details' | null>(null);
   const [itemSettings] = useItemSettings(activeStoreId);
   const showImageUI = itemSettings.enableProductImages;
   const autoZeroMargin = itemSettings.autoSetSellingPriceZeroMargin;
@@ -323,6 +333,102 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setQuickSupAddress('');
   };
 
+  const handleExportPurchasingPdf = () =>
+    runLockedAction('pdf', () => {
+      const doc = new jsPDF();
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 26, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text(subTab === 'pos_list' ? 'PURCHASE ORDERS & STOCK-INS' : 'SUPPLIER DIRECTORY', 14, 12);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(203, 213, 225);
+      doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 20);
+
+      if (subTab === 'pos_list') {
+        autoTable(doc, {
+          startY: 32,
+          head: [['PO #', 'Supplier', 'Order Date', 'Expected', 'Items', 'Status', 'Total Cost']],
+          body: filteredPOs.map((po) => [
+            po.poNumber,
+            po.supplierName,
+            po.orderDate,
+            po.expectedDeliveryDate || '-',
+            String(po.items.length),
+            po.status,
+            formatMoney(po.totalCost, { showDecimals: true }),
+          ]),
+          theme: 'striped',
+          headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+          styles: { fontSize: 8, cellPadding: 2.5 },
+        });
+        doc.save(`Purchase_Orders_${new Date().toISOString().slice(0, 10)}.pdf`);
+      } else {
+        autoTable(doc, {
+          startY: 32,
+          head: [['Supplier', 'Contact Person', 'Phone', 'Email', 'Terms', 'Balance Due']],
+          body: suppliers.map((s) => [
+            s.name,
+            s.contactPerson || '-',
+            s.phone || '-',
+            s.email || '-',
+            s.paymentTerms || 'Net 30',
+            formatMoney(s.currentBalanceDue || 0, { showDecimals: true }),
+          ]),
+          theme: 'striped',
+          headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+          styles: { fontSize: 8, cellPadding: 2.5 },
+        });
+        doc.save(`Suppliers_Directory_${new Date().toISOString().slice(0, 10)}.pdf`);
+      }
+    });
+
+  const handleExportPurchasingCsv = () =>
+    runLockedAction('excel', () => {
+      if (subTab === 'pos_list') {
+        const headers = ['PO Number', 'Supplier', 'Order Date', 'Expected Delivery', 'Status', 'Items Count', 'Total Cost'];
+        const rows = filteredPOs.map((po) => [
+          po.poNumber,
+          po.supplierName,
+          po.orderDate,
+          po.expectedDeliveryDate || '',
+          po.status,
+          po.items.length,
+          Number(po.totalCost || 0).toFixed(2),
+        ]);
+        const csv = [headers, ...rows]
+          .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+          .join('\n');
+        downloadBlobFile(csv, `Purchase_Orders_${new Date().toISOString().slice(0, 10)}.csv`);
+      } else {
+        const headers = ['Name', 'Contact Person', 'Phone', 'Email', 'Address', 'Terms', 'Balance Due'];
+        const rows = suppliers.map((s) => [
+          s.name,
+          s.contactPerson || '',
+          s.phone || '',
+          s.email || '',
+          s.address || '',
+          s.paymentTerms || '',
+          Number(s.currentBalanceDue || 0).toFixed(2),
+        ]);
+        const csv = [headers, ...rows]
+          .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+          .join('\n');
+        downloadBlobFile(csv, `Suppliers_${new Date().toISOString().slice(0, 10)}.csv`);
+      }
+    });
+
+  const handleSharePurchasing = () =>
+    runLockedAction('share', async () => {
+      const text =
+        subTab === 'pos_list'
+          ? `*Purchase Orders & Stock-Ins*\nOrders Shown: ${filteredPOs.length}\nPending POs: ${totalPendingCount} (${formatMoney(totalActivePOs)})\nReceived Stock Value: ${formatMoney(totalReceivedValue)}`
+          : `*Supplier Directory Summary*\nActive Suppliers: ${suppliers.length}\nTotal Balance Due: ${formatMoney(suppliers.reduce((s, sup) => s + (sup.currentBalanceDue || 0), 0))}`;
+      await triggerNativeOrWhatsAppShare({ title: 'Purchasing & Suppliers Summary', text });
+    });
+
   return (
     <div className="space-y-6 pb-24">
       {/* Header & Stats Bar */}
@@ -340,7 +446,11 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <HeaderDownloadButton
+            onClick={() => setDownloadModalTarget('list')}
+            isBusy={isExportBusy}
+          />
           <button
             onClick={() => {
               setPoItems([
@@ -352,7 +462,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               ]);
               setShowCreatePoModal(true);
             }}
-            className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-xl shadow-lg transition-all text-sm"
+            className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-xl shadow-lg transition-all text-sm cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>Create Purchase Order</span>
@@ -1018,12 +1128,18 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 </span>
                 <h3 className="text-lg font-bold text-white">{selectedPoDetails.supplierName}</h3>
               </div>
-              <button
-                onClick={() => setSelectedPoDetails(null)}
-                className="text-slate-400 hover:text-white"
-              >
-                ✕
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <HeaderDownloadButton
+                  onClick={() => setDownloadModalTarget('po_details')}
+                  isBusy={isExportBusy}
+                />
+                <button
+                  onClick={() => setSelectedPoDetails(null)}
+                  className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
 
             <div className="space-y-4 text-sm text-slate-300">
@@ -1117,26 +1233,124 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-3 mt-6 pt-4 border-t border-slate-800">
-              {selectedPoDetails.status === 'Pending' && (
+            <div className="flex flex-wrap items-center justify-end gap-3 mt-6 pt-4 border-t border-slate-800">
+              <div className="flex items-center gap-2 ml-auto">
+                {selectedPoDetails.status === 'Pending' && (
+                  <button
+                    onClick={() => handleMarkAsReceived(selectedPoDetails)}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <CheckCircle className="w-4 h-4" />
+                    <span>Mark as Received (Sync Stock)</span>
+                  </button>
+                )}
                 <button
-                  onClick={() => handleMarkAsReceived(selectedPoDetails)}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                  onClick={() => setSelectedPoDetails(null)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-medium"
                 >
-                  <CheckCircle className="w-4 h-4" />
-                  <span>Mark as Received (Sync Stock)</span>
+                  Close
                 </button>
-              )}
-              <button
-                onClick={() => setSelectedPoDetails(null)}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-medium"
-              >
-                Close
-              </button>
+              </div>
             </div>
           </div>
         </div>
       )}
+
+      <DownloadAsModal
+        isOpen={downloadModalTarget !== null}
+        onClose={() => setDownloadModalTarget(null)}
+        subtitle={
+          downloadModalTarget === 'po_details' && selectedPoDetails
+            ? `${selectedPoDetails.poNumber} • ${selectedPoDetails.supplierName}`
+            : subTab === 'pos_list'
+            ? `Purchase Orders & Stock-Ins (${filteredPOs.length})`
+            : `Suppliers Directory (${suppliers.length})`
+        }
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        actionKeys={
+          downloadModalTarget === 'po_details'
+            ? { excel: 'po-excel', pdf: 'po-pdf', share: 'po-share' }
+            : undefined
+        }
+        onExportExcel={() => {
+          if (downloadModalTarget === 'po_details' && selectedPoDetails) {
+            void runLockedAction('po-excel', () => {
+              const po = selectedPoDetails;
+              const headers = ['PO Number', 'Supplier', 'Product', 'SKU', 'Qty Ordered', 'Unit Cost', 'Total Cost'];
+              const rows = po.items.map((it) => [
+                po.poNumber,
+                po.supplierName,
+                it.productName,
+                it.sku,
+                it.quantityOrdered,
+                Number(it.unitCost || 0).toFixed(2),
+                Number(it.totalCost || 0).toFixed(2),
+              ]);
+              const csv = [headers, ...rows]
+                .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+                .join('\n');
+              downloadBlobFile(csv, `${po.poNumber}.csv`);
+            });
+          } else {
+            handleExportPurchasingCsv();
+          }
+        }}
+        onExportPdf={() => {
+          if (downloadModalTarget === 'po_details' && selectedPoDetails) {
+            void runLockedAction('po-pdf', () => {
+              const po = selectedPoDetails;
+              const doc = new jsPDF();
+              doc.setFillColor(15, 23, 42);
+              doc.rect(0, 0, 210, 26, 'F');
+              doc.setTextColor(255, 255, 255);
+              doc.setFontSize(14);
+              doc.setFont('helvetica', 'bold');
+              doc.text(`PURCHASE ORDER: ${po.poNumber}`, 14, 12);
+              doc.setFontSize(9);
+              doc.setFont('helvetica', 'normal');
+              doc.setTextColor(203, 213, 225);
+              doc.text(`Supplier: ${po.supplierName} | Order Date: ${po.orderDate} | Status: ${po.status}`, 14, 20);
+              autoTable(doc, {
+                startY: 32,
+                head: [['Product', 'SKU', 'Qty Ordered', 'Unit Cost', 'Total Cost']],
+                body: po.items.map((it) => [
+                  it.productName,
+                  it.sku,
+                  String(it.quantityOrdered),
+                  formatMoney(it.unitCost, { showDecimals: true }),
+                  formatMoney(it.totalCost, { showDecimals: true }),
+                ]),
+                theme: 'striped',
+                headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255] },
+                styles: { fontSize: 9 },
+              });
+              const finalY = ((doc as any).lastAutoTable?.finalY || 40) + 8;
+              doc.setTextColor(15, 23, 42);
+              doc.setFontSize(10);
+              doc.setFont('helvetica', 'bold');
+              doc.text(`Total PO Cost: ${formatMoney(po.totalCost, { showDecimals: true })}`, 14, finalY);
+              doc.save(`${po.poNumber}.pdf`);
+            });
+          } else {
+            handleExportPurchasingPdf();
+          }
+        }}
+        onShare={() => {
+          if (downloadModalTarget === 'po_details' && selectedPoDetails) {
+            void runLockedAction('po-share', async () => {
+              const po = selectedPoDetails;
+              const lines = po.items
+                .map((it) => `• ${it.productName} (${it.quantityOrdered} × ${formatMoney(it.unitCost)}) = ${formatMoney(it.totalCost)}`)
+                .join('\n');
+              const text = `*Purchase Order ${po.poNumber}*\nSupplier: ${po.supplierName}\nStatus: ${po.status}\nDate: ${po.orderDate}\n\n${lines}\n\n*Total Cost:* ${formatMoney(po.totalCost)}`;
+              await triggerNativeOrWhatsAppShare({ title: `Purchase Order ${po.poNumber}`, text });
+            });
+          } else {
+            handleSharePurchasing();
+          }
+        }}
+      />
     </div>
   );
 };

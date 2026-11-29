@@ -25,8 +25,7 @@ import {
   X,
   DollarSign,
   FileText,
-  Download,
-  Loader2
+  Download
 } from 'lucide-react';
 import { Product, RestockRecord, Transaction, User } from '../../types';
 import { formatKSh, useCurrency } from '../../utils/currency';
@@ -34,6 +33,8 @@ import { calculateProfitMargin } from '../../utils/margin';
 import { ProductQrCodeModal } from './ProductQrCodeModal';
 import { exportItemAuditReportPDF } from '../../utils/pdfGenerator';
 import { useItemSettings } from '../../utils/itemSettings';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 import QRCode from 'qrcode';
 import {
   ResponsiveContainer,
@@ -76,6 +77,7 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
   activeStoreId,
 }) => {
   const { symbol } = useCurrency();
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [itemSettings] = useItemSettings(activeStoreId);
   const showImageUI = itemSettings.enableProductImages;
   const showBarcodeUI = itemSettings.barcodeScanning;
@@ -214,32 +216,30 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
       .catch((err) => console.warn('QR code gen error:', err));
   }, [auditUrl]);
 
-  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [auditReportToast, setAuditReportToast] = useState<string | null>(null);
 
   /**
    * Generates a PDF summary of the item's history, current stock, and recent restock batches.
    */
   const handlePrintAuditReport = () => {
-    setIsGeneratingPdf(true);
-    try {
-      const filename = exportItemAuditReportPDF({
-        product,
-        restockRecords,
-        transactions,
-        storeName,
-        auditorName: currentUser?.name || 'Store Manager',
-        qrDataUrl,
-      });
-      setAuditReportToast(`Audit report PDF generated and downloaded as ${filename}!`);
-      setTimeout(() => setAuditReportToast(null), 4500);
-    } catch (err) {
-      console.error('Failed to generate audit report PDF:', err);
-      setAuditReportToast('Failed to generate PDF audit report. Please try again.');
-      setTimeout(() => setAuditReportToast(null), 4500);
-    } finally {
-      setIsGeneratingPdf(false);
-    }
+    void runLockedAction('pdf', () => {
+      try {
+        const filename = exportItemAuditReportPDF({
+          product,
+          restockRecords,
+          transactions,
+          storeName,
+          auditorName: currentUser?.name || 'Store Manager',
+          qrDataUrl,
+        });
+        setAuditReportToast(`Audit report PDF generated and downloaded as ${filename}!`);
+        setTimeout(() => setAuditReportToast(null), 4500);
+      } catch (err) {
+        console.error('Failed to generate audit report PDF:', err);
+        setAuditReportToast('Failed to generate PDF audit report. Please try again.');
+        setTimeout(() => setAuditReportToast(null), 4500);
+      }
+    });
   };
 
   const handleCopyLink = () => {
@@ -250,16 +250,28 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
   };
 
   const handleShareWhatsApp = () => {
-    const text = encodeURIComponent(
-      `*STOCK AUDIT REPORT - ${storeName}*\n` +
-      `Item: *${product.name}*\n` +
-      `SKU: ${product.sku}${showBarcodeUI && product.barcode ? ` | Barcode: ${product.barcode}` : ''}\n` +
-      `Current Stock: *${product.stockQuantity} ${product.unit}* (${isOutOfStock ? 'OUT OF STOCK' : isLowStock ? 'LOW STOCK ALERT' : 'IN STOCK'})\n` +
-      `Price: ${formatKSh(product.sellingPrice)} (Cost: ${formatKSh(product.costPrice)})\n` +
-      `Total Sold: ${totalUnitsSold} ${product.unit} | Batches Restocked: ${productBatches.length}\n` +
-      `Direct Audit Link: ${auditUrl}`
+    void runLockedAction(
+      'whatsapp',
+      () => {
+        const text = encodeURIComponent(
+          `*STOCK AUDIT REPORT - ${storeName}*\n` +
+          `Item: *${product.name}*\n` +
+          `SKU: ${product.sku}${showBarcodeUI && product.barcode ? ` | Barcode: ${product.barcode}` : ''}\n` +
+          `Current Stock: *${product.stockQuantity} ${product.unit}* (${isOutOfStock ? 'OUT OF STOCK' : isLowStock ? 'LOW STOCK ALERT' : 'IN STOCK'})\n` +
+          `Price: ${formatKSh(product.sellingPrice)} (Cost: ${formatKSh(product.costPrice)})\n` +
+          `Total Sold: ${totalUnitsSold} ${product.unit} | Batches Restocked: ${productBatches.length}\n` +
+          `Direct Audit Link: ${auditUrl}`
+        );
+        const link = document.createElement('a');
+        link.href = `https://wa.me/?text=${text}`;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      },
+      { deferMs: 0 }
     );
-    window.open(`https://wa.me/?text=${text}`, '_blank');
   };
 
   const handlePrintTag = () => {
@@ -366,17 +378,20 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
           <button
             type="button"
             onClick={handlePrintAuditReport}
-            disabled={isGeneratingPdf}
+            disabled={isExportBusy}
+            aria-busy={isActionActive('pdf')}
             id="btn-print-audit-report-header"
-            className="px-3 py-1.5 sm:px-3.5 sm:py-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md shadow-indigo-600/30 cursor-pointer active:scale-95 group"
+            className="px-3 py-1.5 sm:px-3.5 sm:py-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md shadow-indigo-600/30 cursor-pointer disabled:cursor-not-allowed active:scale-95 group"
             title="Generate and download PDF summary of item history, current stock, and recent restock batches"
           >
-            {isGeneratingPdf ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+            {isActionActive('pdf') ? (
+              <DownProgressLabel text="PDF..." />
             ) : (
-              <FileText className="w-3.5 h-3.5 text-white group-hover:scale-110 transition-transform" />
+              <>
+                <FileText className="w-3.5 h-3.5 text-white group-hover:scale-110 transition-transform" />
+                <span>Print Audit Report</span>
+              </>
             )}
-            <span>Print Audit Report</span>
           </button>
           {showBarcodeUI && (
             <button
@@ -395,11 +410,18 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
             <Printer className="w-4 h-4" />
           </button>
           <button
+            type="button"
             onClick={handleShareWhatsApp}
-            className="p-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl transition cursor-pointer shadow-md shadow-emerald-600/20"
+            disabled={isExportBusy}
+            aria-busy={isActionActive('whatsapp')}
+            className="p-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl transition cursor-pointer disabled:cursor-not-allowed shadow-md shadow-emerald-600/20 text-xs font-bold flex items-center gap-1"
             title="Share Audit via WhatsApp"
           >
-            <Share2 className="w-4 h-4" />
+            {isActionActive('whatsapp') ? (
+              <DownProgressLabel text="Sharing..." />
+            ) : (
+              <Share2 className="w-4 h-4" />
+            )}
           </button>
         </div>
       </header>
@@ -571,16 +593,19 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                 type="button"
                 id="btn-print-audit-report-hero"
                 onClick={handlePrintAuditReport}
-                disabled={isGeneratingPdf}
-                className="px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-2xl text-xs font-black transition flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 cursor-pointer active:scale-95 group"
+                disabled={isExportBusy}
+                aria-busy={isActionActive('pdf')}
+                className="px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-2xl text-xs font-black transition flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 cursor-pointer disabled:cursor-not-allowed active:scale-95 group"
                 title="Print Audit Report (PDF Summary of stock, batches, and sales history)"
               >
-                {isGeneratingPdf ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-white" />
+                {isActionActive('pdf') ? (
+                  <DownProgressLabel text="PDF..." />
                 ) : (
-                  <FileText className="w-4 h-4 text-white group-hover:scale-110 transition-transform" />
+                  <>
+                    <FileText className="w-4 h-4 text-white group-hover:scale-110 transition-transform" />
+                    <span>Print Audit Report</span>
+                  </>
                 )}
-                <span>Print Audit Report</span>
               </button>
 
               <button
@@ -887,12 +912,19 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                 <button
                   type="button"
                   onClick={handlePrintAuditReport}
-                  disabled={isGeneratingPdf}
-                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow cursor-pointer active:scale-95"
+                  disabled={isExportBusy}
+                  aria-busy={isActionActive('pdf')}
+                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow cursor-pointer disabled:cursor-not-allowed active:scale-95"
                   title="Generate PDF summary of batches and audit history"
                 >
-                  {isGeneratingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin text-white" /> : <FileText className="w-3.5 h-3.5 text-white" />}
-                  <span>Print Audit Report</span>
+                  {isActionActive('pdf') ? (
+                    <DownProgressLabel text="PDF..." />
+                  ) : (
+                    <>
+                      <FileText className="w-3.5 h-3.5 text-white" />
+                      <span>Print Audit Report</span>
+                    </>
+                  )}
                 </button>
                 {onAddRestock && (
                   <button
@@ -996,12 +1028,19 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
               <button
                 type="button"
                 onClick={handlePrintAuditReport}
-                disabled={isGeneratingPdf}
-                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow cursor-pointer active:scale-95"
+                disabled={isExportBusy}
+                aria-busy={isActionActive('pdf')}
+                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow cursor-pointer disabled:cursor-not-allowed active:scale-95"
                 title="Generate PDF summary of item sales and movement history"
               >
-                {isGeneratingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin text-white" /> : <FileText className="w-3.5 h-3.5 text-white" />}
-                <span>Print Audit Report</span>
+                {isActionActive('pdf') ? (
+                  <DownProgressLabel text="PDF..." />
+                ) : (
+                  <>
+                    <FileText className="w-3.5 h-3.5 text-white" />
+                    <span>Print Audit Report</span>
+                  </>
+                )}
               </button>
             </div>
 

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { X, Upload, Download, FileSpreadsheet, CheckCircle2, AlertCircle, Users, Building2, Smartphone } from 'lucide-react';
 import { Customer, Supplier } from '../../types';
+import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface ContactsImportExportModalProps {
   isOpen: boolean;
@@ -26,6 +28,7 @@ export const ContactsImportExportModal: React.FC<ContactsImportExportModalProps>
   const [csvText, setCsvText] = useState('');
   const [importSummary, setImportSummary] = useState<{ count: number; sample: string[] } | null>(null);
   const [error, setError] = useState('');
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
 
   if (!isOpen) return null;
 
@@ -40,41 +43,29 @@ export const ContactsImportExportModal: React.FC<ContactsImportExportModalProps>
     }
   };
 
-  const handleDownloadSample = () => {
-    const csvContent = getSampleTemplate();
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `${targetType}_template.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+  const handleDownloadSample = () =>
+    runLockedAction('template', () => {
+      const csvContent = getSampleTemplate();
+      downloadBlobFile(csvContent, `${targetType}_template.csv`);
+    });
 
-  const handleExportFullCSV = () => {
-    let csv = '';
-    if (isCust) {
-      csv = 'Name,Phone,Email,Address,KRA_PIN,Credit_Limit,Total_Purchases,Balance_Due,Customer_Type,Notes\n';
-      customers.forEach((c) => {
-        csv += `"${c.name}","${c.phone}","${c.email || ''}","${c.address || ''}","${c.kraPin || ''}",${c.creditLimit || 0},${c.totalPurchases},${c.currentBalanceDue},"${c.customerType || 'Individual'}","${(c.notes || '').replace(/"/g, '""')}"\n`;
-      });
-    } else {
-      csv = 'Company_Name,Contact_Person,Phone,Email,Address,KRA_PIN,Payment_Terms,Total_Supplied,Balance_Due,Bank_Details,Category,Notes\n';
-      suppliers.forEach((s) => {
-        csv += `"${s.name}","${s.contactPerson}","${s.phone}","${s.email}","${s.address}","${s.kraPin || ''}","${s.paymentTerms || ''}",${s.totalSuppliedValue},${s.currentBalanceDue || 0},"${(s.bankDetails || '').replace(/"/g, '""')}","${s.categorySpecialty || ''}","${(s.notes || '').replace(/"/g, '""')}"\n`;
-      });
-    }
+  const handleExportFullCSV = () =>
+    runLockedAction('excel', () => {
+      let csv = '';
+      if (isCust) {
+        csv = 'Name,Phone,Email,Address,KRA_PIN,Credit_Limit,Total_Purchases,Balance_Due,Customer_Type,Notes\n';
+        customers.forEach((c) => {
+          csv += `"${c.name}","${c.phone}","${c.email || ''}","${c.address || ''}","${c.kraPin || ''}",${c.creditLimit || 0},${c.totalPurchases},${c.currentBalanceDue},"${c.customerType || 'Individual'}","${(c.notes || '').replace(/"/g, '""')}"\n`;
+        });
+      } else {
+        csv = 'Company_Name,Contact_Person,Phone,Email,Address,KRA_PIN,Payment_Terms,Total_Supplied,Balance_Due,Bank_Details,Category,Notes\n';
+        suppliers.forEach((s) => {
+          csv += `"${s.name}","${s.contactPerson}","${s.phone}","${s.email}","${s.address}","${s.kraPin || ''}","${s.paymentTerms || ''}",${s.totalSuppliedValue},${s.currentBalanceDue || 0},"${(s.bankDetails || '').replace(/"/g, '""')}","${s.categorySpecialty || ''}","${(s.notes || '').replace(/"/g, '""')}"\n`;
+        });
+      }
 
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `${targetType}_export_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+      downloadBlobFile(csv, `${targetType}_export_${new Date().toISOString().slice(0, 10)}.csv`);
+    });
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -251,27 +242,37 @@ export const ContactsImportExportModal: React.FC<ContactsImportExportModalProps>
           {/* Quick Export Cards */}
           <div className="grid grid-cols-2 gap-3">
             <button
+              type="button"
               onClick={handleExportFullCSV}
-              className="p-3 bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 rounded-2xl text-left transition flex items-center gap-3"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('excel')}
+              className="p-3 bg-slate-950 hover:bg-slate-800 disabled:opacity-60 border border-slate-800 hover:border-slate-700 rounded-2xl text-left transition flex items-center gap-3 cursor-pointer disabled:cursor-not-allowed"
             >
               <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400">
                 <Download className="w-5 h-5" />
               </div>
               <div>
-                <span className="font-bold text-slate-200 block">Export to CSV</span>
+                <span className="font-bold text-slate-200 block">
+                  {isActionActive('excel') ? <DownProgressLabel text="Excel..." /> : 'Export to CSV'}
+                </span>
                 <span className="text-[10px] text-slate-400">Download current data ({isCust ? customers.length : suppliers.length} records)</span>
               </div>
             </button>
 
             <button
+              type="button"
               onClick={handleDownloadSample}
-              className="p-3 bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 rounded-2xl text-left transition flex items-center gap-3"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('template')}
+              className="p-3 bg-slate-950 hover:bg-slate-800 disabled:opacity-60 border border-slate-800 hover:border-slate-700 rounded-2xl text-left transition flex items-center gap-3 cursor-pointer disabled:cursor-not-allowed"
             >
               <div className="p-2 rounded-xl bg-sky-500/10 text-sky-400">
                 <FileSpreadsheet className="w-5 h-5" />
               </div>
               <div>
-                <span className="font-bold text-slate-200 block">Sample Template</span>
+                <span className="font-bold text-slate-200 block">
+                  {isActionActive('template') ? <DownProgressLabel text="CSV..." /> : 'Sample Template'}
+                </span>
                 <span className="text-[10px] text-slate-400">Download clean import template</span>
               </div>
             </button>

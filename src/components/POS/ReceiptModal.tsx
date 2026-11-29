@@ -18,6 +18,8 @@ import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useTransactionSettings } from '../../utils/transactionSettings';
 import { resolveActiveStoreKraPin } from '../../utils/supportConfig';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface ReceiptModalProps {
   transaction: Transaction;
@@ -54,6 +56,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const [latestSms, setLatestSms] = useState<SmsDeliveryRecord | null>(null);
   const [showSharePicker, setShowSharePicker] = useState(false);
   const [receiptToast, setReceiptToast] = useState<string | null>(null);
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
 
   const resolvedStoreKraPin = resolveActiveStoreKraPin(storeKraPin);
 
@@ -173,14 +176,17 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     document.body.removeChild(link);
   };
 
-  const handleWhatsAppShare = () => {
+  const doWhatsAppShare = () => {
     const text = formatReceiptText();
     const phone = currentTx.customerPhone ? currentTx.customerPhone.replace(/[^0-9]/g, '') : '';
     const url = phone ? `https://wa.me/${phone}?text=${text}` : `https://wa.me/?text=${text}`;
     triggerExternalHref(url);
   };
 
-  const handleDownloadThermalImage = async () => {
+  const handleWhatsAppShare = () =>
+    runLockedAction('whatsapp', () => doWhatsAppShare(), { deferMs: 0 });
+
+  const doDownloadThermalImage = async () => {
     try {
       const lines: string[] = [
         resolvedStoreName.toUpperCase(),
@@ -263,21 +269,31 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast(`Thermal receipt saved (${fileName})`);
     } catch (err) {
       console.warn('Thermal image generation notice:', err);
     }
   };
 
+  const handleDownloadThermalImage = () =>
+    runLockedAction('thermal', () => doDownloadThermalImage(), { deferMs: 0 });
+
+  const handleExportPdf = () =>
+    runLockedAction('pdf', () =>
+      exportReceiptPDF(currentTx, { storeName: resolvedStoreName, storeKraPin: resolvedStoreKraPin })
+    );
+
   const handleSmartShare = () => {
     const mode = txSettings.shareTransactionAs || 'ask';
     if (mode === 'pdf') {
-      exportReceiptPDF(currentTx, { storeName: resolvedStoreName, storeKraPin: resolvedStoreKraPin });
+      runLockedAction('share', () =>
+        exportReceiptPDF(currentTx, { storeName: resolvedStoreName, storeKraPin: resolvedStoreKraPin })
+      );
     } else if (mode === 'thermal') {
-      handleDownloadThermalImage();
+      runLockedAction('share', () => doDownloadThermalImage(), { deferMs: 0 });
     } else if (mode === 'whatsapp') {
-      handleWhatsAppShare();
+      runLockedAction('share', () => doWhatsAppShare(), { deferMs: 0 });
     } else {
       setShowSharePicker((v) => !v);
     }
@@ -643,33 +659,54 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
+                disabled={isExportBusy}
                 onClick={() => {
                   setShowSharePicker(false);
-                  exportReceiptPDF(currentTx, { storeName: resolvedStoreName, storeKraPin: resolvedStoreKraPin });
+                  handleExportPdf();
                 }}
-                className="py-2 px-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="py-2 px-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
-                <Download className="w-3.5 h-3.5" /> PDF Receipt
+                {exportAction === 'pdf' ? (
+                  <DownProgressLabel text="PDF..." />
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" /> PDF Receipt
+                  </>
+                )}
               </button>
               <button
                 type="button"
+                disabled={isExportBusy}
                 onClick={() => {
                   setShowSharePicker(false);
                   handleDownloadThermalImage();
                 }}
-                className="py-2 px-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="py-2 px-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
-                <ImageIcon className="w-3.5 h-3.5" /> Thermal Image
+                {exportAction === 'thermal' ? (
+                  <DownProgressLabel text="Image..." />
+                ) : (
+                  <>
+                    <ImageIcon className="w-3.5 h-3.5" /> Thermal Image
+                  </>
+                )}
               </button>
               <button
                 type="button"
+                disabled={isExportBusy}
                 onClick={() => {
                   setShowSharePicker(false);
                   handleWhatsAppShare();
                 }}
-                className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
-                <Share2 className="w-3.5 h-3.5" /> WhatsApp
+                {exportAction === 'whatsapp' ? (
+                  <DownProgressLabel text="Sharing..." />
+                ) : (
+                  <>
+                    <Share2 className="w-3.5 h-3.5" /> WhatsApp
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -679,32 +716,59 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         <div className="p-4 bg-slate-950 border-t border-slate-800 space-y-3">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <button
-              onClick={() => exportReceiptPDF(currentTx, { storeName: resolvedStoreName, storeKraPin: resolvedStoreKraPin })}
-              className="flex items-center justify-center gap-1.5 bg-sky-600 hover:bg-sky-500 text-white py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer"
+              type="button"
+              disabled={isExportBusy}
+              aria-busy={exportAction === 'pdf'}
+              onClick={handleExportPdf}
+              className="flex items-center justify-center gap-1.5 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
             >
-              <Download className="w-4 h-4" /> PDF
+              {exportAction === 'pdf' ? (
+                <DownProgressLabel text="PDF..." />
+              ) : (
+                <>
+                  <Download className="w-4 h-4" /> PDF
+                </>
+              )}
             </button>
 
             <button
+              type="button"
+              disabled={isExportBusy}
+              aria-busy={exportAction === 'thermal'}
               onClick={handleDownloadThermalImage}
-              className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 py-2 px-3 rounded-xl text-xs font-semibold transition border border-slate-700 cursor-pointer"
+              className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 py-2 px-3 rounded-xl text-xs font-semibold transition border border-slate-700 cursor-pointer disabled:cursor-not-allowed"
               title="Download / share Thermal Receipt Image"
             >
-              <Printer className="w-4 h-4" /> Thermal
+              {exportAction === 'thermal' ? (
+                <DownProgressLabel text="Image..." />
+              ) : (
+                <>
+                  <Printer className="w-4 h-4" /> Thermal
+                </>
+              )}
             </button>
 
             <button
+              type="button"
+              disabled={isExportBusy}
+              aria-busy={exportAction === 'share'}
               onClick={handleSmartShare}
-              className="flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer"
+              className="flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
             >
-              <Share2 className="w-4 h-4" />{' '}
-              {txSettings.shareTransactionAs === 'pdf'
-                ? 'Share PDF'
-                : txSettings.shareTransactionAs === 'thermal'
-                  ? 'Share Image'
-                  : txSettings.shareTransactionAs === 'whatsapp'
-                    ? 'WhatsApp'
-                    : 'Share'}
+              {exportAction === 'share' ? (
+                <DownProgressLabel text="Sharing..." />
+              ) : (
+                <>
+                  <Share2 className="w-4 h-4" />{' '}
+                  {txSettings.shareTransactionAs === 'pdf'
+                    ? 'Share PDF'
+                    : txSettings.shareTransactionAs === 'thermal'
+                      ? 'Share Image'
+                      : txSettings.shareTransactionAs === 'whatsapp'
+                        ? 'WhatsApp'
+                        : 'Share'}
+                </>
+              )}
             </button>
 
             <button

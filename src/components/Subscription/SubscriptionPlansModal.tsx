@@ -34,7 +34,9 @@ import { signOutFromCloud } from '../../lib/firebase';
 import { ROFANI_MASTER_KRA_PIN } from '../../utils/supportConfig';
 import { exportSubscriptionInvoicePDF } from '../../utils/pdfGenerator';
 import { CustomerCareSupportCard } from '../Common/CustomerCareSupportCard';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 import { formatKesBilling, formatMoney, useCurrency } from '../../utils/currency';
+import { useExportShareLock } from '../../utils/useExportShareLock';
 import {
   BranchPlanOption,
   EXTRA_BRANCH_ANNUAL_PRICE,
@@ -103,6 +105,7 @@ export const SubscriptionPlansModal: React.FC<SubscriptionPlansModalProps> = ({
   const checkoutRef = useRef<HTMLDivElement | null>(null);
 
   const { currency: storeCurrency } = useCurrency();
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const isExtraBranch = !resolveIsPrimaryBranch(storeProfile, primaryProfile?.id);
 
   useEffect(() => {
@@ -169,28 +172,33 @@ export const SubscriptionPlansModal: React.FC<SubscriptionPlansModalProps> = ({
     setTimeout(() => setCopiedTill(false), 2000);
   };
 
-  const handleShareInviteLink = async () => {
-    const shareText = `Run your shop with Rofani POS — fast sales, live stock tracking, M-Pesa options, multi-shop support & local/email backups! Use my referral code ${referralCode} for 22 Days Free (7-day standard free trial + 15 bonus days):\n${inviteUrl}`;
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({
-          title: 'Join Rofani POS — Get 22 Days Free!',
-          text: shareText,
-          url: inviteUrl,
-        });
-        setShareFeedback('Invite shared!');
+  const handleShareInviteLink = () =>
+    runLockedAction(
+      'share',
+      async () => {
+        const shareText = `Run your shop with Rofani POS — fast sales, live stock tracking, M-Pesa options, multi-shop support & local/email backups! Use my referral code ${referralCode} for 22 Days Free (7-day standard free trial + 15 bonus days):\n${inviteUrl}`;
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          try {
+            await navigator.share({
+              title: 'Join Rofani POS — Get 22 Days Free!',
+              text: shareText,
+              url: inviteUrl,
+            });
+            setShareFeedback('Invite shared!');
+            setTimeout(() => setShareFeedback(null), 2500);
+            return;
+          } catch {
+            // Fallback to clipboard copy
+          }
+        }
+        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          navigator.clipboard.writeText(shareText).catch(() => {});
+        }
+        setShareFeedback('Invite link & code copied!');
         setTimeout(() => setShareFeedback(null), 2500);
-        return;
-      } catch {
-        // Fallback to clipboard copy
-      }
-    }
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(shareText).catch(() => {});
-    }
-    setShareFeedback('Invite link & code copied!');
-    setTimeout(() => setShareFeedback(null), 2500);
-  };
+      },
+      { deferMs: 0 }
+    );
 
   const stopPolling = () => {
     if (pollTimerRef.current) {
@@ -841,10 +849,18 @@ export const SubscriptionPlansModal: React.FC<SubscriptionPlansModalProps> = ({
                 <button
                   type="button"
                   onClick={handleShareInviteLink}
-                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition shrink-0 whitespace-nowrap"
+                  disabled={isExportBusy}
+                  aria-busy={isActionActive('share')}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed transition shrink-0 whitespace-nowrap"
                 >
-                  <Share2 className="w-4 h-4" />
-                  <span>{shareFeedback || 'Share Invite Link'}</span>
+                  {isActionActive('share') ? (
+                    <DownProgressLabel text="Sharing..." />
+                  ) : (
+                    <>
+                      <Share2 className="w-4 h-4" />
+                      <span>{shareFeedback || 'Share Invite Link'}</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -898,29 +914,39 @@ export const SubscriptionPlansModal: React.FC<SubscriptionPlansModalProps> = ({
 
               <button
                 type="button"
-                onClick={() => {
-                  const invNo = storeProfile?.lastPaymentRef
-                    ? `ROF-${storeProfile.lastPaymentRef}`
-                    : `ROF-${Date.now().toString().slice(-6)}`;
-                  exportSubscriptionInvoicePDF({
-                    invoiceNumber: invNo,
-                    storeName: activeStoreTitle,
-                    storeEmail: storeProfile?.ownerEmail,
-                    storePhone: storeProfile?.phone || mpesaPhone,
-                    customerKraPin: storeProfile?.kraPin,
-                    planName: storeProfile?.lastPaymentAmount ? currentPlanLabel : plan.name,
-                    durationDays: plan.durationDays,
-                    amount: storeProfile?.lastPaymentAmount || plan.price,
-                    paymentRef: storeProfile?.lastPaymentRef || `TILL-1833804-${selectedPlan.toUpperCase()}`,
-                    paymentMethod: storeProfile?.lastPaymentMethod || 'mpesa_till',
-                    issuedAt: storeProfile?.lastPaymentAt || new Date().toISOString(),
-                    expiresAt: storeProfile?.expiresAt,
-                  });
-                }}
-                className="w-full min-h-[42px] px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-sm"
+                disabled={isExportBusy}
+                aria-busy={isActionActive('pdf')}
+                onClick={() =>
+                  runLockedAction('pdf', () => {
+                    const invNo = storeProfile?.lastPaymentRef
+                      ? `ROF-${storeProfile.lastPaymentRef}`
+                      : `ROF-${Date.now().toString().slice(-6)}`;
+                    exportSubscriptionInvoicePDF({
+                      invoiceNumber: invNo,
+                      storeName: activeStoreTitle,
+                      storeEmail: storeProfile?.ownerEmail,
+                      storePhone: storeProfile?.phone || mpesaPhone,
+                      customerKraPin: storeProfile?.kraPin,
+                      planName: storeProfile?.lastPaymentAmount ? currentPlanLabel : plan.name,
+                      durationDays: plan.durationDays,
+                      amount: storeProfile?.lastPaymentAmount || plan.price,
+                      paymentRef: storeProfile?.lastPaymentRef || `TILL-1833804-${selectedPlan.toUpperCase()}`,
+                      paymentMethod: storeProfile?.lastPaymentMethod || 'mpesa_till',
+                      issuedAt: storeProfile?.lastPaymentAt || new Date().toISOString(),
+                      expiresAt: storeProfile?.expiresAt,
+                    });
+                  })
+                }
+                className="w-full min-h-[42px] px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white font-bold text-xs inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:cursor-not-allowed shadow-sm"
               >
-                <Download className="w-4 h-4 shrink-0" />
-                <span>Download Subscription Invoice (PDF · KRA PIN {ROFANI_MASTER_KRA_PIN})</span>
+                {isActionActive('pdf') ? (
+                  <DownProgressLabel text="PDF..." />
+                ) : (
+                  <>
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>Download Subscription Invoice (PDF · KRA PIN {ROFANI_MASTER_KRA_PIN})</span>
+                  </>
+                )}
               </button>
             </div>
 

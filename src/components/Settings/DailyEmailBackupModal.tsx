@@ -44,6 +44,8 @@ import {
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useCurrency } from '../../utils/currency';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 const asCleanString = (val: unknown): string => (typeof val === 'string' ? val.trim() : '');
 const isStringValue = (val: unknown): boolean => typeof val === 'string';
@@ -101,6 +103,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
   const [accessToken, setAccessToken] = useState<string | null>(() => getGmailAccessToken());
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [sendNotice, setSendNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{ hostname: string; consoleUrl: string } | null>(null);
   const [showPopupFallbackActions, setShowPopupFallbackActions] = useState(false);
@@ -627,36 +630,29 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
   };
 
   // Direct local JSON download fallback
-  const handleDownloadBackupLocally = () => {
-    const payload = compileBackupPayload();
-    const jsonStr = JSON.stringify(payload, null, 2);
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const fileName = `RofaniPOS_Backup_${(storeName || 'RofaniPOS').replace(/[^a-zA-Z0-9]+/g, '_')}_${new Date().toISOString().slice(0, 10)}.json`;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  const handleDownloadBackupLocally = () =>
+    runLockedAction('backup-json', () => {
+      const payload = compileBackupPayload();
+      const jsonStr = JSON.stringify(payload, null, 2);
+      const fileName = `RofaniPOS_Backup_${(storeName || 'RofaniPOS').replace(/[^a-zA-Z0-9]+/g, '_')}_${new Date().toISOString().slice(0, 10)}.json`;
+      downloadBlobFile(jsonStr, fileName, 'application/json');
 
-    recordLastBackupMeta({
-      timestamp: new Date().toISOString(),
-      method: 'local_download',
-      fileName,
-      productsCount: products.length,
-      categoriesCount: 0,
-      salesCount: transactions.length,
-      customersCount: customers.length,
-      storeName,
+      recordLastBackupMeta({
+        timestamp: new Date().toISOString(),
+        method: 'local_download',
+        fileName,
+        productsCount: products.length,
+        categoriesCount: 0,
+        salesCount: transactions.length,
+        customersCount: customers.length,
+        storeName,
+      });
+      playBackupSuccessSound();
+      setSendNotice({
+        type: 'success',
+        message: '✅ Backup saved to your Downloads folder!',
+      });
     });
-    playBackupSuccessSound();
-    setSendNotice({
-      type: 'success',
-      message: '✅ Backup saved to your Downloads folder!',
-    });
-  };
 
   const historyItems = Array.isArray(settings.history) ? settings.history : [];
 
@@ -725,10 +721,18 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
                   <button
                     type="button"
                     onClick={handleDownloadBackupLocally}
-                    className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition"
+                    disabled={isExportBusy}
+                    aria-busy={isActionActive('backup-json')}
+                    className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed transition"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download .JSON Backup</span>
+                    {isActionActive('backup-json') ? (
+                      <DownProgressLabel text="JSON..." />
+                    ) : (
+                      <>
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download .JSON Backup</span>
+                      </>
+                    )}
                   </button>
                 </div>
               )}
@@ -1146,10 +1150,18 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
             type="button"
             data-feedback="backup"
             onClick={handleDownloadBackupLocally}
-            className="w-full sm:w-auto px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-extrabold rounded-xl border border-emerald-400/70 ring-2 ring-emerald-400/35 shadow-lg shadow-emerald-600/25 transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+            disabled={isExportBusy}
+            aria-busy={isActionActive('backup-json')}
+            className="w-full sm:w-auto px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-60 text-white text-xs font-extrabold rounded-xl border border-emerald-400/70 ring-2 ring-emerald-400/35 shadow-lg shadow-emerald-600/25 transition flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed active:scale-95"
           >
-            <Download className="w-3.5 h-3.5 text-amber-200" />
-            <span>Download .JSON Backup</span>
+            {isActionActive('backup-json') ? (
+              <DownProgressLabel text="JSON..." />
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5 text-amber-200" />
+                <span>Download .JSON Backup</span>
+              </>
+            )}
           </button>
 
           <div className="flex items-center gap-2 w-full sm:w-auto">

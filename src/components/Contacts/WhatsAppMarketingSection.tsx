@@ -33,6 +33,8 @@ import { Customer, Transaction, Product, OfferDeal, User } from '../../types';
 import { INITIAL_OFFERS } from '../../data/initialData';
 import { sanitizeWhatsAppPhone } from '../../utils/whatsappShare';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface WhatsAppMarketingSectionProps {
   customers: Customer[];
@@ -73,6 +75,7 @@ export const WhatsAppMarketingSection: React.FC<WhatsAppMarketingSectionProps> =
   initialSelectedCustomerIds
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   // ----------------------------------------------------
   // 1. Customer Intelligence & Recency Aggregation
   // ----------------------------------------------------
@@ -417,9 +420,10 @@ export const WhatsAppMarketingSection: React.FC<WhatsAppMarketingSectionProps> =
     });
   };
 
-  const handleOpenBulkWhatsApp = () => {
-    window.open(bulkReadyWhatsAppUrl, '_blank', 'noopener,noreferrer');
-  };
+  const handleOpenBulkWhatsApp = () =>
+    runLockedAction('share', () => {
+      window.open(bulkReadyWhatsAppUrl, '_blank', 'noopener,noreferrer');
+    });
 
   // Selected phone numbers list
   const selectedProfiles = useMemo(() => {
@@ -437,26 +441,21 @@ export const WhatsAppMarketingSection: React.FC<WhatsAppMarketingSectionProps> =
     });
   };
 
-  const handleExportCSV = () => {
-    const headers = ['Name', 'Phone', 'Customer Type', 'Last Purchase Date', 'Days Ago', `Total Spend (${symbol})`];
-    const rows = selectedProfiles.map((p) => [
-      `"${p.customer.name.replace(/"/g, '""')}"`,
-      `"${p.customer.phone}"`,
-      `"${p.customer.customerType || 'retail'}"`,
-      `"${p.lastPurchaseDate ? p.lastPurchaseDate.split('T')[0] : 'None'}"`,
-      `"${p.daysSinceLastPurchase !== null ? p.daysSinceLastPurchase : 'N/A'}"`,
-      `"${p.totalSpent}"`
-    ]);
+  const handleExportCSV = () =>
+    runLockedAction('excel', () => {
+      const headers = ['Name', 'Phone', 'Customer Type', 'Last Purchase Date', 'Days Ago', `Total Spend (${symbol})`];
+      const rows = selectedProfiles.map((p) => [
+        `"${p.customer.name.replace(/"/g, '""')}"`,
+        `"${p.customer.phone}"`,
+        `"${p.customer.customerType || 'retail'}"`,
+        `"${p.lastPurchaseDate ? p.lastPurchaseDate.split('T')[0] : 'None'}"`,
+        `"${p.daysSinceLastPurchase !== null ? p.daysSinceLastPurchase : 'N/A'}"`,
+        `"${p.totalSpent}"`
+      ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `whatsapp_campaign_audience_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+      const csvContent = [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+      downloadBlobFile(csvContent, `whatsapp_campaign_audience_${new Date().toISOString().split('T')[0]}.csv`);
+    });
 
   // Track dispatched status per customer
   const [dispatchedCustomerIds, setDispatchedCustomerIds] = useState<Set<string>>(() => new Set());
@@ -928,12 +927,18 @@ export const WhatsAppMarketingSection: React.FC<WhatsAppMarketingSectionProps> =
               <button
                 type="button"
                 onClick={handleExportCSV}
-                disabled={selectedProfiles.length === 0}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition flex items-center gap-1.5 disabled:opacity-50"
+                disabled={selectedProfiles.length === 0 || isExportBusy}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                 title="Download selected contacts list as CSV"
               >
-                <Download className="w-3.5 h-3.5 text-sky-400" />
-                <span>Export CSV</span>
+                {exportAction === 'excel' ? (
+                  <DownProgressLabel text="Excel..." />
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Export CSV</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -1199,12 +1204,19 @@ export const WhatsAppMarketingSection: React.FC<WhatsAppMarketingSectionProps> =
               <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                 <button
                   type="button"
+                  disabled={isExportBusy}
                   onClick={handleOpenBulkWhatsApp}
-                  className="flex-1 px-5 py-3 rounded-2xl bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 font-black text-sm transition shadow-lg shadow-[#25D366]/20 flex items-center justify-center gap-2 active:scale-95 cursor-pointer"
+                  className="flex-1 px-5 py-3 rounded-2xl bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 font-black text-sm transition shadow-lg shadow-[#25D366]/20 flex items-center justify-center gap-2 active:scale-95 cursor-pointer disabled:opacity-50"
                 >
-                  <Send className="w-4 h-4" />
-                  <span>Launch WhatsApp (Bulk Share / Forward)</span>
-                  <ExternalLink className="w-4 h-4 opacity-75" />
+                  {exportAction === 'share' ? (
+                    <DownProgressLabel text="Sharing..." />
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      <span>Launch WhatsApp (Bulk Share / Forward)</span>
+                      <ExternalLink className="w-4 h-4 opacity-75" />
+                    </>
+                  )}
                 </button>
 
                 <button

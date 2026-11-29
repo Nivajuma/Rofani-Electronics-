@@ -33,6 +33,8 @@ import {
   ReplenishmentUrgency
 } from '../../utils/replenishment';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface PredictiveRestockModalProps {
   isOpen: boolean;
@@ -63,6 +65,7 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
   currentUser
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [targetDaysCover, setTargetDaysCover] = useState<number>(21);
   const [activeTab, setActiveTab] = useState<'all' | 'critical' | 'reorder_soon' | 'overstocked'>('critical');
   const [searchQuery, setSearchQuery] = useState('');
@@ -189,50 +192,43 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
 
   // Export to CSV for suppliers
   const handleExportCSV = () => {
-    const headers = [
-      'Product Name',
-      'SKU',
-      'Category',
-      'Current Stock',
-      'Min Stock Alert',
-      'Daily Velocity (units/day)',
-      'Days Runway Left',
-      'Urgency',
-      'Recommended Order Qty',
-      `Unit Cost (${symbol})`,
-      `Total Estimated Cost (${symbol})`,
-      'Supplier',
-    ];
+    void runLockedAction('excel', () => {
+      const headers = [
+        'Product Name',
+        'SKU',
+        'Category',
+        'Current Stock',
+        'Min Stock Alert',
+        'Daily Velocity (units/day)',
+        'Days Runway Left',
+        'Urgency',
+        'Recommended Order Qty',
+        `Unit Cost (${symbol})`,
+        `Total Estimated Cost (${symbol})`,
+        'Supplier',
+      ];
 
-    const rows = filteredItems.map((item) => {
-      const qty = editableQtys[item.productId] ?? item.recommendedOrderQty;
-      return [
-        `"${item.productName.replace(/"/g, '""')}"`,
-        `"${item.sku}"`,
-        `"${item.category || ''}"`,
-        item.currentStock,
-        item.minStockAlert,
-        item.dailyVelocity,
-        item.daysRemaining === 999 ? 'N/A' : item.daysRemaining,
-        item.urgency,
-        qty,
-        item.costPrice,
-        qty * item.costPrice,
-        `"${item.supplierName || ''}"`,
-      ].join(',');
+      const rows = filteredItems.map((item) => {
+        const qty = editableQtys[item.productId] ?? item.recommendedOrderQty;
+        return [
+          `"${item.productName.replace(/"/g, '""')}"`,
+          `"${item.sku}"`,
+          `"${item.category || ''}"`,
+          item.currentStock,
+          item.minStockAlert,
+          item.dailyVelocity,
+          item.daysRemaining === 999 ? 'N/A' : item.daysRemaining,
+          item.urgency,
+          qty,
+          item.costPrice,
+          qty * item.costPrice,
+          `"${item.supplierName || ''}"`,
+        ].join(',');
+      });
+
+      const csvContent = [headers.join(','), ...rows].join('\n');
+      downloadBlobFile(csvContent, `ROFANI_Restock_Plan_${new Date().toISOString().slice(0, 10)}.csv`);
     });
-
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute(
-      'download',
-      `ROFANI_Restock_Plan_${new Date().toISOString().slice(0, 10)}.csv`
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
   };
 
   // Print purchase order / restock sheet
@@ -584,12 +580,21 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
 
             {/* Export Buttons */}
             <button
+              type="button"
               onClick={handleExportCSV}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-sm"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('excel')}
+              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
               title="Download Purchase Order as CSV for suppliers"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Export PO CSV</span>
+              {isActionActive('excel') ? (
+                <DownProgressLabel text="Excel..." />
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Export PO CSV</span>
+                </>
+              )}
             </button>
 
             <button
@@ -859,11 +864,20 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
 
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={handleExportCSV}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-2 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/20"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('excel')}
+              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/20 cursor-pointer disabled:cursor-not-allowed"
             >
-              <Download className="w-4 h-4" />
-              <span>Download Supplier PO (CSV)</span>
+              {isActionActive('excel') ? (
+                <DownProgressLabel text="Excel..." />
+              ) : (
+                <>
+                  <Download className="w-4 h-4" />
+                  <span>Download Supplier PO (CSV)</span>
+                </>
+              )}
             </button>
 
             <button

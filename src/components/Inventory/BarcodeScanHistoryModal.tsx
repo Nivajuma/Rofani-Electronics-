@@ -38,6 +38,8 @@ import { BarcodeScanLog, Product, User } from '../../types';
 import { printBarcodeLabels } from '../../utils/barcode';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 export interface BarcodeScanHistoryProps {
   isOpen?: boolean;
@@ -65,6 +67,7 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
   onSelectProductForEdit,
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedUserFilter, setSelectedUserFilter] = useState<string>('all');
   const [selectedDateFilter, setSelectedDateFilter] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'custom'>('all');
@@ -432,46 +435,42 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
   const handleExportCSV = () => {
     if (filteredLogs.length === 0) return;
 
-    const headers = [
-      'Scan ID',
-      'Date & Time',
-      'Barcode',
-      'Product Name',
-      'SKU',
-      'Category',
-      `Selling Price (${symbol})`,
-      'Stock Quantity',
-      'User Name',
-      'User Role',
-      'Location / Context',
-      'Device Type',
-      'Notes',
-    ];
+    void runLockedAction('excel', () => {
+      const headers = [
+        'Scan ID',
+        'Date & Time',
+        'Barcode',
+        'Product Name',
+        'SKU',
+        'Category',
+        `Selling Price (${symbol})`,
+        'Stock Quantity',
+        'User Name',
+        'User Role',
+        'Location / Context',
+        'Device Type',
+        'Notes',
+      ];
 
-    const rows = filteredLogs.map((log) => [
-      `"${log.id}"`,
-      `"${new Date(log.scannedAt).toLocaleString()}"`,
-      `"${log.barcode}"`,
-      `"${(log.productName || '').replace(/"/g, '""')}"`,
-      `"${log.sku || ''}"`,
-      `"${log.category || ''}"`,
-      log.sellingPrice || 0,
-      log.stockQuantity ?? 'N/A',
-      `"${(log.userName || '').replace(/"/g, '""')}"`,
-      `"${log.userRole || ''}"`,
-      `"${log.scanLocation || ''}"`,
-      `"${log.deviceType || ''}"`,
-      `"${(log.notes || '').replace(/"/g, '""')}"`,
-    ]);
+      const rows = filteredLogs.map((log) => [
+        `"${log.id}"`,
+        `"${new Date(log.scannedAt).toLocaleString()}"`,
+        `"${log.barcode}"`,
+        `"${(log.productName || '').replace(/"/g, '""')}"`,
+        `"${log.sku || ''}"`,
+        `"${log.category || ''}"`,
+        log.sellingPrice || 0,
+        log.stockQuantity ?? 'N/A',
+        `"${(log.userName || '').replace(/"/g, '""')}"`,
+        `"${log.userRole || ''}"`,
+        `"${log.scanLocation || ''}"`,
+        `"${log.deviceType || ''}"`,
+        `"${(log.notes || '').replace(/"/g, '""')}"`,
+      ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `barcode_scan_history_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+      const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      downloadBlobFile(csvContent, `barcode_scan_history_${new Date().toISOString().slice(0, 10)}.csv`);
+    });
   };
 
   // Print Log Report
@@ -615,13 +614,21 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={handleExportCSV}
-              disabled={filteredLogs.length === 0}
+              disabled={filteredLogs.length === 0 || isExportBusy}
+              aria-busy={isActionActive('excel')}
               title="Export filtered scans to CSV"
-              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5"
+              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
             >
-              <Download className="w-3.5 h-3.5 text-sky-400" />
-              <span className="hidden sm:inline">Export CSV</span>
+              {isActionActive('excel') ? (
+                <DownProgressLabel text="Excel..." />
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="hidden sm:inline">Export CSV</span>
+                </>
+              )}
             </button>
 
             <button

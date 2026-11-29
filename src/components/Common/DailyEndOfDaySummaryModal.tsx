@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { Expense, RestockRecord, Transaction } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from './ExportShareBar';
 
 interface DailyEndOfDaySummaryModalProps {
   isOpen: boolean;
@@ -58,6 +60,7 @@ export const DailyEndOfDaySummaryModal: React.FC<DailyEndOfDaySummaryModalProps>
 }) => {
   const { formatMoney } = useCurrency();
   const [copied, setCopied] = useState(false);
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const todayKey = getTodayKey();
 
   const summary = useMemo(() => {
@@ -165,6 +168,24 @@ export const DailyEndOfDaySummaryModal: React.FC<DailyEndOfDaySummaryModalProps>
   };
 
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+
+  const handleLockedNativeShare = () =>
+    runLockedAction('share', () => handleNativeShare(), { deferMs: 0 });
+
+  const handleLockedWhatsApp = () =>
+    runLockedAction(
+      'whatsapp',
+      () => {
+        const link = document.createElement('a');
+        link.href = whatsappUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      },
+      { deferMs: 0 }
+    );
 
   return (
     <div
@@ -304,15 +325,22 @@ export const DailyEndOfDaySummaryModal: React.FC<DailyEndOfDaySummaryModalProps>
         {/* Footer Actions */}
         <div className="p-4 bg-slate-950/90 border-t border-slate-800 space-y-2.5">
           <div className="grid grid-cols-3 gap-2">
-            <a
-              href={whatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+            <button
+              type="button"
+              disabled={isExportBusy}
+              aria-busy={exportAction === 'whatsapp'}
+              onClick={handleLockedWhatsApp}
+              className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
             >
-              <MessageCircle className="w-3.5 h-3.5" />
-              <span>WhatsApp</span>
-            </a>
+              {exportAction === 'whatsapp' ? (
+                <DownProgressLabel text="Sharing..." />
+              ) : (
+                <>
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </>
+              )}
+            </button>
             <button
               type="button"
               onClick={handleCopy}
@@ -323,11 +351,19 @@ export const DailyEndOfDaySummaryModal: React.FC<DailyEndOfDaySummaryModalProps>
             </button>
             <button
               type="button"
-              onClick={handleNativeShare}
-              className="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              disabled={isExportBusy}
+              aria-busy={exportAction === 'share'}
+              onClick={handleLockedNativeShare}
+              className="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
             >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>Share</span>
+              {exportAction === 'share' ? (
+                <DownProgressLabel text="Sharing..." />
+              ) : (
+                <>
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Share</span>
+                </>
+              )}
             </button>
           </div>
 

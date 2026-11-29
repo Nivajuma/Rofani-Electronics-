@@ -13,6 +13,11 @@ import {
 } from '../../lib/cloudSync';
 import { auth, isAuthorizedCloudUser } from '../../lib/firebase';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import {
   FileText,
   Calendar,
@@ -68,7 +73,8 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
   activeStoreId,
   onUpdateTransaction,
 }) => {
-  const { formatMoney } = useCurrency();
+  const { formatMoney, symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [activeTab, setActiveTab] = useState<'schedule' | 'receipts' | 'etims' | 'guide'>('schedule');
   const [filings, setFilings] = useState<Record<string, MonthlyTotFilingRecord>>(() =>
     safeGetJSON<Record<string, MonthlyTotFilingRecord>>(STORAGE_KEY, {})
@@ -263,43 +269,109 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
 
   // Export CSV for KRA iTax Upload
   const handleExportCsv = (monthItem: (typeof monthlyData)[0]) => {
-    const headers = [
-      'Tax_Period',
-      'Taxpayer_PIN',
-      'Tax_Type',
-      'Total_Gross_Sales_KES',
-      'Exempt_Sales_KES',
-      'Taxable_Turnover_KES',
-      'KRA_TOT_Rate_Percent',
-      'Tax_Payable_KES',
-      'Status',
-      'Payment_PRN',
-    ];
+    return runLockedAction(`csv-${monthItem.monthKey}`, () => {
+      const headers = [
+        'Tax_Period',
+        'Taxpayer_PIN',
+        'Tax_Type',
+        'Total_Gross_Sales_KES',
+        'Exempt_Sales_KES',
+        'Taxable_Turnover_KES',
+        'KRA_TOT_Rate_Percent',
+        'Tax_Payable_KES',
+        'Status',
+        'Payment_PRN',
+      ];
 
-    const row = [
-      monthItem.monthLabel,
-      storeKraPin,
-      'KRA Turnover Tax (TOT)',
-      monthItem.grossTurnover.toFixed(2),
-      monthItem.exemptTurnover.toFixed(2),
-      monthItem.taxableTurnover.toFixed(2),
-      totRate.toFixed(1),
-      monthItem.totPayable.toFixed(2),
-      monthItem.status.toUpperCase(),
-      monthItem.prnNumber || 'N/A',
-    ];
+      const row = [
+        monthItem.monthLabel,
+        storeKraPin,
+        'KRA Turnover Tax (TOT)',
+        monthItem.grossTurnover.toFixed(2),
+        monthItem.exemptTurnover.toFixed(2),
+        monthItem.taxableTurnover.toFixed(2),
+        totRate.toFixed(1),
+        monthItem.totPayable.toFixed(2),
+        monthItem.status.toUpperCase(),
+        monthItem.prnNumber || 'N/A',
+      ];
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), row.join(',')].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `KRA_TOT_Return_${monthItem.monthKey}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+      downloadBlobFile(
+        [headers.join(','), row.join(',')].join('\n'),
+        `KRA_TOT_Return_${monthItem.monthKey}.csv`
+      );
 
-    showToast(`Exported ${monthItem.monthLabel} KRA iTax CSV!`);
+      showToast(`Exported ${monthItem.monthLabel} KRA iTax CSV!`);
+    });
   };
+
+  const [isScheduleDownloadOpen, setIsScheduleDownloadOpen] = useState(false);
+
+  const handleExportFullScheduleCsv = () =>
+    runLockedAction('schedule-excel', () => {
+      const headers = ['Tax Period', 'Sales Receipts', `Gross Turnover (${symbol})`, `TOT Payable (${symbol})`, 'iTax Due Date', 'Status', 'PRN'];
+      const rows = monthlyData.map((m) => [
+        m.monthLabel,
+        Number(m.txCount || 0),
+        Number(m.grossTurnover || 0).toFixed(2),
+        Number(m.totPayable || 0).toFixed(2),
+        m.dueDateLabel,
+        m.status.toUpperCase(),
+        m.prnNumber || 'Pending',
+      ]);
+      const csv = [headers, ...rows]
+        .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      downloadBlobFile(csv, `KRA_TOT_Monthly_Schedule_${new Date().toISOString().slice(0, 10)}.csv`);
+      showToast('Exported Monthly KRA TOT Schedule CSV!');
+    });
+
+  const handleExportFullSchedulePdf = () =>
+    runLockedAction('schedule-pdf', () => {
+      const doc = new jsPDF();
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 26, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`${resolvedStoreName.toUpperCase()} — KRA TOT MONTHLY SCHEDULE`, 14, 12);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(203, 213, 225);
+      doc.text(
+        `KRA PIN: ${storeKraPin || 'Not Set'} | Rate: ${totRate}% | Total Turnover: ${formatMoney(Number(totalAllTurnover || 0))}`,
+        14,
+        20
+      );
+      autoTable(doc, {
+        startY: 32,
+        head: [['Period', 'Sales', 'Gross Turnover', `TOT (${totRate}%)`, 'Due Date', 'Status', 'PRN']],
+        body: monthlyData.map((m) => [
+          m.monthLabel,
+          String(Number(m.txCount || 0)),
+          formatMoney(Number(m.grossTurnover || 0), { showDecimals: true }),
+          formatMoney(Number(m.totPayable || 0), { showDecimals: true }),
+          m.dueDateLabel,
+          m.status.toUpperCase(),
+          m.prnNumber || '-',
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255] },
+        styles: { fontSize: 8, cellPadding: 2.5 },
+      });
+      doc.save(`KRA_TOT_Monthly_Schedule_${new Date().toISOString().slice(0, 10)}.pdf`);
+      showToast('Exported Monthly KRA TOT Schedule PDF!');
+    });
+
+  const handleShareFullSchedule = () =>
+    runLockedAction('schedule-share', async () => {
+      const topMonths = monthlyData
+        .slice(0, 4)
+        .map((m) => `• ${m.monthLabel}: ${formatMoney(Number(m.grossTurnover || 0))} (TOT: ${formatMoney(Number(m.totPayable || 0))})`)
+        .join('\n');
+      const text = `*KRA TOT Monthly Schedule (${resolvedStoreName})*\nKRA PIN: ${storeKraPin || 'N/A'}\nAll-Time Turnover: ${formatMoney(Number(totalAllTurnover || 0))}\nTotal TOT (${totRate}%): ${formatMoney(Number(totalAllTotLiability || 0))}${topMonths ? `\n\n${topMonths}` : ''}`;
+      await triggerNativeOrWhatsAppShare({ title: `KRA TOT Schedule - ${resolvedStoreName}`, text });
+    });
 
   // Resolve store name cleanly
   const resolvedStoreName = useMemo(() => {
@@ -320,13 +392,15 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
 
   // Export Official PDF Return
   const handleExportPdf = (monthItem: (typeof monthlyData)[0]) => {
-    exportKRATaxReportPDF(monthItem.transactions, monthItem.monthLabel, {
-      totRate,
-      kraPin: storeKraPin,
-      prnNumber: monthItem.prnNumber,
-      storeName: resolvedStoreName,
+    return runLockedAction(`pdf-${monthItem.monthKey}`, () => {
+      exportKRATaxReportPDF(monthItem.transactions, monthItem.monthLabel, {
+        totRate,
+        kraPin: storeKraPin,
+        prnNumber: monthItem.prnNumber,
+        storeName: resolvedStoreName,
+      });
+      showToast(`Generated official PDF return for ${monthItem.monthLabel}!`);
     });
-    showToast(`Generated official PDF return for ${monthItem.monthLabel}!`);
   };
 
   // Convert individual transaction to e-TIMS
@@ -388,87 +462,85 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
 
   // Export KRA eTIMS JSON Payload (saveSales & creditNote schema)
   const handleExportEtimsJsonPayload = () => {
-    const fiscalInvoices = transactions.filter(
-      (tx) => tx.isEtimsRequested || (tx.cuin && tx.isEtimsRequested !== false)
-    );
-    const payload = {
-      generatedAt: new Date().toISOString(),
-      complianceMode: etimsConfig.integrationMode,
-      tin: storeKraPin,
-      bhfId: etimsConfig.branchId || '00',
-      scuId: etimsConfig.scuId,
-      environment: etimsConfig.environment,
-      saveSales: fiscalInvoices.map((tx) => ({
-        invcNo: tx.receiptNumber,
-        orgInvcNo: 0,
-        custTin: tx.customerKraPin || null,
-        custNm: tx.customerName || 'Walk-in Customer',
-        salesTyCd: 'N',
-        rcptTyCd: 'S',
-        pmtTyCd: tx.paymentMethod === 'mpesa' ? '06' : tx.paymentMethod === 'credit_card' ? '05' : '01',
-        salesSttsCd: '02',
-        cfmDt: tx.date,
-        salesDt: tx.date.slice(0, 10).replace(/-/g, ''),
-        totItemCnt: tx.items.length,
-        taxblAmtB: tx.taxBreakdown?.vat16Total ? Number((tx.grandTotal / 1.16).toFixed(2)) : 0,
-        taxAmtB: tx.taxBreakdown?.vat16Total || 0,
-        totTaxAmt: (tx.taxBreakdown?.vat16Total || 0) + (tx.taxBreakdown?.totTotal || 0),
-        totAmt: tx.grandTotal,
-        localCuinRef: tx.cuin || null,
-        itemList: tx.items.map((it, idx) => ({
-          itemSeq: idx + 1,
-          itemCd: it.product.sku || it.product.id,
-          itemNm: it.product.name,
-          qty: it.quantity,
-          prc: it.unitPrice,
-          splyAmt: it.total,
-          dcAmt: it.discount * it.quantity,
-          taxTyCd:
-            it.product.kraTaxType === 'Standard VAT (16%)'
-              ? 'B'
-              : it.product.kraTaxType === 'Zero-Rated (0%)'
-              ? 'C'
-              : it.product.kraTaxType === 'Exempt'
-              ? 'D'
-              : 'A',
-          totAmt: it.total,
+    return runLockedAction('etims-json', () => {
+      const fiscalInvoices = transactions.filter(
+        (tx) => tx.isEtimsRequested || (tx.cuin && tx.isEtimsRequested !== false)
+      );
+      const payload = {
+        generatedAt: new Date().toISOString(),
+        complianceMode: etimsConfig.integrationMode,
+        tin: storeKraPin,
+        bhfId: etimsConfig.branchId || '00',
+        scuId: etimsConfig.scuId,
+        environment: etimsConfig.environment,
+        saveSales: fiscalInvoices.map((tx) => ({
+          invcNo: tx.receiptNumber,
+          orgInvcNo: 0,
+          custTin: tx.customerKraPin || null,
+          custNm: tx.customerName || 'Walk-in Customer',
+          salesTyCd: 'N',
+          rcptTyCd: 'S',
+          pmtTyCd: tx.paymentMethod === 'mpesa' ? '06' : tx.paymentMethod === 'credit_card' ? '05' : '01',
+          salesSttsCd: '02',
+          cfmDt: tx.date,
+          salesDt: tx.date.slice(0, 10).replace(/-/g, ''),
+          totItemCnt: tx.items.length,
+          taxblAmtB: tx.taxBreakdown?.vat16Total ? Number((tx.grandTotal / 1.16).toFixed(2)) : 0,
+          taxAmtB: tx.taxBreakdown?.vat16Total || 0,
+          totTaxAmt: (tx.taxBreakdown?.vat16Total || 0) + (tx.taxBreakdown?.totTotal || 0),
+          totAmt: tx.grandTotal,
+          localCuinRef: tx.cuin || null,
+          itemList: tx.items.map((it, idx) => ({
+            itemSeq: idx + 1,
+            itemCd: it.product.sku || it.product.id,
+            itemNm: it.product.name,
+            qty: it.quantity,
+            prc: it.unitPrice,
+            splyAmt: it.total,
+            dcAmt: it.discount * it.quantity,
+            taxTyCd:
+              it.product.kraTaxType === 'Standard VAT (16%)'
+                ? 'B'
+                : it.product.kraTaxType === 'Zero-Rated (0%)'
+                ? 'C'
+                : it.product.kraTaxType === 'Exempt'
+                ? 'D'
+                : 'A',
+            totAmt: it.total,
+          })),
         })),
-      })),
-      creditNotes: customerReturns.map((ret) => ({
-        cnInvcNo: ret.creditNoteNumber,
-        orgInvcNo: ret.originalReceiptNumber,
-        orgCuin: ret.originalCuin || null,
-        custTin: ret.customerKraPin || null,
-        custNm: ret.customerName,
-        rcptTyCd: 'R',
-        salesTyCd: 'N',
-        cfmDt: ret.date,
-        totAmt: ret.totalRefundAmount,
-        restockedUnits: ret.restockedTotalUnits,
-        damagedUnits: ret.damagedTotalUnits,
-        reason: ret.reason,
-        itemList: ret.items.map((it, idx) => ({
-          itemSeq: idx + 1,
-          itemCd: it.sku || it.productId,
-          itemNm: it.productName,
-          qty: it.quantityReturned,
-          prc: it.unitPrice,
-          totAmt: it.refundSubtotal,
-          restocked: it.addedBackToStock,
+        creditNotes: customerReturns.map((ret) => ({
+          cnInvcNo: ret.creditNoteNumber,
+          orgInvcNo: ret.originalReceiptNumber,
+          orgCuin: ret.originalCuin || null,
+          custTin: ret.customerKraPin || null,
+          custNm: ret.customerName,
+          rcptTyCd: 'R',
+          salesTyCd: 'N',
+          cfmDt: ret.date,
+          totAmt: ret.totalRefundAmount,
+          restockedUnits: ret.restockedTotalUnits,
+          damagedUnits: ret.damagedTotalUnits,
+          reason: ret.reason,
+          itemList: ret.items.map((it, idx) => ({
+            itemSeq: idx + 1,
+            itemCd: it.sku || it.productId,
+            itemNm: it.productName,
+            qty: it.quantityReturned,
+            prc: it.unitPrice,
+            totAmt: it.refundSubtotal,
+            restocked: it.addedBackToStock,
+          })),
         })),
-      })),
-    };
+      };
 
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `Rofani_KRA_eTIMS_Payload_${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    showToast(`Exported e-TIMS JSON payload (${fiscalInvoices.length} invoices, ${customerReturns.length} credit notes)!`);
+      downloadBlobFile(
+        JSON.stringify(payload, null, 2),
+        `Rofani_KRA_eTIMS_Payload_${new Date().toISOString().slice(0, 10)}.json`,
+        'application/json'
+      );
+      showToast(`Exported e-TIMS JSON payload (${fiscalInvoices.length} invoices, ${customerReturns.length} credit notes)!`);
+    });
   };
 
   // Filtered Receipts for Archive
@@ -678,8 +750,14 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
                 Every month's sales are automatically aggregated. File on iTax and enter your PRN number when paid.
               </p>
             </div>
-            <div className="text-[11px] text-slate-400 font-mono">
-              Filing Due: <strong>20th of the following month</strong>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="text-[11px] text-slate-400 font-mono">
+                Filing Due: <strong>20th of the following month</strong>
+              </div>
+              <HeaderDownloadButton
+                onClick={() => setIsScheduleDownloadOpen(true)}
+                isBusy={isExportBusy}
+              />
             </div>
           </div>
 
@@ -781,19 +859,37 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
                       <div className="flex items-center justify-end gap-1.5 font-sans">
                         <button
                           type="button"
+                          disabled={isExportBusy}
+                          aria-busy={exportAction === `csv-${item.monthKey}`}
                           onClick={() => handleExportCsv(item)}
                           title="Export CSV formatted for KRA iTax"
-                          className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold transition"
+                          className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                         >
-                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                          {exportAction === `csv-${item.monthKey}` ? (
+                            <DownProgressLabel text="Excel..." />
+                          ) : (
+                            <>
+                              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                              <span className="hidden xl:inline">Excel</span>
+                            </>
+                          )}
                         </button>
                         <button
                           type="button"
+                          disabled={isExportBusy}
+                          aria-busy={exportAction === `pdf-${item.monthKey}`}
                           onClick={() => handleExportPdf(item)}
                           title="Download Official KRA TOT Return PDF"
-                          className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold transition"
+                          className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                         >
-                          <Download className="w-3.5 h-3.5 text-sky-400" />
+                          {exportAction === `pdf-${item.monthKey}` ? (
+                            <DownProgressLabel text="PDF..." />
+                          ) : (
+                            <>
+                              <Download className="w-3.5 h-3.5 text-sky-400" />
+                              <span className="hidden xl:inline">PDF</span>
+                            </>
+                          )}
                         </button>
                       </div>
                     </td>
@@ -993,11 +1089,19 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
               <div className="pt-1 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={isExportBusy}
+                  aria-busy={exportAction === 'etims-json'}
                   onClick={handleExportEtimsJsonPayload}
-                  className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center gap-1.5 transition shadow-md shadow-sky-600/20 cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 transition shadow-md shadow-sky-600/20 cursor-pointer disabled:cursor-not-allowed"
                 >
-                  <FileJson className="w-3.5 h-3.5" />
-                  <span>Export KRA e-TIMS JSON Payload</span>
+                  {exportAction === 'etims-json' ? (
+                    <DownProgressLabel text="JSON..." />
+                  ) : (
+                    <>
+                      <FileJson className="w-3.5 h-3.5" />
+                      <span>Export KRA e-TIMS JSON Payload</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -1211,15 +1315,25 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
                         <td className="p-3 text-center font-sans">
                           <button
                             type="button"
+                            disabled={isExportBusy}
+                            aria-busy={exportAction === `cn-${ret.id}`}
                             onClick={() =>
-                              exportCustomerReturnPDF(ret, {
-                                storeName: resolvedStoreName,
-                                storeKraPin,
-                              })
+                              runLockedAction(`cn-${ret.id}`, () =>
+                                exportCustomerReturnPDF(ret, {
+                                  storeName: resolvedStoreName,
+                                  storeKraPin,
+                                })
+                              )
                             }
-                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sky-300 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                           >
-                            <Download className="w-3 h-3" /> Credit Note
+                            {exportAction === `cn-${ret.id}` ? (
+                              <DownProgressLabel text="PDF..." />
+                            ) : (
+                              <>
+                                <Download className="w-3 h-3" /> Credit Note
+                              </>
+                            )}
                           </button>
                         </td>
                       </tr>
@@ -1384,6 +1498,22 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
           </div>
         </div>
       )}
+
+      <DownloadAsModal
+        isOpen={isScheduleDownloadOpen}
+        onClose={() => setIsScheduleDownloadOpen(false)}
+        subtitle={`KRA TOT Monthly Schedule (${monthlyData.length} months)`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        actionKeys={{
+          excel: 'schedule-excel',
+          pdf: 'schedule-pdf',
+          share: 'schedule-share',
+        }}
+        onExportExcel={handleExportFullScheduleCsv}
+        onExportPdf={handleExportFullSchedulePdf}
+        onShare={handleShareFullSchedule}
+      />
     </div>
   );
 };

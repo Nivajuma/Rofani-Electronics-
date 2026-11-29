@@ -30,6 +30,14 @@ import {
 } from 'lucide-react';
 import { Expense } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  useExportShareLock,
+  downloadBlobFile,
+  triggerNativeOrWhatsAppShare,
+} from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 export interface MonthlyExpenseCategoryChartProps {
   expenses: Expense[];
@@ -57,7 +65,9 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
   activeCategoryFilter = 'All',
   onCategoryFilterChange,
 }) => {
-  const { formatMoney } = useCurrency();
+  const { symbol, formatMoney } = useCurrency();
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   // 1. Determine all unique months in the dataset (format: YYYY-MM)
   const availableMonths = useMemo(() => {
     const monthSet = new Set<string>();
@@ -283,6 +293,65 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
     return null;
   };
 
+  const handleExportMonthlyCsv = () =>
+    runLockedAction('excel', () => {
+      const headers = ['Category', 'Entries', `Amount (${symbol})`, 'Share %'];
+      const rows = categoryBreakdown.items.map((item) => [
+        item.category,
+        Number(item.count || 0),
+        Number(item.amount || 0).toFixed(2),
+        `${Number(item.percentage || 0).toFixed(1)}%`,
+      ]);
+      const csv = [headers, ...rows]
+        .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      downloadBlobFile(csv, `Monthly_Expenses_${selectedMonth}.csv`);
+    });
+
+  const handleExportMonthlyPdf = () =>
+    runLockedAction('pdf', () => {
+      const doc = new jsPDF();
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 26, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`EXPENSE BREAKDOWN — ${formatMonthLabel(selectedMonth).toUpperCase()}`, 14, 12);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(203, 213, 225);
+      doc.text(
+        `Total Outflow: ${formatMoney(Number(categoryBreakdown.grandTotal || 0), { showDecimals: true })} | Entries: ${categoryBreakdown.count}`,
+        14,
+        20
+      );
+
+      autoTable(doc, {
+        startY: 32,
+        head: [['Category', 'Records', 'Amount', 'Share %']],
+        body: categoryBreakdown.items.map((item) => [
+          item.category,
+          String(Number(item.count || 0)),
+          formatMoney(Number(item.amount || 0), { showDecimals: true }),
+          `${Number(item.percentage || 0).toFixed(1)}%`,
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+        styles: { fontSize: 8.5, cellPadding: 2.5 },
+      });
+      doc.save(`Monthly_Expenses_${selectedMonth}.pdf`);
+    });
+
+  const handleShareMonthly = () =>
+    runLockedAction('share', async () => {
+      const topLines = categoryBreakdown.items
+        .slice(0, 5)
+        .map((it) => `• ${it.category}: ${formatMoney(Number(it.amount || 0))} (${Number(it.percentage || 0).toFixed(1)}%)`)
+        .join('\n');
+      const text = `*Expense Breakdown (${formatMonthLabel(selectedMonth)})*\nTotal Spend: ${formatMoney(Number(categoryBreakdown.grandTotal || 0), { showDecimals: true })}\nEntries: ${categoryBreakdown.count}${topLines ? `\n\n*Categories:*\n${topLines}` : ''}`;
+      await triggerNativeOrWhatsAppShare({ title: `Expenses - ${formatMonthLabel(selectedMonth)}`, text });
+    });
+
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xl space-y-5">
       {/* Header & Controls */}
@@ -352,6 +421,11 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
             </select>
             <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
+
+          <HeaderDownloadButton
+            onClick={() => setIsDownloadModalOpen(true)}
+            isBusy={isExportBusy}
+          />
         </div>
       </div>
 
@@ -682,6 +756,17 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
           </button>
         )}
       </div>
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Expenses • ${formatMonthLabel(selectedMonth)}`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={handleExportMonthlyCsv}
+        onExportPdf={handleExportMonthlyPdf}
+        onShare={handleShareMonthly}
+      />
     </div>
   );
 };

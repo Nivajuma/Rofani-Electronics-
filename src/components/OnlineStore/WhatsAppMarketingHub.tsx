@@ -23,6 +23,8 @@ import {
   Search
 } from 'lucide-react';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface WhatsAppMarketingHubProps {
   offers: OfferDeal[];
@@ -42,6 +44,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
   onUpdateStoreWhatsApp
 }) => {
   const { formatMoney, currency } = useCurrency();
+  const { isBusy: isShareBusy, isActionActive, runLockedAction } = useExportShareLock();
   // WhatsApp Number Config
   const [businessWhatsApp, setBusinessWhatsApp] = useState(
     activeStore.whatsappPhone || activeStore.phone || '+254 700 111 222'
@@ -187,13 +190,24 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
   };
 
   // Open WhatsApp with message
-  const handleOpenWhatsApp = (phoneOverride?: string) => {
-    const rawPhone = phoneOverride || (selectedCustomer ? selectedCustomer.phone : customPhone) || businessWhatsApp;
-    const cleanPhone = formatPhoneForWhatsApp(rawPhone);
-    const encodedMsg = encodeURIComponent(customMessage);
-    const waUrl = `https://wa.me/${cleanPhone}?text=${encodedMsg}`;
-    window.open(waUrl, '_blank');
-  };
+  const handleOpenWhatsApp = (phoneOverride?: string, lockKey = 'share') =>
+    runLockedAction(
+      lockKey,
+      () => {
+        const rawPhone = phoneOverride || (selectedCustomer ? selectedCustomer.phone : customPhone) || businessWhatsApp;
+        const cleanPhone = formatPhoneForWhatsApp(rawPhone);
+        const encodedMsg = encodeURIComponent(customMessage);
+        const waUrl = `https://wa.me/${cleanPhone}?text=${encodedMsg}`;
+        const a = document.createElement('a');
+        a.href = waUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      },
+      { deferMs: 0 }
+    );
 
   const handleCopyText = () => {
     navigator.clipboard.writeText(customMessage);
@@ -451,10 +465,19 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
               </button>
 
               <button
+                type="button"
+                disabled={isShareBusy}
+                aria-busy={isActionActive('share')}
                 onClick={() => handleOpenWhatsApp()}
-                className="px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-slate-950 text-xs font-extrabold rounded-xl transition flex items-center gap-2 shadow-lg shadow-emerald-600/30"
+                className="px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-60 text-slate-950 text-xs font-extrabold rounded-xl transition flex items-center gap-2 shadow-lg shadow-emerald-600/30 cursor-pointer disabled:cursor-not-allowed"
               >
-                <Send className="w-4 h-4" /> Send via WhatsApp App / Web
+                {isActionActive('share') ? (
+                  <DownProgressLabel text="Sharing..." />
+                ) : (
+                  <>
+                    <Send className="w-4 h-4" /> Send via WhatsApp App / Web
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -497,10 +520,19 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
                     )}
 
                     <button
-                      onClick={() => handleOpenWhatsApp(c.phone)}
-                      className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600 text-emerald-400 hover:text-slate-950 border border-emerald-500/30 rounded-lg font-bold text-[11px] transition flex items-center gap-1 shrink-0"
+                      type="button"
+                      disabled={isShareBusy}
+                      aria-busy={isActionActive(`share-${c.id}`)}
+                      onClick={() => handleOpenWhatsApp(c.phone, `share-${c.id}`)}
+                      className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600 disabled:opacity-60 text-emerald-400 hover:text-slate-950 border border-emerald-500/30 rounded-lg font-bold text-[11px] transition flex items-center gap-1 shrink-0 cursor-pointer disabled:cursor-not-allowed"
                     >
-                      <MessageSquare className="w-3 h-3" /> WhatsApp
+                      {isActionActive(`share-${c.id}`) ? (
+                        <DownProgressLabel text="Sharing..." />
+                      ) : (
+                        <>
+                          <MessageSquare className="w-3 h-3" /> WhatsApp
+                        </>
+                      )}
                     </button>
                   </div>
                 </div>

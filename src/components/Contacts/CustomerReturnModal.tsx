@@ -23,6 +23,8 @@ import {
 } from '../../types';
 import { useCurrency } from '../../utils/currency';
 import { exportCustomerReturnPDF } from '../../utils/pdfGenerator';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface CustomerReturnModalProps {
   isOpen: boolean;
@@ -62,6 +64,7 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
   onProcessReturn,
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const customerTransactions = useMemo(() => {
     if (!customer) return transactions.slice(0, 30);
     const matched = transactions.filter(
@@ -325,16 +328,25 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
             <div className="flex flex-wrap justify-end gap-2.5">
               <button
                 type="button"
+                disabled={isExportBusy}
                 onClick={() =>
-                  exportCustomerReturnPDF(completedReturn, {
-                    storeName,
-                    storeKraPin,
-                  })
+                  runLockedAction('pdf', () =>
+                    exportCustomerReturnPDF(completedReturn, {
+                      storeName,
+                      storeKraPin,
+                    })
+                  )
                 }
-                className="px-4 py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                <Download className="w-4 h-4" />
-                <span>Download Return &amp; Credit Note PDF</span>
+                {exportAction === 'pdf' ? (
+                  <DownProgressLabel text="PDF..." />
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" />
+                    <span>Download Return &amp; Credit Note PDF</span>
+                  </>
+                )}
               </button>
               <button
                 type="button"

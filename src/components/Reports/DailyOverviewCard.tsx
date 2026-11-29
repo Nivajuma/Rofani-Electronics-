@@ -18,6 +18,14 @@ import {
 } from 'lucide-react';
 import { Transaction, Product, Expense } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  useExportShareLock,
+  downloadBlobFile,
+  triggerNativeOrWhatsAppShare,
+} from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 interface DailyOverviewCardProps {
   transactions: Transaction[];
@@ -51,8 +59,10 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
   products,
   expenses,
 }) => {
-  const { formatMoney } = useCurrency();
+  const { symbol, formatMoney } = useCurrency();
   const [trendWindowDays, setTrendWindowDays] = useState<7 | 14 | 30>(14);
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
 
   const analytics = useMemo(() => {
     const now = new Date();
@@ -200,6 +210,69 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
 
   const profitIsNegative = analytics.todayNetProfit < 0;
 
+  const handleExportOverviewCsv = () =>
+    runLockedAction('excel', () => {
+      const headers = ['Date', 'Label', `Sales (${symbol})`, `Net Profit (${symbol})`, 'Transactions', 'Units Sold', 'Turnover Rate'];
+      const rows = analytics.dailyTrendData.map((pt) => [
+        pt.dateKey,
+        pt.dateLabel,
+        Number(pt.sales || 0).toFixed(2),
+        Number(pt.netProfit || 0).toFixed(2),
+        Number(pt.txCount || 0),
+        Number(pt.units || 0),
+        `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
+      ]);
+      const csv = [headers, ...rows]
+        .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      downloadBlobFile(csv, `Daily_Overview_${trendWindowDays}D_${new Date().toISOString().slice(0, 10)}.csv`);
+    });
+
+  const handleExportOverviewPdf = () =>
+    runLockedAction('pdf', () => {
+      const doc = new jsPDF();
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 26, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`DAILY OVERVIEW & PROFIT SUMMARY (${trendWindowDays}D)`, 14, 12);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(203, 213, 225);
+      doc.text(
+        `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} | Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))} | Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`,
+        14,
+        20
+      );
+
+      autoTable(doc, {
+        startY: 32,
+        head: [['Date', 'Sales', 'Net Profit', 'Receipts', 'Units', 'Turnover %']],
+        body: analytics.dailyTrendData.map((pt) => [
+          pt.dateKey,
+          formatMoney(Number(pt.sales || 0)),
+          formatMoney(Number(pt.netProfit || 0)),
+          String(Number(pt.txCount || 0)),
+          String(Number(pt.units || 0)),
+          `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+        styles: { fontSize: 8, cellPadding: 2.5 },
+      });
+      doc.save(`Daily_Overview_${trendWindowDays}D_${new Date().toISOString().slice(0, 10)}.pdf`);
+    });
+
+  const handleShareOverview = () =>
+    runLockedAction('share', async () => {
+      const text = `*Daily Overview (${analytics.formattedDate})*\nToday Sales: ${formatMoney(Number(analytics.todaySales || 0))} (${analytics.todayTxCount} receipts)\nToday Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))}\nToday Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}\n${trendWindowDays}-Day Total Sales: ${formatMoney(Number(analytics.periodTotalSales || 0))}`;
+      await triggerNativeOrWhatsAppShare({
+        title: `Daily Overview - ${analytics.formattedDate}`,
+        text,
+      });
+    });
+
   return (
     <section
       aria-label="Daily Overview"
@@ -224,22 +297,28 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           </div>
         </div>
 
-        {/* Trend Window Switcher */}
-        <div className="inline-flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px] font-semibold">
-          {([7, 14, 30] as const).map((days) => (
-            <button
-              key={days}
-              type="button"
-              onClick={() => setTrendWindowDays(days)}
-              className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
-                trendWindowDays === days
-                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
-            >
-              {days}D
-            </button>
-          ))}
+        {/* Trend Window Switcher + Header Download Trigger */}
+        <div className="flex items-center gap-2">
+          <div className="inline-flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px] font-semibold">
+            {([7, 14, 30] as const).map((days) => (
+              <button
+                key={days}
+                type="button"
+                onClick={() => setTrendWindowDays(days)}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                  trendWindowDays === days
+                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                {days}D
+              </button>
+            ))}
+          </div>
+          <HeaderDownloadButton
+            onClick={() => setIsDownloadModalOpen(true)}
+            isBusy={isExportBusy}
+          />
         </div>
       </div>
 
@@ -550,6 +629,17 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           </ResponsiveContainer>
         </div>
       </div>
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Daily Overview • ${trendWindowDays}D Trend`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={handleExportOverviewCsv}
+        onExportPdf={handleExportOverviewPdf}
+        onShare={handleShareOverview}
+      />
     </section>
   );
 };

@@ -28,6 +28,8 @@ import {
   EncryptedSnapshotEnvelope
 } from '../../utils/snapshotEncryption';
 import { playBackupSuccessSound } from '../../utils/uiFeedback';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface DataSnapshotModalProps {
   isOpen: boolean;
@@ -67,7 +69,7 @@ export const DataSnapshotModal: React.FC<DataSnapshotModalProps> = ({
   const [passphrase, setPassphrase] = useState('');
   const [confirmPassphrase, setConfirmPassphrase] = useState('');
   const [showPassphrase, setShowPassphrase] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const { isBusy: isProcessing, isActionActive, runLockedAction } = useExportShareLock();
   const [errorMsg, setErrorMsg] = useState('');
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
@@ -107,53 +109,51 @@ export const DataSnapshotModal: React.FC<DataSnapshotModalProps> = ({
     };
   };
 
-  const handleDownloadSnapshot = async () => {
-    setErrorMsg('');
-    setSuccessNotice(null);
+  const handleDownloadSnapshot = () =>
+    runLockedAction('snapshot', async () => {
+      setErrorMsg('');
+      setSuccessNotice(null);
 
-    const dateSlug = new Date().toISOString().slice(0, 10);
-    const storeSlug = storeName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 15);
-    const snapshot = assembleSnapshotPayload();
+      const dateSlug = new Date().toISOString().slice(0, 10);
+      const storeSlug = storeName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 15);
+      const snapshot = assembleSnapshotPayload();
 
-    setIsProcessing(true);
-    try {
-      if (format === 'encrypted_json') {
-        if (!passphrase.trim()) {
-          throw new Error('Please enter a secret passphrase or PIN to encrypt your data snapshot.');
+      try {
+        if (format === 'encrypted_json') {
+          if (!passphrase.trim()) {
+            throw new Error('Please enter a secret passphrase or PIN to encrypt your data snapshot.');
+          }
+          if (passphrase !== confirmPassphrase) {
+            throw new Error('The encryption passphrases do not match. Please verify your passphrase.');
+          }
+
+          const encryptedEnvelope = await encryptSnapshotData(snapshot, passphrase.trim());
+          const jsonContent = JSON.stringify(encryptedEnvelope, null, 2);
+          const filename = `${storeSlug}_Full_Snapshot_${dateSlug}.enc.json`;
+
+          downloadSnapshotFile(jsonContent, filename, 'application/json');
+          playBackupSuccessSound();
+          setSuccessNotice(`AES-256 encrypted snapshot successfully downloaded (${filename})!`);
+        } else if (format === 'consolidated_csv') {
+          const csvContent = generateConsolidatedCsvSnapshot(snapshot);
+          const filename = `${storeSlug}_Full_Snapshot_${dateSlug}.csv`;
+
+          downloadSnapshotFile(csvContent, filename, 'text/csv');
+          playBackupSuccessSound();
+          setSuccessNotice(`Consolidated all-collection CSV snapshot downloaded (${filename})!`);
+        } else {
+          // Plain JSON
+          const jsonContent = JSON.stringify(snapshot, null, 2);
+          const filename = `${storeSlug}_Full_Snapshot_${dateSlug}.json`;
+
+          downloadSnapshotFile(jsonContent, filename, 'application/json');
+          playBackupSuccessSound();
+          setSuccessNotice(`Plain JSON snapshot downloaded (${filename})!`);
         }
-        if (passphrase !== confirmPassphrase) {
-          throw new Error('The encryption passphrases do not match. Please verify your passphrase.');
-        }
-
-        const encryptedEnvelope = await encryptSnapshotData(snapshot, passphrase.trim());
-        const jsonContent = JSON.stringify(encryptedEnvelope, null, 2);
-        const filename = `${storeSlug}_Full_Snapshot_${dateSlug}.enc.json`;
-
-        downloadSnapshotFile(jsonContent, filename, 'application/json');
-        playBackupSuccessSound();
-        setSuccessNotice(`AES-256 encrypted snapshot successfully downloaded (${filename})!`);
-      } else if (format === 'consolidated_csv') {
-        const csvContent = generateConsolidatedCsvSnapshot(snapshot);
-        const filename = `${storeSlug}_Full_Snapshot_${dateSlug}.csv`;
-
-        downloadSnapshotFile(csvContent, filename, 'text/csv');
-        playBackupSuccessSound();
-        setSuccessNotice(`Consolidated all-collection CSV snapshot downloaded (${filename})!`);
-      } else {
-        // Plain JSON
-        const jsonContent = JSON.stringify(snapshot, null, 2);
-        const filename = `${storeSlug}_Full_Snapshot_${dateSlug}.json`;
-
-        downloadSnapshotFile(jsonContent, filename, 'application/json');
-        playBackupSuccessSound();
-        setSuccessNotice(`Plain JSON snapshot downloaded (${filename})!`);
+      } catch (err: any) {
+        setErrorMsg(err.message || 'Failed to generate data snapshot.');
       }
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to generate data snapshot.');
-    } finally {
-      setIsProcessing(false);
-    }
-  };
+    });
 
   const handleVerifyFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -465,19 +465,30 @@ export const DataSnapshotModal: React.FC<DataSnapshotModalProps> = ({
                   id="btn-execute-download-snapshot"
                   data-feedback="backup"
                   disabled={isProcessing}
+                  aria-busy={isActionActive('snapshot')}
                   onClick={handleDownloadSnapshot}
-                  className="px-6 py-2.5 bg-gradient-to-r from-emerald-500 via-teal-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-white font-extrabold rounded-xl text-xs transition shadow-xl shadow-emerald-600/35 border border-emerald-300/70 ring-2 ring-emerald-400/40 flex items-center gap-2 disabled:opacity-50 cursor-pointer active:scale-95"
+                  className="px-6 py-2.5 bg-gradient-to-r from-emerald-500 via-teal-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-white font-extrabold rounded-xl text-xs transition shadow-xl shadow-emerald-600/35 border border-emerald-300/70 ring-2 ring-emerald-400/40 flex items-center gap-2 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed active:scale-95"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>
-                    {isProcessing
-                      ? 'Encrypting & Generating Snapshot...'
-                      : format === 'encrypted_json'
-                      ? 'Download Encrypted Snapshot (.enc.json)'
-                      : format === 'consolidated_csv'
-                      ? 'Download Consolidated CSV (.csv)'
-                      : 'Download JSON Snapshot (.json)'}
-                  </span>
+                  {isActionActive('snapshot') ? (
+                    <DownProgressLabel
+                      text={
+                        format === 'consolidated_csv'
+                          ? 'Excel...'
+                          : 'JSON...'
+                      }
+                    />
+                  ) : (
+                    <>
+                      <Download className="w-4 h-4" />
+                      <span>
+                        {format === 'encrypted_json'
+                          ? 'Download Encrypted Snapshot (.enc.json)'
+                          : format === 'consolidated_csv'
+                          ? 'Download Consolidated CSV (.csv)'
+                          : 'Download JSON Snapshot (.json)'}
+                      </span>
+                    </>
+                  )}
                 </button>
               </div>
             </>

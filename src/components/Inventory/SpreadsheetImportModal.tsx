@@ -16,6 +16,8 @@ import {
 import { Product, Supplier } from '../../types';
 import { generateAutoBarcode } from '../../utils/barcode';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface SpreadsheetImportModalProps {
   isOpen: boolean;
@@ -39,6 +41,7 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [previewSearch, setPreviewSearch] = useState('');
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
 
   if (!isOpen) return null;
 
@@ -207,25 +210,19 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
   };
 
   // Download Sample CSV
-  const handleDownloadSampleCSV = () => {
-    const sampleHeader = 'Name,Category,Subcategory,SizeCapacity,SKU,Barcode,CostPrice,SellingPrice,StockQuantity,Unit,SupplierName\n';
-    const sampleRows = [
-      'Samsung Galaxy A15 128GB,Phones & Tablets,Smartphones,128GB/4GB,SKU-A15-128,789100100101,18500,22500,25,pcs,Samsung East Africa',
-      'HP Laptop 15 Core i5 8GB 512GB,Computers & Accessories,Laptops,15.6 Inch,SKU-HP15-I5,789100100102,52000,64000,12,pcs,Direct Wholesale',
-      'Anker PowerBank 20000mAh,Accessories,Powerbanks,20000mAh,SKU-ANK-20K,789100100103,3200,4500,40,pcs,Accessories Hub',
-      'Sony Wireless Headphones WH-1000XM5,Audio & Sound,Headphones,Black,SKU-SONY-XM5,789100100104,38000,46000,8,pcs,Sony Kenya',
-      'Smart Watch Series 8 Ultra,Wearables,Smartwatches,49mm Titanium,SKU-SW-SER8,789100100105,6500,9500,30,pcs,Gadgets Depot'
-    ].join('\n');
+  const handleDownloadSampleCSV = () =>
+    runLockedAction('excel', () => {
+      const sampleHeader = 'Name,Category,Subcategory,SizeCapacity,SKU,Barcode,CostPrice,SellingPrice,StockQuantity,Unit,SupplierName\n';
+      const sampleRows = [
+        'Samsung Galaxy A15 128GB,Phones & Tablets,Smartphones,128GB/4GB,SKU-A15-128,789100100101,18500,22500,25,pcs,Samsung East Africa',
+        'HP Laptop 15 Core i5 8GB 512GB,Computers & Accessories,Laptops,15.6 Inch,SKU-HP15-I5,789100100102,52000,64000,12,pcs,Direct Wholesale',
+        'Anker PowerBank 20000mAh,Accessories,Powerbanks,20000mAh,SKU-ANK-20K,789100100103,3200,4500,40,pcs,Accessories Hub',
+        'Sony Wireless Headphones WH-1000XM5,Audio & Sound,Headphones,Black,SKU-SONY-XM5,789100100104,38000,46000,8,pcs,Sony Kenya',
+        'Smart Watch Series 8 Ultra,Wearables,Smartwatches,49mm Titanium,SKU-SW-SER8,789100100105,6500,9500,30,pcs,Gadgets Depot'
+      ].join('\n');
 
-    const blob = new Blob([sampleHeader + sampleRows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', 'sample_300_products_sheet.csv');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+      downloadBlobFile(sampleHeader + sampleRows, 'sample_300_products_sheet.csv');
+    });
 
   // Final Import Confirmation
   const handleConfirmImport = () => {
@@ -305,11 +302,20 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
 
             {/* Download Template Button */}
             <button
+              type="button"
               onClick={handleDownloadSampleCSV}
-              className="w-full sm:w-auto bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold px-3.5 py-2 rounded-xl text-xs transition flex items-center justify-center gap-2"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('excel')}
+              className="w-full sm:w-auto bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 font-semibold px-3.5 py-2 rounded-xl text-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
             >
-              <Download className="w-4 h-4 text-emerald-400" />
-              <span>Download Sample CSV Template</span>
+              {isActionActive('excel') ? (
+                <DownProgressLabel text="CSV..." />
+              ) : (
+                <>
+                  <Download className="w-4 h-4 text-emerald-400" />
+                  <span>Download Sample CSV Template</span>
+                </>
+              )}
             </button>
           </div>
 

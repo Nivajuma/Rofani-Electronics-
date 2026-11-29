@@ -50,6 +50,8 @@ import {
 } from '../../utils/barcode';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 export interface PrintBarcodesUtilityModalProps {
   isOpen: boolean;
@@ -85,6 +87,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
   onSelectFormatId,
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [activeSource, setActiveSource] = useState<'scan_history' | 'catalog'>(() => {
     return safeGetJSON<'scan_history' | 'catalog'>(
       'retail_pos_print_active_source',
@@ -174,7 +177,6 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
   };
 
   const [showOtherPresets, setShowOtherPresets] = useState(false);
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [labelFeedback, setLabelFeedback] = useState<string | null>(null);
 
   const [labelFontSize, setLabelFontSize] = useState<'small' | 'medium' | 'large'>(() =>
@@ -607,60 +609,64 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
     );
   };
 
-  const handleExportLabelsPdf = async (mode: 'download' | 'share') => {
+  const handleExportLabelsPdf = (mode: 'download' | 'share') => {
     if (selectedItemsList.length === 0) {
       showLabelNotice('Select at least one product to generate an A4 label sheet.');
       return;
     }
-    try {
-      setIsExportingPdf(true);
-      const batchData = buildSelectedBatchData();
-      const finalTitle = sheetTitle.trim() || `${storeName} Barcode Labels`;
-      const { blob, filename, pageCount, totalLabels } = await buildBatchBarcodeLabelsPdfBlob({
-        items: batchData,
-        title: finalTitle,
-        includePrice,
-        formatId: selectedFormatId,
-        fontSize: labelFontSize,
-        storeName: showStoreNameOnLabel ? storeName : undefined,
-      });
-
-      if (mode === 'share' && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        const pdfFile = new File([blob], filename, { type: 'application/pdf' });
-        const canShareFiles =
-          typeof (navigator as any).canShare === 'function' &&
-          (navigator as any).canShare({ files: [pdfFile] });
-        if (canShareFiles) {
-          await navigator.share({
-            title: `${storeName} — ${activePreset.sizeTierLabel || activePreset.shortName} Labels`,
-            text: `${totalLabels} barcode labels arranged on ${pageCount} A4 page(s).`,
-            files: [pdfFile],
+    const actionKey = mode === 'download' ? 'pdf' : 'share';
+    void runLockedAction(
+      actionKey,
+      async () => {
+        try {
+          const batchData = buildSelectedBatchData();
+          const finalTitle = sheetTitle.trim() || `${storeName} Barcode Labels`;
+          const { blob, filename, pageCount, totalLabels } = await buildBatchBarcodeLabelsPdfBlob({
+            items: batchData,
+            title: finalTitle,
+            includePrice,
+            formatId: selectedFormatId,
+            fontSize: labelFontSize,
+            storeName: showStoreNameOnLabel ? storeName : undefined,
           });
-          showLabelNotice(`Shared ${totalLabels} labels (${pageCount} page${pageCount > 1 ? 's' : ''})!`);
-          return;
-        }
-      }
 
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showLabelNotice(
-        mode === 'share'
-          ? `Saved ${filename} (${pageCount} A4 page${pageCount > 1 ? 's' : ''}) — ready to send or print!`
-          : `Downloaded ${filename} (${totalLabels} labels across ${pageCount} page${pageCount > 1 ? 's' : ''})`
-      );
-    } catch (err: any) {
-      if (err?.name !== 'AbortError') {
-        showLabelNotice(err?.message || 'Could not build label PDF. Try Print Sheet Now instead.');
-      }
-    } finally {
-      setIsExportingPdf(false);
-    }
+          if (mode === 'share' && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+            const pdfFile = new File([blob], filename, { type: 'application/pdf' });
+            const canShareFiles =
+              typeof (navigator as any).canShare === 'function' &&
+              (navigator as any).canShare({ files: [pdfFile] });
+            if (canShareFiles) {
+              await navigator.share({
+                title: `${storeName} — ${activePreset.sizeTierLabel || activePreset.shortName} Labels`,
+                text: `${totalLabels} barcode labels arranged on ${pageCount} A4 page(s).`,
+                files: [pdfFile],
+              });
+              showLabelNotice(`Shared ${totalLabels} labels (${pageCount} page${pageCount > 1 ? 's' : ''})!`);
+              return;
+            }
+          }
+
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = filename;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          showLabelNotice(
+            mode === 'share'
+              ? `Saved ${filename} (${pageCount} A4 page${pageCount > 1 ? 's' : ''}) — ready to send or print!`
+              : `Downloaded ${filename} (${totalLabels} labels across ${pageCount} page${pageCount > 1 ? 's' : ''})`
+          );
+        } catch (err: any) {
+          if (err?.name !== 'AbortError') {
+            showLabelNotice(err?.message || 'Could not build label PDF. Try Print Sheet Now instead.');
+          }
+        }
+      },
+      { deferMs: mode === 'share' ? 0 : 32 }
+    );
   };
 
   const renderLabelSizeSelector = (compactMode: boolean = false) => {
@@ -1151,26 +1157,6 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => handleExportLabelsPdf('download')}
-                  disabled={selectedItemsList.length === 0 || isExportingPdf}
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 border border-slate-700 font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5 text-sky-400" />
-                  <span>{isExportingPdf ? 'Building PDF...' : 'A4 PDF'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleExportLabelsPdf('share')}
-                  disabled={selectedItemsList.length === 0 || isExportingPdf}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>Share PDF</span>
-                </button>
-
                 <button
                   type="button"
                   onClick={handleExecuteBatchPrint}
@@ -2450,23 +2436,37 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
               <button
                 type="button"
                 onClick={() => handleExportLabelsPdf('download')}
-                disabled={selectedItemsList.length === 0 || isExportingPdf}
-                className="px-2.5 sm:px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 border border-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                disabled={selectedItemsList.length === 0 || isExportBusy}
+                aria-busy={isActionActive('pdf')}
+                className="px-2.5 sm:px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 border border-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                 title="Download arranged A4 label sheet as PDF"
               >
-                <Download className="w-3.5 h-3.5 text-sky-400" />
-                <span className="hidden sm:inline">PDF</span>
+                {isActionActive('pdf') ? (
+                  <DownProgressLabel text="PDF..." />
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5 text-sky-400" />
+                    <span className="hidden sm:inline">PDF</span>
+                  </>
+                )}
               </button>
 
               <button
                 type="button"
                 onClick={() => handleExportLabelsPdf('share')}
-                disabled={selectedItemsList.length === 0 || isExportingPdf}
-                className="px-2.5 sm:px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                disabled={selectedItemsList.length === 0 || isExportBusy}
+                aria-busy={isActionActive('share')}
+                className="px-2.5 sm:px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                 title="Share arranged A4 label sheet PDF"
               >
-                <Share2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Share</span>
+                {isActionActive('share') ? (
+                  <DownProgressLabel text="Sharing..." />
+                ) : (
+                  <>
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Share</span>
+                  </>
+                )}
               </button>
 
               <button

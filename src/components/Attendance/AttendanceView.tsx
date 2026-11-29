@@ -8,6 +8,14 @@ import { StaffPerformanceDashboard } from './StaffPerformanceDashboard';
 import { WorkerPayrollView } from './WorkerPayrollView';
 import { WorkersWagesCommissionsReport } from './WorkersWagesCommissionsReport';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  useExportShareLock,
+  downloadBlobFile,
+  triggerNativeOrWhatsAppShare,
+} from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 interface AttendanceViewProps {
   attendanceRecords: AttendanceRecord[];
@@ -66,6 +74,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   storeName,
   activeStoreId,
 }) => {
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const VALID_ATTENDANCE_TABS = ['attendance', 'performance', 'workers', 'commission', 'payroll', 'wages_commissions', 'loans'] as const;
   type AttendanceTab = (typeof VALID_ATTENDANCE_TABS)[number];
 
@@ -415,8 +425,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
       {/* Attendance Log Table */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
-        <div className="p-4 border-b border-slate-800 bg-slate-950/40 font-bold text-sm text-slate-200">
-          Attendance Log for {selectedDate}
+        <div className="p-4 border-b border-slate-800 bg-slate-950/40 flex items-center justify-between gap-2">
+          <span className="font-bold text-sm text-slate-200">
+            Attendance Log for {selectedDate}
+          </span>
+          <HeaderDownloadButton
+            onClick={() => setIsDownloadModalOpen(true)}
+            isBusy={isExportBusy}
+          />
         </div>
 
         <div className="overflow-x-auto">
@@ -566,6 +582,73 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       )}
         </>
       )}
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Attendance Log • ${selectedDate}`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={() =>
+          runLockedAction('excel', () => {
+            const headers = ['Date', 'Employee Name', 'Role', 'Clock In', 'Clock Out', 'Status', 'Notes'];
+            const rows = filteredRecords.map((r) => [
+              selectedDate,
+              r.employeeName,
+              r.role,
+              r.clockInTime || '--:--',
+              r.clockOutTime || '--:--',
+              r.status,
+              r.notes || 'Normal Shift',
+            ]);
+            const csv = [headers, ...rows]
+              .map((row) => row.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
+              .join('\n');
+            downloadBlobFile(csv, `Attendance_Log_${selectedDate}.csv`);
+          })
+        }
+        onExportPdf={() =>
+          runLockedAction('pdf', () => {
+            const doc = new jsPDF();
+            doc.setFillColor(15, 23, 42);
+            doc.rect(0, 0, 210, 26, 'F');
+            doc.setTextColor(255, 255, 255);
+            doc.setFontSize(14);
+            doc.setFont('helvetica', 'bold');
+            doc.text(`${(storeName || 'ROFANI POS').toUpperCase()} — ATTENDANCE LOG`, 14, 12);
+            doc.setFontSize(9);
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(203, 213, 225);
+            doc.text(`Date: ${selectedDate} | Records: ${filteredRecords.length}`, 14, 20);
+            autoTable(doc, {
+              startY: 32,
+              head: [['Employee', 'Role', 'Clock In', 'Clock Out', 'Status', 'Notes']],
+              body: filteredRecords.map((r) => [
+                r.employeeName,
+                r.role,
+                r.clockInTime || '--:--',
+                r.clockOutTime || '--:--',
+                r.status,
+                r.notes || 'Normal Shift',
+              ]),
+              theme: 'striped',
+              headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255] },
+              styles: { fontSize: 8.5, cellPadding: 2.5 },
+            });
+            doc.save(`Attendance_Log_${selectedDate}.pdf`);
+          })
+        }
+        onShare={() =>
+          runLockedAction('share', async () => {
+            const lines = filteredRecords
+              .slice(0, 15)
+              .map((r) => `• ${r.employeeName} (${r.status}): ${r.clockInTime}${r.clockOutTime ? `–${r.clockOutTime}` : ''}`)
+              .join('\n');
+            const text = `*Attendance Log (${selectedDate})*\nStaff Logged: ${filteredRecords.length}${lines ? `\n\n${lines}` : ''}`;
+            await triggerNativeOrWhatsAppShare({ title: `Attendance Log - ${selectedDate}`, text });
+          })
+        }
+      />
     </div>
   );
 };

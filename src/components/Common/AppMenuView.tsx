@@ -59,6 +59,8 @@ import {
   SUPPORT_PHONE_SECONDARY,
   SUPPORT_WHATSAPP_NUMBER,
 } from '../../utils/supportConfig';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from './ExportShareBar';
 
 export interface AppMenuViewProps {
   onSelectTab: (tab: TabKey) => void;
@@ -151,6 +153,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [ratingStars, setRatingStars] = useState(5);
   const [ratingComment, setRatingComment] = useState('');
   const [ratingSubmitted, setRatingSubmitted] = useState(false);
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
 
   const publicAppUrl = 'https://rofani-electronics.vercel.app/';
 
@@ -251,28 +254,33 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     setTimeout(() => setCopiedShareLink(false), 2500);
   };
 
-  const handleShareInviteNative = async () => {
-    const textToShare = socialCaption.trim() || buildStandardPromoCaption();
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({
-          title: hasAvailableReferralCode
-            ? 'Rofani POS — 22-Day Referral Trial'
-            : 'Rofani POS — 7-Day Free Trial',
-          text: textToShare,
-          url: referralInviteUrl,
-        });
-        showSocialHelperNotice('Shared successfully!');
-        return;
-      } catch {
-        // Fallback to clipboard copy
-      }
-    }
-    copyTextSafe(textToShare);
-    setCopiedShareLink(true);
-    showSocialHelperNotice('Promo caption & link copied—ready to paste anywhere!');
-    setTimeout(() => setCopiedShareLink(false), 2500);
-  };
+  const handleShareInviteNative = () =>
+    runLockedAction(
+      'share',
+      async () => {
+        const textToShare = socialCaption.trim() || buildStandardPromoCaption();
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          try {
+            await navigator.share({
+              title: hasAvailableReferralCode
+                ? 'Rofani POS — 22-Day Referral Trial'
+                : 'Rofani POS — 7-Day Free Trial',
+              text: textToShare,
+              url: referralInviteUrl,
+            });
+            showSocialHelperNotice('Shared successfully!');
+            return;
+          } catch {
+            // Fallback to clipboard copy
+          }
+        }
+        copyTextSafe(textToShare);
+        setCopiedShareLink(true);
+        showSocialHelperNotice('Promo caption & link copied—ready to paste anywhere!');
+        setTimeout(() => setCopiedShareLink(false), 2500);
+      },
+      { deferMs: 0 }
+    );
 
   const handleFacebookShareClick = () => {
     const textToCopy = socialCaption.trim() || buildStandardPromoCaption();
@@ -293,6 +301,20 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(
     socialCaption.trim() || buildStandardPromoCaption()
   )}`;
+  const handleWhatsAppShare = () =>
+    runLockedAction(
+      'whatsapp',
+      () => {
+        const a = document.createElement('a');
+        a.href = whatsappShareUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      },
+      { deferMs: 0 }
+    );
   const facebookShareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(
     referralInviteUrl
   )}&quote=${encodeURIComponent(socialCaption.trim() || buildStandardPromoCaption())}`;
@@ -1488,16 +1510,23 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
 
                     {/* Dedicated Social Platform Buttons */}
                     <div className="grid grid-cols-2 gap-2">
-                      <a
-                        href={whatsappShareUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[42px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition"
+                      <button
+                        type="button"
+                        onClick={handleWhatsAppShare}
+                        disabled={isExportBusy}
+                        aria-busy={isActionActive('whatsapp')}
+                        className="min-h-[42px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer disabled:cursor-not-allowed"
                       >
-                        <MessageCircle className="w-4 h-4 shrink-0" />
-                        <span>WhatsApp</span>
-                        <ExternalLink className="w-3 h-3 opacity-80 shrink-0" />
-                      </a>
+                        {isActionActive('whatsapp') ? (
+                          <DownProgressLabel text="Sharing..." />
+                        ) : (
+                          <>
+                            <MessageCircle className="w-4 h-4 shrink-0" />
+                            <span>WhatsApp</span>
+                            <ExternalLink className="w-3 h-3 opacity-80 shrink-0" />
+                          </>
+                        )}
+                      </button>
 
                       <a
                         href={facebookShareUrl}
@@ -1526,10 +1555,18 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                       <button
                         type="button"
                         onClick={handleShareInviteNative}
-                        className="min-h-[42px] px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition"
+                        disabled={isExportBusy}
+                        aria-busy={isActionActive('share')}
+                        className="min-h-[42px] px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed transition"
                       >
-                        <Share2 className="w-4 h-4 shrink-0" />
-                        <span>Copy / Share Anywhere</span>
+                        {isActionActive('share') ? (
+                          <DownProgressLabel text="Sharing..." />
+                        ) : (
+                          <>
+                            <Share2 className="w-4 h-4 shrink-0" />
+                            <span>Copy / Share Anywhere</span>
+                          </>
+                        )}
                       </button>
                     </div>
                   </div>
@@ -1564,10 +1601,18 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   <button
                     type="button"
                     onClick={handleShareInviteNative}
-                    className="w-full py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition"
+                    disabled={isExportBusy}
+                    aria-busy={isActionActive('share')}
+                    className="w-full py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed transition"
                   >
-                    <Share2 className="w-4 h-4" />
-                    <span>Share Invite Link</span>
+                    {isActionActive('share') ? (
+                      <DownProgressLabel text="Sharing..." />
+                    ) : (
+                      <>
+                        <Share2 className="w-4 h-4" />
+                        <span>Share Invite Link</span>
+                      </>
+                    )}
                   </button>
                   <button
                     type="button"

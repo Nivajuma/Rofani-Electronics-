@@ -18,6 +18,8 @@ import {
 } from 'lucide-react';
 import { Product } from '../../types';
 import { formatKSh, useCurrency } from '../../utils/currency';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 import QRCode from 'qrcode';
 
 interface ProductQrCodeModalProps {
@@ -104,6 +106,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
   initialMode = 'qr_price',
 }) => {
   const { symbol } = useCurrency();
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   // Mode selection: 'qr_price' ("Show QR + Price") vs 'qr_only' ("QR Code Only")
   const [exportMode, setExportMode] = useState<'qr_price' | 'qr_only'>(initialMode);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -344,75 +347,88 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
       return;
     }
 
-    try {
-      // Requirement: Filename pattern set to [SKU]-QRCode.png (e.g., SKU-88912-QRCode.png)
-      const rawSku = product.sku ? product.sku.trim() : 'PROD';
-      const sanitizedSku = rawSku.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const downloadFileName = `${sanitizedSku}-QRCode.png`;
+    void runLockedAction(
+      'png',
+      () =>
+        new Promise<void>((resolve) => {
+          try {
+            // Requirement: Filename pattern set to [SKU]-QRCode.png (e.g., SKU-88912-QRCode.png)
+            const rawSku = product.sku ? product.sku.trim() : 'PROD';
+            const sanitizedSku = rawSku.replace(/[^a-zA-Z0-9_-]/g, '_');
+            const downloadFileName = `${sanitizedSku}-QRCode.png`;
 
-      const triggerDownloadAnchor = (hrefUrl: string) => {
-        const link = document.createElement('a');
-        link.href = hrefUrl;
-        link.download = downloadFileName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      };
+            const triggerDownloadAnchor = (hrefUrl: string) => {
+              const link = document.createElement('a');
+              link.href = hrefUrl;
+              link.download = downloadFileName;
+              document.body.appendChild(link);
+              link.click();
+              document.body.removeChild(link);
+            };
 
-      // Convert using Blob & URL.createObjectURL with fallback to canvas.toDataURL('image/png')
-      if (typeof canvas.toBlob === 'function') {
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
+            // Convert using Blob & URL.createObjectURL with fallback to canvas.toDataURL('image/png')
+            if (typeof canvas.toBlob === 'function') {
+              canvas.toBlob(
+                (blob) => {
+                  try {
+                    if (!blob) {
+                      const dataUrl = canvas.toDataURL('image/png', 1.0);
+                      if (!dataUrl || dataUrl === 'data:,' || dataUrl.length < 100) {
+                        setToastMessage({
+                          type: 'error',
+                          text: 'QR code canvas is not rendered yet. Please wait a moment.',
+                        });
+                        return;
+                      }
+                      triggerDownloadAnchor(dataUrl);
+                    } else {
+                      const blobUrl = URL.createObjectURL(blob);
+                      triggerDownloadAnchor(blobUrl);
+                      setTimeout(() => {
+                        try {
+                          URL.revokeObjectURL(blobUrl);
+                        } catch (_) {}
+                      }, 4000);
+                    }
+
+                    setToastMessage({
+                      type: 'success',
+                      text: `Exported ${downloadFileName} successfully!`,
+                    });
+                  } finally {
+                    resolve();
+                  }
+                },
+                'image/png',
+                1.0
+              );
+            } else {
               const dataUrl = canvas.toDataURL('image/png', 1.0);
               if (!dataUrl || dataUrl === 'data:,' || dataUrl.length < 100) {
                 setToastMessage({
                   type: 'error',
                   text: 'QR code canvas is not rendered yet. Please wait a moment.',
                 });
+                resolve();
                 return;
               }
               triggerDownloadAnchor(dataUrl);
-            } else {
-              const blobUrl = URL.createObjectURL(blob);
-              triggerDownloadAnchor(blobUrl);
-              setTimeout(() => {
-                try {
-                  URL.revokeObjectURL(blobUrl);
-                } catch (_) {}
-              }, 4000);
+              setToastMessage({
+                type: 'success',
+                text: `Exported ${downloadFileName} successfully!`,
+              });
+              resolve();
             }
-
+          } catch (err) {
+            console.error('Failed to export QR code PNG:', err);
             setToastMessage({
-              type: 'success',
-              text: `Exported ${downloadFileName} successfully!`,
+              type: 'error',
+              text: 'Failed to export QR code. Please try again.',
             });
-          },
-          'image/png',
-          1.0
-        );
-      } else {
-        const dataUrl = canvas.toDataURL('image/png', 1.0);
-        if (!dataUrl || dataUrl === 'data:,' || dataUrl.length < 100) {
-          setToastMessage({
-            type: 'error',
-            text: 'QR code canvas is not rendered yet. Please wait a moment.',
-          });
-          return;
-        }
-        triggerDownloadAnchor(dataUrl);
-        setToastMessage({
-          type: 'success',
-          text: `Exported ${downloadFileName} successfully!`,
-        });
-      }
-    } catch (err) {
-      console.error('Failed to export QR code PNG:', err);
-      setToastMessage({
-        type: 'error',
-        text: 'Failed to export QR code. Please try again.',
-      });
-    }
+            resolve();
+          }
+        })
+    );
   };
 
   const handleCopyLink = () => {
@@ -427,15 +443,27 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
   };
 
   const handleShareWhatsApp = () => {
-    const text = encodeURIComponent(
-      `*ITEM AUDIT QR CODE - ${storeName}*\n` +
-      `Product: *${product.name}*\n` +
-      `SKU: ${product.sku} | Barcode: ${product.barcode}\n` +
-      `Current Stock: ${product.stockQuantity} ${product.unit}\n` +
-      `Price: ${formatKSh(product.sellingPrice, { showDecimals: true })}\n\n` +
-      `Scan QR or tap to inspect history, stock level & recent restock batches:\n${auditUrl}`
+    void runLockedAction(
+      'whatsapp',
+      () => {
+        const text = encodeURIComponent(
+          `*ITEM AUDIT QR CODE - ${storeName}*\n` +
+          `Product: *${product.name}*\n` +
+          `SKU: ${product.sku} | Barcode: ${product.barcode}\n` +
+          `Current Stock: ${product.stockQuantity} ${product.unit}\n` +
+          `Price: ${formatKSh(product.sellingPrice, { showDecimals: true })}\n\n` +
+          `Scan QR or tap to inspect history, stock level & recent restock batches:\n${auditUrl}`
+        );
+        const link = document.createElement('a');
+        link.href = `https://wa.me/?text=${text}`;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      },
+      { deferMs: 0 }
     );
-    window.open(`https://wa.me/?text=${text}`, '_blank');
   };
 
   const handlePrintShelfTag = () => {
@@ -662,16 +690,23 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
               type="button"
               id="btn-download-qrcode"
               onClick={downloadQRCode}
-              disabled={isGenerating}
-              className="w-full py-3 px-4 bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-2xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg shadow-sky-600/30 transition cursor-pointer active:scale-95 group"
+              disabled={isGenerating || isExportBusy}
+              aria-busy={isActionActive('png')}
+              className="w-full py-3 px-4 bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-2xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg shadow-sky-600/30 transition cursor-pointer disabled:cursor-not-allowed active:scale-95 group"
               title={`Download high-resolution PNG image named ${product.sku || 'ITEM'}-QRCode.png`}
             >
-              <Download className="w-4 h-4 text-white group-hover:translate-y-0.5 transition" />
-              <span>📥 Download PNG</span>
-              <span className="text-sky-100 font-bold">• Export QR Code</span>
-              <span className="text-sky-200 text-xs font-mono font-normal">
-                ({product.sku ? `${product.sku}-QRCode.png` : 'QRCode.png'})
-              </span>
+              {isActionActive('png') ? (
+                <DownProgressLabel text="PNG..." />
+              ) : (
+                <>
+                  <Download className="w-4 h-4 text-white group-hover:translate-y-0.5 transition" />
+                  <span>📥 Download PNG</span>
+                  <span className="text-sky-100 font-bold">• Export QR Code</span>
+                  <span className="text-sky-200 text-xs font-mono font-normal">
+                    ({product.sku ? `${product.sku}-QRCode.png` : 'QRCode.png'})
+                  </span>
+                </>
+              )}
             </button>
           </div>
 
@@ -705,11 +740,19 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
             <button
               type="button"
               onClick={handleShareWhatsApp}
-              className="px-2.5 py-2 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-800/80 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('whatsapp')}
+              className="px-2.5 py-2 bg-emerald-950/80 hover:bg-emerald-900 disabled:opacity-50 text-emerald-300 border border-emerald-800/80 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               title="Share via WhatsApp"
             >
-              <Share2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span>WhatsApp</span>
+              {isActionActive('whatsapp') ? (
+                <DownProgressLabel text="Sharing..." />
+              ) : (
+                <>
+                  <Share2 className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>WhatsApp</span>
+                </>
+              )}
             </button>
           </div>
         </div>

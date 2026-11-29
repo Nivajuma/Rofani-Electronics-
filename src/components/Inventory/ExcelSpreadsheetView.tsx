@@ -38,6 +38,8 @@ import { detectRepeatedItemPhotos, resolveRepeatedCatalogPhotos } from '../../ut
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useItemSettings } from '../../utils/itemSettings';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface ExcelSpreadsheetViewProps {
   products: Product[];
@@ -69,6 +71,7 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
   activeStoreId,
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [itemSettings] = useItemSettings(activeStoreId);
   const showImageUI = itemSettings.enableProductImages;
   const showBarcodeUI = itemSettings.barcodeScanning;
@@ -284,32 +287,27 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
 
   // Export to CSV
   const handleExportCSV = () => {
-    const headers = ['ID', 'Name', 'Category', 'Subcategory', 'SizeCapacity', 'SKU', 'Barcode', 'CostPrice', 'SellingPrice', 'StockQuantity', 'Unit', 'SupplierName', 'ImageUrl'];
-    const rows = products.map((p) => [
-      p.id,
-      `"${p.name.replace(/"/g, '""')}"`,
-      `"${p.category}"`,
-      `"${p.subcategory || ''}"`,
-      `"${p.sizeCapacity || ''}"`,
-      p.sku,
-      p.barcode,
-      p.costPrice,
-      p.sellingPrice,
-      p.stockQuantity,
-      p.unit,
-      `"${p.supplierName}"`,
-      `"${p.imageUrl || ''}"`,
-    ]);
+    void runLockedAction('excel', () => {
+      const headers = ['ID', 'Name', 'Category', 'Subcategory', 'SizeCapacity', 'SKU', 'Barcode', 'CostPrice', 'SellingPrice', 'StockQuantity', 'Unit', 'SupplierName', 'ImageUrl'];
+      const rows = products.map((p) => [
+        p.id,
+        `"${p.name.replace(/"/g, '""')}"`,
+        `"${p.category}"`,
+        `"${p.subcategory || ''}"`,
+        `"${p.sizeCapacity || ''}"`,
+        p.sku,
+        p.barcode,
+        p.costPrice,
+        p.sellingPrice,
+        p.stockQuantity,
+        p.unit,
+        `"${p.supplierName}"`,
+        `"${p.imageUrl || ''}"`,
+      ]);
 
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `excel_inventory_export_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+      const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      downloadBlobFile(csvContent, `excel_inventory_export_${new Date().toISOString().slice(0, 10)}.csv`);
+    });
   };
 
   // Detect repeated photos across inventory
@@ -417,11 +415,20 @@ export const ExcelSpreadsheetView: React.FC<ExcelSpreadsheetViewProps> = ({
             )}
 
             <button
+              type="button"
               onClick={handleExportCSV}
-              className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('excel')}
+              className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 font-semibold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
             >
-              <Download className="w-4 h-4 text-emerald-400" />
-              <span>Export CSV</span>
+              {isActionActive('excel') ? (
+                <DownProgressLabel text="Excel..." />
+              ) : (
+                <>
+                  <Download className="w-4 h-4 text-emerald-400" />
+                  <span>Export CSV</span>
+                </>
+              )}
             </button>
 
             {showBarcodeUI && (

@@ -29,6 +29,9 @@ import {
   exportPayrollSummaryPDF
 } from '../../utils/pdfGenerator';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 interface WorkerPayrollViewProps {
   allUsers: Employee[];
@@ -113,6 +116,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
   onUpdateUserSalarySettings,
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [subTab, setSubTab] = useState<'roster' | 'history'>(() =>
     safeGetJSON<'roster' | 'history'>('retail_pos_payroll_subtab', 'roster', (v) =>
       v === 'roster' || v === 'history'
@@ -435,18 +439,20 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
       `"${(p.referenceNo || '').replace(/"/g, '""')}"`,
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Payroll_History_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlobFile(csv, `Payroll_History_${new Date().toISOString().slice(0, 10)}.csv`);
     triggerToast('Exported payroll ledger to CSV');
   };
 
   const formatPayType = (t: PayType) =>
     t === 'monthly' ? 'Monthly Salary' : t === 'daily' ? 'Daily Wage' : 'Hourly Rate';
+
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+
+  const handleSharePayrollSummary = () =>
+    runLockedAction('share', async () => {
+      const text = `*Worker Payroll Summary (${period.label})*\nEstimated Payroll: ${formatMoney(Number(summary.estimatedPayroll || 0))}\nNet Paid: ${formatMoney(Number(summary.paidInPeriod || 0))}\nPayslips Processed: ${filteredHistory.length}`;
+      await triggerNativeOrWhatsAppShare({ title: `Payroll Summary - ${period.label}`, text });
+    });
 
   return (
     <div className="space-y-6">
@@ -470,22 +476,10 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => exportPayrollSummaryPDF(filteredHistory, period.label)}
-            className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5 text-sky-400" />
-            <span>Payroll PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Export CSV</span>
-          </button>
+          <HeaderDownloadButton
+            onClick={() => setIsDownloadModalOpen(true)}
+            isBusy={isExportBusy}
+          />
         </div>
       </div>
 
@@ -861,11 +855,18 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => exportSalaryPayslipPDF(p)}
-                            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center gap-1 cursor-pointer"
+                            disabled={isExportBusy}
+                            onClick={() => runLockedAction(`row-pdf-${p.id}`, () => exportSalaryPayslipPDF(p))}
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>PDF</span>
+                            {exportAction === `row-pdf-${p.id}` ? (
+                              <DownProgressLabel text="PDF..." />
+                            ) : (
+                              <>
+                                <Download className="w-3.5 h-3.5" />
+                                <span>PDF</span>
+                              </>
+                            )}
                           </button>
                         </div>
                       </td>
@@ -1317,17 +1318,35 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => exportSalaryPayslipPDF(viewingPayslip)}
-                  className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+                  disabled={isExportBusy}
+                  onClick={() => runLockedAction('modal-pdf', () => exportSalaryPayslipPDF(viewingPayslip))}
+                  className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Download PDF Payslip</span>
+                  {exportAction === 'modal-pdf' ? (
+                    <DownProgressLabel text="PDF..." />
+                  ) : (
+                    <>
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Download PDF Payslip</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
           </div>
         </div>
       )}
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Payroll • ${period.label}`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={() => runLockedAction('excel', () => handleExportCsv())}
+        onExportPdf={() => runLockedAction('pdf', () => exportPayrollSummaryPDF(filteredHistory, period.label))}
+        onShare={handleSharePayrollSummary}
+      />
     </div>
   );
 };

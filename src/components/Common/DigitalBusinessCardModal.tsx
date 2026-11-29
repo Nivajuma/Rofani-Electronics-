@@ -28,6 +28,8 @@ import {
   SUPPORT_PHONE_PRIMARY,
   SUPPORT_PHONE_SECONDARY,
 } from '../../utils/supportConfig';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from './ExportShareBar';
 
 export const BUSINESS_CARD_STORAGE_KEY = 'rofani_digital_business_card_v1';
 
@@ -242,7 +244,7 @@ export const DigitalBusinessCardModal: React.FC<DigitalBusinessCardModalProps> =
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
+  const { isBusy: isExporting, isActionActive, runLockedAction } = useExportShareLock();
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Sync from cloud storeProfile / store switch whenever modal opens or store switches
@@ -526,86 +528,86 @@ export const DigitalBusinessCardModal: React.FC<DigitalBusinessCardModalProps> =
     });
   };
 
-  const handleDownloadCard = async () => {
-    try {
-      setIsExporting(true);
-      const blob = await renderCardToPngBlob();
-      const slug = (card.shopName || card.ownerName || 'rofani-card')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/(^-|-$)/g, '');
-      const filename = `${slug || 'rofani'}-business-card.png`;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showToast(`Downloaded ${filename}!`);
-    } catch {
-      showToast('Could not export business card image. Please try again.');
-    } finally {
-      setIsExporting(false);
-    }
-  };
+  const handleDownloadCard = () =>
+    runLockedAction('png', async () => {
+      try {
+        const blob = await renderCardToPngBlob();
+        const slug = (card.shopName || card.ownerName || 'rofani-card')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '');
+        const filename = `${slug || 'rofani'}-business-card.png`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        showToast(`Downloaded ${filename}!`);
+      } catch {
+        showToast('Could not export business card image. Please try again.');
+      }
+    });
 
-  const handleShareCard = async () => {
-    const shareText =
-      `${card.ownerName || 'Store Owner'} — ${card.shopName || 'Rofani POS'}\n` +
-      `📞 ${card.phone}\n` +
-      `✉️ ${card.email}\n` +
-      `🔗 ${effectiveQrUrl}`;
-    try {
-      setIsExporting(true);
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+  const handleShareCard = () =>
+    runLockedAction(
+      'share',
+      async () => {
+        const shareText =
+          `${card.ownerName || 'Store Owner'} — ${card.shopName || 'Rofani POS'}\n` +
+          `📞 ${card.phone}\n` +
+          `✉️ ${card.email}\n` +
+          `🔗 ${effectiveQrUrl}`;
         try {
-          const blob = await renderCardToPngBlob();
-          const slug = (card.shopName || 'rofani').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-          const file = new File([blob], `${slug || 'rofani'}-business-card.png`, {
-            type: 'image/png',
-          });
-          const canShareFiles =
-            typeof (navigator as any).canShare === 'function' &&
-            (navigator as any).canShare({ files: [file] });
-          if (canShareFiles) {
+          if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+            try {
+              const blob = await renderCardToPngBlob();
+              const slug = (card.shopName || 'rofani').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+              const file = new File([blob], `${slug || 'rofani'}-business-card.png`, {
+                type: 'image/png',
+              });
+              const canShareFiles =
+                typeof (navigator as any).canShare === 'function' &&
+                (navigator as any).canShare({ files: [file] });
+              if (canShareFiles) {
+                await navigator.share({
+                  title: `${card.shopName} — Digital Business Card`,
+                  text: shareText,
+                  files: [file],
+                });
+                showToast('Business card shared!');
+                return;
+              }
+            } catch {
+              // Fall through to link share
+            }
+
             await navigator.share({
               title: `${card.shopName} — Digital Business Card`,
               text: shareText,
-              files: [file],
+              url: effectiveQrUrl,
             });
-            showToast('Business card shared!');
+            showToast('Business card details shared!');
             return;
           }
-        } catch {
-          // Fall through to link share
-        }
 
-        await navigator.share({
-          title: `${card.shopName} — Digital Business Card`,
-          text: shareText,
-          url: effectiveQrUrl,
-        });
-        showToast('Business card details shared!');
-        return;
-      }
-
-      if (typeof navigator !== 'undefined' && navigator.clipboard) {
-        await navigator.clipboard.writeText(shareText);
-        showToast('Card details & referral link copied to clipboard!');
-      }
-    } catch (err: any) {
-      if (err?.name !== 'AbortError') {
-        if (typeof navigator !== 'undefined' && navigator.clipboard) {
-          navigator.clipboard.writeText(shareText).catch(() => {});
+          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+            await navigator.clipboard.writeText(shareText);
+            showToast('Card details & referral link copied to clipboard!');
+          }
+        } catch (err: any) {
+          if (err?.name !== 'AbortError') {
+            if (typeof navigator !== 'undefined' && navigator.clipboard) {
+              navigator.clipboard.writeText(shareText).catch(() => {});
+            }
+            showToast('Card details copied — ready to paste in WhatsApp or email!');
+          }
         }
-        showToast('Card details copied — ready to paste in WhatsApp or email!');
-      }
-    } finally {
-      setIsExporting(false);
-    }
-  };
+      },
+      { deferMs: 0 }
+    );
 
   const handleCopyReferralLink = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -619,6 +621,21 @@ export const DigitalBusinessCardModal: React.FC<DigitalBusinessCardModalProps> =
   const whatsappShareHref = `https://wa.me/?text=${encodeURIComponent(
     `*${card.shopName}*\n${card.ownerName}${card.roleTitle ? ` · ${card.roleTitle}` : ''}\n📞 ${card.phone}\n✉️ ${card.email}\n🔗 ${effectiveQrUrl}`
   )}`;
+
+  const handleWhatsAppShare = () =>
+    runLockedAction(
+      'whatsapp',
+      () => {
+        const a = document.createElement('a');
+        a.href = whatsappShareHref;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      },
+      { deferMs: 0 }
+    );
 
   const initials = (card.shopName || card.ownerName || 'R')
     .trim()
@@ -1029,10 +1046,17 @@ export const DigitalBusinessCardModal: React.FC<DigitalBusinessCardModalProps> =
                   id="btn-download-business-card"
                   onClick={handleDownloadCard}
                   disabled={isExporting}
-                  className="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 shadow-md shadow-sky-900/30"
+                  aria-busy={isActionActive('png')}
+                  className="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow-md shadow-sky-900/30"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>{isExporting ? 'Rendering...' : 'Download Card'}</span>
+                  {isActionActive('png') ? (
+                    <DownProgressLabel text="PNG..." />
+                  ) : (
+                    <>
+                      <Download className="w-4 h-4" />
+                      <span>Download Card</span>
+                    </>
+                  )}
                 </button>
 
                 <button
@@ -1040,21 +1064,35 @@ export const DigitalBusinessCardModal: React.FC<DigitalBusinessCardModalProps> =
                   id="btn-share-business-card"
                   onClick={handleShareCard}
                   disabled={isExporting}
-                  className="py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                  aria-busy={isActionActive('share')}
+                  className="py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <Share2 className="w-4 h-4" />
-                  <span>Share Card</span>
+                  {isActionActive('share') ? (
+                    <DownProgressLabel text="Sharing..." />
+                  ) : (
+                    <>
+                      <Share2 className="w-4 h-4" />
+                      <span>Share Card</span>
+                    </>
+                  )}
                 </button>
 
-                <a
-                  href={whatsappShareHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                <button
+                  type="button"
+                  onClick={handleWhatsAppShare}
+                  disabled={isExporting}
+                  aria-busy={isActionActive('whatsapp')}
+                  className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed"
                 >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>WhatsApp</span>
-                </a>
+                  {isActionActive('whatsapp') ? (
+                    <DownProgressLabel text="Sharing..." />
+                  ) : (
+                    <>
+                      <MessageCircle className="w-4 h-4" />
+                      <span>WhatsApp</span>
+                    </>
+                  )}
+                </button>
               </div>
 
               {/* Support line */}

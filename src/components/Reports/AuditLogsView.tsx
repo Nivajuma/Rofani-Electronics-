@@ -25,6 +25,10 @@ import {
 } from 'lucide-react';
 import { SensitiveActionLog, SensitiveActionCategory, Role } from '../../types';
 import { exportAuditLogsToCSV } from '../../utils/auditLogger';
+import { useExportShareLock, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 interface AuditLogsViewProps {
   logs: SensitiveActionLog[];
@@ -39,6 +43,8 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
   initialCategory,
   initialRoleFilter,
 }) => {
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState<string>(() =>
     safeGetJSON<string>('retail_pos_audit_search', '', (val) => typeof val === 'string')
   );
@@ -217,13 +223,10 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => exportAuditLogsToCSV(filteredLogs)}
-            className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-200 font-bold text-xs rounded-xl border border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <Download className="w-4 h-4 text-sky-400" />
-            <span>Export CSV</span>
-          </button>
+          <HeaderDownloadButton
+            onClick={() => setIsDownloadModalOpen(true)}
+            isBusy={isExportBusy}
+          />
           {onClose && (
             <button
               type="button"
@@ -589,6 +592,56 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
           })
         )}
       </div>
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Security Audit Trail (${filteredLogs.length} entries)`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={() => runLockedAction('excel', () => exportAuditLogsToCSV(filteredLogs))}
+        onExportPdf={() =>
+          runLockedAction('pdf', () => {
+            const doc = new jsPDF();
+            doc.setFillColor(15, 23, 42);
+            doc.rect(0, 0, 210, 26, 'F');
+            doc.setTextColor(255, 255, 255);
+            doc.setFontSize(14);
+            doc.setFont('helvetica', 'bold');
+            doc.text('WORKER ROLE AUTHORIZATION AUDIT LOGS', 14, 12);
+            doc.setFontSize(9);
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(203, 213, 225);
+            doc.text(`Entries: ${filteredLogs.length} | Generated: ${new Date().toLocaleString()}`, 14, 20);
+            autoTable(doc, {
+              startY: 32,
+              head: [['Timestamp', 'User', 'Auth Role', 'Category', 'Action', 'Target']],
+              body: filteredLogs.map((l) => [
+                new Date(l.timestamp).toLocaleString(),
+                l.userName || '-',
+                l.authorizingRole || '-',
+                l.category || '-',
+                l.actionTitle || '-',
+                l.targetName || '-',
+              ]),
+              theme: 'striped',
+              headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255] },
+              styles: { fontSize: 7.5, cellPadding: 2 },
+            });
+            doc.save(`Audit_Logs_${new Date().toISOString().slice(0, 10)}.pdf`);
+          })
+        }
+        onShare={() =>
+          runLockedAction('share', async () => {
+            const topLines = filteredLogs
+              .slice(0, 8)
+              .map((l) => `• [${l.authorizingRole || 'Role'}] ${l.userName}: ${l.actionTitle}${l.targetName ? ` (${l.targetName})` : ''}`)
+              .join('\n');
+            const text = `*Security Audit Logs Summary*\nTotal Filtered Entries: ${filteredLogs.length}${topLines ? `\n\n${topLines}` : ''}`;
+            await triggerNativeOrWhatsAppShare({ title: 'Audit Logs Summary', text });
+          })
+        }
+      />
     </div>
   );
 };

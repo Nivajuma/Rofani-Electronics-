@@ -39,6 +39,9 @@ import {
   exportReceiptPDF,
 } from '../../utils/pdfGenerator';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 interface CustomerDetailsModalProps {
   isOpen: boolean;
@@ -71,7 +74,9 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
   onOpenComplaint,
   onOpenContactsList,
 }) => {
-  const { formatMoney } = useCurrency();
+  const { formatMoney, symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<
     'purchases' | 'deposits' | 'returns' | 'complaints' | 'profile'
   >('purchases');
@@ -97,26 +102,49 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
   const customerComplaints = complaints.filter((c) => c.customerId === customer.id);
   const openComplaintsCount = customerComplaints.filter((c) => c.status !== 'Resolved').length;
 
-  // Send WhatsApp Statement Reminder
-  const handleSendWhatsAppReminder = () => {
-    if (!customer.phone || customer.phone === 'N/A') {
-      alert('This customer does not have a valid phone number recorded.');
-      return;
-    }
-    const cleanPhone = customer.phone.replace(/[^0-9]/g, '');
-    const message = encodeURIComponent(
-      `Hello ${customer.name},\n\nThis is a friendly statement from *Rofani POS*.\n\n` +
-      `Your current outstanding balance is: *${formatMoney(balanceDue, { showDecimals: true })}*.\n` +
-      `Total Lifetime Purchases: ${formatMoney(totalSpent)}.\n\n` +
-      `You may settle via:\n• *M-Pesa Buy Goods Till:* 789012\n• *Paybill:* 247247 (Acc: 0180293)\n\n` +
-      `Thank you for being our valued customer!`
-    );
-    window.open(`https://wa.me/${cleanPhone}?text=${message}`, '_blank');
-  };
+  const buildStatementShareText = () =>
+    `Hello ${customer.name},\n\nThis is a friendly statement from *Rofani POS*.\n\n` +
+    `Your current outstanding balance is: *${formatMoney(Number(balanceDue || 0), { showDecimals: true })}*.\n` +
+    `Total Lifetime Purchases: ${formatMoney(Number(totalSpent || 0))}.\n\n` +
+    `Thank you for being our valued customer!`;
 
-  const handleDownloadStatement = () => {
-    exportCustomerAccountStatementPDF(customer, customerTxs);
-  };
+  const handleShareStatement = () =>
+    runLockedAction('share', async () => {
+      const cleanPhone = (customer.phone || '').replace(/[^0-9]/g, '');
+      const text = buildStatementShareText();
+      if (cleanPhone && customer.phone !== 'N/A') {
+        const link = document.createElement('a');
+        link.href = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        return;
+      }
+      await triggerNativeOrWhatsAppShare({ title: `Statement - ${customer.name}`, text });
+    });
+
+  const handleExportStatementCsv = () =>
+    runLockedAction('excel', () => {
+      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const headers = ['Receipt #', 'Date', 'Payment Method', `Grand Total (${symbol})`, `Amount Paid (${symbol})`, `Balance Due (${symbol})`];
+      const rows = customerTxs.map((tx) => [
+        esc(tx.receiptNumber),
+        esc(new Date(tx.date).toLocaleString()),
+        esc(tx.paymentMethod || 'cash'),
+        Number(tx.grandTotal || 0).toFixed(2),
+        Number(tx.amountPaid || 0).toFixed(2),
+        Number(tx.balanceDue || 0).toFixed(2),
+      ]);
+      const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      downloadBlobFile(csv, `Customer_Statement_${customer.name.replace(/\s+/g, '_')}.csv`);
+    });
+
+  const handleDownloadStatement = () =>
+    runLockedAction('pdf', () => {
+      exportCustomerAccountStatementPDF(customer, customerTxs);
+    });
 
   return (
     <div
@@ -214,23 +242,10 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
               </button>
             )}
 
-            {customer.phone && customer.phone !== 'N/A' && (
-              <button
-                onClick={handleSendWhatsAppReminder}
-                title="Send WhatsApp Statement / Balance Reminder"
-                className="px-3 py-2 bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-700/80 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
-              >
-                <MessageCircle className="w-4 h-4 text-emerald-400" /> WhatsApp
-              </button>
-            )}
-
-            <button
-              onClick={handleDownloadStatement}
-              title="Download Statement of Account PDF"
-              className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5"
-            >
-              <Download className="w-4 h-4 text-sky-400" /> Statement PDF
-            </button>
+            <HeaderDownloadButton
+              onClick={() => setIsDownloadModalOpen(true)}
+              isBusy={isExportBusy}
+            />
 
             <button
               onClick={() => {
@@ -454,11 +469,17 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                                 </button>
                               )}
                               <button
-                                onClick={() => exportReceiptPDF(tx)}
+                                type="button"
+                                disabled={isExportBusy}
+                                onClick={() => runLockedAction(`receipt-pdf-${tx.id}`, () => exportReceiptPDF(tx))}
                                 title="Download Thermal Receipt PDF"
-                                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg transition cursor-pointer"
+                                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg transition cursor-pointer disabled:opacity-50 text-[10px] font-bold"
                               >
-                                <Receipt className="w-3.5 h-3.5 text-sky-400" />
+                                {exportAction === `receipt-pdf-${tx.id}` ? (
+                                  <DownProgressLabel text="PDF..." />
+                                ) : (
+                                  <Receipt className="w-3.5 h-3.5 text-sky-400" />
+                                )}
                               </button>
                             </div>
                           </td>
@@ -540,10 +561,15 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                           </span>
                           <button
                             type="button"
-                            onClick={() => exportCustomerReturnPDF(ret)}
-                            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-lg text-[10px] font-bold cursor-pointer"
+                            disabled={isExportBusy}
+                            onClick={() => runLockedAction(`cn-pdf-${ret.id}`, () => exportCustomerReturnPDF(ret))}
+                            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-50"
                           >
-                            Credit Note PDF
+                            {exportAction === `cn-pdf-${ret.id}` ? (
+                              <DownProgressLabel text="PDF..." />
+                            ) : (
+                              'Credit Note PDF'
+                            )}
                           </button>
                         </div>
                       </div>
@@ -776,6 +802,17 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
           )}
         </div>
       </div>
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Customer Statement • ${customer.name}`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={handleExportStatementCsv}
+        onExportPdf={handleDownloadStatement}
+        onShare={handleShareStatement}
+      />
     </div>
   );
 };

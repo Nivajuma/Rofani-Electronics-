@@ -7,6 +7,14 @@ import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { MonthlyExpenseCategoryChart, CATEGORY_PALETTE } from './MonthlyExpenseCategoryChart';
 import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  useExportShareLock,
+  downloadBlobFile,
+  triggerNativeOrWhatsAppShare,
+} from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 
 interface ExpensesViewProps {
   expenses: Expense[];
@@ -31,6 +39,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const [showModal, setShowModal] = useState<boolean>(() =>
     safeGetJSON<boolean>('retail_pos_expenses_show_modal', false, (val) => typeof val === 'boolean')
   );
@@ -236,6 +246,84 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     onAddExpense(nextCycleExp);
   };
 
+  const handleExportExpensesPdf = () =>
+    runLockedAction('pdf', () => {
+      const doc = new jsPDF();
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 26, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text('EXPENSE AUDIT REPORT', 14, 12);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(203, 213, 225);
+      doc.text(
+        `Category: ${filterCategory} | Type: ${filterRecurring} | Generated: ${new Date().toLocaleString()}`,
+        14,
+        20
+      );
+
+      autoTable(doc, {
+        startY: 32,
+        head: [['Date', 'Category', 'Description', 'Payment', 'Receipt #', 'Schedule', 'Amount']],
+        body: filteredExpenses.map((e) => [
+          e.date,
+          e.category,
+          e.description,
+          (e.paymentMethod || 'cash').toUpperCase(),
+          e.receiptNo || '-',
+          e.recurringType || 'One-Time',
+          formatMoney(e.amount, { showDecimals: true }),
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+        styles: { fontSize: 8, cellPadding: 2.5 },
+      });
+
+      const finalY = ((doc as any).lastAutoTable?.finalY || 40) + 8;
+      doc.setTextColor(15, 23, 42);
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'bold');
+      doc.text(
+        `Total Expenses (${filteredExpenses.length} entries): ${formatMoney(totalExpenseAmount, { showDecimals: true })}`,
+        14,
+        finalY
+      );
+      doc.save(`Expenses_Report_${todayStr}.pdf`);
+      setActionToast(`Expense PDF downloaded (${filteredExpenses.length} entries).`);
+    });
+
+  const handleExportExpensesCsv = () =>
+    runLockedAction('excel', () => {
+      const headers = ['Date', 'Category', 'Description', 'Amount', 'Payment Method', 'Receipt No', 'Schedule', 'Recorded By'];
+      const rows = filteredExpenses.map((e) => [
+        e.date,
+        e.category,
+        e.description,
+        Number(e.amount || 0).toFixed(2),
+        e.paymentMethod || 'cash',
+        e.receiptNo || '',
+        e.recurringType || 'One-Time',
+        e.recordedBy || '',
+      ]);
+      const csv = [headers, ...rows]
+        .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      downloadBlobFile(csv, `Expenses_${todayStr}.csv`);
+      setActionToast(`Expense Excel/CSV downloaded (${filteredExpenses.length} rows).`);
+    });
+
+  const handleShareExpenses = () =>
+    runLockedAction('share', async () => {
+      const topLines = categoryEntries
+        .slice(0, 5)
+        .map(([cat, total]) => `• ${cat}: ${formatMoney(total, { showDecimals: true })}`)
+        .join('\n');
+      const text = `*Expense Summary (${filterCategory} / ${filterRecurring})*\nEntries: ${filteredExpenses.length}\nTotal Expenses: ${formatMoney(totalExpenseAmount, { showDecimals: true })}\nEst. Monthly Recurring: ${formatMoney(totalRecurringMonthlyEst, { showDecimals: true })}${topLines ? `\n\n*By Category:*\n${topLines}` : ''}`;
+      await triggerNativeOrWhatsAppShare({ title: 'Expense Summary', text });
+    });
+
   return (
     <div dir={dir} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
       {/* Top Banner */}
@@ -324,6 +412,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               <span>Audit Trail</span>
             </button>
           )}
+
+          <HeaderDownloadButton
+            onClick={() => setIsDownloadModalOpen(true)}
+            isBusy={isExportBusy}
+          />
         </div>
       </div>
 
@@ -927,6 +1020,17 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           </div>
         </div>
       )}
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Expenses • ${filterCategory} (${filteredExpenses.length} entries)`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        onExportExcel={handleExportExpensesCsv}
+        onExportPdf={handleExportExpensesPdf}
+        onShare={handleShareExpenses}
+      />
     </div>
   );
 };

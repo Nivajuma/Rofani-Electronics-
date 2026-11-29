@@ -88,6 +88,8 @@ import {
   parseStoreBackupFile,
 } from '../../utils/storeBackup';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface DataManagementViewProps {
   products: Product[];
@@ -255,7 +257,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     return String(raw).trim();
   });
   const [isEditingShareEmail, setIsEditingShareEmail] = useState(false);
-  const [isSharingBackup, setIsSharingBackup] = useState(false);
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
+  const isSharingBackup = isActionActive('share-backup') || isActionActive('email-backup');
   const [shareFeedback, setShareFeedback] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
   const [pendingRestorePreview, setPendingRestorePreview] = useState<ParsedBackupPreview | null>(null);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
@@ -642,153 +645,143 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     });
 
   // 1. Export entire active store database to timestamped JSON
-  const handleExportFullDatabaseJSON = () => {
-    const fullBackup = buildActiveStoreSnapshot();
-    const fileName = getStoreBackupFileName(resolvedStoreName, 'json', 'RofaniPOS_Backup');
-    const jsonString = JSON.stringify(fullBackup, null, 2);
+  const handleExportFullDatabaseJSON = () =>
+    runLockedAction('backup-json', () => {
+      const fullBackup = buildActiveStoreSnapshot();
+      const fileName = getStoreBackupFileName(resolvedStoreName, 'json', 'RofaniPOS_Backup');
+      const jsonString = JSON.stringify(fullBackup, null, 2);
 
-    triggerBrowserDownload(jsonString, fileName, 'application/json');
-    const meta = recordLastBackupMeta({
-      timestamp: new Date().toISOString(),
-      method: 'local_download',
-      fileName,
-      productsCount: fullBackup.summary.totalProducts,
-      categoriesCount: fullBackup.summary.totalCategories,
-      salesCount: fullBackup.summary.totalTransactions,
-      customersCount: fullBackup.summary.totalCustomers,
-      storeId: resolvedStoreId,
-      storeName: resolvedStoreName,
+      triggerBrowserDownload(jsonString, fileName, 'application/json');
+      const meta = recordLastBackupMeta({
+        timestamp: new Date().toISOString(),
+        method: 'local_download',
+        fileName,
+        productsCount: fullBackup.summary.totalProducts,
+        categoriesCount: fullBackup.summary.totalCategories,
+        salesCount: fullBackup.summary.totalTransactions,
+        customersCount: fullBackup.summary.totalCustomers,
+        storeId: resolvedStoreId,
+        storeName: resolvedStoreName,
+      });
+      setLastBackupMeta(meta);
+
+      playBackupSuccessSound();
+      triggerNotify('✅ Backup saved to your Downloads folder!');
     });
-    setLastBackupMeta(meta);
-
-    playBackupSuccessSound();
-    triggerNotify('✅ Backup saved to your Downloads folder!');
-  };
 
   // 1b. Export human-readable CSV summary (Store Overview + Products + Sales)
-  const handleExportStoreSummaryCSV = () => {
-    const fullBackup = buildActiveStoreSnapshot();
-    const fileName = getStoreBackupFileName(resolvedStoreName, 'csv', 'RofaniPOS_Summary');
-    const csvContent = buildHumanReadableStoreSummaryCSV(fullBackup);
+  const handleExportStoreSummaryCSV = () =>
+    runLockedAction('summary-csv', () => {
+      const fullBackup = buildActiveStoreSnapshot();
+      const fileName = getStoreBackupFileName(resolvedStoreName, 'csv', 'RofaniPOS_Summary');
+      const csvContent = buildHumanReadableStoreSummaryCSV(fullBackup);
 
-    triggerBrowserDownload(csvContent, fileName, 'text/csv;charset=utf-8;');
-    const meta = recordLastBackupMeta({
-      timestamp: new Date().toISOString(),
-      method: 'csv_summary',
-      fileName,
-      productsCount: fullBackup.summary.totalProducts,
-      categoriesCount: fullBackup.summary.totalCategories,
-      salesCount: fullBackup.summary.totalTransactions,
-      customersCount: fullBackup.summary.totalCustomers,
-      storeId: resolvedStoreId,
-      storeName: resolvedStoreName,
+      triggerBrowserDownload(csvContent, fileName, 'text/csv;charset=utf-8;');
+      const meta = recordLastBackupMeta({
+        timestamp: new Date().toISOString(),
+        method: 'csv_summary',
+        fileName,
+        productsCount: fullBackup.summary.totalProducts,
+        categoriesCount: fullBackup.summary.totalCategories,
+        salesCount: fullBackup.summary.totalTransactions,
+        customersCount: fullBackup.summary.totalCustomers,
+        storeId: resolvedStoreId,
+        storeName: resolvedStoreName,
+      });
+      setLastBackupMeta(meta);
+
+      playBackupSuccessSound();
+      triggerNotify(`✅ Store CSV summary saved to Downloads (${fileName})!`);
     });
-    setLastBackupMeta(meta);
-
-    playBackupSuccessSound();
-    triggerNotify(`✅ Store CSV summary saved to Downloads (${fileName})!`);
-  };
 
   // 1c. Share or Email backup copy using Web Share API or mailto: fallback
-  const handleExecuteShareOrEmailBackup = async (preferNativeShare = true) => {
-    const trimmedEmail = backupEmailInput.trim();
-    if (!preferNativeShare && (!trimmedEmail || !trimmedEmail.includes('@'))) {
-      setShareFeedback({
-        type: 'error',
-        message: 'Please enter a valid email address to prepare your email backup draft.',
-      });
-      return;
-    }
+  const handleExecuteShareOrEmailBackup = (preferNativeShare = true) =>
+    runLockedAction(
+      preferNativeShare ? 'share-backup' : 'email-backup',
+      async () => {
+        const trimmedEmail = backupEmailInput.trim();
+        if (!preferNativeShare && (!trimmedEmail || !trimmedEmail.includes('@'))) {
+          setShareFeedback({
+            type: 'error',
+            message: 'Please enter a valid email address to prepare your email backup draft.',
+          });
+          return;
+        }
 
-    if (trimmedEmail && trimmedEmail.includes('@')) {
-      safeSetJSON('rofani_pos_backup_email', trimmedEmail);
-      saveBackupSettings({ recipientEmail: trimmedEmail, recipientEmailConfirmed: true });
-      setIsEditingShareEmail(false);
-      if (onConfirmBackupEmail) {
-        Promise.resolve(onConfirmBackupEmail(trimmedEmail)).catch(() => {});
-      }
-    }
+        if (trimmedEmail && trimmedEmail.includes('@')) {
+          safeSetJSON('rofani_pos_backup_email', trimmedEmail);
+          saveBackupSettings({ recipientEmail: trimmedEmail, recipientEmailConfirmed: true });
+          setIsEditingShareEmail(false);
+          if (onConfirmBackupEmail) {
+            Promise.resolve(onConfirmBackupEmail(trimmedEmail)).catch(() => {});
+          }
+        }
 
-    setIsSharingBackup(true);
-    setShareFeedback(null);
-    try {
-      const payload = buildActiveStoreSnapshot();
-      const result = await shareOrEmailStoreBackup({
-        payload,
-        recipientEmail: trimmedEmail || accountEmail || '',
-        preferNativeShare,
-      });
+        setShareFeedback(null);
+        try {
+          const payload = buildActiveStoreSnapshot();
+          const result = await shareOrEmailStoreBackup({
+            payload,
+            recipientEmail: trimmedEmail || accountEmail || '',
+            preferNativeShare,
+          });
 
-      if (result.outcome === 'web_share') {
-        setLastBackupMeta(getLastBackupMeta());
-        playBackupSuccessSound();
-        setShareFeedback({
-          type: 'success',
-          message: `✅ Backup file (${result.fileName}) shared successfully!`,
-        });
-        triggerNotify(`✅ Backup shared (${result.fileName})!`);
-      } else if (result.outcome === 'mailto_fallback') {
-        setLastBackupMeta(getLastBackupMeta());
-        playBackupSuccessSound();
-        setShareFeedback({
-          type: 'success',
-          message: `✅ Backup saved to Downloads (${result.fileName}) and your email draft was opened. Tap Attach and select "${result.fileName}" before sending.`,
-        });
-        triggerNotify(`✅ Email draft opened & ${result.fileName} saved to Downloads!`);
-      } else {
-        setShareFeedback({
-          type: 'info',
-          message: 'Share sheet closed — no changes were made.',
-        });
-      }
-    } catch (err: any) {
-      setShareFeedback({
-        type: 'error',
-        message: err?.message || 'Could not share or prepare email backup.',
-      });
-    } finally {
-      setIsSharingBackup(false);
-    }
-  };
+          if (result.outcome === 'web_share') {
+            setLastBackupMeta(getLastBackupMeta());
+            playBackupSuccessSound();
+            setShareFeedback({
+              type: 'success',
+              message: `✅ Backup file (${result.fileName}) shared successfully!`,
+            });
+            triggerNotify(`✅ Backup shared (${result.fileName})!`);
+          } else if (result.outcome === 'mailto_fallback') {
+            setLastBackupMeta(getLastBackupMeta());
+            playBackupSuccessSound();
+            setShareFeedback({
+              type: 'success',
+              message: `✅ Backup saved to Downloads (${result.fileName}) and your email draft was opened. Tap Attach and select "${result.fileName}" before sending.`,
+            });
+            triggerNotify(`✅ Email draft opened & ${result.fileName} saved to Downloads!`);
+          } else {
+            setShareFeedback({
+              type: 'info',
+              message: 'Share sheet closed — no changes were made.',
+            });
+          }
+        } catch (err: any) {
+          setShareFeedback({
+            type: 'error',
+            message: err?.message || 'Could not share or prepare email backup.',
+          });
+        }
+      },
+      { deferMs: 0 }
+    );
 
   // 2. Export Products as CSV
-  const handleExportProductsCSV = () => {
-    let csv = `ID,Name,Category,SKU,Barcode,CostPrice(${currency}),SellingPrice(${currency}),StockQuantity,Unit,Supplier\n`;
-    products.forEach((p) => {
-      csv += `"${p.id}","${p.name.replace(/"/g, '""')}","${p.category}","${p.sku || ''}","${p.barcode || ''}",${p.costPrice},${p.sellingPrice},${p.stockQuantity},"${p.unit}","${p.supplierId || ''}"\n`;
+  const handleExportProductsCSV = () =>
+    runLockedAction('products-csv', () => {
+      let csv = `ID,Name,Category,SKU,Barcode,CostPrice(${currency}),SellingPrice(${currency}),StockQuantity,Unit,Supplier\n`;
+      products.forEach((p) => {
+        csv += `"${p.id}","${p.name.replace(/"/g, '""')}","${p.category}","${p.sku || ''}","${p.barcode || ''}",${p.costPrice},${p.sellingPrice},${p.stockQuantity},"${p.unit}","${p.supplierId || ''}"\n`;
+      });
+
+      downloadBlobFile(csv, `Rofani_Products_Inventory_${new Date().toISOString().slice(0, 10)}.csv`);
+      triggerNotify('Products CSV export generated successfully!');
     });
-
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `Rofani_Products_Inventory_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    triggerNotify('Products CSV export generated successfully!');
-  };
 
   // 3. Export Sales Transactions CSV
-  const handleExportTransactionsCSV = () => {
-    let csv = `ReceiptNumber,Date,Customer,ItemsCount,Subtotal(${currency}),Discount(${currency}),GrandTotal(${currency}),AmountPaid(${currency}),BalanceDue(${currency}),Status,PaymentMethods\n`;
-    transactions.forEach((tx) => {
-      const pm = tx.payments.map((p) => `${p.method}:${p.amount}`).join(';');
-      csv += `"${tx.receiptNumber}","${tx.date}","${tx.customerName || 'Walk-in'}",${tx.items.length},${tx.subtotal},${tx.discountTotal},${tx.grandTotal},${tx.amountPaid},${tx.balanceDue},"${tx.paymentStatus}","${pm}"\n`;
+  const handleExportTransactionsCSV = () =>
+    runLockedAction('transactions-csv', () => {
+      let csv = `ReceiptNumber,Date,Customer,ItemsCount,Subtotal(${currency}),Discount(${currency}),GrandTotal(${currency}),AmountPaid(${currency}),BalanceDue(${currency}),Status,PaymentMethods\n`;
+      transactions.forEach((tx) => {
+        const pm = tx.payments.map((p) => `${p.method}:${p.amount}`).join(';');
+        csv += `"${tx.receiptNumber}","${tx.date}","${tx.customerName || 'Walk-in'}",${tx.items.length},${tx.subtotal},${tx.discountTotal},${tx.grandTotal},${tx.amountPaid},${tx.balanceDue},"${tx.paymentStatus}","${pm}"\n`;
+      });
+
+      downloadBlobFile(csv, `Rofani_Sales_Transactions_${new Date().toISOString().slice(0, 10)}.csv`);
+      triggerNotify('Sales Transactions CSV export generated successfully!');
     });
-
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `Rofani_Sales_Transactions_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    triggerNotify('Sales Transactions CSV export generated successfully!');
-  };
 
   // 4. Import / Restore JSON Backup (Opens Admin PIN-Protected Preview Modal)
   const handleImportJSONFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1110,8 +1103,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             type="button"
             id="btn-download-backup-phone"
             data-feedback="backup"
+            disabled={isExportBusy}
+            aria-busy={isActionActive('backup-json')}
             onClick={handleExportFullDatabaseJSON}
-            className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white p-4 rounded-xl border border-emerald-400/50 shadow-lg shadow-emerald-950/50 transition text-left space-y-1.5 cursor-pointer group"
+            className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-60 text-white p-4 rounded-xl border border-emerald-400/50 shadow-lg shadow-emerald-950/50 transition text-left space-y-1.5 cursor-pointer disabled:cursor-not-allowed group"
           >
             <div className="flex items-center justify-between">
               <div className="p-2 rounded-lg bg-white/15">
@@ -1121,7 +1116,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 .JSON SNAPSHOT
               </span>
             </div>
-            <div className="font-extrabold text-sm text-white">Download Backup to Phone</div>
+            <div className="font-extrabold text-sm text-white">
+              {isActionActive('backup-json') ? <DownProgressLabel text="JSON..." /> : 'Download Backup to Phone'}
+            </div>
             <div className="text-[11px] text-emerald-100/90">
               Save complete store backup directly to Downloads (~{estimatedStorageKb} KB)
             </div>
@@ -1185,10 +1182,18 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             <button
               type="button"
               onClick={handleExportStoreSummaryCSV}
-              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('summary-csv')}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer disabled:cursor-not-allowed"
             >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-              <span>Download CSV Summary (Products &amp; Sales)</span>
+              {isActionActive('summary-csv') ? (
+                <DownProgressLabel text="Excel..." />
+              ) : (
+                <>
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                  <span>Download CSV Summary (Products &amp; Sales)</span>
+                </>
+              )}
             </button>
             <button
               type="button"
@@ -2152,8 +2157,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 type="button"
                 id="btn-full-system-backup-json"
                 data-feedback="backup"
+                disabled={isExportBusy}
+                aria-busy={isActionActive('backup-json')}
                 onClick={handleExportFullDatabaseJSON}
-                className="bg-gradient-to-br from-emerald-600 via-teal-600 to-sky-600 hover:from-emerald-500 hover:via-teal-500 hover:to-sky-500 text-white p-3.5 rounded-xl transition text-left space-y-1.5 shadow-lg shadow-emerald-900/30 border border-emerald-400/60 group cursor-pointer active:scale-95"
+                className="bg-gradient-to-br from-emerald-600 via-teal-600 to-sky-600 hover:from-emerald-500 hover:via-teal-500 hover:to-sky-500 disabled:opacity-60 text-white p-3.5 rounded-xl transition text-left space-y-1.5 shadow-lg shadow-emerald-900/30 border border-emerald-400/60 group cursor-pointer disabled:cursor-not-allowed active:scale-95"
               >
                 <div className="flex items-center justify-between">
                   <div className="p-1.5 bg-white/15 rounded-lg">
@@ -2163,33 +2170,43 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                     FULL BACKUP • JSON
                   </span>
                 </div>
-                <div className="font-extrabold text-xs text-white">Download Backup to Phone</div>
+                <div className="font-extrabold text-xs text-white">
+                  {isActionActive('backup-json') ? <DownProgressLabel text="JSON..." /> : 'Download Backup to Phone'}
+                </div>
                 <div className="text-[10px] text-emerald-100">Products, Categories, Sales, Customers &amp; Settings</div>
               </button>
 
               <button
                 type="button"
+                disabled={isExportBusy}
+                aria-busy={isActionActive('products-csv')}
                 onClick={handleExportProductsCSV}
-                className="bg-slate-800 hover:bg-slate-700 text-slate-100 p-3.5 rounded-xl border border-slate-700 transition text-left space-y-1.5 group cursor-pointer"
+                className="bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-100 p-3.5 rounded-xl border border-slate-700 transition text-left space-y-1.5 group cursor-pointer disabled:cursor-not-allowed"
               >
                 <div className="flex items-center justify-between">
                   <FileSpreadsheet className="w-5 h-5 text-emerald-400 group-hover:scale-110 transition" />
                   <span className="text-[10px] font-mono text-slate-400">CSV</span>
                 </div>
-                <div className="font-bold text-xs text-white">Products Inventory CSV</div>
+                <div className="font-bold text-xs text-white">
+                  {isActionActive('products-csv') ? <DownProgressLabel text="Excel..." /> : 'Products Inventory CSV'}
+                </div>
                 <div className="text-[10px] text-slate-400">{products.length} SKU items list</div>
               </button>
 
               <button
                 type="button"
+                disabled={isExportBusy}
+                aria-busy={isActionActive('transactions-csv')}
                 onClick={handleExportTransactionsCSV}
-                className="bg-slate-800 hover:bg-slate-700 text-slate-100 p-3.5 rounded-xl border border-slate-700 transition text-left space-y-1.5 group cursor-pointer"
+                className="bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-100 p-3.5 rounded-xl border border-slate-700 transition text-left space-y-1.5 group cursor-pointer disabled:cursor-not-allowed"
               >
                 <div className="flex items-center justify-between">
                   <Receipt className="w-5 h-5 text-sky-400 group-hover:scale-110 transition" />
                   <span className="text-[10px] font-mono text-slate-400">CSV</span>
                 </div>
-                <div className="font-bold text-xs text-white">Sales Transactions CSV</div>
+                <div className="font-bold text-xs text-white">
+                  {isActionActive('transactions-csv') ? <DownProgressLabel text="Excel..." /> : 'Sales Transactions CSV'}
+                </div>
                 <div className="text-[10px] text-slate-400">{transactions.length} receipts history</div>
               </button>
 
@@ -2651,27 +2668,37 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 {nativeFileShareSupported && (
                   <button
                     type="button"
-                    disabled={isSharingBackup}
+                    disabled={isExportBusy || isSharingBackup}
+                    aria-busy={isActionActive('share-backup')}
                     onClick={() => handleExecuteShareOrEmailBackup(true)}
-                    className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
+                    className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg transition cursor-pointer disabled:cursor-not-allowed"
                   >
-                    <Share2 className="w-4 h-4" />
-                    <span>{isSharingBackup ? 'Preparing Backup File...' : 'Share Backup File (Gmail / Yahoo / WhatsApp)'}</span>
+                    {isActionActive('share-backup') ? (
+                      <DownProgressLabel text="Sharing..." />
+                    ) : (
+                      <>
+                        <Share2 className="w-4 h-4" />
+                        <span>Share Backup File (Gmail / Yahoo / WhatsApp)</span>
+                      </>
+                    )}
                   </button>
                 )}
 
                 <button
                   type="button"
-                  disabled={isSharingBackup}
+                  disabled={isExportBusy || isSharingBackup}
+                  aria-busy={isActionActive('email-backup')}
                   onClick={() => handleExecuteShareOrEmailBackup(false)}
-                  className="w-full py-3 px-4 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-extrabold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
+                  className="w-full py-3 px-4 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-extrabold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg transition cursor-pointer disabled:cursor-not-allowed"
                 >
-                  <Send className="w-4 h-4" />
-                  <span>
-                    {isSharingBackup
-                      ? 'Preparing Email Draft...'
-                      : 'Save Backup & Open Email Draft'}
-                  </span>
+                  {isActionActive('email-backup') ? (
+                    <DownProgressLabel text="Preparing..." />
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      <span>Save Backup &amp; Open Email Draft</span>
+                    </>
+                  )}
                 </button>
 
                 <button

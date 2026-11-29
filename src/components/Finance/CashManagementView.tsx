@@ -55,6 +55,10 @@ import { LoansAndChamaView } from './LoansAndChamaView';
 import { DenominationReconciliationView } from './DenominationReconciliationView';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
+import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 interface CashManagementViewProps {
   cashTransactions: CashTransaction[];
@@ -130,6 +134,8 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
   onBack,
 }) => {
   const { formatMoney, symbol, currency } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   // Main Tab Navigation
   const VALID_CASH_TABS = ['ledger', 'loans', 'payables', 'denominations', 'balancesheet'] as const;
   type CashTab = (typeof VALID_CASH_TABS)[number];
@@ -511,30 +517,28 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
 
   // Export Ledger to CSV
   const handleExportCSV = () => {
-    const headers = ['ID', 'Type', 'Category', `Amount (${currency})`, 'Date', 'Source/Destination', 'Reference No', 'Payment Method', 'Description', 'Recorded By', 'Status', 'Notes'];
-    const rows = filteredTransactions.map((tx) => [
-      tx.id,
-      tx.type,
-      `"${tx.category.replace(/"/g, '""')}"`,
-      tx.amount.toFixed(2),
-      `"${new Date(tx.date).toLocaleString()}"`,
-      `"${tx.sourceDestination.replace(/"/g, '""')}"`,
-      `"${tx.referenceNo.replace(/"/g, '""')}"`,
-      tx.paymentMethod,
-      `"${tx.description.replace(/"/g, '""')}"`,
-      `"${tx.recordedBy.replace(/"/g, '""')}"`,
-      tx.status,
-      `"${(tx.notes || '').replace(/"/g, '""')}"`,
-    ]);
+    return runLockedAction('csv', () => {
+      const headers = ['ID', 'Type', 'Category', `Amount (${currency})`, 'Date', 'Source/Destination', 'Reference No', 'Payment Method', 'Description', 'Recorded By', 'Status', 'Notes'];
+      const rows = filteredTransactions.map((tx) => [
+        tx.id,
+        tx.type,
+        `"${tx.category.replace(/"/g, '""')}"`,
+        tx.amount.toFixed(2),
+        `"${new Date(tx.date).toLocaleString()}"`,
+        `"${tx.sourceDestination.replace(/"/g, '""')}"`,
+        `"${tx.referenceNo.replace(/"/g, '""')}"`,
+        tx.paymentMethod,
+        `"${tx.description.replace(/"/g, '""')}"`,
+        `"${tx.recordedBy.replace(/"/g, '""')}"`,
+        tx.status,
+        `"${(tx.notes || '').replace(/"/g, '""')}"`,
+      ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `cashflow_ledger_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+      downloadBlobFile(
+        [headers.join(','), ...rows.map((e) => e.join(','))].join('\n'),
+        `cashflow_ledger_${new Date().toISOString().slice(0, 10)}.csv`
+      );
+    });
   };
 
   // Submit Supplier Settle Modal
@@ -627,14 +631,10 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
             <span>- Record Cash Out</span>
           </button>
 
-          <button
-            onClick={handleExportCSV}
-            className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold px-3.5 py-2.5 rounded-2xl text-xs transition flex items-center gap-1.5 active:scale-95"
-            title="Export full ledger to CSV"
-          >
-            <Download className="w-4 h-4 text-sky-400" />
-            <span>Export CSV</span>
-          </button>
+          <HeaderDownloadButton
+            onClick={() => setIsDownloadModalOpen(true)}
+            isBusy={isExportBusy}
+          />
         </div>
       </div>
 
@@ -1784,6 +1784,57 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
           </div>
         </div>
       )}
+
+      <DownloadAsModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+        subtitle={`Cash In & Cash Out (${filteredTransactions.length} entries)`}
+        activeAction={exportAction}
+        isBusy={isExportBusy}
+        actionKeys={{ excel: 'csv', pdf: 'pdf', share: 'share' }}
+        onExportExcel={handleExportCSV}
+        onExportPdf={() =>
+          runLockedAction('pdf', () => {
+            const doc = new jsPDF();
+            doc.setFillColor(15, 23, 42);
+            doc.rect(0, 0, 210, 26, 'F');
+            doc.setTextColor(255, 255, 255);
+            doc.setFontSize(14);
+            doc.setFont('helvetica', 'bold');
+            doc.text('CASH IN & CASH OUT MANAGEMENT LEDGER', 14, 12);
+            doc.setFontSize(9);
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(203, 213, 225);
+            doc.text(
+              `Net Vault: ${formatMoney(Number(netVaultBalance || 0))} | Inflows: ${formatMoney(Number(totalCashIn || 0))} | Outflows: ${formatMoney(Number(totalCashOut || 0))}`,
+              14,
+              20
+            );
+            autoTable(doc, {
+              startY: 32,
+              head: [['Type', 'Category', 'Party / Source', 'Method', 'Date', 'Amount']],
+              body: filteredTransactions.map((tx) => [
+                tx.type,
+                tx.category,
+                tx.sourceDestination || '-',
+                tx.paymentMethod || '-',
+                new Date(tx.date).toLocaleDateString(),
+                formatMoney(Number(tx.amount || 0), { showDecimals: true }),
+              ]),
+              theme: 'striped',
+              headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255] },
+              styles: { fontSize: 8, cellPadding: 2.5 },
+            });
+            doc.save(`Cashflow_Ledger_${new Date().toISOString().slice(0, 10)}.pdf`);
+          })
+        }
+        onShare={() =>
+          runLockedAction('share', async () => {
+            const text = `*Cash In & Cash Out Summary*\nNet Vault Balance: ${formatMoney(Number(netVaultBalance || 0), { showDecimals: true })}\nTotal Cash In: ${formatMoney(Number(totalCashIn || 0), { showDecimals: true })}\nTotal Cash Out: ${formatMoney(Number(totalCashOut || 0), { showDecimals: true })}\nLedger Entries: ${filteredTransactions.length}`;
+            await triggerNativeOrWhatsAppShare({ title: 'Cashflow & Vault Summary', text });
+          })
+        }
+      />
     </div>
   );
 };

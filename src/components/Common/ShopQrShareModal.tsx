@@ -16,6 +16,8 @@ import {
   SUPPORT_PHONE_PRIMARY,
   SUPPORT_WHATSAPP_NUMBER,
 } from '../../utils/supportConfig';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from './ExportShareBar';
 
 interface ShopQrShareModalProps {
   isOpen: boolean;
@@ -35,6 +37,7 @@ export const ShopQrShareModal: React.FC<ShopQrShareModalProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
 
   const cleanStoreName = (storeName || 'Rofani POS').trim() || 'Rofani POS';
   const baseUrl =
@@ -103,25 +106,58 @@ export const ShopQrShareModal: React.FC<ShopQrShareModalProps> = ({
     setTimeout(() => setCopied(false), 2400);
   };
 
-  const handleNativeShare = async () => {
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({
-          title: `${cleanStoreName} — Shop Link & QR`,
-          text: shareCaption,
-          url: shareUrl,
-        });
-        showToast('Shared successfully!');
-        return;
-      } catch {
-        // Fallback to copy
-      }
-    }
-    handleCopy();
-  };
+  const handleNativeShare = () =>
+    runLockedAction(
+      'share',
+      async () => {
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          try {
+            await navigator.share({
+              title: `${cleanStoreName} — Shop Link & QR`,
+              text: shareCaption,
+              url: shareUrl,
+            });
+            showToast('Shared successfully!');
+            return;
+          } catch {
+            // Fallback to copy
+          }
+        }
+        handleCopy();
+      },
+      { deferMs: 0 }
+    );
 
   const whatsappHref = `https://wa.me/?text=${encodeURIComponent(shareCaption)}`;
   const qrFileName = `${cleanStoreName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'shop'}-qr.png`;
+
+  const handleWhatsAppShare = () =>
+    runLockedAction(
+      'whatsapp',
+      () => {
+        const a = document.createElement('a');
+        a.href = whatsappHref;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      },
+      { deferMs: 0 }
+    );
+
+  const handleSaveQr = () => {
+    if (!qrDataUrl) return;
+    runLockedAction('qr-png', () => {
+      const a = document.createElement('a');
+      a.href = qrDataUrl;
+      a.download = qrFileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast(`Saved ${qrFileName}`);
+    });
+  };
 
   return (
     <div
@@ -212,34 +248,57 @@ export const ShopQrShareModal: React.FC<ShopQrShareModalProps> = ({
 
           {/* Action Buttons */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <a
-              href={whatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+            <button
+              type="button"
+              onClick={handleWhatsAppShare}
+              disabled={isExportBusy}
+              aria-busy={isActionActive('whatsapp')}
+              className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
             >
-              <MessageCircle className="w-4 h-4" />
-              <span>WhatsApp</span>
-            </a>
+              {isActionActive('whatsapp') ? (
+                <DownProgressLabel text="Sharing..." />
+              ) : (
+                <>
+                  <MessageCircle className="w-4 h-4" />
+                  <span>WhatsApp</span>
+                </>
+              )}
+            </button>
 
             <button
               type="button"
               onClick={handleNativeShare}
-              className="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('share')}
+              className="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
             >
-              <Share2 className="w-4 h-4" />
-              <span>Share Link</span>
+              {isActionActive('share') ? (
+                <DownProgressLabel text="Sharing..." />
+              ) : (
+                <>
+                  <Share2 className="w-4 h-4" />
+                  <span>Share Link</span>
+                </>
+              )}
             </button>
 
             {qrDataUrl ? (
-              <a
-                href={qrDataUrl}
-                download={qrFileName}
-                className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+              <button
+                type="button"
+                onClick={handleSaveQr}
+                disabled={isExportBusy}
+                aria-busy={isActionActive('qr-png')}
+                className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
               >
-                <Download className="w-4 h-4 text-sky-400" />
-                <span>Save QR</span>
-              </a>
+                {isActionActive('qr-png') ? (
+                  <DownProgressLabel text="PNG..." />
+                ) : (
+                  <>
+                    <Download className="w-4 h-4 text-sky-400" />
+                    <span>Save QR</span>
+                  </>
+                )}
+              </button>
             ) : (
               <a
                 href={shareUrl}

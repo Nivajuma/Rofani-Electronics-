@@ -20,6 +20,8 @@ import {
   SUPPORT_PHONE_PRIMARY,
   SUPPORT_PHONE_SECONDARY,
 } from '../../utils/supportConfig';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from './ExportShareBar';
 
 export type FlyerFormat = '1:1' | '9:16';
 export type FlyerStyle = 'classic_blue' | 'dark_studio';
@@ -1005,8 +1007,9 @@ export const PromoFlyerGeneratorCard: React.FC<PromoFlyerGeneratorCardProps> = (
   const [printDpi, setPrintDpi] = useState<FlyerPdfDpi>(300);
   const [includeCropMarks, setIncludeCropMarks] = useState<boolean>(true);
   const [showPrintSettings, setShowPrintSettings] = useState<boolean>(false);
-  const [isSharing, setIsSharing] = useState(false);
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
+  const isSharing = isActionActive('share');
+  const isExportingPdf = isActionActive('pdf');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -2368,86 +2371,82 @@ export const PromoFlyerGeneratorCard: React.FC<PromoFlyerGeneratorCardProps> = (
     return true;
   };
 
-  const handleDownloadFlyer = () => {
-    if (triggerDownloadPng()) {
-      onNotify('Flyer PNG downloaded as rofani-pos-flyer.png!');
-    }
-  };
+  const handleDownloadFlyer = () =>
+    runLockedAction('png', () => {
+      if (triggerDownloadPng()) {
+        onNotify('Flyer PNG downloaded as rofani-pos-flyer.png!');
+      }
+    });
 
-  const handleExportPdf = async () => {
-    if (isExportingPdf) return;
-    setIsExportingPdf(true);
-    try {
-      // Yield a frame so the loading state paints smoothly before high-DPI offscreen rendering
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
-      const { actualDpi } = exportFlyerCanvasToPdf({
-        logicalWidth: canvasWidth,
-        logicalHeight: canvasHeight,
-        renderToContext: drawFlyerToContext,
-        fallbackCanvas: canvasRef.current,
-        paperSize,
-        marginMm: printMarginMm,
-        dpi: printDpi,
-        includeCropMarks,
-        filename: `rofani-pos-flyer-${paperSize}-${printDpi}dpi.pdf`,
-        title: customHeadline.trim() || 'Rofani POS Promotional Flyer',
-      });
-      onNotify(
-        `Print PDF exported (${paperSize.toUpperCase()} · ${printMarginMm}mm margin · ~${actualDpi} DPI)!`
-      );
-    } catch (err) {
-      console.error('Failed to export flyer PDF:', err);
-      onNotify('Could not generate PDF. Please try again or use PNG download.');
-    } finally {
-      setIsExportingPdf(false);
-    }
-  };
+  const handleExportPdf = () =>
+    runLockedAction('pdf', () => {
+      try {
+        const { actualDpi } = exportFlyerCanvasToPdf({
+          logicalWidth: canvasWidth,
+          logicalHeight: canvasHeight,
+          renderToContext: drawFlyerToContext,
+          fallbackCanvas: canvasRef.current,
+          paperSize,
+          marginMm: printMarginMm,
+          dpi: printDpi,
+          includeCropMarks,
+          filename: `rofani-pos-flyer-${paperSize}-${printDpi}dpi.pdf`,
+          title: customHeadline.trim() || 'Rofani POS Promotional Flyer',
+        });
+        onNotify(
+          `Print PDF exported (${paperSize.toUpperCase()} · ${printMarginMm}mm margin · ~${actualDpi} DPI)!`
+        );
+      } catch (err) {
+        console.error('Failed to export flyer PDF:', err);
+        onNotify('Could not generate PDF. Please try again or use PNG download.');
+      }
+    });
 
-  const handleShareFlyerImage = async () => {
-    const canvas = canvasRef.current;
-    if (!canvas || isSharing) return;
-    setIsSharing(true);
+  const handleShareFlyerImage = () =>
+    runLockedAction(
+      'share',
+      async () => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
 
-    try {
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/png')
-      );
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/png')
+        );
 
-      if (blob && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        const pngFile = new File([blob], 'rofani-pos-flyer.png', { type: 'image/png' });
-        const canShareFiles =
-          typeof navigator.canShare === 'function'
-            ? navigator.canShare({ files: [pngFile] })
-            : true;
+        if (blob && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          const pngFile = new File([blob], 'rofani-pos-flyer.png', { type: 'image/png' });
+          const canShareFiles =
+            typeof navigator.canShare === 'function'
+              ? navigator.canShare({ files: [pngFile] })
+              : true;
 
-        if (canShareFiles) {
-          try {
-            await navigator.share({
-              title: 'Rofani POS — Reliable POS for Fast-Moving Shops',
-              text: promoCaption,
-              files: [pngFile],
-            });
-            onNotify('Flyer shared successfully!');
-            return;
-          } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') {
+          if (canShareFiles) {
+            try {
+              await navigator.share({
+                title: 'Rofani POS — Reliable POS for Fast-Moving Shops',
+                text: promoCaption,
+                files: [pngFile],
+              });
+              onNotify('Flyer shared successfully!');
               return;
+            } catch (err) {
+              if (err instanceof DOMException && err.name === 'AbortError') {
+                return;
+              }
             }
           }
         }
-      }
 
-      triggerDownloadPng();
-      if (typeof navigator !== 'undefined' && navigator.clipboard) {
-        await navigator.clipboard.writeText(promoCaption).catch(() => {});
-      }
-      onNotify(
-        'Flyer PNG downloaded & promo caption copied—attach rofani-pos-flyer.png in WhatsApp, Facebook, or TikTok!'
-      );
-    } finally {
-      setIsSharing(false);
-    }
-  };
+        triggerDownloadPng();
+        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          await navigator.clipboard.writeText(promoCaption).catch(() => {});
+        }
+        onNotify(
+          'Flyer PNG downloaded & promo caption copied—attach rofani-pos-flyer.png in WhatsApp, Facebook, or TikTok!'
+        );
+      },
+      { deferMs: 0 }
+    );
 
   return (
     <div className="bg-slate-950/80 border border-slate-700/80 rounded-2xl p-3 space-y-3">
@@ -2761,28 +2760,50 @@ export const PromoFlyerGeneratorCard: React.FC<PromoFlyerGeneratorCardProps> = (
         <button
           type="button"
           onClick={handleDownloadFlyer}
-          className="min-h-[44px] px-3 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer transition"
+          disabled={isExportBusy}
+          aria-busy={isActionActive('png')}
+          className="min-h-[44px] px-3 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer disabled:cursor-not-allowed transition"
         >
-          <Download className="w-4 h-4 shrink-0" />
-          <span>Download PNG</span>
+          {isActionActive('png') ? (
+            <DownProgressLabel text="PNG..." />
+          ) : (
+            <>
+              <Download className="w-4 h-4 shrink-0" />
+              <span>Download PNG</span>
+            </>
+          )}
         </button>
         <button
           type="button"
           onClick={handleExportPdf}
-          disabled={isExportingPdf}
-          className="min-h-[44px] px-3 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer transition"
+          disabled={isExportBusy || isExportingPdf}
+          aria-busy={isExportingPdf}
+          className="min-h-[44px] px-3 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer disabled:cursor-not-allowed transition"
         >
-          <Printer className="w-4 h-4 shrink-0" />
-          <span>{isExportingPdf ? 'Building PDF...' : 'Export Print PDF'}</span>
+          {isExportingPdf ? (
+            <DownProgressLabel text="PDF..." />
+          ) : (
+            <>
+              <Printer className="w-4 h-4 shrink-0" />
+              <span>Export Print PDF</span>
+            </>
+          )}
         </button>
         <button
           type="button"
           onClick={handleShareFlyerImage}
-          disabled={isSharing}
-          className="min-h-[44px] px-3 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer transition"
+          disabled={isExportBusy || isSharing}
+          aria-busy={isSharing}
+          className="min-h-[44px] px-3 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer disabled:cursor-not-allowed transition"
         >
-          <Share2 className="w-4 h-4 shrink-0" />
-          <span>{isSharing ? 'Preparing Flyer...' : 'Share Flyer'}</span>
+          {isSharing ? (
+            <DownProgressLabel text="Sharing..." />
+          ) : (
+            <>
+              <Share2 className="w-4 h-4 shrink-0" />
+              <span>Share Flyer</span>
+            </>
+          )}
         </button>
       </div>
     </div>

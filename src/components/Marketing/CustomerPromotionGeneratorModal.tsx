@@ -29,6 +29,8 @@ import {
 import { Customer, Product, User } from '../../types';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useCurrency } from '../../utils/currency';
+import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
 
 interface CustomerPromotionGeneratorModalProps {
   isOpen: boolean;
@@ -78,6 +80,7 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
   currentUser
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   // Campaign Setup State
   const [audience, setAudience] = useState<AudienceType>(initialCustomer ? 'single' : 'all');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(initialCustomer?.id || '');
@@ -211,62 +214,55 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
   };
 
   // Open WhatsApp Web or App
-  const handleOpenWhatsApp = () => {
-    if (!promotion) return;
-    const phone = audience === 'single' && targetCustomer?.phone ? targetCustomer.phone.replace(/[^0-9]/g, '') : '';
-    // Format Kenyan phone (e.g. 0712345678 -> 254712345678)
-    let cleanPhone = phone;
-    if (cleanPhone.startsWith('0')) {
-      cleanPhone = '254' + cleanPhone.slice(1);
-    }
+  const handleOpenWhatsApp = () =>
+    runLockedAction('share', () => {
+      if (!promotion) return;
+      const phone = audience === 'single' && targetCustomer?.phone ? targetCustomer.phone.replace(/[^0-9]/g, '') : '';
+      // Format Kenyan phone (e.g. 0712345678 -> 254712345678)
+      let cleanPhone = phone;
+      if (cleanPhone.startsWith('0')) {
+        cleanPhone = '254' + cleanPhone.slice(1);
+      }
 
-    const encodedText = encodeURIComponent(promotion.whatsappMessage);
-    const url = cleanPhone ? `https://wa.me/${cleanPhone}?text=${encodedText}` : `https://wa.me/?text=${encodedText}`;
-    window.open(url, '_blank');
-  };
+      const encodedText = encodeURIComponent(promotion.whatsappMessage);
+      const url = cleanPhone ? `https://wa.me/${cleanPhone}?text=${encodedText}` : `https://wa.me/?text=${encodedText}`;
+      window.open(url, '_blank');
+    });
 
   // Export Bulk SMS CSV for Gateway
-  const handleExportBulkSmsCsv = () => {
-    if (!promotion) return;
+  const handleExportBulkSmsCsv = () =>
+    runLockedAction('excel', () => {
+      if (!promotion) return;
 
-    let targetList: Customer[] = [];
-    if (audience === 'single' && targetCustomer) {
-      targetList = [targetCustomer];
-    } else if (audience === 'vip') {
-      targetList = customers.filter((c) => c.customerType === 'VIP');
-    } else if (audience === 'debtors') {
-      targetList = customers.filter((c) => (c.currentBalanceDue || 0) > 0);
-    } else if (audience === 'wholesalers') {
-      targetList = customers.filter((c) => c.customerType === 'Wholesaler');
-    } else {
-      targetList = customers;
-    }
+      let targetList: Customer[] = [];
+      if (audience === 'single' && targetCustomer) {
+        targetList = [targetCustomer];
+      } else if (audience === 'vip') {
+        targetList = customers.filter((c) => c.customerType === 'VIP');
+      } else if (audience === 'debtors') {
+        targetList = customers.filter((c) => (c.currentBalanceDue || 0) > 0);
+      } else if (audience === 'wholesalers') {
+        targetList = customers.filter((c) => c.customerType === 'Wholesaler');
+      } else {
+        targetList = customers;
+      }
 
-    const headers = ['Customer Name', 'Phone Number', 'Customer Type', 'SMS Message Content'];
-    const rows = targetList
-      .filter((c) => c.phone && c.phone !== 'N/A')
-      .map((c) => {
-        const personalizedSms = promotion.smsMessage.replace(/Valued Customer|Customer/g, c.name.split(' ')[0]);
-        return [
-          `"${c.name.replace(/"/g, '""')}"`,
-          `"${c.phone}"`,
-          `"${c.customerType || 'Retail'}"`,
-          `"${personalizedSms.replace(/"/g, '""')}"`,
-        ].join(',');
-      });
+      const headers = ['Customer Name', 'Phone Number', 'Customer Type', 'SMS Message Content'];
+      const rows = targetList
+        .filter((c) => c.phone && c.phone !== 'N/A')
+        .map((c) => {
+          const personalizedSms = promotion.smsMessage.replace(/Valued Customer|Customer/g, c.name.split(' ')[0]);
+          return [
+            `"${c.name.replace(/"/g, '""')}"`,
+            `"${c.phone}"`,
+            `"${c.customerType || 'Retail'}"`,
+            `"${personalizedSms.replace(/"/g, '""')}"`,
+          ].join(',');
+        });
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute(
-      'download',
-      `Bulk_SMS_Campaign_${promoCode}_${new Date().toISOString().slice(0, 10)}.csv`
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+      const csvContent = [headers.join(','), ...rows].join('\n');
+      downloadBlobFile(csvContent, `Bulk_SMS_Campaign_${promoCode}_${new Date().toISOString().slice(0, 10)}.csv`);
+    });
 
   // Print Flyer / Poster
   const handlePrintFlyer = () => {
@@ -655,23 +651,39 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
                   <div className="flex items-center gap-2">
                     {activeTab === 'whatsapp' && (
                       <button
+                        type="button"
+                        disabled={isExportBusy}
                         onClick={handleOpenWhatsApp}
-                        className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-md shadow-emerald-600/30 cursor-pointer"
+                        className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-md shadow-emerald-600/30 cursor-pointer disabled:opacity-50"
                         title="Open WhatsApp Web or Mobile with this message"
                       >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Send WhatsApp</span>
+                        {exportAction === 'share' ? (
+                          <DownProgressLabel text="Sharing..." />
+                        ) : (
+                          <>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Send WhatsApp</span>
+                          </>
+                        )}
                       </button>
                     )}
 
                     {activeTab === 'sms' && (
                       <button
+                        type="button"
+                        disabled={isExportBusy}
                         onClick={handleExportBulkSmsCsv}
-                        className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-md shadow-sky-600/30 cursor-pointer"
+                        className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-md shadow-sky-600/30 cursor-pointer disabled:opacity-50"
                         title="Download CSV for Bulk SMS gateways"
                       >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Export Gateway CSV</span>
+                        {exportAction === 'excel' ? (
+                          <DownProgressLabel text="Excel..." />
+                        ) : (
+                          <>
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Export Gateway CSV</span>
+                          </>
+                        )}
                       </button>
                     )}
 

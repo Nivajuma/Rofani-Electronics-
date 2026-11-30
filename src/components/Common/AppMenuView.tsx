@@ -355,10 +355,28 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 else handleManualSync();
               }}
               className="w-8 h-8 rounded-xl bg-[#1e293b] hover:bg-slate-800 border border-slate-700/70 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 cursor-pointer"
-              title="Cloud Sync Status"
+              title={
+                cloudSyncStatus === 'quota_exceeded'
+                  ? 'Local Cache Mode (Daily Cloud Quota Reached)'
+                  : cloudSyncStatus === 'offline'
+                  ? 'Local Cache Mode (Offline)'
+                  : cloudSyncStatus === 'error'
+                  ? 'Sync Issue — Tap to retry'
+                  : 'Live Cloud Sync Active'
+              }
               aria-label="Cloud Sync Status"
             >
-              <Cloud className={`w-4 h-4 ${cloudSyncStatus === 'error' ? 'text-rose-400' : 'text-sky-400'}`} />
+              <Cloud
+                className={`w-4 h-4 ${
+                  cloudSyncStatus === 'quota_exceeded'
+                    ? 'text-amber-400'
+                    : cloudSyncStatus === 'offline'
+                    ? 'text-slate-400'
+                    : cloudSyncStatus === 'error'
+                    ? 'text-rose-400'
+                    : 'text-sky-400'
+                }`}
+              />
               <span className={`w-2 h-2 rounded-full absolute top-1 right-1 ${syncDotClass}`} />
             </button>
 

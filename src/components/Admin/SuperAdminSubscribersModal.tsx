@@ -33,6 +33,7 @@ import {
   SuperAdminBranchAction,
   reconcileIncomingReferralRewards,
 } from '../../lib/cloudSync';
+import { getIsQuotaExceeded } from '../../lib/firebase';
 import {
   buildFeatureRequestWhatsAppUrl,
   FEATURE_REQUEST_BOUNDS,
@@ -79,17 +80,31 @@ export const SuperAdminSubscribersModal: React.FC<SuperAdminSubscribersModalProp
 
   useEffect(() => {
     if (!isOpen) return;
+    if (getIsQuotaExceeded()) {
+      setIsLoading(false);
+      setIsLoadingRequests(false);
+      setFeedback({
+        type: 'error',
+        text: 'Cloud Firestore daily quota reached. Subscriber live list is paused until quota resets.',
+      });
+      return;
+    }
+
     setIsLoading(true);
     setIsLoadingRequests(true);
     let active = true;
+    let storesSettled = false;
+    let requestsSettled = false;
 
     const unsubscribe = subscribeToAllStoresForSuperAdmin(
       (list) => {
+        storesSettled = true;
         if (!active) return;
         setStores(list);
         setIsLoading(false);
       },
       (err) => {
+        storesSettled = true;
         if (!active) return;
         setIsLoading(false);
         setFeedback({
@@ -101,39 +116,48 @@ export const SuperAdminSubscribersModal: React.FC<SuperAdminSubscribersModalProp
 
     const unsubscribeRequests = subscribeToAllFeatureRequestsForAdmin(
       (list) => {
+        requestsSettled = true;
         if (!active) return;
         setFeatureRequests(list);
         setIsLoadingRequests(false);
       },
       () => {
+        requestsSettled = true;
         if (active) setIsLoadingRequests(false);
       }
     );
 
-    fetchAllStoresForSuperAdmin()
-      .then((list) => {
-        if (active && list.length > 0) {
-          setStores(list);
-          setIsLoading(false);
-        }
-      })
-      .catch(() => {
-        if (active) setIsLoading(false);
-      });
-
-    fetchAllFeatureRequestsForAdmin()
-      .then((list) => {
-        if (active) {
-          setFeatureRequests(list);
-          setIsLoadingRequests(false);
-        }
-      })
-      .catch(() => {
-        if (active) setIsLoadingRequests(false);
-      });
+    const fallbackTimer = window.setTimeout(() => {
+      if (!active || getIsQuotaExceeded()) return;
+      if (!storesSettled) {
+        fetchAllStoresForSuperAdmin()
+          .then((list) => {
+            if (active && list.length > 0) {
+              setStores(list);
+              setIsLoading(false);
+            }
+          })
+          .catch(() => {
+            if (active) setIsLoading(false);
+          });
+      }
+      if (!requestsSettled) {
+        fetchAllFeatureRequestsForAdmin()
+          .then((list) => {
+            if (active) {
+              setFeatureRequests(list);
+              setIsLoadingRequests(false);
+            }
+          })
+          .catch(() => {
+            if (active) setIsLoadingRequests(false);
+          });
+      }
+    }, 2500);
 
     return () => {
       active = false;
+      window.clearTimeout(fallbackTimer);
       unsubscribe();
       unsubscribeRequests();
     };

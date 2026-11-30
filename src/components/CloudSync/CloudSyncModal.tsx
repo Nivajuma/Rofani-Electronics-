@@ -40,6 +40,10 @@ import {
   FIREBASE_UPGRADE_URL,
   OWNER_CLOUD_EMAIL,
   isAuthorizedCloudUser,
+  isQuotaExceededError,
+  getIsQuotaExceeded,
+  markQuotaExceeded,
+  clearQuotaExceeded,
   signInWithGoogleForCloud,
   signInWithGoogleRedirectForCloud,
   getFirebaseAuthConsoleUrl,
@@ -442,6 +446,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       if (suppliersCount > 0) parts.push(`${suppliersCount} suppliers`);
       if (expensesCount > 0) parts.push(`${expensesCount} expenses`);
 
+      clearQuotaExceeded();
       setSyncFeedback({
         type: 'success',
         title: 'Cloud Sync Confirmed & Completed',
@@ -450,11 +455,16 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       });
       if (onSyncCatalogComplete) onSyncCatalogComplete();
     } catch (err: any) {
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
+      }
       if (onSyncError) onSyncError();
       setSyncFeedback({
         type: 'error',
-        title: 'Cloud Sync Failed or Timed Out',
-        details: err?.message || 'Could not reach Cloud Firestore. Your local data is safe; check your internet connection and try again.',
+        title: isQuotaExceededError(err) ? 'Cloud Quota Reached — Saved Locally' : 'Cloud Sync Failed or Timed Out',
+        details: isQuotaExceededError(err)
+          ? 'Daily free Cloud Firestore quota was reached. Your data remains safely saved in Local Cache Mode.'
+          : err?.message || 'Could not reach Cloud Firestore. Your local data is safe; check your internet connection and try again.',
         timestamp: new Date().toLocaleTimeString(),
       });
     } finally {
@@ -543,12 +553,30 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             <div className="min-w-0">
               <h3 className="font-extrabold text-slate-100 text-sm sm:text-base flex items-center gap-2 truncate">
                 <span className="truncate">Cloud Sync & Multi-Phone Share</span>
-                <span className="bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] px-2 py-0.5 rounded-full font-mono shrink-0">
-                  Live
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-mono shrink-0 border ${
+                    cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded || getIsQuotaExceeded()
+                      ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                      : cloudSyncStatus === 'offline' || !isOnline
+                      ? 'bg-slate-800 border-slate-600 text-slate-300'
+                      : cloudSyncStatus === 'error'
+                      ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                      : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                  }`}
+                >
+                  {cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded || getIsQuotaExceeded()
+                    ? 'Local Cache'
+                    : cloudSyncStatus === 'offline' || !isOnline
+                    ? 'Offline Cache'
+                    : cloudSyncStatus === 'error'
+                    ? 'Sync Retry'
+                    : 'Live Cloud'}
                 </span>
               </h3>
               <p className="text-xs text-slate-400 truncate">
-                Connect and sync inventory in real time across worker mobile devices
+                {cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded || getIsQuotaExceeded()
+                  ? 'Serving smoothly from Local Cache Mode until daily cloud quota resets'
+                  : 'Connect and sync inventory in real time across worker mobile devices'}
               </p>
             </div>
           </div>
@@ -912,17 +940,21 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       : 'text-emerald-400'
                   }`} />
                   {cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded
-                    ? 'Firestore Quota Reached — Local Mode Active'
+                    ? 'Local Cache Mode Active (Daily Quota Reached)'
                     : cloudSyncStatus === 'offline' || !isOnline
-                    ? 'Cloud Sync Offline — Local Cache Safe'
+                    ? 'Local Cache Mode Active (Offline)'
                     : isUploading || isPulling || cloudSyncStatus === 'syncing'
                     ? 'Syncing with Cloud Firestore...'
                     : cloudSyncStatus === 'error'
-                    ? 'Last Cloud Sync Had an Error — Tap Push to Retry'
-                    : 'Firebase Cloud Firestore Connected'}
+                    ? 'Local Cache Active — Tap Push or Pull to Retry Cloud Sync'
+                    : 'Live Cloud Sync Active'}
                 </div>
                 <p className="text-[11px] text-slate-300 flex items-center gap-2 flex-wrap">
-                  <span>{products.length} products locally ready.</span>
+                  <span>
+                    {cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded || cloudSyncStatus === 'offline' || !isOnline
+                      ? `Serving ${products.length} products from local cache.`
+                      : `${products.length} products ready (5m smart cache + live updates).`}
+                  </span>
                   {lastSyncedTime && (
                     <span className="inline-flex items-center gap-1 text-emerald-300 font-mono text-[10px]">
                       <Clock className="w-3 h-3" />
@@ -1240,13 +1272,15 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   )}
                 </button>
 
-                <button
-                  onClick={() => window.open(shareUrl, '_blank')}
+                <a
+                  href={shareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 border border-slate-700 active:scale-95 cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>Test in New Tab</span>
-                </button>
+                </a>
               </div>
             </div>
 
@@ -1309,8 +1343,20 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         {/* Sticky Footer */}
         <div className="px-4 sm:px-6 py-3 border-t border-slate-800 bg-slate-900/95 flex items-center justify-between text-[11px] text-slate-400 shrink-0">
           <span className="flex items-center gap-1.5 truncate">
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span className="truncate">Firebase Cloud Firestore Active</span>
+            <ShieldCheck
+              className={`w-4 h-4 shrink-0 ${
+                cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded || !isOnline
+                  ? 'text-amber-400'
+                  : 'text-emerald-400'
+              }`}
+            />
+            <span className="truncate">
+              {cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded
+                ? 'Serving from Local Cache (Quota Safe)'
+                : cloudSyncStatus === 'offline' || !isOnline
+                ? 'Serving from Local Cache (Offline Safe)'
+                : 'Live Cloud Sync Active'}
+            </span>
           </span>
           <button
             onClick={onClose}

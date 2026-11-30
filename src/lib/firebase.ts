@@ -195,15 +195,24 @@ export async function signOutFromCloud(): Promise<void> {
   await signOut(auth);
 }
 
+const CONNECTION_CHECK_TTL_MS = 5 * 60 * 1000;
+let lastConnectionVerifiedAt = 0;
+let lastConnectionVerifiedUid = '';
+
 // Connection test helper: verifies live Firestore connectivity against the server within 4s
 // with HTTPS REST fallback when WebChannel is slow or blocked in iframe/mobile proxies.
-export async function testFirestoreConnection(): Promise<boolean> {
+// Respects quota lockout and caches positive checks for 5 minutes to save reads.
+export async function testFirestoreConnection(force: boolean = false): Promise<boolean> {
   if (
     !firebaseConfig?.projectId ||
     !firebaseConfig?.apiKey ||
     !firebaseConfig?.firestoreDatabaseId
   ) {
     console.error('Please check your Firebase configuration.');
+    return false;
+  }
+
+  if (getIsQuotaExceeded()) {
     return false;
   }
 
@@ -215,15 +224,30 @@ export async function testFirestoreConnection(): Promise<boolean> {
     return false;
   }
 
-  const storeId = getStoreIdForUser(auth.currentUser) || auth.currentUser.uid;
+  const uid = auth.currentUser.uid;
+  if (
+    !force &&
+    lastConnectionVerifiedUid === uid &&
+    Date.now() - lastConnectionVerifiedAt < CONNECTION_CHECK_TTL_MS
+  ) {
+    return true;
+  }
+
+  const storeId = getStoreIdForUser(auth.currentUser) || uid;
   try {
     const fetchDoc = getDocFromServer(doc(db, 'stores', storeId));
     const timeout = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error('Connection check timeout')), 4000)
     );
     await Promise.race([fetchDoc, timeout]);
+    lastConnectionVerifiedAt = Date.now();
+    lastConnectionVerifiedUid = uid;
     return true;
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      markQuotaExceeded();
+      return false;
+    }
     // Fallback to direct Firestore HTTPS REST read so proxy/WebChannel delays never emit false config errors
     try {
       const idToken = await auth.currentUser.getIdToken();
@@ -242,7 +266,22 @@ export async function testFirestoreConnection(): Promise<boolean> {
             headers: { Authorization: `Bearer ${idToken}` },
             signal: controller.signal,
           });
+          if (res.status === 429) {
+            markQuotaExceeded();
+            return false;
+          }
+          if (!res.ok) {
+            try {
+              const bodyText = await res.text();
+              if (isQuotaExceededError(bodyText)) {
+                markQuotaExceeded();
+                return false;
+              }
+            } catch {}
+          }
           if (res.ok || res.status === 404) {
+            lastConnectionVerifiedAt = Date.now();
+            lastConnectionVerifiedUid = uid;
             return true;
           }
         } finally {
@@ -261,11 +300,23 @@ export async function testFirestoreConnection(): Promise<boolean> {
 }
 
 export function isQuotaExceededError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error);
+  if (!error) return false;
+  const anyErr = error as any;
+  const code = typeof anyErr?.code === 'string' ? anyErr.code.toLowerCase() : '';
+  const status = Number(anyErr?.status || anyErr?.httpStatus || 0);
+  if (code === 'resource-exhausted' || code === 'resource_exhausted' || status === 429) {
+    return true;
+  }
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
   return (
-    msg.includes('Quota limit exceeded') ||
-    msg.includes('Quota exceeded') ||
-    msg.includes('Free daily read units per project')
+    msg.includes('resource-exhausted') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily read units') ||
+    msg.includes('too many requests') ||
+    msg.includes('(429)') ||
+    msg.includes('status 429')
   );
 }
 
@@ -291,15 +342,99 @@ export interface FirestoreErrorInfo {
 }
 
 export const FIREBASE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+export const CLOUD_QUOTA_CHANGED_EVENT = 'rofani:cloud-quota-changed';
+const QUOTA_LOCK_STORAGE_KEY = 'rofani_firestore_quota_lock_v1';
 
-let isQuotaExceededFlag = false;
+function getCurrentUtcDateKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function readPersistedQuotaLock(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    const raw = window.localStorage.getItem(QUOTA_LOCK_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (parsed?.utcDate === getCurrentUtcDateKey()) {
+      return true;
+    }
+    // Past UTC midnight -> auto reset stale lock
+    window.localStorage.removeItem(QUOTA_LOCK_STORAGE_KEY);
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+let isQuotaExceededFlag = readPersistedQuotaLock();
+let hasLoggedQuotaNotice = false;
 
 export function markQuotaExceeded(): void {
+  const wasExceeded = isQuotaExceededFlag;
   isQuotaExceededFlag = true;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        QUOTA_LOCK_STORAGE_KEY,
+        JSON.stringify({ utcDate: getCurrentUtcDateKey(), reachedAt: Date.now() })
+      );
+    }
+  } catch {}
+  if (!wasExceeded && typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(CLOUD_QUOTA_CHANGED_EVENT, { detail: { quotaExceeded: true } })
+    );
+  }
+}
+
+export function clearQuotaExceeded(): void {
+  const wasExceeded = isQuotaExceededFlag;
+  isQuotaExceededFlag = false;
+  hasLoggedQuotaNotice = false;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(QUOTA_LOCK_STORAGE_KEY);
+    }
+  } catch {}
+  if (wasExceeded && typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(CLOUD_QUOTA_CHANGED_EVENT, { detail: { quotaExceeded: false } })
+    );
+  }
 }
 
 export function getIsQuotaExceeded(): boolean {
+  if (isQuotaExceededFlag) {
+    // Re-validate UTC date in case app stayed open past midnight UTC
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        const raw = window.localStorage.getItem(QUOTA_LOCK_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.utcDate && parsed.utcDate !== getCurrentUtcDateKey()) {
+            clearQuotaExceeded();
+            return false;
+          }
+        }
+      } catch {}
+    }
+    return true;
+  }
+  const persisted = readPersistedQuotaLock();
+  if (persisted) {
+    isQuotaExceededFlag = true;
+  }
   return isQuotaExceededFlag;
+}
+
+export function subscribeToQuotaExceeded(cb: (quotaExceeded: boolean) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ quotaExceeded?: boolean }>)?.detail;
+    cb(typeof detail?.quotaExceeded === 'boolean' ? detail.quotaExceeded : getIsQuotaExceeded());
+  };
+  window.addEventListener(CLOUD_QUOTA_CHANGED_EVENT, handler);
+  return () => window.removeEventListener(CLOUD_QUOTA_CHANGED_EVENT, handler);
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
@@ -318,14 +453,16 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   // Quota exceeded is an account-level tier threshold, not an application code defect or security rule failure
   if (isQuotaExceededError(error)) {
     markQuotaExceeded();
-    console.warn(
-      `[Firestore Quota Notice] Free daily read units limit reached for path "${path}". Operating safely in offline local storage mode. Upgrade URL: ${FIREBASE_UPGRADE_URL}`,
-      JSON.stringify(errInfo)
-    );
+    if (!hasLoggedQuotaNotice) {
+      hasLoggedQuotaNotice = true;
+      console.warn(
+        `[Firestore Quota Notice] Daily quota reached (${path || 'store'}). Switched cleanly to Local Cache Mode until midnight UTC. Upgrade URL: ${FIREBASE_UPGRADE_URL}`
+      );
+    }
     return errInfo;
   }
 
-  // Handle transient offline mode and network connection timeouts cleanly
+  // Handle transient offline mode and network connection timeouts cleanly without spamming console
   const lowerMsg = errInfo.error.toLowerCase();
   if (
     lowerMsg.includes("could not reach cloud firestore backend") ||

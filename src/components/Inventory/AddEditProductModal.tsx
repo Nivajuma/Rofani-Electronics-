@@ -1,0 +1,2796 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Plus,
+  AlertTriangle,
+  AlertCircle,
+  Sparkles,
+  Wand2,
+  X,
+  Layers,
+  Download,
+  Camera,
+  Upload,
+  Loader2,
+  Image as ImageIcon,
+  Building2,
+  RefreshCw,
+  Video,
+  VideoOff,
+  Percent,
+  ZoomIn,
+  Check,
+  Smartphone,
+  ShieldAlert,
+  QrCode,
+  Calendar,
+  Trash2,
+  ShoppingCart,
+} from 'lucide-react';
+import { Product, Supplier, User, BusinessTypeId } from '../../types';
+import { DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
+import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
+import { hasWorkerPermission } from '../../utils/permissions';
+import { ImageGeneratorModal } from './ImageGeneratorModal';
+import { optimizeImageFile } from '../../utils/imageOptimizer';
+import {
+  isRateLimitTextOrStatus,
+  parseAiHttpResponse,
+  RATE_LIMIT_SCANNER_MESSAGE,
+} from '../../utils/aiErrorHandling';
+import { useItemSettings } from '../../utils/itemSettings';
+import { findConflictingProductWithImage } from '../../utils/productImages';
+import { safeGetJSON } from '../../utils/safeStorage';
+import { useI18n } from '../../utils/i18n';
+import { useCurrency } from '../../utils/currency';
+import { useExportShareLock } from '../../utils/useExportShareLock';
+import { DownProgressLabel } from '../Common/ExportShareBar';
+
+interface AddEditProductModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  products: Product[];
+  categories: any[];
+  suppliers: Supplier[];
+  currentUser: User;
+  activeStoreId?: string;
+  businessType?: BusinessTypeId;
+  initialProduct?: Partial<Product> | null;
+  initialName?: string;
+  initialCategory?: string;
+  initialSubcategory?: string;
+  defaultSupplierId?: string;
+  showAddToCartOption?: boolean;
+  defaultAddToCart?: boolean;
+  allowStockEntryForNewItem?: boolean;
+  onSaveProduct: (product: Product, options?: { addToCart: boolean }) => void;
+  onAddSupplier?: (supplier: Supplier) => void;
+  onOpenCategoryManager?: () => void;
+}
+
+export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
+  isOpen,
+  onClose,
+  products,
+  categories,
+  suppliers,
+  currentUser,
+  activeStoreId,
+  businessType = DEFAULT_BUSINESS_TYPE,
+  initialProduct = null,
+  initialName = '',
+  initialCategory,
+  initialSubcategory,
+  defaultSupplierId,
+  showAddToCartOption = false,
+  defaultAddToCart = false,
+  allowStockEntryForNewItem = false,
+  onSaveProduct,
+  onAddSupplier,
+  onOpenCategoryManager,
+}) => {
+  const { dir, t } = useI18n();
+  const { formatMoney, symbol } = useCurrency();
+  const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
+  const businessTypeConfig = getBusinessTypeConfig(businessType);
+  const [itemSettings] = useItemSettings(activeStoreId);
+
+  const showImageUI = itemSettings.enableProductImages;
+  const showBarcodeUI = itemSettings.barcodeScanning;
+  const showExpiryUI = itemSettings.trackExpiryDate;
+  const autoZeroMargin = itemSettings.autoSetSellingPriceZeroMargin;
+  const canSellBelowCost = itemSettings.canSellBelowBuyingPrice;
+
+  const consolidatedCategories = React.useMemo(() => {
+    const categoryMap = new Map<string, Set<string>>();
+
+    (categories || []).forEach((cat: any) => {
+      if (!cat.name) return;
+      const cName = cat.name.trim();
+      if (!categoryMap.has(cName)) {
+        categoryMap.set(cName, new Set());
+      }
+      const subSet = categoryMap.get(cName)!;
+      (cat.subcategories || []).forEach((sub: string) => {
+        if (sub) subSet.add(sub.trim());
+      });
+    });
+
+    (products || []).forEach((prod) => {
+      const catName = prod.category ? prod.category.trim() : 'General';
+      const subName = prod.subcategory ? prod.subcategory.trim() : '';
+      if (!categoryMap.has(catName)) {
+        categoryMap.set(catName, new Set());
+      }
+      if (subName) {
+        categoryMap.get(catName)!.add(subName);
+      }
+    });
+
+    const result: { id: string; name: string; subcategories: string[] }[] = [];
+    categoryMap.forEach((subSet, catName) => {
+      const subs = Array.from(subSet).sort((a, b) => a.localeCompare(b));
+      result.push({
+        id: `cat-${catName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
+        name: catName,
+        subcategories: subs.length > 0 ? subs : ['General'],
+      });
+    });
+
+    return result.sort((a, b) => a.name.localeCompare(b.name));
+  }, [categories, products]);
+
+  const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
+  const [addToCartAfterSave, setAddToCartAfterSave] = useState<boolean>(defaultAddToCart);
+  const [productFormError, setProductFormError] = useState<string | null>(null);
+
+  const [isCustomCategoryInput, setIsCustomCategoryInput] = useState(false);
+  const [customCategoryName, setCustomCategoryName] = useState('');
+  const [isCustomSubcategoryInput, setIsCustomSubcategoryInput] = useState(false);
+  const [customSubcategoryName, setCustomSubcategoryName] = useState('');
+  const [isCustomSupplierInput, setIsCustomSupplierInput] = useState(false);
+  const [customSupplierName, setCustomSupplierName] = useState('');
+
+  // Image / AI Scan / Camera States
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const modalAiCameraInputRef = useRef<HTMLInputElement>(null);
+  const modalAiGalleryInputRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [isAiIdentifying, setIsAiIdentifying] = useState(false);
+  const [aiIdentifyResult, setAiIdentifyResult] = useState<string | null>(null);
+  const [aiIdentifyError, setAiIdentifyError] = useState<string | null>(null);
+  const [aiCooldownSeconds, setAiCooldownSeconds] = useState<number>(0);
+  const aiScanInFlightRef = useRef<boolean>(false);
+  const lastAiScanTapRef = useRef<number>(0);
+  const lastFailedScanRef = useRef<{
+    visionImageDataUrl: string;
+    thumbnailDataUrl: string;
+    sourceFileName?: string;
+  } | null>(null);
+
+  const [aiModalReview, setAiModalReview] = useState<{
+    name: string;
+    category: string;
+    subcategory: string;
+    barcode: string;
+    sku: string;
+    unit: string;
+    costPrice: string;
+    sellingPrice: string;
+    notes: string;
+    attachThumbnail: boolean;
+    thumbnailDataUrl: string;
+    clarityWarning?: string;
+    existingMatchName?: string;
+  } | null>(null);
+
+  const [isDragOverPhoto, setIsDragOverPhoto] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
+  const [showImageStudioModal, setShowImageStudioModal] = useState(false);
+
+  // Live Camera Modal
+  const [showLiveCameraModal, setShowLiveCameraModal] = useState(false);
+  const [cameraFacingMode, setCameraFacingMode] = useState<'environment' | 'user'>('environment');
+  const [cameraStreamError, setCameraStreamError] = useState<string | null>(null);
+
+  // On-the-fly New Supplier Modal
+  const [showAddSupplierModal, setShowAddSupplierModal] = useState(false);
+  const [newSupName, setNewSupName] = useState('');
+  const [newSupContact, setNewSupContact] = useState('');
+  const [newSupPhone, setNewSupPhone] = useState('');
+  const [newSupEmail, setNewSupEmail] = useState('');
+  const [newSupAddress, setNewSupAddress] = useState('');
+
+  useEffect(() => {
+    if (aiCooldownSeconds <= 0) return;
+    const timer = window.setTimeout(() => {
+      setAiCooldownSeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [aiCooldownSeconds]);
+
+  // Initialize form product whenever modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+
+    setIsCustomCategoryInput(false);
+    setCustomCategoryName('');
+    setIsCustomSubcategoryInput(false);
+    setCustomSubcategoryName('');
+    setIsCustomSupplierInput(false);
+    setCustomSupplierName('');
+    setShowAddSupplierModal(false);
+    setShowLiveCameraModal(false);
+    setShowImageStudioModal(false);
+    setAiModalReview(null);
+    setAiIdentifyError(null);
+    setAiIdentifyResult(null);
+    setProductFormError(null);
+    setAddToCartAfterSave(defaultAddToCart);
+
+    if (initialProduct) {
+      setEditingProduct({
+        ...initialProduct,
+        name: initialProduct.name ?? initialName ?? '',
+        costPrice:
+          initialProduct.costPrice === 0 || (initialProduct.costPrice as any) === '0'
+            ? ('' as any)
+            : initialProduct.costPrice,
+        sellingPrice:
+          initialProduct.sellingPrice === 0 || (initialProduct.sellingPrice as any) === '0'
+            ? ('' as any)
+            : initialProduct.sellingPrice,
+        profitMargin:
+          initialProduct.profitMargin !== undefined
+            ? initialProduct.profitMargin
+            : initialProduct.costPrice && initialProduct.costPrice > 0 && initialProduct.sellingPrice
+            ? Math.round(((initialProduct.sellingPrice - initialProduct.costPrice) / initialProduct.costPrice) * 100)
+            : autoZeroMargin
+            ? 0
+            : 30,
+        stockQuantity:
+          initialProduct.stockQuantity === 0 || (initialProduct.stockQuantity as any) === '0'
+            ? ('' as any)
+            : initialProduct.stockQuantity,
+        minStockAlert:
+          initialProduct.minStockAlert === 0 || (initialProduct.minStockAlert as any) === '0'
+            ? ('' as any)
+            : initialProduct.minStockAlert,
+      });
+    } else {
+      const autoCode = generateAutoBarcode();
+      const defaultCat = initialCategory || consolidatedCategories[0]?.name || 'General';
+      const defaultSub =
+        initialSubcategory ||
+        consolidatedCategories.find((c) => c.name === defaultCat)?.subcategories[0] ||
+        'General';
+      const activeSup = suppliers.find((s) => s.id === defaultSupplierId) || suppliers[0];
+
+      setEditingProduct({
+        id: `prod-${Date.now()}`,
+        name: initialName.trim(),
+        sku: `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
+        barcode: autoCode,
+        category: defaultCat,
+        subcategory: defaultSub,
+        sizeCapacity: '',
+        description: '',
+        costPrice: '' as any,
+        sellingPrice: '' as any,
+        profitMargin: autoZeroMargin ? 0 : 30,
+        stockQuantity: '' as any,
+        minStockAlert: '' as any,
+        unit: businessTypeConfig.defaultUnit || 'pcs',
+        supplierId: activeSup?.id || '',
+        supplierName: activeSup?.name || 'Direct Wholesale',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }, [isOpen, initialProduct, initialName, initialCategory, initialSubcategory, defaultSupplierId, defaultAddToCart]);
+
+  // Stop live camera stream on unmount or close
+  const stopLiveCamera = () => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch (_) {}
+      });
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setShowLiveCameraModal(false);
+    setCameraStreamError(null);
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      stopLiveCamera();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (showLiveCameraModal && videoRef.current && mediaStreamRef.current) {
+      if (videoRef.current.srcObject !== mediaStreamRef.current) {
+        videoRef.current.srcObject = mediaStreamRef.current;
+        videoRef.current.play().catch(() => {});
+      }
+    }
+  }, [showLiveCameraModal]);
+
+  const startLiveCamera = async (facing: 'environment' | 'user' = 'environment') => {
+    setCameraStreamError(null);
+    setShowLiveCameraModal(true);
+
+    try {
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch (_) {}
+        });
+        mediaStreamRef.current = null;
+      }
+
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('DEVICE_UNSUPPORTED');
+      }
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facing },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+      } catch (firstErr: any) {
+        if (firstErr?.name === 'OverconstrainedError' || firstErr?.name === 'ConstraintNotSatisfiedError') {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        } else {
+          throw firstErr;
+        }
+      }
+
+      mediaStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.onloadedmetadata = () => {
+          videoRef.current?.play().catch(() => {});
+        };
+        await videoRef.current.play().catch(() => {});
+      }
+    } catch (err: any) {
+      let friendlyMessage = 'Unable to access camera. Please check camera permissions or choose a photo from the gallery.';
+      const errorName = err?.name || '';
+      const errorMessage = String(err?.message || '');
+
+      if (
+        errorName === 'NotAllowedError' ||
+        errorName === 'PermissionDeniedError' ||
+        errorMessage.toLowerCase().includes('denied') ||
+        errorMessage.toLowerCase().includes('permission')
+      ) {
+        friendlyMessage = 'Camera permission was denied. Please allow camera access in your browser site settings or use Phone Gallery / Browse instead.';
+      } else if (
+        errorName === 'NotFoundError' ||
+        errorName === 'DevicesNotFoundError' ||
+        errorMessage.toLowerCase().includes('not found')
+      ) {
+        friendlyMessage = 'No camera or video capture hardware detected on this device. You can upload photos using Phone Gallery or Browse.';
+      } else if (errorName === 'NotReadableError' || errorName === 'TrackStartError') {
+        friendlyMessage = 'Camera is currently in use by another app or browser tab. Please close other camera apps and retry.';
+      } else if (errorMessage === 'DEVICE_UNSUPPORTED' || errorName === 'TypeError') {
+        friendlyMessage = 'Live camera stream is not supported on this browser or connection. Please use the Phone Gallery button to upload photos.';
+      } else if (errorName === 'SecurityError') {
+        friendlyMessage = 'Camera access is blocked by security or iframe permissions. Please use the Phone Gallery button.';
+      } else if (err?.message) {
+        friendlyMessage = `Camera error: ${err.message}. Please switch to Phone Gallery or Browse instead.`;
+      }
+
+      setCameraStreamError(friendlyMessage);
+    }
+  };
+
+  const toggleCameraFacing = () => {
+    const nextFacing = cameraFacingMode === 'environment' ? 'user' : 'environment';
+    setCameraFacingMode(nextFacing);
+    startLiveCamera(nextFacing);
+  };
+
+  const normalizeAiUnit = (rawUnit?: string): string => {
+    const u = String(rawUnit || 'pcs').trim().toLowerCase();
+    if (u === 'piece' || u === 'pieces' || u === 'pc' || u === 'pcs') return 'pcs';
+    if (u === 'box' || u === 'boxes' || u === 'carton' || u === 'cartons') return 'box';
+    if (u === 'pack' || u === 'packs' || u === 'packet' || u === 'packets') return 'pack';
+    if (u === 'kg' || u === 'kgs' || u === 'kilogram' || u === 'kilograms') return 'kg';
+    if (u === 'm' || u === 'meter' || u === 'meters' || u === 'metre' || u === 'metres') return 'm';
+    if (u === 'l' || u === 'liter' || u === 'liters' || u === 'litre' || u === 'litres') return 'liters';
+    if (u === 'pair' || u === 'pairs') return 'pair';
+    if (u === 'bottle' || u === 'bottles') return 'bottle';
+    return u || 'pcs';
+  };
+
+  const runModalAiScanFromDataUrl = async (
+    visionImageDataUrl: string,
+    thumbnailDataUrl: string,
+    sourceFileName?: string
+  ) => {
+    const now = Date.now();
+    if (!visionImageDataUrl || aiScanInFlightRef.current || aiCooldownSeconds > 0) return;
+    if (now - lastAiScanTapRef.current < 800) return;
+
+    lastAiScanTapRef.current = now;
+    aiScanInFlightRef.current = true;
+    setIsAiIdentifying(true);
+    setAiIdentifyError(null);
+    setAiIdentifyResult(null);
+    lastFailedScanRef.current = {
+      visionImageDataUrl,
+      thumbnailDataUrl,
+      sourceFileName,
+    };
+
+    try {
+      const storeCategories = Array.from(
+        new Set([
+          ...(consolidatedCategories || []).map((c) => c.name),
+          ...(products || []).map((p) => p.category).filter(Boolean),
+        ])
+      );
+
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 22000);
+      let response: Response;
+      try {
+        response = await fetch('/api/ai/identify-product', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            imageBase64: visionImageDataUrl,
+            fileName: sourceFileName || '',
+            hintCategory: editingProduct?.category || storeCategories[0] || 'Electronics',
+            storeCategories,
+            allowPartialOnUnclear: true,
+            existingProducts: products.map((p) => ({
+              id: p.id,
+              name: p.name,
+              sku: p.sku,
+              barcode: p.barcode,
+              sellingPrice: p.sellingPrice,
+              costPrice: p.costPrice,
+              category: p.category,
+              stockQuantity: p.stockQuantity,
+              unit: p.unit,
+            })),
+          }),
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+
+      const parsed = await parseAiHttpResponse<any>(
+        response,
+        'Could not scan photo with AI. Ensure clear lighting or fill in the item fields manually.',
+        RATE_LIMIT_SCANNER_MESSAGE
+      );
+      if (!parsed.ok || !parsed.data) {
+        if (parsed.isRateLimited) {
+          setAiCooldownSeconds(5);
+        }
+        setAiIdentifyError(parsed.errorMessage);
+        return;
+      }
+
+      const data = parsed.data;
+      lastFailedScanRef.current = null;
+
+      const matchedCat =
+        storeCategories.find(
+          (c) => c.toLowerCase() === String(data.suggestedCategory || data.category || '').trim().toLowerCase()
+        ) ||
+        String(data.suggestedCategory || data.category || '').trim() ||
+        editingProduct?.category ||
+        storeCategories[0] ||
+        'Electronics';
+
+      const matchedProductObj = data.matchedProductId
+        ? products.find((p) => p.id === data.matchedProductId)
+        : undefined;
+
+      const parsedPrice = Number(data.suggestedPriceKSh);
+      const parsedCost = Number(data.suggestedCostKSh);
+
+      setAiModalReview({
+        name: String(data.suggestedName || data.name || '').trim(),
+        category: matchedCat,
+        subcategory: String(data.subcategory || '').trim() || editingProduct?.subcategory || 'General',
+        barcode: String(data.suggestedBarcode || '').replace(/[^0-9A-Za-z\-]/g, '').trim(),
+        sku: String(data.suggestedSku || '').trim(),
+        unit: normalizeAiUnit(data.suggestedUnit || data.unit || editingProduct?.unit),
+        costPrice: Number.isFinite(parsedCost) && parsedCost > 0 ? String(Math.round(parsedCost)) : '',
+        sellingPrice: Number.isFinite(parsedPrice) && parsedPrice > 0 ? String(Math.round(parsedPrice)) : '',
+        notes: String(data.suggestedNotes || data.description || '').trim(),
+        attachThumbnail: Boolean(thumbnailDataUrl && thumbnailDataUrl.length < 95000),
+        thumbnailDataUrl: thumbnailDataUrl || '',
+        clarityWarning: data.isUnclearImage
+          ? String(data.clarityMessage || '').trim() ||
+            'Photo looks blurry or obscured. Review or edit the fields below before applying, or retake a clearer photo.'
+          : undefined,
+        existingMatchName: matchedProductObj?.name,
+      });
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      const hitRateLimit = isRateLimitTextOrStatus(undefined, msg);
+      if (hitRateLimit) {
+        setAiCooldownSeconds(5);
+      }
+      setAiIdentifyError(
+        hitRateLimit
+          ? RATE_LIMIT_SCANNER_MESSAGE
+          : err?.name === 'AbortError'
+          ? 'AI image scan timed out. Tap Retry or enter item details manually.'
+          : msg || 'Unable to scan photo right now. Check your connection or enter item details manually.'
+      );
+    } finally {
+      aiScanInFlightRef.current = false;
+      setIsAiIdentifying(false);
+    }
+  };
+
+  const handleRetryFailedAiScan = () => {
+    if (aiScanInFlightRef.current || isAiIdentifying || aiCooldownSeconds > 0) return;
+    const last = lastFailedScanRef.current;
+    if (!last) return;
+    runModalAiScanFromDataUrl(last.visionImageDataUrl, last.thumbnailDataUrl, last.sourceFileName);
+  };
+
+  const processImageFile = async (file: File) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/') && !file.name.match(/\.(jpg|jpeg|png|webp|gif|heic|heif|bmp|svg|avif)$/i)) {
+      setAiIdentifyError('Please select a valid image file (JPG, PNG, WEBP, GIF, HEIC).');
+      return;
+    }
+
+    setIsUploadingPhoto(true);
+    setAiIdentifyError(null);
+
+    try {
+      const compressedDataUrl = await optimizeImageFile(file, 720, 0.8);
+      const thumbnailDataUrl = await optimizeImageFile(file, 320, 0.62);
+
+      if (!compressedDataUrl || compressedDataUrl.length < 50) {
+        throw new Error('Image could not be compressed');
+      }
+
+      setIsUploadingPhoto(false);
+      await runModalAiScanFromDataUrl(compressedDataUrl, thumbnailDataUrl || compressedDataUrl, file.name);
+    } catch (err) {
+      setIsUploadingPhoto(false);
+      setAiIdentifyError('Could not process this image file. Please try taking a fresh photo.');
+    }
+  };
+
+  const handlePhotoSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processImageFile(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleModalAiFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!file.type.startsWith('image/') && !file.name.match(/\.(jpg|jpeg|png|webp|gif|heic|heif|bmp|svg|avif)$/i)) {
+      setAiIdentifyError('Please select a valid image file (JPG, PNG, WEBP, HEIC).');
+      return;
+    }
+
+    setIsAiIdentifying(true);
+    setAiIdentifyError(null);
+    setAiIdentifyResult(null);
+
+    try {
+      const [visionDataUrl, thumbnailDataUrl] = await Promise.all([
+        optimizeImageFile(file, 720, 0.8),
+        optimizeImageFile(file, 320, 0.62),
+      ]);
+
+      if (!visionDataUrl || visionDataUrl.length < 50) {
+        throw new Error('Could not read the selected photo.');
+      }
+
+      await runModalAiScanFromDataUrl(visionDataUrl, thumbnailDataUrl || visionDataUrl, file.name);
+    } catch (err) {
+      setIsAiIdentifying(false);
+      setAiIdentifyError('Could not process this image file. Please try taking a clearer photo.');
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handlePaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.indexOf('image') !== -1) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            processImageFile(file);
+            break;
+          }
+        }
+      }
+    };
+
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [isOpen]);
+
+  const captureLiveCameraSnap = () => {
+    if (!videoRef.current) return;
+    const video = videoRef.current;
+
+    let width = video.videoWidth || video.clientWidth || 640;
+    let height = video.videoHeight || video.clientHeight || 480;
+
+    if (width <= 10 || height <= 10) {
+      setCameraStreamError('Camera is still focusing/loading. Please wait a second and tap snap again.');
+      return;
+    }
+
+    const MAX_DIM = 800;
+    if (width > MAX_DIM || height > MAX_DIM) {
+      if (width > height) {
+        height = Math.round((height * MAX_DIM) / width);
+        width = MAX_DIM;
+      } else {
+        width = Math.round((width * MAX_DIM) / height);
+        height = MAX_DIM;
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { alpha: false });
+
+    if (ctx) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'medium';
+      ctx.drawImage(video, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+
+      canvas.width = 0;
+      canvas.height = 0;
+      stopLiveCamera();
+
+      if (dataUrl && dataUrl.length > 100) {
+        runModalAiScanFromDataUrl(dataUrl, dataUrl, `Camera_Product_${Date.now()}`);
+      }
+    }
+  };
+
+  const handleClearPhotoAndMemory = () => {
+    if (galleryInputRef.current) galleryInputRef.current.value = '';
+    setEditingProduct((prev) => (prev ? { ...prev, imageUrl: '' } : null));
+    setAiIdentifyResult(null);
+    setAiIdentifyError(null);
+    setIsAiIdentifying(false);
+    setIsUploadingPhoto(false);
+  };
+
+  const handleApplyAiReviewToForm = () => {
+    if (!aiModalReview) return;
+    const catName = aiModalReview.category.trim();
+    const catInList = consolidatedCategories.find((c) => c.name.toLowerCase() === catName.toLowerCase());
+    if (catName && !catInList) {
+      setIsCustomCategoryInput(true);
+      setCustomCategoryName(catName);
+    } else if (catInList) {
+      setIsCustomCategoryInput(false);
+      setCustomCategoryName('');
+    }
+
+    const parsedCost = parseFloat(aiModalReview.costPrice);
+    const parsedSelling = parseFloat(aiModalReview.sellingPrice);
+    const hasCost = Number.isFinite(parsedCost) && parsedCost > 0;
+    const hasSelling = Number.isFinite(parsedSelling) && parsedSelling > 0;
+
+    setEditingProduct((prev) => {
+      if (!prev) return prev;
+      const nextCost = hasCost ? Math.round(parsedCost) : prev.costPrice;
+      const numericCost = Number(nextCost) || 0;
+      const nextSelling =
+        autoZeroMargin && hasCost && numericCost > 0
+          ? numericCost
+          : hasSelling
+          ? Math.round(parsedSelling)
+          : prev.sellingPrice;
+      const numericSelling = Number(nextSelling) || 0;
+      const nextMargin =
+        autoZeroMargin && numericCost > 0
+          ? 0
+          : numericCost > 0 && numericSelling > 0
+          ? Math.round(((numericSelling - numericCost) / numericCost) * 100)
+          : prev.profitMargin;
+
+      return {
+        ...prev,
+        name: aiModalReview.name.trim() || prev.name || '',
+        category: (catInList ? catInList.name : catName) || prev.category || 'Electronics',
+        subcategory:
+          aiModalReview.subcategory.trim() ||
+          catInList?.subcategories?.[0] ||
+          prev.subcategory ||
+          'General',
+        unit: aiModalReview.unit || prev.unit || 'pcs',
+        barcode: aiModalReview.barcode.trim() || prev.barcode || '',
+        sku: aiModalReview.sku.trim() || prev.sku || '',
+        costPrice: nextCost,
+        sellingPrice: nextSelling,
+        profitMargin: nextMargin,
+        description: aiModalReview.notes.trim() || prev.description || '',
+        imageUrl:
+          showImageUI && aiModalReview.attachThumbnail && aiModalReview.thumbnailDataUrl
+            ? aiModalReview.thumbnailDataUrl
+            : prev.imageUrl,
+      };
+    });
+
+    const appliedLabel = aiModalReview.name.trim() || 'AI suggested fields';
+    setAiModalReview(null);
+    setAiIdentifyError(null);
+    setAiIdentifyResult(`Applied verified AI details for "${appliedLabel}" to the form.`);
+  };
+
+  const handleSaveNewSupplier = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSupName.trim()) return;
+
+    const createdSupplier: Supplier = {
+      id: `sup-${Date.now()}`,
+      name: newSupName.trim(),
+      contactPerson: newSupContact.trim() || 'General Sales Dept',
+      phone: newSupPhone.trim() || 'N/A',
+      email: newSupEmail.trim() || 'contact@supplier.com',
+      address: newSupAddress.trim() || 'Wholesale Industrial District',
+      totalSuppliedValue: 0,
+    };
+
+    if (onAddSupplier) {
+      onAddSupplier(createdSupplier);
+    }
+
+    if (editingProduct) {
+      setEditingProduct((prev) =>
+        prev
+          ? {
+              ...prev,
+              supplierId: createdSupplier.id,
+              supplierName: createdSupplier.name,
+            }
+          : prev
+      );
+    }
+
+    setIsCustomSupplierInput(false);
+    setCustomSupplierName('');
+    setNewSupName('');
+    setNewSupContact('');
+    setNewSupPhone('');
+    setNewSupEmail('');
+    setNewSupAddress('');
+    setShowAddSupplierModal(false);
+  };
+
+  const handleGenerateBarcodeInForm = () => {
+    if (editingProduct) {
+      setEditingProduct({
+        ...editingProduct,
+        barcode: generateAutoBarcode(),
+      });
+    }
+  };
+
+  const isNewItem = React.useMemo(() => {
+    if (!editingProduct) return true;
+    if (!editingProduct.id) return true;
+    return !products.some((p) => p.id === editingProduct.id);
+  }, [editingProduct, products]);
+
+  const handleSubmitProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct || !editingProduct.name?.trim()) {
+      setProductFormError('Please enter a product or item name before saving.');
+      return;
+    }
+
+    const finalCat =
+      isCustomCategoryInput && customCategoryName.trim()
+        ? customCategoryName.trim()
+        : editingProduct.category || 'General';
+
+    const finalSub =
+      isCustomSubcategoryInput && customSubcategoryName.trim()
+        ? customSubcategoryName.trim()
+        : editingProduct.subcategory || 'General';
+
+    const parseNum = (val: any, defaultVal = 0) => {
+      if (val === '' || val === undefined || val === null) return defaultVal;
+      const parsed = parseFloat(String(val));
+      return isNaN(parsed) ? defaultVal : parsed;
+    };
+
+    const parseIntNum = (val: any, defaultVal = 0) => {
+      if (val === '' || val === undefined || val === null) return defaultVal;
+      const parsed = parseInt(String(val), 10);
+      return isNaN(parsed) ? defaultVal : parsed;
+    };
+
+    let finalSupplierId = editingProduct.supplierId;
+    let finalSupplierName = editingProduct.supplierName || 'Direct Wholesale';
+
+    if (isCustomSupplierInput && customSupplierName.trim()) {
+      const supName = customSupplierName.trim();
+      const existing = suppliers.find((s) => s.name.toLowerCase().trim() === supName.toLowerCase().trim());
+      if (existing) {
+        finalSupplierId = existing.id;
+        finalSupplierName = existing.name;
+      } else {
+        const createdSupplier: Supplier = {
+          id: `sup-${Date.now()}`,
+          name: supName,
+          contactPerson: 'General Sales Dept',
+          phone: 'N/A',
+          email: 'contact@supplier.com',
+          address: 'Wholesale Industrial District',
+          totalSuppliedValue: 0,
+        };
+        if (onAddSupplier) {
+          onAddSupplier(createdSupplier);
+        }
+        finalSupplierId = createdSupplier.id;
+        finalSupplierName = createdSupplier.name;
+      }
+    } else if (!finalSupplierId && suppliers.length > 0) {
+      finalSupplierId = suppliers[0].id;
+      finalSupplierName = suppliers[0].name;
+    }
+
+    const cleanProdName = (editingProduct.name || '').trim();
+    const finalProdName =
+      !cleanProdName || /^scanned\s*item$/i.test(cleanProdName) || /^unknown\s*product$/i.test(cleanProdName)
+        ? `${finalCat} Item #${editingProduct.sku?.slice(-4) || '101'}`
+        : cleanProdName;
+
+    const cleanProdDesc = (editingProduct.description || '').trim();
+    const finalProdDesc =
+      !cleanProdDesc || cleanProdDesc.toLowerCase() === finalProdName.toLowerCase()
+        ? `${finalProdName} (${finalCat} - ${finalSub}). Saved to inventory.`
+        : cleanProdDesc;
+
+    const finalCost = parseNum(editingProduct.costPrice, 0);
+    const finalSelling =
+      autoZeroMargin && finalCost > 0 && (!editingProduct.sellingPrice || Number(editingProduct.sellingPrice) <= 0)
+        ? finalCost
+        : parseNum(editingProduct.sellingPrice, 0);
+
+    if (!canSellBelowCost && finalCost > 0 && finalSelling > 0 && finalSelling < finalCost) {
+      setProductFormError(
+        `Blocked: Selling price (${formatMoney(finalSelling)}) cannot be lower than buying price (${formatMoney(finalCost)}) while "Can Sell Below Buying Price" is OFF.`
+      );
+      return;
+    }
+    setProductFormError(null);
+
+    const parsedMarginNum = parseFloat(String(editingProduct.profitMargin));
+    const safeDefaultMargin = autoZeroMargin ? 0 : 30;
+    const computedMargin =
+      finalCost > 0 && finalSelling > 0
+        ? Math.round(((finalSelling - finalCost) / finalCost) * 100)
+        : Number.isFinite(parsedMarginNum)
+        ? parsedMarginNum
+        : safeDefaultMargin;
+
+    const enteredStock = parseIntNum(editingProduct.stockQuantity, 0);
+    const finalStock =
+      showAddToCartOption && addToCartAfterSave && isNewItem && enteredStock <= 0
+        ? 1
+        : enteredStock;
+
+    const nowIso = new Date().toISOString();
+    const prodToSave: Product = {
+      ...(editingProduct as Product),
+      id: editingProduct.id || `prod-${Date.now()}`,
+      barcode: editingProduct.barcode || editingProduct.sku || generateAutoBarcode(),
+      name: finalProdName,
+      description: finalProdDesc,
+      category: finalCat,
+      subcategory: finalSub,
+      supplierId: finalSupplierId,
+      supplierName: finalSupplierName,
+      costPrice: finalCost,
+      sellingPrice: finalSelling,
+      profitMargin: computedMargin,
+      stockQuantity: finalStock,
+      minStockAlert: parseIntNum(editingProduct.minStockAlert, 0),
+      expiryDate: showExpiryUI && editingProduct.expiryDate ? editingProduct.expiryDate.trim() : undefined,
+      imageUrl: showImageUI ? editingProduct.imageUrl || '' : '',
+      createdAt: editingProduct.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    onSaveProduct(prodToSave, {
+      addToCart: showAddToCartOption ? addToCartAfterSave : false,
+    });
+    onClose();
+  };
+
+  if (!isOpen || !editingProduct) return null;
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-[2000] bg-slate-950/90 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            onClose();
+          }
+        }}
+      >
+        <div
+          dir={dir}
+          className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-slate-100 my-auto relative z-[2010]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/50 shrink-0">
+            <div>
+              <h3 className="font-bold text-slate-200 text-base">
+                {isNewItem ? t('inventory.addNewInventoryItem') : t('inventory.editItemDetails')}
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                {showAddToCartOption
+                  ? 'Add missing item to store inventory and active checkout cart'
+                  : 'Use phone camera or enter product details manually'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onClose();
+                }}
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
+                title="Close Modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleSubmitProduct} className="flex flex-col flex-1 overflow-hidden min-h-0">
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              {productFormError && (
+                <div className="bg-rose-950/90 border border-rose-500/70 rounded-xl px-3.5 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span className="font-semibold">{productFormError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setProductFormError(null)}
+                    className="text-rose-300 hover:text-white p-1 shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* AI Image Scanner Bar & Non-Destructive Review Card */}
+              <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3.5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-blue-400 shrink-0" />
+                      <span>AI Item Image Scanner</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Snap packaging or upload a photo to extract item name, category, barcode, unit &amp; notes for review before applying.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isAiIdentifying || aiCooldownSeconds > 0}
+                      onClick={() => modalAiCameraInputRef.current?.click()}
+                      className="bg-blue-600/20 border border-blue-500/50 text-blue-300 hover:bg-blue-600/30 disabled:opacity-50 rounded-xl px-3 py-2 flex items-center gap-2 text-xs font-bold whitespace-nowrap cursor-pointer transition"
+                    >
+                      <Camera className="w-4 h-4 shrink-0" />
+                      <span>Scan with AI Camera</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isAiIdentifying || aiCooldownSeconds > 0}
+                      onClick={() => modalAiGalleryInputRef.current?.click()}
+                      className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 disabled:opacity-50 rounded-xl px-3 py-2 flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer transition"
+                    >
+                      <Upload className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+                      <span>Upload Photo</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isAiIdentifying || aiCooldownSeconds > 0}
+                      onClick={() => startLiveCamera('environment')}
+                      className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 disabled:opacity-50 rounded-xl px-2.5 py-2 flex items-center gap-1 text-xs font-semibold whitespace-nowrap cursor-pointer transition"
+                      title="Open live camera viewfinder"
+                    >
+                      <Video className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                      <span>Webcam</span>
+                    </button>
+                  </div>
+                </div>
+
+                {isAiIdentifying && (
+                  <div className="bg-blue-950/60 border border-blue-500/40 rounded-xl px-3 py-2.5 text-xs text-blue-200 flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+                    <span className="font-semibold">Scanning item with AI...</span>
+                  </div>
+                )}
+
+                {aiIdentifyError && !isAiIdentifying && (
+                  <div className="bg-rose-950/70 border border-rose-500/50 rounded-xl px-3 py-2.5 text-xs text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span className="leading-relaxed">{aiIdentifyError}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                      {lastFailedScanRef.current && (
+                        <button
+                          type="button"
+                          onClick={handleRetryFailedAiScan}
+                          disabled={aiCooldownSeconds > 0 || isAiIdentifying}
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-100 font-bold text-[11px] disabled:opacity-50 transition cursor-pointer"
+                        >
+                          {aiCooldownSeconds > 0 ? `Retry in ${aiCooldownSeconds}s` : 'Retry'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setAiIdentifyError(null)}
+                        className="text-rose-300 hover:text-white p-1 shrink-0 cursor-pointer"
+                        aria-label="Dismiss error"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {aiIdentifyResult && !isAiIdentifying && !aiModalReview && (
+                  <div className="bg-emerald-950/70 border border-emerald-500/40 rounded-xl px-3 py-2 text-xs text-emerald-200 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>{aiIdentifyResult}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAiIdentifyResult(null)}
+                      className="text-emerald-300 hover:text-white p-1 shrink-0 cursor-pointer"
+                      aria-label="Dismiss notice"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {aiModalReview && !isAiIdentifying && (
+                  <div className="bg-slate-900 border border-blue-500/40 rounded-xl p-3.5 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-blue-300 flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Review Extracted Details Before Applying</span>
+                        </div>
+                        {aiModalReview.existingMatchName && (
+                          <p className="text-[11px] text-emerald-300 mt-0.5">
+                            Matched catalog item: <strong>{aiModalReview.existingMatchName}</strong>
+                          </p>
+                        )}
+                      </div>
+                      {showImageUI && aiModalReview.thumbnailDataUrl && (
+                        <img
+                          src={aiModalReview.thumbnailDataUrl}
+                          alt="Scanned item thumbnail"
+                          className="w-11 h-11 rounded-lg object-cover border border-slate-700 shrink-0"
+                        />
+                      )}
+                    </div>
+
+                    {aiModalReview.clarityWarning && (
+                      <div className="bg-amber-950/60 border border-amber-500/40 rounded-lg px-2.5 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <span>{aiModalReview.clarityWarning}</span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Extracted Item Name
+                        </label>
+                        <input
+                          type="text"
+                          value={aiModalReview.name}
+                          placeholder="Verify or type product name..."
+                          onChange={(e) =>
+                            setAiModalReview((prev) => (prev ? { ...prev, name: e.target.value } : prev))
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Suggested Category
+                        </label>
+                        <select
+                          value={aiModalReview.category}
+                          onChange={(e) =>
+                            setAiModalReview((prev) => (prev ? { ...prev, category: e.target.value } : prev))
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                        >
+                          {consolidatedCategories.map((c) => (
+                            <option key={c.id} value={c.name}>
+                              {c.name}
+                            </option>
+                          ))}
+                          {aiModalReview.category &&
+                            !consolidatedCategories.some(
+                              (c) => c.name.toLowerCase() === aiModalReview.category.toLowerCase()
+                            ) && (
+                              <option value={aiModalReview.category}>
+                                {aiModalReview.category} (New)
+                              </option>
+                            )}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Suggested Unit
+                        </label>
+                        <select
+                          value={aiModalReview.unit}
+                          onChange={(e) =>
+                            setAiModalReview((prev) => (prev ? { ...prev, unit: e.target.value } : prev))
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                        >
+                          <option value="pcs">pcs (Pieces)</option>
+                          <option value="box">box (Boxes)</option>
+                          <option value="pack">pack (Packs)</option>
+                          <option value="kg">kg (Kilograms)</option>
+                          <option value="m">m (Meters)</option>
+                          <option value="liters">liters (L)</option>
+                          <option value="pair">pair (Pairs)</option>
+                          <option value="bottle">bottle (Bottles)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Barcode (if visible)
+                        </label>
+                        <input
+                          type="text"
+                          value={aiModalReview.barcode}
+                          placeholder="Keep existing if blank"
+                          onChange={(e) =>
+                            setAiModalReview((prev) => (prev ? { ...prev, barcode: e.target.value } : prev))
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          SKU Code
+                        </label>
+                        <input
+                          type="text"
+                          value={aiModalReview.sku}
+                          placeholder="Auto SKU"
+                          onChange={(e) =>
+                            setAiModalReview((prev) => (prev ? { ...prev, sku: e.target.value } : prev))
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Est. Cost Price ({symbol})
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={aiModalReview.costPrice}
+                          placeholder="Leave blank to keep typed"
+                          onChange={(e) =>
+                            setAiModalReview((prev) => (prev ? { ...prev, costPrice: e.target.value } : prev))
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Est. Selling Price ({symbol})
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={aiModalReview.sellingPrice}
+                          placeholder="Leave blank to keep typed"
+                          onChange={(e) =>
+                            setAiModalReview((prev) => (prev ? { ...prev, sellingPrice: e.target.value } : prev))
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Short Notes / Description
+                        </label>
+                        <input
+                          type="text"
+                          value={aiModalReview.notes}
+                          placeholder="Specifications or variant notes..."
+                          onChange={(e) =>
+                            setAiModalReview((prev) => (prev ? { ...prev, notes: e.target.value } : prev))
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    {showImageUI && aiModalReview.thumbnailDataUrl && (
+                      <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={aiModalReview.attachThumbnail}
+                          onChange={(e) =>
+                            setAiModalReview((prev) =>
+                              prev ? { ...prev, attachThumbnail: e.target.checked } : prev
+                            )
+                          }
+                          className="rounded border-slate-600 bg-slate-950 text-blue-500"
+                        />
+                        <span>Attach compressed photo thumbnail (lightweight &amp; sync-safe)</span>
+                      </label>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setAiModalReview(null)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer transition"
+                      >
+                        Discard
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleApplyAiReviewToForm}
+                        className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Apply to Item Form</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Business-Type Contextual Tip Banner */}
+              <div className="bg-slate-950/90 border border-sky-500/25 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[11px] text-slate-300">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 font-bold shrink-0">
+                    <span>{businessTypeConfig.emoji}</span>
+                    <span>{businessTypeConfig.shortLabel}</span>
+                  </span>
+                  <span>{businessTypeConfig.itemHints.helperBanner}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Name */}
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-200 font-bold mb-1 text-sm">
+                    Product / Item Name <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    placeholder={businessTypeConfig.itemHints.namePlaceholder}
+                    value={editingProduct.name || ''}
+                    onChange={(e) =>
+                      setEditingProduct((prev) => (prev ? { ...prev, name: e.target.value } : prev))
+                    }
+                    className="w-full bg-slate-950 border-2 border-sky-500/70 focus:border-sky-400 rounded-xl px-3.5 py-2.5 text-slate-100 font-bold text-sm focus:outline-none shadow-sm shadow-sky-500/10 placeholder:text-slate-500 placeholder:font-normal"
+                  />
+                </div>
+
+                {/* Category */}
+                <div>
+                  <div className="flex items-center justify-between mb-1 gap-2">
+                    <label className="text-slate-300 font-semibold">Category *</label>
+                    <div className="flex items-center gap-1.5">
+                      {onOpenCategoryManager && !isCustomCategoryInput && (
+                        <button
+                          type="button"
+                          onClick={onOpenCategoryManager}
+                          className="text-slate-300 hover:text-white font-bold text-[11px] flex items-center gap-1 transition bg-slate-800 hover:bg-slate-700 px-2 py-0.5 rounded-lg border border-slate-700 cursor-pointer"
+                          title="Manage, rename, or delete categories & subcategories"
+                        >
+                          <Layers className="w-3 h-3 text-sky-400" /> Manage
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsCustomCategoryInput(!isCustomCategoryInput);
+                          if (!isCustomCategoryInput) {
+                            setCustomCategoryName('');
+                          }
+                        }}
+                        className="text-sky-400 hover:text-sky-300 font-bold text-[11px] flex items-center gap-1 transition bg-sky-950/60 hover:bg-sky-900/80 px-2 py-0.5 rounded-lg border border-sky-800/80 cursor-pointer"
+                      >
+                        {isCustomCategoryInput ? (
+                          <span>← Select Existing</span>
+                        ) : (
+                          <>
+                            <Plus className="w-3 h-3" /> + New Category
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {isCustomCategoryInput ? (
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Groceries, Dairy, Beverages, Stationery..."
+                      value={customCategoryName}
+                      onChange={(e) => {
+                        setCustomCategoryName(e.target.value);
+                        setEditingProduct({
+                          ...editingProduct,
+                          category: e.target.value,
+                        });
+                      }}
+                      className="w-full bg-slate-950 border-2 border-sky-500 rounded-xl px-3 py-2 text-slate-100 font-bold text-xs focus:outline-none"
+                    />
+                  ) : (
+                    <select
+                      value={editingProduct.category || ''}
+                      onChange={(e) => {
+                        const catName = e.target.value;
+                        if (catName === '__NEW__') {
+                          setIsCustomCategoryInput(true);
+                          setCustomCategoryName('');
+                          return;
+                        }
+                        const catObj = consolidatedCategories.find((c) => c.name === catName);
+                        setEditingProduct({
+                          ...editingProduct,
+                          category: catName,
+                          subcategory: catObj?.subcategories[0] || 'General',
+                        });
+                      }}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500 font-medium"
+                    >
+                      {consolidatedCategories.map((c) => (
+                        <option key={c.id} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))}
+                      <option value="__NEW__" className="font-bold text-sky-400 bg-slate-900">
+                        + Add Custom New Category...
+                      </option>
+                    </select>
+                  )}
+                </div>
+
+                {/* Subcategory */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-300 font-semibold">Subcategory</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCustomSubcategoryInput(!isCustomSubcategoryInput);
+                        if (!isCustomSubcategoryInput) {
+                          setCustomSubcategoryName('');
+                        }
+                      }}
+                      className="text-sky-400 hover:text-sky-300 font-bold text-[11px] flex items-center gap-1 transition bg-sky-950/60 hover:bg-sky-900/80 px-2 py-0.5 rounded-lg border border-sky-800/80"
+                    >
+                      {isCustomSubcategoryInput ? (
+                        <span>← Select Existing</span>
+                      ) : (
+                        <>
+                          <Plus className="w-3 h-3" /> + New Subcategory
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {isCustomSubcategoryInput ? (
+                    <input
+                      type="text"
+                      placeholder={businessTypeConfig.itemHints.subcategoryPlaceholder}
+                      value={customSubcategoryName}
+                      onChange={(e) => {
+                        setCustomSubcategoryName(e.target.value);
+                        setEditingProduct({
+                          ...editingProduct,
+                          subcategory: e.target.value,
+                        });
+                      }}
+                      className="w-full bg-slate-950 border-2 border-sky-500 rounded-xl px-3 py-2 text-slate-100 font-bold text-xs focus:outline-none"
+                    />
+                  ) : (
+                    <select
+                      value={editingProduct.subcategory || ''}
+                      onChange={(e) => {
+                        const subName = e.target.value;
+                        if (subName === '__NEW__') {
+                          setIsCustomSubcategoryInput(true);
+                          setCustomSubcategoryName('');
+                          return;
+                        }
+                        setEditingProduct({ ...editingProduct, subcategory: subName });
+                      }}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500 font-medium"
+                    >
+                      {(
+                        consolidatedCategories.find((c) => c.name === editingProduct.category)?.subcategories || ['General']
+                      ).map((sub: string) => (
+                        <option key={sub} value={sub}>
+                          {sub}
+                        </option>
+                      ))}
+                      <option value="__NEW__" className="font-bold text-sky-400 bg-slate-900">
+                        + Add Custom New Subcategory...
+                      </option>
+                    </select>
+                  )}
+                </div>
+
+                {/* Size / Capacity / Business Variant */}
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">
+                    {businessTypeConfig.itemHints.variantLabel}{' '}
+                    <span className="text-slate-500 font-normal">(Optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder={businessTypeConfig.itemHints.variantPlaceholder}
+                    value={editingProduct.sizeCapacity || ''}
+                    onChange={(e) =>
+                      setEditingProduct((prev) => (prev ? { ...prev, sizeCapacity: e.target.value } : prev))
+                    }
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                {/* SKU */}
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">SKU Code</label>
+                  <input
+                    type="text"
+                    value={editingProduct.sku || ''}
+                    onChange={(e) =>
+                      setEditingProduct((prev) => (prev ? { ...prev, sku: e.target.value } : prev))
+                    }
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                {/* Item QR Code Identifier & QR Sheet Printer */}
+                {showBarcodeUI && (
+                  <div className="sm:col-span-2">
+                    <div className="flex justify-between items-center mb-1">
+                      <label className="text-slate-300 font-semibold flex items-center gap-1.5">
+                        <QrCode className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Item QR Code Identifier (SKU / Code)</span>
+                      </label>
+                      {hasWorkerPermission(currentUser, 'canGenerateBarcode') && (
+                        <button
+                          type="button"
+                          onClick={handleGenerateBarcodeInForm}
+                          className="text-sky-400 hover:underline flex items-center gap-1 font-semibold text-[11px] cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" /> Auto-Generate QR Code
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        required
+                        placeholder="e.g. SKU-88912 or 8901234567891"
+                        value={editingProduct.barcode || ''}
+                        onChange={(e) =>
+                          setEditingProduct((prev) => (prev ? { ...prev, barcode: e.target.value } : prev))
+                        }
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono text-sm focus:outline-none focus:border-sky-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          printBarcodeLabels(
+                            editingProduct.name || 'Sample Product',
+                            editingProduct.sellingPrice || 0,
+                            editingProduct.barcode || editingProduct.sku || 'ITEM-001',
+                            8,
+                            true
+                          )
+                        }
+                        className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-3 py-2 rounded-xl text-xs flex items-center gap-1.5 whitespace-nowrap shadow-sm cursor-pointer"
+                        title="Print QR Code Stickers with Price"
+                      >
+                        <QrCode className="w-4 h-4" /> Print QR Sheet
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Cost Price */}
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Cost Price ({symbol})</label>
+                  <input
+                    type="number"
+                    step="1"
+                    placeholder="0"
+                    value={
+                      editingProduct.costPrice === null ||
+                      editingProduct.costPrice === undefined ||
+                      editingProduct.costPrice === 0 ||
+                      (editingProduct.costPrice as any) === '0' ||
+                      (editingProduct.costPrice as any) === ''
+                        ? ''
+                        : editingProduct.costPrice
+                    }
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => {
+                      setProductFormError(null);
+                      let val = e.target.value;
+                      if (val === '') {
+                        setEditingProduct((prev) => (prev ? { ...prev, costPrice: '' as any } : prev));
+                        return;
+                      }
+                      val = val.replace(/^0+(?=\d)/, '');
+                      const costNum = parseFloat(val);
+                      const validCost = isNaN(costNum) ? ('' as any) : costNum;
+                      const rawMargin = parseFloat(String(editingProduct.profitMargin));
+                      const margin = autoZeroMargin ? 0 : Number.isFinite(rawMargin) ? rawMargin : 30;
+                      const newSelling =
+                        typeof validCost === 'number' && validCost > 0
+                          ? autoZeroMargin
+                            ? validCost
+                            : Math.round(validCost * (1 + margin / 100))
+                          : editingProduct.sellingPrice;
+                      setEditingProduct((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              costPrice: val as any,
+                              sellingPrice: newSelling,
+                              profitMargin: autoZeroMargin ? 0 : prev.profitMargin,
+                            }
+                          : prev
+                      );
+                    }}
+                    onBlur={(e) => {
+                      const val = String(e.target.value).trim();
+                      if (val === '' || val === '0') {
+                        setEditingProduct((prev) => (prev ? { ...prev, costPrice: '' as any } : prev));
+                      } else {
+                        const parsed = parseFloat(val);
+                        const validCost = isNaN(parsed) || parsed === 0 ? ('' as any) : Math.max(0, parsed);
+                        const rawMargin = parseFloat(String(editingProduct.profitMargin));
+                        const margin = autoZeroMargin ? 0 : Number.isFinite(rawMargin) ? rawMargin : 30;
+                        const newSelling =
+                          typeof validCost === 'number' && validCost > 0
+                            ? autoZeroMargin
+                              ? validCost
+                              : Math.round(validCost * (1 + margin / 100))
+                            : editingProduct.sellingPrice;
+                        setEditingProduct((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                costPrice: validCost,
+                                sellingPrice: newSelling,
+                                profitMargin: autoZeroMargin ? 0 : prev.profitMargin,
+                              }
+                            : prev
+                        );
+                      }
+                    }}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                {/* Profit Margin (%) Calculator Widget */}
+                <div className="sm:col-span-2 bg-slate-950/80 border border-slate-800 p-3.5 rounded-2xl space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                      <Percent className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Automated Profit Margin / Markup (%)</span>
+                    </label>
+                    <div className="flex items-center gap-1 text-[10px] text-slate-400 font-mono flex-wrap">
+                      <span>Quick Markup:</span>
+                      {[20, 30, 40, 50, 100].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            setProductFormError(null);
+                            const cost = parseFloat(String(editingProduct.costPrice)) || 0;
+                            const newSelling =
+                              cost > 0 ? Math.round(cost * (1 + m / 100)) : editingProduct.sellingPrice || 0;
+                            setEditingProduct((prev) =>
+                              prev ? { ...prev, profitMargin: m, sellingPrice: newSelling } : prev
+                            );
+                          }}
+                          className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer transition ${
+                            editingProduct.profitMargin === m
+                              ? 'bg-sky-600 text-white border-sky-400'
+                              : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          {m}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">Margin Percentage (%)</label>
+                      <input
+                        type="number"
+                        step="1"
+                        placeholder={autoZeroMargin ? '0' : '30'}
+                        value={
+                          editingProduct.profitMargin === null ||
+                          editingProduct.profitMargin === undefined ||
+                          (editingProduct.profitMargin as any) === ''
+                            ? ''
+                            : editingProduct.profitMargin
+                        }
+                        onFocus={(e) => e.target.select()}
+                        onChange={(e) => {
+                          setProductFormError(null);
+                          const val = e.target.value;
+                          const marginNum = val === '' ? 0 : parseFloat(val);
+                          const cost = parseFloat(String(editingProduct.costPrice)) || 0;
+                          const newSelling =
+                            cost > 0
+                              ? Math.round(cost * (1 + (isNaN(marginNum) ? 0 : marginNum) / 100))
+                              : editingProduct.sellingPrice || 0;
+                          setEditingProduct((prev) =>
+                            prev ? { ...prev, profitMargin: val === '' ? ('' as any) : marginNum, sellingPrice: newSelling } : prev
+                          );
+                        }}
+                        className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono text-sm focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">Formula Preview</label>
+                      <div className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-300 font-mono text-xs flex items-center justify-between">
+                        <span>Cost × (1 + Margin%)</span>
+                        <span className="text-emerald-400 font-bold">
+                          {formatMoney(parseFloat(String(editingProduct.costPrice)) || 0)} +{' '}
+                          {editingProduct.profitMargin !== undefined &&
+                          editingProduct.profitMargin !== null &&
+                          (editingProduct.profitMargin as any) !== ''
+                            ? editingProduct.profitMargin
+                            : autoZeroMargin
+                            ? 0
+                            : 30}
+                          %
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Selling Price */}
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Selling Price ({symbol})</label>
+                  <input
+                    type="number"
+                    step="1"
+                    placeholder="0"
+                    value={
+                      editingProduct.sellingPrice === null ||
+                      editingProduct.sellingPrice === undefined ||
+                      editingProduct.sellingPrice === 0 ||
+                      (editingProduct.sellingPrice as any) === '0' ||
+                      (editingProduct.sellingPrice as any) === ''
+                        ? ''
+                        : editingProduct.sellingPrice
+                    }
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => {
+                      setProductFormError(null);
+                      let val = e.target.value;
+                      if (val === '') {
+                        setEditingProduct((prev) => (prev ? { ...prev, sellingPrice: '' as any } : prev));
+                        return;
+                      }
+                      val = val.replace(/^0+(?=\d)/, '');
+                      const sellingNum = parseFloat(val) || 0;
+                      const cost = parseFloat(String(editingProduct.costPrice)) || 0;
+                      const existingMargin = parseFloat(String(editingProduct.profitMargin));
+                      const fallbackMargin = Number.isFinite(existingMargin) ? existingMargin : autoZeroMargin ? 0 : 30;
+                      const newMargin = cost > 0 ? Math.round(((sellingNum - cost) / cost) * 100) : fallbackMargin;
+                      setEditingProduct((prev) =>
+                        prev ? { ...prev, sellingPrice: val as any, profitMargin: newMargin } : prev
+                      );
+                    }}
+                    onBlur={(e) => {
+                      const val = String(e.target.value).trim();
+                      if (val === '' || val === '0') {
+                        setEditingProduct((prev) => (prev ? { ...prev, sellingPrice: '' as any } : prev));
+                      } else {
+                        const parsed = parseFloat(val);
+                        const validSelling = isNaN(parsed) || parsed === 0 ? ('' as any) : Math.max(0, parsed);
+                        const cost = parseFloat(String(editingProduct.costPrice)) || 0;
+                        const existingMargin = parseFloat(String(editingProduct.profitMargin));
+                        const fallbackMargin = Number.isFinite(existingMargin) ? existingMargin : autoZeroMargin ? 0 : 30;
+                        const newMargin =
+                          cost > 0 && typeof validSelling === 'number'
+                            ? Math.round(((validSelling - cost) / cost) * 100)
+                            : fallbackMargin;
+                        setEditingProduct((prev) =>
+                          prev ? { ...prev, sellingPrice: validSelling, profitMargin: newMargin } : prev
+                        );
+                      }
+                    }}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono font-bold text-sky-400 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                {(() => {
+                  const previewCost = parseFloat(String(editingProduct.costPrice)) || 0;
+                  const previewSell = parseFloat(String(editingProduct.sellingPrice)) || 0;
+                  return (
+                    <>
+                      {previewCost > 0 && previewSell > 0 && previewSell < previewCost && (
+                        <div className="sm:col-span-2 bg-rose-950/75 border border-rose-500/60 rounded-xl px-3 py-2.5 text-xs text-rose-200 flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                          <span>
+                            {canSellBelowCost
+                              ? `Warning: Buying cost (${formatMoney(previewCost)}) is higher than selling price (${formatMoney(previewSell)}). Saving will create a negative profit of -${formatMoney(previewCost - previewSell)} per unit.`
+                              : `Blocked by Item Settings: Buying cost (${formatMoney(previewCost)}) is higher than selling price (${formatMoney(previewSell)}). Increase selling price or lower buying cost before saving.`}
+                          </span>
+                        </div>
+                      )}
+                      {autoZeroMargin && (
+                        <div className="sm:col-span-2 bg-indigo-950/60 border border-indigo-500/40 rounded-xl px-3 py-2 text-[11px] text-indigo-200 flex items-center gap-2">
+                          <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                          <span>Auto 0% Margin is ON: Changing Cost Price automatically sets Selling Price equal to Buying Price (0% margin).</span>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+
+                {/* Stock Quantity */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-300 font-semibold">Stock Quantity</label>
+                    {!hasWorkerPermission(currentUser, 'canCountUpdateStockBalance') &&
+                      !(allowStockEntryForNewItem && isNewItem) && (
+                        <span className="text-[10px] text-amber-400 font-mono">Count/Update Restricted</span>
+                      )}
+                  </div>
+                  <input
+                    type="number"
+                    step="1"
+                    placeholder="0"
+                    disabled={
+                      !hasWorkerPermission(currentUser, 'canCountUpdateStockBalance') &&
+                      !(allowStockEntryForNewItem && isNewItem)
+                    }
+                    value={
+                      editingProduct.stockQuantity === null ||
+                      editingProduct.stockQuantity === undefined ||
+                      editingProduct.stockQuantity === 0 ||
+                      (editingProduct.stockQuantity as any) === '0' ||
+                      (editingProduct.stockQuantity as any) === ''
+                        ? ''
+                        : editingProduct.stockQuantity
+                    }
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => {
+                      let val = e.target.value;
+                      if (val === '') {
+                        setEditingProduct((prev) => (prev ? { ...prev, stockQuantity: '' as any } : prev));
+                        return;
+                      }
+                      val = val.replace(/^0+(?=\d)/, '');
+                      setEditingProduct((prev) => (prev ? { ...prev, stockQuantity: val as any } : prev));
+                    }}
+                    onBlur={(e) => {
+                      const val = String(e.target.value).trim();
+                      if (val === '' || val === '0') {
+                        setEditingProduct((prev) => (prev ? { ...prev, stockQuantity: '' as any } : prev));
+                      } else {
+                        const parsed = parseInt(val, 10);
+                        setEditingProduct((prev) =>
+                          prev ? { ...prev, stockQuantity: isNaN(parsed) || parsed === 0 ? ('' as any) : parsed } : prev
+                        );
+                      }
+                    }}
+                    className="w-full bg-slate-950 border border-slate-800 disabled:opacity-60 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                {/* Low Stock Threshold */}
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Min Stock Alert Limit</label>
+                  <input
+                    type="number"
+                    step="1"
+                    placeholder="0"
+                    value={
+                      editingProduct.minStockAlert === null ||
+                      editingProduct.minStockAlert === undefined ||
+                      editingProduct.minStockAlert === 0 ||
+                      (editingProduct.minStockAlert as any) === '0' ||
+                      (editingProduct.minStockAlert as any) === ''
+                        ? ''
+                        : editingProduct.minStockAlert
+                    }
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => {
+                      let val = e.target.value;
+                      if (val === '') {
+                        setEditingProduct((prev) => (prev ? { ...prev, minStockAlert: '' as any } : prev));
+                        return;
+                      }
+                      val = val.replace(/^0+(?=\d)/, '');
+                      setEditingProduct((prev) => (prev ? { ...prev, minStockAlert: val as any } : prev));
+                    }}
+                    onBlur={(e) => {
+                      const val = String(e.target.value).trim();
+                      if (val === '' || val === '0') {
+                        setEditingProduct((prev) => (prev ? { ...prev, minStockAlert: '' as any } : prev));
+                      } else {
+                        const parsed = parseInt(val, 10);
+                        setEditingProduct((prev) =>
+                          prev
+                            ? { ...prev, minStockAlert: isNaN(parsed) || parsed === 0 ? ('' as any) : Math.max(0, parsed) }
+                            : prev
+                        );
+                      }
+                    }}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                {/* Unit */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-slate-300 font-semibold">Unit of Measure</label>
+                    <span className="text-[10px] text-slate-400 font-mono">{businessTypeConfig.itemHints.unitHint}</span>
+                  </div>
+                  <select
+                    value={editingProduct.unit || businessTypeConfig.defaultUnit || 'pcs'}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, unit: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                  >
+                    <option value="pcs">Pieces (pcs)</option>
+                    <option value="bag">Bag (bag)</option>
+                    <option value="m">Meters (m)</option>
+                    <option value="kg">Kilograms (kg)</option>
+                    <option value="liters">Liters (L)</option>
+                    <option value="box">Box (box)</option>
+                    <option value="pack">Pack (pack)</option>
+                    <option value="pair">Pair (pair)</option>
+                    <option value="bottle">Bottle (bottle)</option>
+                    <option value="roll">Roll (roll)</option>
+                    <option value="sheet">Sheet (sheet)</option>
+                    <option value="tin">Tin (tin)</option>
+                    <option value="service">Service (service)</option>
+                    <option value="boxes">Boxes (boxes)</option>
+                    <option value="packs">Packs (packs)</option>
+                  </select>
+                </div>
+
+                {/* Optional Expiry Date (shown only when enabled in Item Settings) */}
+                {showExpiryUI && (
+                  <div className="sm:col-span-2">
+                    <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
+                      <label className="text-slate-300 font-semibold flex items-center gap-1.5 flex-wrap">
+                        <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Expiry Date</span>
+                        {businessTypeConfig.suggestExpiryTracking ? (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300">
+                            Recommended for Pharmacy / Agrovet
+                          </span>
+                        ) : (
+                          <span className="text-slate-500 font-normal">(Optional)</span>
+                        )}
+                      </label>
+                      {editingProduct.expiryDate && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingProduct((prev) => (prev ? { ...prev, expiryDate: '' } : prev))
+                          }
+                          className="text-[11px] text-slate-400 hover:text-rose-400 cursor-pointer"
+                        >
+                          Clear Date
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="date"
+                      value={editingProduct.expiryDate || ''}
+                      onChange={(e) =>
+                        setEditingProduct((prev) =>
+                          prev ? { ...prev, expiryDate: e.target.value } : prev
+                        )
+                      }
+                      className={`w-full bg-slate-950 border rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-amber-500 ${
+                        businessTypeConfig.suggestExpiryTracking && !editingProduct.expiryDate
+                          ? 'border-amber-500/50'
+                          : 'border-slate-800'
+                      }`}
+                    />
+                    {businessTypeConfig.suggestExpiryTracking && !editingProduct.expiryDate && (
+                      <p className="text-[10px] text-amber-300/90 mt-1">
+                        Tip: Enter an expiry date to receive automatic near-expiry and expired batch warnings at checkout and in Inventory.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* KRA eTIMS Tax Classification Selector */}
+                <div className="sm:col-span-2 bg-slate-950/80 border border-slate-800 p-3.5 rounded-2xl space-y-2">
+                  <label className="block text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                    <Percent className="w-3.5 h-3.5 text-amber-400" />
+                    <span>KRA eTIMS Tax Classification</span>
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      { id: 'Standard VAT (16%)', label: '[ A ] Standard VAT (16%)' },
+                      { id: 'Zero-Rated (0%)', label: '[ B ] Zero-Rated (0%)' },
+                      { id: 'Exempt', label: '[ C ] Exempt' },
+                      { id: 'Turnover Tax / Non-VAT', label: '[ E ] Turnover Tax / Non-VAT' },
+                    ].map((taxOpt) => (
+                      <button
+                        key={taxOpt.id}
+                        type="button"
+                        onClick={() => setEditingProduct({ ...editingProduct, kraTaxType: taxOpt.id as any })}
+                        className={`p-2.5 rounded-xl border text-left text-xs transition cursor-pointer ${
+                          (editingProduct.kraTaxType || 'Standard VAT (16%)') === taxOpt.id
+                            ? 'bg-amber-950/80 text-amber-200 border-amber-500 font-bold shadow-sm'
+                            : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
+                        }`}
+                      >
+                        {taxOpt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Supplier */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-300 font-semibold flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Supplier *</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCustomSupplierInput(!isCustomSupplierInput);
+                        if (!isCustomSupplierInput) {
+                          setCustomSupplierName('');
+                        }
+                      }}
+                      className="text-sky-400 hover:text-sky-300 font-bold text-[11px] flex items-center gap-1 transition bg-sky-950/60 hover:bg-sky-900/80 px-2 py-0.5 rounded-lg border border-sky-800/80 cursor-pointer"
+                    >
+                      {isCustomSupplierInput ? (
+                        <span>← Pick Existing</span>
+                      ) : (
+                        <>
+                          <Plus className="w-3 h-3" /> Add Supplier
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {isCustomSupplierInput ? (
+                    <div className="space-y-1.5">
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          required
+                          placeholder="Type new supplier name..."
+                          value={customSupplierName}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCustomSupplierName(val);
+                            setEditingProduct((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    supplierName: val,
+                                  }
+                                : prev
+                            );
+                          }}
+                          className="flex-1 bg-slate-950 border-2 border-sky-500 rounded-xl px-3 py-2 text-slate-100 font-bold text-xs focus:outline-none shadow-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAddSupplierModal(true)}
+                          className="bg-slate-800 hover:bg-slate-700 text-sky-400 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border border-slate-700 shrink-0 cursor-pointer"
+                          title="Open full supplier details form"
+                        >
+                          Details...
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-sky-300">
+                        ✨ New supplier will be automatically created upon saving this item.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex gap-2">
+                      <select
+                        value={editingProduct.supplierId || ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === '__NEW__') {
+                            setShowAddSupplierModal(true);
+                            return;
+                          }
+                          const sup = suppliers.find((s) => s.id === val);
+                          setEditingProduct({
+                            ...editingProduct,
+                            supplierId: sup?.id || '',
+                            supplierName: sup?.name || 'Direct Supplier',
+                          });
+                        }}
+                        className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                      >
+                        {suppliers.length === 0 && (
+                          <option value="">Direct Wholesale</option>
+                        )}
+                        {suppliers.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} {s.contactPerson && s.contactPerson !== 'N/A' ? `(${s.contactPerson})` : ''}
+                          </option>
+                        ))}
+                        <option value="__NEW__" className="font-bold text-sky-400 bg-slate-900">
+                          + Add New Supplier...
+                        </option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddSupplierModal(true)}
+                        className="bg-slate-800 hover:bg-slate-700 text-sky-400 px-3 py-2 rounded-xl text-xs font-bold border border-slate-700 shrink-0 flex items-center gap-1 cursor-pointer"
+                        title="Add new supplier"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Product Image Section */}
+                {showImageUI && (
+                  <div className="sm:col-span-2 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-slate-200 font-bold text-xs">Product Photo</label>
+                      <span className="text-[10px] text-slate-400">
+                        Supports JPG, PNG, WEBP, Camera snap, URL or Ctrl+V paste
+                      </span>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDragOverPhoto(true);
+                      }}
+                      onDragLeave={() => setIsDragOverPhoto(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDragOverPhoto(false);
+                        const file = e.dataTransfer.files?.[0];
+                        if (file) processImageFile(file);
+                      }}
+                      className={`border-2 border-dashed rounded-2xl p-3.5 transition-all ${
+                        isDragOverPhoto
+                          ? 'border-emerald-400 bg-emerald-950/40'
+                          : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row items-center gap-4">
+                        {isUploadingPhoto ? (
+                          <div className="w-20 h-20 rounded-2xl bg-slate-900 flex flex-col items-center justify-center text-sky-400 shrink-0 border border-slate-800">
+                            <Loader2 className="w-6 h-6 animate-spin mb-1" />
+                            <span className="text-[9px] text-slate-400">Loading...</span>
+                          </div>
+                        ) : editingProduct.imageUrl ? (
+                          <div className="relative group shrink-0">
+                            <img
+                              src={editingProduct.imageUrl}
+                              alt="Product Preview"
+                              referrerPolicy="no-referrer"
+                              className="w-20 h-20 rounded-2xl object-cover border-2 border-emerald-500/80 shadow-md cursor-pointer hover:opacity-90 transition"
+                              onClick={() =>
+                                setPreviewImage({
+                                  url: editingProduct.imageUrl!,
+                                  title: editingProduct.name || 'Product Photo Preview',
+                                })
+                              }
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewImage({
+                                  url: editingProduct.imageUrl!,
+                                  title: editingProduct.name || 'Product Photo Preview',
+                                })
+                              }
+                              className="absolute bottom-1 right-1 bg-slate-950/80 hover:bg-slate-900 text-white p-1 rounded-lg shadow-sm border border-slate-700 transition"
+                              title="View Full Size"
+                            >
+                              <ZoomIn className="w-3 h-3 text-slate-200" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingProduct({ ...editingProduct, imageUrl: '' })}
+                              className="absolute -top-2 -right-2 bg-rose-600 hover:bg-rose-500 text-white p-1 rounded-full shadow-lg transition"
+                              title="Remove Photo"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div
+                            onClick={() => galleryInputRef.current?.click()}
+                            className="w-20 h-20 rounded-2xl bg-slate-900 hover:bg-slate-850 border border-dashed border-slate-700 hover:border-emerald-500 flex flex-col items-center justify-center text-slate-400 hover:text-emerald-400 shrink-0 cursor-pointer transition group"
+                            title="Click to select image file"
+                          >
+                            <Upload className="w-6 h-6 mb-1 text-slate-500 group-hover:text-emerald-400 group-hover:-translate-y-0.5 transition" />
+                            <span className="text-[10px] font-bold">Add Photo</span>
+                          </div>
+                        )}
+
+                        <div className="flex-1 w-full space-y-2.5">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                startLiveCamera('environment');
+                              }}
+                              className="bg-emerald-950/90 hover:bg-emerald-900 border border-emerald-700/80 text-emerald-300 font-extrabold px-2.5 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                            >
+                              <Camera className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              Live Camera
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                galleryInputRef.current?.click();
+                              }}
+                              className="bg-sky-950/90 hover:bg-sky-900 border border-sky-700/80 text-sky-300 font-extrabold px-2.5 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                              title="Choose photo from mobile phone gallery or browse computer files"
+                            >
+                              <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                              Phone Gallery
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setShowImageStudioModal(true);
+                              }}
+                              className="bg-purple-950/90 hover:bg-purple-900 border border-purple-700/80 text-purple-300 font-extrabold px-2.5 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                            >
+                              <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                              AI Studio
+                            </button>
+
+                            {editingProduct.imageUrl ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  handleClearPhotoAndMemory();
+                                }}
+                                title="Clear photo"
+                                className="bg-rose-950/80 hover:bg-rose-900 border border-rose-800/80 text-rose-300 font-bold px-2.5 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                Remove
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  galleryInputRef.current?.click();
+                                }}
+                                className="bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-semibold px-2.5 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                Browse
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px] text-slate-400">
+                              <span>Image URL or drop / paste photo here:</span>
+                              {editingProduct.imageUrl && !isAiIdentifying && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    runModalAiScanFromDataUrl(
+                                      editingProduct.imageUrl!,
+                                      editingProduct.imageUrl!,
+                                      editingProduct.name || 'product-photo'
+                                    );
+                                  }}
+                                  className="text-[10px] text-emerald-400 hover:text-emerald-300 font-extrabold flex items-center gap-1 bg-emerald-950 border border-emerald-800 px-2.5 py-0.5 rounded-lg transition hover:bg-emerald-900 cursor-pointer"
+                                >
+                                  <Wand2 className="w-3 h-3" /> Auto-Fill Details with AI
+                                </button>
+                              )}
+                            </div>
+                            <div className="relative">
+                              <input
+                                type="text"
+                                placeholder="https://images.unsplash.com/photo-..."
+                                value={editingProduct.imageUrl || ''}
+                                onChange={(e) =>
+                                  setEditingProduct((prev) => (prev ? { ...prev, imageUrl: e.target.value } : prev))
+                                }
+                                className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 text-xs focus:outline-none focus:border-sky-500 font-mono"
+                              />
+                              {editingProduct.imageUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingProduct({ ...editingProduct, imageUrl: '' })}
+                                  className="absolute right-2 top-2 text-slate-400 hover:text-white"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                            {(() => {
+                              if (!editingProduct.imageUrl) return null;
+                              const conflict = findConflictingProductWithImage(
+                                editingProduct.imageUrl,
+                                editingProduct.id,
+                                products
+                              );
+                              if (!conflict) return null;
+                              return (
+                                <div className="flex items-center gap-1.5 text-[11px] text-amber-400 bg-amber-950/40 border border-amber-800/60 px-2.5 py-1.5 rounded-lg mt-1">
+                                  <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                                  <span>
+                                    Repeated photo: Already used by <strong className="text-white font-medium">"{conflict.name}"</strong>
+                                  </span>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Description */}
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-300 font-semibold mb-1">Item Description</label>
+                  <textarea
+                    rows={2}
+                    placeholder="Brief description of specifications or usage instructions..."
+                    value={editingProduct.description || ''}
+                    onChange={(e) =>
+                      setEditingProduct((prev) => (prev ? { ...prev, description: e.target.value } : prev))
+                    }
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                {/* Bulk Barcode Image Generator & PDF Label Download Integration */}
+                {showBarcodeUI && (
+                  <div className="sm:col-span-2 bg-slate-950/90 border border-sky-900/60 rounded-2xl p-4 space-y-3 shadow-lg">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="p-2 bg-sky-950/80 text-sky-400 rounded-xl border border-sky-800/80">
+                          <QrCode className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="font-bold text-slate-200 text-xs">Barcode & PDF Label Generator</h4>
+                          <p className="text-[11px] text-slate-400">Instantly generate barcodes and download printable PDF sheets for this product or newly added stock</p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isExportBusy}
+                          aria-busy={isActionActive('label-pdf')}
+                          onClick={() => {
+                            void runLockedAction('label-pdf', () => {
+                              const code = editingProduct.sku || editingProduct.barcode || generateAutoBarcode();
+                              if (!editingProduct.sku && !editingProduct.barcode) {
+                                setEditingProduct((prev) => (prev ? { ...prev, sku: code, barcode: code } : prev));
+                              }
+                              printBatchBarcodes(
+                                [{ name: editingProduct.name || 'New Product', price: editingProduct.sellingPrice || 0, barcode: code, count: 1 }],
+                                `${editingProduct.name || 'Product'} Barcode Label`,
+                                true,
+                                safeGetJSON<string>('retail_pos_print_format_id', 'a4_40')
+                              );
+                            });
+                          }}
+                          className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                          title="Download printable PDF label for this item"
+                        >
+                          {isActionActive('label-pdf') ? (
+                            <DownProgressLabel text="PDF..." />
+                          ) : (
+                            <>
+                              <Download className="w-3.5 h-3.5" /> Download PDF Label
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isExportBusy}
+                          aria-busy={isActionActive('bulk-label-pdf')}
+                          onClick={() => {
+                            void runLockedAction('bulk-label-pdf', () => {
+                              const batchData = products.slice(0, 20).map((p) => ({
+                                name: p.name,
+                                price: p.sellingPrice,
+                                barcode: p.sku || p.barcode,
+                                count: 1,
+                              }));
+                              printBatchBarcodes(
+                                batchData,
+                                `Inventory Bulk Barcode Labels (${products.length} Items)`,
+                                true,
+                                safeGetJSON<string>('retail_pos_print_format_id', 'a4_40')
+                              );
+                            });
+                          }}
+                          className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                          title="Download bulk PDF sheets for all recent inventory products"
+                        >
+                          {isActionActive('bulk-label-pdf') ? (
+                            <DownProgressLabel text="PDF..." />
+                          ) : (
+                            <>
+                              <Layers className="w-3.5 h-3.5 text-sky-400" /> Bulk PDF Sheet
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 bg-slate-900/80 px-3 py-2 rounded-xl border border-slate-800 font-mono">
+                      <span>SKU / Barcode: <strong className="text-sky-300">{editingProduct.sku || editingProduct.barcode || 'Will auto-generate on save'}</strong></span>
+                      <span>Retail Price: <strong className="text-emerald-400">{formatMoney(editingProduct.sellingPrice || 0)}</strong></span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-800 bg-slate-950/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+              {showAddToCartOption ? (
+                <label className="flex items-center gap-2 text-xs font-bold text-emerald-300 cursor-pointer select-none bg-emerald-950/60 hover:bg-emerald-950/80 border border-emerald-500/40 px-3 py-2 rounded-xl transition">
+                  <input
+                    type="checkbox"
+                    checked={addToCartAfterSave}
+                    onChange={(e) => setAddToCartAfterSave(e.target.checked)}
+                    className="w-4 h-4 rounded border-emerald-500/60 bg-slate-950 text-emerald-500 focus:ring-emerald-500 cursor-pointer shrink-0"
+                  />
+                  <ShoppingCart className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Add to current sale cart after saving</span>
+                </label>
+              ) : (
+                <div />
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-200 font-bold px-5 py-2.5 rounded-xl transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-6 py-2.5 rounded-xl transition shadow-lg shadow-sky-600/20 cursor-pointer"
+                >
+                  Save Item
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      {/* MODAL: AI PRODUCT IMAGE STUDIO */}
+      {showImageUI && (
+        <ImageGeneratorModal
+          isOpen={showImageStudioModal}
+          onClose={() => setShowImageStudioModal(false)}
+          product={editingProduct as Product}
+          allProducts={products}
+          onApplyImage={(_, imgUrl) => {
+            if (editingProduct) {
+              setEditingProduct({ ...editingProduct, imageUrl: imgUrl });
+            }
+          }}
+          onBulkApplyImages={(imageMap) => {
+            products.forEach((p) => {
+              if (imageMap[p.id]) {
+                onSaveProduct({ ...p, imageUrl: imageMap[p.id] }, { addToCart: false });
+              }
+            });
+          }}
+        />
+      )}
+
+      {/* MODAL: ADD NEW SUPPLIER ON THE FLY */}
+      {showAddSupplierModal && (
+        <div
+          className="fixed inset-0 z-[3000] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowAddSupplierModal(false);
+            }
+          }}
+        >
+          <div
+            className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden text-slate-100 p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-400 flex items-center justify-center border border-sky-500/30">
+                  <Plus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-slate-100">Add New Supplier</h3>
+                  <p className="text-[10px] text-slate-400">Register new wholesale vendor on the fly</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddSupplierModal(false)}
+                className="p-1.5 hover:bg-slate-800 rounded-xl text-slate-400 hover:text-white transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveNewSupplier} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1">Supplier / Vendor Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Kenya Wholesale Distributors Ltd"
+                  value={newSupName}
+                  onChange={(e) => setNewSupName(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500 font-medium"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Contact Representative</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. John Kamau"
+                    value={newSupContact}
+                    onChange={(e) => setNewSupContact(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Phone Number</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. +254 712 345 678"
+                    value={newSupPhone}
+                    onChange={(e) => setNewSupPhone(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1">Email Address</label>
+                <input
+                  type="email"
+                  placeholder="e.g. sales@wholesaler.com"
+                  value={newSupEmail}
+                  onChange={(e) => setNewSupEmail(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1">Physical Address / City</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Industrial Area, Nairobi"
+                  value={newSupAddress}
+                  onChange={(e) => setNewSupAddress(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddSupplierModal(false)}
+                  className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold py-2 rounded-xl transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 bg-sky-600 hover:bg-sky-500 text-white font-bold py-2 rounded-xl transition shadow-lg shadow-sky-600/20"
+                >
+                  Save Supplier
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: LIVE WEBCAM SCANNER */}
+      {showLiveCameraModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[9999] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-3 sm:p-4">
+            <div
+              className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col relative z-[10000]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="p-4 border-b border-slate-800/80 flex items-center justify-between bg-slate-950/50">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
+                    <Camera className="w-4 h-4 animate-pulse" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">Live WebCam AI Vision</h3>
+                    <p className="text-[11px] text-slate-400">Instant scan frame — zero device RAM pressure</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={stopLiveCamera}
+                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="relative bg-black flex items-center justify-center aspect-video sm:aspect-[4/3] w-full overflow-hidden">
+                {cameraStreamError ? (
+                  <div className="p-6 text-center text-rose-300 space-y-3.5 max-w-md mx-auto">
+                    <VideoOff className="w-12 h-12 text-rose-400 mx-auto opacity-90 animate-pulse" />
+                    <div className="space-y-1">
+                      <h4 className="text-sm font-bold text-white">Camera Access Notice</h4>
+                      <p className="text-xs text-slate-300 leading-relaxed">{cameraStreamError}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          startLiveCamera(cameraFacingMode);
+                        }}
+                        className="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-extrabold text-xs px-3.5 py-2 rounded-xl transition shadow flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Retry Camera
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          stopLiveCamera();
+                          galleryInputRef.current?.click();
+                        }}
+                        className="bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs px-3.5 py-2 rounded-xl transition shadow flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Smartphone className="w-3.5 h-3.5" />
+                        Phone Gallery
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+                    <div className="absolute inset-0 pointer-events-none border-2 border-emerald-500/40 rounded-2xl m-6 flex items-center justify-center">
+                      <div className="w-full max-w-[200px] aspect-square border-2 border-dashed border-emerald-400/70 rounded-xl flex items-center justify-center">
+                        <Sparkles className="w-6 h-6 text-emerald-400/60 animate-ping" />
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="p-4 bg-slate-950/80 border-t border-slate-800/80 flex items-center justify-between gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    toggleCameraFacing();
+                  }}
+                  title="Switch rear/front camera"
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 p-3 rounded-2xl transition flex items-center gap-1.5 text-xs font-bold cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4 text-sky-400" />
+                  <span className="hidden sm:inline">Flip Camera</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    captureLiveCameraSnap();
+                  }}
+                  disabled={!!cameraStreamError}
+                  className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold py-3.5 px-3 rounded-2xl transition flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/30 text-xs sm:text-sm cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-emerald-200 animate-bounce" />
+                  Snap &amp; AI Auto-Scan Product
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    stopLiveCamera();
+                  }}
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 p-3 rounded-2xl transition text-xs font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* MODAL: IMAGE PREVIEW LIGHTBOX */}
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-[3000] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="bg-slate-900 border border-slate-800 rounded-3xl max-w-xl w-full overflow-hidden shadow-2xl relative"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 min-w-0 pr-4">
+                <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                <h4 className="font-bold text-sm text-slate-200 truncate">{previewImage.title}</h4>
+              </div>
+              <button
+                onClick={() => setPreviewImage(null)}
+                className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 flex items-center justify-center bg-slate-950/60 max-h-[75vh] overflow-hidden">
+              <img
+                src={previewImage.url}
+                alt={previewImage.title}
+                referrerPolicy="no-referrer"
+                className="max-h-[68vh] w-auto max-w-full rounded-2xl object-contain border border-slate-800 shadow-2xl"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hidden File Inputs */}
+      <input
+        type="file"
+        ref={galleryInputRef}
+        accept="image/*"
+        className="hidden"
+        onChange={handlePhotoSelected}
+      />
+      <input
+        type="file"
+        ref={modalAiCameraInputRef}
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleModalAiFileSelected}
+      />
+      <input
+        type="file"
+        ref={modalAiGalleryInputRef}
+        accept="image/*"
+        className="hidden"
+        onChange={handleModalAiFileSelected}
+      />
+    </>
+  );
+};

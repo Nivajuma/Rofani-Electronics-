@@ -18,7 +18,8 @@ export interface PendingSyncItem {
     | 'user'
     | 'customer_deposit'
     | 'customer_complaint'
-    | 'customer_return';
+    | 'customer_return'
+    | 'expense_categories';
   description: string;
   timestamp: string;
   data: any;

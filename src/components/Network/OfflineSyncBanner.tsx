@@ -21,6 +21,7 @@ import {
   SyncRetryResult,
 } from '../../utils/offlineSync';
 import { useCurrency } from '../../utils/currency';
+import { getIsQuotaExceeded, subscribeToQuotaExceeded } from '../../lib/firebase';
 
 interface OfflineSyncBannerProps {
   compact?: boolean;
@@ -48,6 +49,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
   } = useNetworkStatus();
   const [aggressiveAutoSync] = useAggressiveAutoSync();
 
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(() => getIsQuotaExceeded());
   const [showReconnectedBanner, setShowReconnectedBanner] = useState<boolean>(false);
   const [wasOffline, setWasOffline] = useState<boolean>(!isOnline);
   const [isChecking, setIsChecking] = useState<boolean>(false);
@@ -60,17 +62,30 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
     message: string;
   } | null>(null);
 
+  useEffect(() => {
+    return subscribeToQuotaExceeded((exceeded) => {
+      setIsQuotaExceeded(exceeded);
+      if (exceeded) {
+        setShowReconnectedBanner(false);
+      }
+    });
+  }, []);
+
   const onTriggerSyncRef = React.useRef(onTriggerSync);
   onTriggerSyncRef.current = onTriggerSync;
 
-  // Monitor network transitions to show reconnection notification & optionally trigger automatic flush
+  // Monitor network transitions to show reconnection notification & optionally trigger automatic flush (disabled when quota-locked)
   useEffect(() => {
     if (!isOnline) {
       setWasOffline(true);
     } else if (wasOffline && isOnline) {
-      setShowReconnectedBanner(true);
       setWasOffline(false);
       setIsDismissed(false);
+      if (getIsQuotaExceeded()) {
+        setShowReconnectedBanner(false);
+        return;
+      }
+      setShowReconnectedBanner(true);
 
       if (aggressiveAutoSync && onTriggerSyncRef.current) {
         Promise.resolve(onTriggerSyncRef.current()).catch((err) => {
@@ -96,7 +111,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
     setIsChecking(true);
     try {
       const recovered = await checkConnection();
-      if (recovered && onTriggerSync) {
+      if (recovered && onTriggerSync && !getIsQuotaExceeded()) {
         await onTriggerSync();
       }
     } finally {
@@ -106,6 +121,14 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
 
   const handleRetryAllPendingSyncs = async () => {
     if (isRetryingSync || !onTriggerSync) return;
+    if (getIsQuotaExceeded()) {
+      setRetryFeedback({
+        type: 'error',
+        message:
+          'Cloud Firestore daily free quota is reached (resets tomorrow UTC). Your queued items stay safely stored in Local Cache Mode.',
+      });
+      return;
+    }
     setIsRetryingSync(true);
     setRetryFeedback(null);
 
@@ -431,7 +454,9 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
               </div>
 
               <p className="text-xs font-semibold text-slate-950/90 mt-1 leading-snug">
-                {aggressiveAutoSync
+                {isQuotaExceeded
+                  ? 'Local Cache Mode active (daily Cloud Firestore free read quota reached). Your sales and edits remain 100% safe on this device until quota resets or you push manually after upgrading.'
+                  : aggressiveAutoSync
                   ? 'Your connection is online, and these changes are safely saved on this device—sync them now so they appear across all worker phones and devices.'
                   : 'Battery & Mobile Data Saver is active (Aggressive Auto-Sync is off). Your changes stay safely on this device until you tap "Retry All Pending Syncs".'}
               </p>
@@ -469,12 +494,22 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
               type="button"
               id="btn-retry-all-pending-syncs"
               onClick={handleRetryAllPendingSyncs}
-              disabled={isRetryingSync || !onTriggerSync}
+              disabled={isRetryingSync || !onTriggerSync || isQuotaExceeded}
               className="px-3.5 py-1.5 bg-slate-950 hover:bg-slate-900 text-amber-300 rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer disabled:opacity-60 border border-amber-400/50"
-              title="Force immediate upload of all queued offline records to Cloud Firestore"
+              title={
+                isQuotaExceeded
+                  ? 'Paused while Firestore daily free quota is reached; records are safe in Local Cache Mode'
+                  : 'Force immediate upload of all queued offline records to Cloud Firestore'
+              }
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isRetryingSync ? 'animate-spin' : ''}`} />
-              <span>{isRetryingSync ? 'Syncing Pending...' : `Retry All Pending Syncs (${pendingCount})`}</span>
+              <span>
+                {isQuotaExceeded
+                  ? `Saved Locally (${pendingCount})`
+                  : isRetryingSync
+                  ? 'Syncing Pending...'
+                  : `Retry All Pending Syncs (${pendingCount})`}
+              </span>
             </button>
 
             {onOpenCloudSync && (

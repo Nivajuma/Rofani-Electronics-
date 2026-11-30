@@ -10,6 +10,10 @@ import {
   runTransaction,
   query,
   where,
+  orderBy,
+  limit,
+  Query,
+  DocumentData,
 } from 'firebase/firestore';
 import {
   db,
@@ -18,6 +22,9 @@ import {
   handleFirestoreError,
   OperationType,
   isQuotaExceededError,
+  getIsQuotaExceeded,
+  markQuotaExceeded,
+  subscribeToQuotaExceeded,
   getStoreIdForUser,
   OWNER_PRIMARY_STORE_ID,
   OWNER_CLOUD_EMAIL,
@@ -25,6 +32,7 @@ import {
   isSuperAdminEmail,
 } from './firebase';
 import { getActiveTenantStoreId, getActiveBranchCloudStoreId, resolveTenantStorageKey } from '../utils/tenantScope';
+import { getIsOnline } from '../utils/offlineSync';
 import { TRANSACTION_SETTINGS_DEFAULT } from '../utils/transactionSettings';
 import {
   getOwnerMaxAllowedBranches,
@@ -32,6 +40,7 @@ import {
 } from '../utils/branchLicensing';
 import { AppLanguageCode, normalizeLanguageCode } from '../utils/i18n';
 import { StoreCurrencyCode, normalizeCurrencyCode, formatMoney } from '../utils/currency';
+import { normalizeExpenseCategories } from '../utils/expenseCategories';
 import {
   Product,
   Transaction,
@@ -55,6 +64,215 @@ import {
 const DEFAULT_FIRESTORE_WRITE_TIMEOUT_MS = 18000;
 const DEFAULT_FIRESTORE_BATCH_SDK_TIMEOUT_MS = 10000;
 const DEFAULT_FIRESTORE_READ_TIMEOUT_MS = 20000;
+
+export const DEFAULT_COLLECTION_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const DEFAULT_SETTINGS_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+export const DEFAULT_BRANCHES_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const LIVE_TRANSACTIONS_QUERY_LIMIT = 150;
+export const DEFAULT_TRANSACTIONS_FETCH_LIMIT = 250;
+
+export interface CloudFetchOptions {
+  forceRefresh?: boolean;
+  maxAgeMs?: number;
+  limitCount?: number;
+  fullHistory?: boolean;
+  bypassQuotaLock?: boolean;
+}
+
+const SYNC_META_STORAGE_PREFIX = 'rofani_cloud_sync_meta_';
+const memorySyncMeta = new Map<string, Record<string, number>>();
+
+function getSyncMetaMap(storeId: string): Record<string, number> {
+  const mem = memorySyncMeta.get(storeId);
+  if (mem) return mem;
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(`${SYNC_META_STORAGE_PREFIX}${storeId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        memorySyncMeta.set(storeId, parsed);
+        return parsed;
+      }
+    }
+  } catch {}
+  return {};
+}
+
+export function getCollectionLastSyncedAt(storeId: string, channel: string): number {
+  const map = getSyncMetaMap(storeId);
+  return Number(map[channel] || 0);
+}
+
+export function markCollectionSynced(storeId: string, channel: string): void {
+  const map = { ...getSyncMetaMap(storeId), [channel]: Date.now() };
+  memorySyncMeta.set(storeId, map);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`${SYNC_META_STORAGE_PREFIX}${storeId}`, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+export function invalidateStoreSyncCache(storeId?: string, channel?: string): void {
+  const sid = resolveCloudStoreId(storeId);
+  if (!channel) {
+    memorySyncMeta.delete(sid);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(`${SYNC_META_STORAGE_PREFIX}${sid}`);
+      }
+    } catch {}
+    return;
+  }
+  const map = { ...getSyncMetaMap(sid) };
+  delete map[channel];
+  memorySyncMeta.set(sid, map);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`${SYNC_META_STORAGE_PREFIX}${sid}`, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+export function isCollectionCacheFresh(
+  storeId: string,
+  channel: string,
+  maxAgeMs: number = DEFAULT_COLLECTION_CACHE_TTL_MS
+): boolean {
+  const ts = getCollectionLastSyncedAt(storeId, channel);
+  return ts > 0 && Date.now() - ts < maxAgeMs;
+}
+
+export function readCachedLocalArray<T>(storageKey: string, storeId: string): T[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(resolveTenantStorageKey(storageKey, storeId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function canAttemptCloudRead(options?: { bypassQuotaLock?: boolean }): boolean {
+  if (!getIsOnline()) return false;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return false;
+  if (!options?.bypassQuotaLock && getIsQuotaExceeded()) return false;
+  return true;
+}
+
+// ---------------- SHARED DEDUPLICATED LISTENER HUB ----------------
+interface SharedListenerEntry<T = any> {
+  unsubscribeFirestore: () => void;
+  listeners: Set<(data: T) => void>;
+  errorListeners: Set<(err: any) => void>;
+  hasLastValue: boolean;
+  lastValue: T | undefined;
+}
+
+const sharedListenerHub = new Map<string, SharedListenerEntry<any>>();
+
+export function tearDownAllCloudListeners(): void {
+  for (const [, entry] of sharedListenerHub.entries()) {
+    try {
+      entry.unsubscribeFirestore();
+    } catch {}
+  }
+  sharedListenerHub.clear();
+}
+
+if (typeof window !== 'undefined') {
+  subscribeToQuotaExceeded((quotaExceeded) => {
+    if (quotaExceeded) {
+      tearDownAllCloudListeners();
+    }
+  });
+}
+
+function subscribeSharedChannel<T>(
+  channelKey: string,
+  startFirestoreStream: (
+    emit: (val: T) => void,
+    emitError: (err: any) => void
+  ) => () => void,
+  onUpdate: (val: T) => void,
+  onError?: (err: any) => void
+): () => void {
+  if (!canAttemptCloudRead()) {
+    return () => {};
+  }
+
+  let entry = sharedListenerHub.get(channelKey) as SharedListenerEntry<T> | undefined;
+  if (!entry) {
+    entry = {
+      unsubscribeFirestore: () => {},
+      listeners: new Set(),
+      errorListeners: new Set(),
+      hasLastValue: false,
+      lastValue: undefined,
+    };
+    sharedListenerHub.set(channelKey, entry);
+
+    const activeEntry = entry;
+    const emit = (val: T) => {
+      activeEntry.hasLastValue = true;
+      activeEntry.lastValue = val;
+      activeEntry.listeners.forEach((cb) => {
+        try {
+          cb(val);
+        } catch {}
+      });
+    };
+    const emitError = (err: any) => {
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
+        tearDownAllCloudListeners();
+      }
+      activeEntry.errorListeners.forEach((cb) => {
+        try {
+          cb(err);
+        } catch {}
+      });
+    };
+
+    activeEntry.unsubscribeFirestore = startFirestoreStream(emit, emitError);
+  }
+
+  entry.listeners.add(onUpdate);
+  if (onError) {
+    entry.errorListeners.add(onError);
+  }
+
+  // Immediately deliver cached snapshot to additional subscribers with 0 extra Firestore reads
+  if (entry.hasLastValue && entry.lastValue !== undefined) {
+    const cachedVal = entry.lastValue;
+    queueMicrotask(() => {
+      if (entry?.listeners.has(onUpdate)) {
+        try {
+          onUpdate(cachedVal);
+        } catch {}
+      }
+    });
+  }
+
+  return () => {
+    const current = sharedListenerHub.get(channelKey);
+    if (!current) return;
+    current.listeners.delete(onUpdate);
+    if (onError) {
+      current.errorListeners.delete(onError);
+    }
+    if (current.listeners.size === 0) {
+      try {
+        current.unsubscribeFirestore();
+      } catch {}
+      sharedListenerHub.delete(channelKey);
+    }
+  };
+}
 
 /**
  * Resolves the active Firestore store scope (`rofani-pos` for owner, `user.uid` for merchants).
@@ -105,7 +323,7 @@ export async function withFirestoreTimeout<T>(
   operationLabel: string,
   timeoutMs: number = DEFAULT_FIRESTORE_WRITE_TIMEOUT_MS
 ): Promise<T> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
     throw new Error(`Device is offline while ${operationLabel}. Your data is safely saved locally.`);
   }
 
@@ -171,21 +389,28 @@ export function subscribeToProducts(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('products', sid);
   const colRef = getScopedCollectionRef('products', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      const loaded: Product[] = [];
-      if (!snapshot.empty) {
-        snapshot.forEach((d) => {
-          loaded.push({ id: d.id, ...d.data() } as Product);
-        });
-      }
-      onUpdate(loaded);
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<Product[]>(
+    `${sid}::products`,
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: Product[] = [];
+          if (!snapshot.empty) {
+            snapshot.forEach((d) => {
+              loaded.push({ id: d.id, ...d.data() } as Product);
+            });
+          }
+          markCollectionSynced(sid, 'products');
+          emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -362,7 +587,8 @@ function decodeFirestoreRestValue(val: any): any {
 
 async function fetchCollectionViaRest<T extends { id: string }>(
   collectionPath: string,
-  operationLabel: string
+  operationLabel: string,
+  options?: { limitCount?: number; orderByField?: string }
 ): Promise<T[]> {
   if (!firebaseConfig.projectId || !firebaseConfig.apiKey) {
     throw new Error('Firebase project configuration is missing.');
@@ -391,6 +617,7 @@ async function fetchCollectionViaRest<T extends { id: string }>(
 
   const loaded: T[] = [];
   let pageToken: string | undefined = undefined;
+  const maxDocs = options?.limitCount && options.limitCount > 0 ? options.limitCount : 0;
 
   do {
     const url = new URL(
@@ -399,7 +626,10 @@ async function fetchCollectionViaRest<T extends { id: string }>(
       )}/databases/${endpointDbId}/documents/${encodeRestDocumentPath(collectionPath)}`
     );
     url.searchParams.set('key', firebaseConfig.apiKey);
-    url.searchParams.set('pageSize', '300');
+    url.searchParams.set('pageSize', String(maxDocs > 0 ? Math.min(maxDocs, 300) : 300));
+    if (options?.orderByField) {
+      url.searchParams.set('orderBy', `${options.orderByField} desc`);
+    }
     if (pageToken) {
       url.searchParams.set('pageToken', pageToken);
     }
@@ -420,6 +650,9 @@ async function fetchCollectionViaRest<T extends { id: string }>(
           const errJson = await res.json();
           if (errJson?.error?.message) errMsg = errJson.error.message;
         } catch {}
+        if (res.status === 429 || isQuotaExceededError(errMsg)) {
+          markQuotaExceeded();
+        }
         throw new Error(errMsg);
       }
 
@@ -435,6 +668,12 @@ async function fetchCollectionViaRest<T extends { id: string }>(
           }
         }
         loaded.push({ id, ...decoded } as T);
+        if (maxDocs > 0 && loaded.length >= maxDocs) {
+          break;
+        }
+      }
+      if (maxDocs > 0 && loaded.length >= maxDocs) {
+        break;
       }
       pageToken = data?.nextPageToken || undefined;
     } catch (err: any) {
@@ -454,8 +693,17 @@ async function fetchCollectionViaRest<T extends { id: string }>(
 
 async function fetchCollectionWithFallback<T extends { id: string }>(
   collectionPath: string,
-  operationLabel: string
+  operationLabel: string,
+  queryOptions?: { limitCount?: number; orderByField?: string; bypassQuotaLock?: boolean }
 ): Promise<T[]> {
+  if (!canAttemptCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock })) {
+    throw new Error(
+      getIsQuotaExceeded()
+        ? 'Cloud Firestore quota reached; serving from local cache.'
+        : 'Device is offline; serving from local cache.'
+    );
+  }
+
   try {
     const segments = collectionPath.split('/').filter(Boolean);
     const colRef =
@@ -464,7 +712,17 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
         : segments.length === 3
         ? collection(db, segments[0], segments[1], segments[2])
         : collection(db, collectionPath);
-    const snap = await withFirestoreTimeout(getDocs(colRef), operationLabel, 10000);
+
+    let targetQuery: Query<DocumentData> = colRef;
+    if (queryOptions?.orderByField && queryOptions?.limitCount && queryOptions.limitCount > 0) {
+      targetQuery = query(colRef, orderBy(queryOptions.orderByField, 'desc'), limit(queryOptions.limitCount));
+    } else if (queryOptions?.orderByField) {
+      targetQuery = query(colRef, orderBy(queryOptions.orderByField, 'desc'));
+    } else if (queryOptions?.limitCount && queryOptions.limitCount > 0) {
+      targetQuery = query(colRef, limit(queryOptions.limitCount));
+    }
+
+    const snap = await withFirestoreTimeout(getDocs(targetQuery), operationLabel, 10000);
     const loaded: T[] = [];
     snap.forEach((d) => {
       loaded.push({ id: d.id, ...d.data() } as T);
@@ -474,11 +732,15 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
     if (
       !isQuotaExceededError(error) &&
       isTransportStallError(error) &&
+      getIsOnline() &&
       (typeof navigator === 'undefined' || navigator.onLine)
     ) {
       try {
         console.warn(`[${collectionPath}] SDK getDocs stalled, using HTTPS REST read fallback...`);
-        return await fetchCollectionViaRest<T>(collectionPath, operationLabel);
+        return await fetchCollectionViaRest<T>(collectionPath, operationLabel, {
+          limitCount: queryOptions?.limitCount,
+          orderByField: queryOptions?.orderByField,
+        });
       } catch (restError) {
         handleFirestoreError(restError, OperationType.LIST, collectionPath);
         throw restError;
@@ -489,11 +751,49 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
   }
 }
 
-// Direct on-demand retrieval of all products from Cloud Firestore
-export async function fetchProductsFromCloud(storeId?: string): Promise<Product[]> {
-  return fetchCollectionWithFallback<Product>(
-    getScopedCollectionPath('products', storeId),
-    'fetching products from Cloud Firestore'
+async function fetchCachedStoreCollection<T extends { id: string }>(
+  subCollectionName: string,
+  localStorageKey: string,
+  operationLabel: string,
+  storeId?: string,
+  options?: CloudFetchOptions & { orderByField?: string }
+): Promise<T[]> {
+  const sid = resolveCloudStoreId(storeId);
+  const cachedLocal = readCachedLocalArray<T>(localStorageKey, sid);
+  const maxAgeMs = options?.maxAgeMs ?? DEFAULT_COLLECTION_CACHE_TTL_MS;
+
+  // Serve directly from local cache if quota-locked, offline, or fresh within TTL
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+    return cachedLocal;
+  }
+  if (!options?.forceRefresh && cachedLocal.length > 0 && isCollectionCacheFresh(sid, subCollectionName, maxAgeMs)) {
+    return cachedLocal;
+  }
+
+  const loaded = await fetchCollectionWithFallback<T>(
+    getScopedCollectionPath(subCollectionName, sid),
+    operationLabel,
+    {
+      limitCount: options?.fullHistory ? undefined : options?.limitCount,
+      orderByField: options?.orderByField,
+      bypassQuotaLock: options?.bypassQuotaLock,
+    }
+  );
+  markCollectionSynced(sid, subCollectionName);
+  return loaded;
+}
+
+// Direct on-demand retrieval of products from Cloud Firestore (with TTL & quota cache)
+export async function fetchProductsFromCloud(
+  storeId?: string,
+  options?: CloudFetchOptions
+): Promise<Product[]> {
+  return fetchCachedStoreCollection<Product>(
+    'products',
+    'retail_pos_products',
+    'fetching products from Cloud Firestore',
+    storeId,
+    options
   );
 }
 
@@ -893,13 +1193,41 @@ export async function commitSaleToCloudBatch(
   }
 }
 
-export async function fetchTransactionsFromCloud(storeId?: string): Promise<Transaction[]> {
-  const loaded = await fetchCollectionWithFallback<Transaction>(
-    getScopedCollectionPath('transactions', storeId),
-    'fetching sales transactions from Cloud Firestore'
+export async function fetchTransactionsFromCloud(
+  storeId?: string,
+  options?: CloudFetchOptions
+): Promise<Transaction[]> {
+  const sid = resolveCloudStoreId(storeId);
+  const cachedLocal = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
+  const loaded = await fetchCachedStoreCollection<Transaction>(
+    'transactions',
+    'retail_pos_transactions',
+    'fetching sales transactions from Cloud Firestore',
+    sid,
+    {
+      ...options,
+      orderByField: 'date',
+      limitCount: options?.fullHistory ? undefined : (options?.limitCount ?? DEFAULT_TRANSACTIONS_FETCH_LIMIT),
+    }
   );
-  loaded.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  return loaded;
+
+  // When scoped to recent cloud slice, retain older cached transactions so history/reports stay intact
+  if (!options?.fullHistory && cachedLocal.length > 0 && loaded !== cachedLocal) {
+    const map = new Map<string, Transaction>();
+    cachedLocal.forEach((tx) => {
+      if (tx?.id) map.set(tx.id, tx);
+    });
+    loaded.forEach((tx) => {
+      if (tx?.id) map.set(tx.id, tx);
+    });
+    const combined = Array.from(map.values());
+    combined.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    return combined;
+  }
+
+  const sorted = [...loaded];
+  sorted.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  return sorted;
 }
 
 export function subscribeToTransactions(
@@ -910,22 +1238,30 @@ export function subscribeToTransactions(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('transactions', sid);
   const colRef = getScopedCollectionRef('transactions', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      const loaded: Transaction[] = [];
-      if (!snapshot.empty) {
-        snapshot.forEach((d) => {
-          loaded.push({ id: d.id, ...d.data() } as Transaction);
-        });
-        loaded.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-      }
-      onUpdate(loaded);
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  const scopedQuery = query(colRef, orderBy('date', 'desc'), limit(LIVE_TRANSACTIONS_QUERY_LIMIT));
+  return subscribeSharedChannel<Transaction[]>(
+    `${sid}::transactions_live_${LIVE_TRANSACTIONS_QUERY_LIMIT}`,
+    (emit, emitError) =>
+      onSnapshot(
+        scopedQuery,
+        (snapshot) => {
+          const loaded: Transaction[] = [];
+          if (!snapshot.empty) {
+            snapshot.forEach((d) => {
+              loaded.push({ id: d.id, ...d.data() } as Transaction);
+            });
+            loaded.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          }
+          markCollectionSynced(sid, 'transactions');
+          emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -967,21 +1303,28 @@ export function subscribeToCustomers(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('customers', sid);
   const colRef = getScopedCollectionRef('customers', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      if (!snapshot.empty) {
-        const loaded: Customer[] = [];
-        snapshot.forEach((d) => {
-          loaded.push({ id: d.id, ...d.data() } as Customer);
-        });
-        onUpdate(loaded);
-      }
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<Customer[]>(
+    `${sid}::customers`,
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: Customer[] = [];
+          if (!snapshot.empty) {
+            snapshot.forEach((d) => {
+              loaded.push({ id: d.id, ...d.data() } as Customer);
+            });
+          }
+          markCollectionSynced(sid, 'customers');
+          if (loaded.length > 0) emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -1013,10 +1356,16 @@ export async function deleteCustomerFromCloud(customerId: string, storeId?: stri
   }
 }
 
-export async function fetchCustomersFromCloud(storeId?: string): Promise<Customer[]> {
-  return fetchCollectionWithFallback<Customer>(
-    getScopedCollectionPath('customers', storeId),
-    'fetching customers from Cloud Firestore'
+export async function fetchCustomersFromCloud(
+  storeId?: string,
+  options?: CloudFetchOptions
+): Promise<Customer[]> {
+  return fetchCachedStoreCollection<Customer>(
+    'customers',
+    'retail_pos_customers',
+    'fetching customers from Cloud Firestore',
+    storeId,
+    options
   );
 }
 
@@ -1030,21 +1379,28 @@ export function subscribeToSuppliers(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('suppliers', sid);
   const colRef = getScopedCollectionRef('suppliers', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      if (!snapshot.empty) {
-        const loaded: Supplier[] = [];
-        snapshot.forEach((d) => {
-          loaded.push({ id: d.id, ...d.data() } as Supplier);
-        });
-        onUpdate(loaded);
-      }
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<Supplier[]>(
+    `${sid}::suppliers`,
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: Supplier[] = [];
+          if (!snapshot.empty) {
+            snapshot.forEach((d) => {
+              loaded.push({ id: d.id, ...d.data() } as Supplier);
+            });
+          }
+          markCollectionSynced(sid, 'suppliers');
+          if (loaded.length > 0) emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -1076,10 +1432,16 @@ export async function deleteSupplierFromCloud(supplierId: string, storeId?: stri
   }
 }
 
-export async function fetchSuppliersFromCloud(storeId?: string): Promise<Supplier[]> {
-  return fetchCollectionWithFallback<Supplier>(
-    getScopedCollectionPath('suppliers', storeId),
-    'fetching suppliers from Cloud Firestore'
+export async function fetchSuppliersFromCloud(
+  storeId?: string,
+  options?: CloudFetchOptions
+): Promise<Supplier[]> {
+  return fetchCachedStoreCollection<Supplier>(
+    'suppliers',
+    'retail_pos_suppliers',
+    'fetching suppliers from Cloud Firestore',
+    storeId,
+    options
   );
 }
 
@@ -1093,21 +1455,28 @@ export function subscribeToExpenses(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('expenses', sid);
   const colRef = getScopedCollectionRef('expenses', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      if (!snapshot.empty) {
-        const loaded: Expense[] = [];
-        snapshot.forEach((d) => {
-          loaded.push({ id: d.id, ...d.data() } as Expense);
-        });
-        onUpdate(loaded);
-      }
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<Expense[]>(
+    `${sid}::expenses`,
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: Expense[] = [];
+          if (!snapshot.empty) {
+            snapshot.forEach((d) => {
+              loaded.push({ id: d.id, ...d.data() } as Expense);
+            });
+          }
+          markCollectionSynced(sid, 'expenses');
+          if (loaded.length > 0) emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -1136,13 +1505,20 @@ export async function deleteExpenseFromCloud(expenseId: string, storeId?: string
   }
 }
 
-export async function fetchExpensesFromCloud(storeId?: string): Promise<Expense[]> {
-  const loaded = await fetchCollectionWithFallback<Expense>(
-    getScopedCollectionPath('expenses', storeId),
-    'fetching expenses from Cloud Firestore'
+export async function fetchExpensesFromCloud(
+  storeId?: string,
+  options?: CloudFetchOptions
+): Promise<Expense[]> {
+  const loaded = await fetchCachedStoreCollection<Expense>(
+    'expenses',
+    'retail_pos_expenses',
+    'fetching expenses from Cloud Firestore',
+    storeId,
+    options
   );
-  loaded.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  return loaded;
+  const sorted = [...loaded];
+  sorted.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  return sorted;
 }
 
 // ---------------- RESTOCK RECORDS LIVE SYNC ----------------
@@ -1155,21 +1531,28 @@ export function subscribeToRestockRecords(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('restock_records', sid);
   const colRef = getScopedCollectionRef('restock_records', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      if (!snapshot.empty) {
-        const loaded: RestockRecord[] = [];
-        snapshot.forEach((d) => {
-          loaded.push({ id: d.id, ...d.data() } as RestockRecord);
-        });
-        onUpdate(loaded);
-      }
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<RestockRecord[]>(
+    `${sid}::restock_records`,
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: RestockRecord[] = [];
+          if (!snapshot.empty) {
+            snapshot.forEach((d) => {
+              loaded.push({ id: d.id, ...d.data() } as RestockRecord);
+            });
+          }
+          markCollectionSynced(sid, 'restock_records');
+          if (loaded.length > 0) emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -1206,17 +1589,25 @@ export function subscribeToStoreSecurity(
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('store_settings', sid)}/security_config`;
   const docRef = getScopedDocRef('store_settings', 'security_config', sid);
-  return onSnapshot(
-    docRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        onUpdate(snapshot.data() as StoreSecurityConfig);
-      }
+  return subscribeSharedChannel<StoreSecurityConfig | null>(
+    `${sid}::store_settings/security_config`,
+    (emit, emitError) =>
+      onSnapshot(
+        docRef,
+        (snapshot) => {
+          if (snapshot.exists()) {
+            emit(snapshot.data() as StoreSecurityConfig);
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, path);
+          emitError(error);
+        }
+      ),
+    (cfg) => {
+      if (cfg) onUpdate(cfg);
     },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      if (onError) onError(error);
-    }
+    onError
   );
 }
 
@@ -1230,6 +1621,7 @@ export async function saveStoreSecurityToCloud(config: StoreSecurityConfig, stor
       updatedAt: new Date().toISOString(),
     });
     await withFirestoreTimeout(setDoc(docRef, cleaned, { merge: true }), 'saving store security config');
+    invalidateStoreSyncCache(sid, 'settings_bundle');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
@@ -1246,17 +1638,25 @@ export function subscribeToMpesaConfig(
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('store_settings', sid)}/mpesa_config`;
   const docRef = getScopedDocRef('store_settings', 'mpesa_config', sid);
-  return onSnapshot(
-    docRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        onUpdate(snapshot.data());
-      }
+  return subscribeSharedChannel<any>(
+    `${sid}::store_settings/mpesa_config`,
+    (emit, emitError) =>
+      onSnapshot(
+        docRef,
+        (snapshot) => {
+          if (snapshot.exists()) {
+            emit(snapshot.data());
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, path);
+          emitError(error);
+        }
+      ),
+    (cfg) => {
+      if (cfg) onUpdate(cfg);
     },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      if (onError) onError(error);
-    }
+    onError
   );
 }
 
@@ -1270,6 +1670,7 @@ export async function saveMpesaConfigToCloud(config: any, storeId?: string): Pro
       updatedAt: new Date().toISOString(),
     });
     await withFirestoreTimeout(setDoc(docRef, cleaned, { merge: true }), 'saving M-Pesa config');
+    invalidateStoreSyncCache(sid, 'settings_bundle');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
@@ -1286,17 +1687,25 @@ export function subscribeToTransactionSettings(
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('settings', sid)}/transaction`;
   const docRef = getScopedDocRef('settings', 'transaction', sid);
-  return onSnapshot(
-    docRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        onUpdate(snapshot.data() as Record<string, any>);
-      }
+  return subscribeSharedChannel<Record<string, any> | null>(
+    `${sid}::settings/transaction`,
+    (emit, emitError) =>
+      onSnapshot(
+        docRef,
+        (snapshot) => {
+          if (snapshot.exists()) {
+            emit(snapshot.data() as Record<string, any>);
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, path);
+          emitError(error);
+        }
+      ),
+    (cfg) => {
+      if (cfg) onUpdate(cfg);
     },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      if (onError) onError(error);
-    }
+    onError
   );
 }
 
@@ -1314,6 +1723,7 @@ export async function saveTransactionSettingsToCloud(
   try {
     const docRef = getScopedDocRef('settings', 'transaction', sid);
     await withFirestoreTimeout(setDoc(docRef, cleaned, { merge: true }), 'saving transaction settings');
+    invalidateStoreSyncCache(sid, 'settings_bundle');
   } catch (error) {
     if (
       !isQuotaExceededError(error) &&
@@ -1327,6 +1737,7 @@ export async function saveTransactionSettingsToCloud(
           (item) => cleanForFirestore(item),
           'saving transaction settings'
         );
+        invalidateStoreSyncCache(sid, 'settings_bundle');
         return;
       } catch (restError) {
         handleFirestoreError(restError, OperationType.WRITE, path);
@@ -1348,17 +1759,25 @@ export function subscribeToShopProtectionSettings(
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('settings', sid)}/shop_controls`;
   const docRef = getScopedDocRef('settings', 'shop_controls', sid);
-  return onSnapshot(
-    docRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        onUpdate(snapshot.data() as Record<string, any>);
-      }
+  return subscribeSharedChannel<Record<string, any> | null>(
+    `${sid}::settings/shop_controls`,
+    (emit, emitError) =>
+      onSnapshot(
+        docRef,
+        (snapshot) => {
+          if (snapshot.exists()) {
+            emit(snapshot.data() as Record<string, any>);
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, path);
+          emitError(error);
+        }
+      ),
+    (cfg) => {
+      if (cfg) onUpdate(cfg);
     },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      if (onError) onError(error);
-    }
+    onError
   );
 }
 
@@ -1376,6 +1795,7 @@ export async function saveShopProtectionSettingsToCloud(
   try {
     const docRef = getScopedDocRef('settings', 'shop_controls', sid);
     await withFirestoreTimeout(setDoc(docRef, cleaned, { merge: true }), 'saving shop protection controls');
+    invalidateStoreSyncCache(sid, 'settings_bundle');
   } catch (error) {
     if (
       !isQuotaExceededError(error) &&
@@ -1389,6 +1809,7 @@ export async function saveShopProtectionSettingsToCloud(
           (item) => cleanForFirestore(item),
           'saving shop protection controls'
         );
+        invalidateStoreSyncCache(sid, 'settings_bundle');
         return;
       } catch (restError) {
         handleFirestoreError(restError, OperationType.WRITE, path);
@@ -1410,17 +1831,25 @@ export function subscribeToItemSettings(
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('settings', sid)}/item`;
   const docRef = getScopedDocRef('settings', 'item', sid);
-  return onSnapshot(
-    docRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        onUpdate(snapshot.data() as Record<string, any>);
-      }
+  return subscribeSharedChannel<Record<string, any> | null>(
+    `${sid}::settings/item`,
+    (emit, emitError) =>
+      onSnapshot(
+        docRef,
+        (snapshot) => {
+          if (snapshot.exists()) {
+            emit(snapshot.data() as Record<string, any>);
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, path);
+          emitError(error);
+        }
+      ),
+    (cfg) => {
+      if (cfg) onUpdate(cfg);
     },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      if (onError) onError(error);
-    }
+    onError
   );
 }
 
@@ -1438,6 +1867,7 @@ export async function saveItemSettingsToCloud(
   try {
     const docRef = getScopedDocRef('settings', 'item', sid);
     await withFirestoreTimeout(setDoc(docRef, cleaned, { merge: true }), 'saving item settings');
+    invalidateStoreSyncCache(sid, 'settings_bundle');
   } catch (error) {
     if (
       !isQuotaExceededError(error) &&
@@ -1451,6 +1881,7 @@ export async function saveItemSettingsToCloud(
           (item) => cleanForFirestore(item),
           'saving item settings'
         );
+        invalidateStoreSyncCache(sid, 'settings_bundle');
         return;
       } catch (restError) {
         handleFirestoreError(restError, OperationType.WRITE, path);
@@ -1462,6 +1893,38 @@ export async function saveItemSettingsToCloud(
   }
 }
 
+// ---------------- SHARED GENERAL SETTINGS DOC (language + currency single stream) ----------------
+
+function subscribeToGeneralSettingsDoc(
+  onUpdate: (data: Record<string, any>) => void,
+  onError?: (err: any) => void,
+  storeId?: string
+) {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('settings', sid)}/general`;
+  const docRef = getScopedDocRef('settings', 'general', sid);
+  return subscribeSharedChannel<Record<string, any> | null>(
+    `${sid}::settings/general`,
+    (emit, emitError) =>
+      onSnapshot(
+        docRef,
+        (snapshot) => {
+          if (snapshot.exists()) {
+            emit(snapshot.data() as Record<string, any>);
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, path);
+          emitError(error);
+        }
+      ),
+    (data) => {
+      if (data) onUpdate(data);
+    },
+    onError
+  );
+}
+
 // ---------------- STORE LANGUAGE SYNC (stores/{storeId}/settings.language & settings/general) ----------------
 
 export function subscribeToStoreLanguage(
@@ -1469,23 +1932,14 @@ export function subscribeToStoreLanguage(
   onError?: (err: any) => void,
   storeId?: string
 ) {
-  const sid = resolveCloudStoreId(storeId);
-  const path = `${getScopedCollectionPath('settings', sid)}/general`;
-  const docRef = getScopedDocRef('settings', 'general', sid);
-  return onSnapshot(
-    docRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        const data = snapshot.data() as Record<string, any>;
-        if (typeof data?.language === 'string' && data.language.trim()) {
-          onUpdate(normalizeLanguageCode(data.language));
-        }
+  return subscribeToGeneralSettingsDoc(
+    (data) => {
+      if (typeof data?.language === 'string' && data.language.trim()) {
+        onUpdate(normalizeLanguageCode(data.language));
       }
     },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      if (onError) onError(error);
-    }
+    onError,
+    storeId
   );
 }
 
@@ -1526,6 +1980,7 @@ export async function saveStoreLanguageToCloud(
   try {
     const docRef = getScopedDocRef('settings', 'general', sid);
     await withFirestoreTimeout(setDoc(docRef, generalPayload, { merge: true }), 'saving general language setting');
+    invalidateStoreSyncCache(sid, 'settings_bundle');
   } catch (error) {
     if (
       !isQuotaExceededError(error) &&
@@ -1539,6 +1994,7 @@ export async function saveStoreLanguageToCloud(
           (item) => cleanForFirestore(item),
           'saving general language setting'
         );
+        invalidateStoreSyncCache(sid, 'settings_bundle');
         return;
       } catch (restError) {
         handleFirestoreError(restError, OperationType.WRITE, generalPath);
@@ -1557,23 +2013,14 @@ export function subscribeToStoreCurrency(
   onError?: (err: any) => void,
   storeId?: string
 ) {
-  const sid = resolveCloudStoreId(storeId);
-  const path = `${getScopedCollectionPath('settings', sid)}/general`;
-  const docRef = getScopedDocRef('settings', 'general', sid);
-  return onSnapshot(
-    docRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        const data = snapshot.data() as Record<string, any>;
-        if (typeof data?.currency === 'string' && data.currency.trim()) {
-          onUpdate(normalizeCurrencyCode(data.currency));
-        }
+  return subscribeToGeneralSettingsDoc(
+    (data) => {
+      if (typeof data?.currency === 'string' && data.currency.trim()) {
+        onUpdate(normalizeCurrencyCode(data.currency));
       }
     },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      if (onError) onError(error);
-    }
+    onError,
+    storeId
   );
 }
 
@@ -1614,6 +2061,7 @@ export async function saveStoreCurrencyToCloud(
   try {
     const docRef = getScopedDocRef('settings', 'general', sid);
     await withFirestoreTimeout(setDoc(docRef, generalPayload, { merge: true }), 'saving general currency setting');
+    invalidateStoreSyncCache(sid, 'settings_bundle');
   } catch (error) {
     if (
       !isQuotaExceededError(error) &&
@@ -1627,6 +2075,7 @@ export async function saveStoreCurrencyToCloud(
           (item) => cleanForFirestore(item),
           'saving general currency setting'
         );
+        invalidateStoreSyncCache(sid, 'settings_bundle');
         return;
       } catch (restError) {
         handleFirestoreError(restError, OperationType.WRITE, generalPath);
@@ -1636,6 +2085,155 @@ export async function saveStoreCurrencyToCloud(
     handleFirestoreError(error, OperationType.WRITE, generalPath);
     throw error;
   }
+}
+
+// ---------------- STORE EXPENSE CATEGORIES SYNC (stores/{storeId}/settings.expenseCategories & settings/general) ----------------
+
+export async function saveExpenseCategoriesToCloud(
+  categories: string[],
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const normalized = normalizeExpenseCategories(categories);
+  const nowIso = new Date().toISOString();
+  const scopedColPath = getScopedCollectionPath('settings', sid);
+  const generalPath = `${scopedColPath}/general`;
+
+  const generalPayload = cleanForFirestore({
+    expenseCategories: normalized,
+    updatedAt: nowIso,
+  });
+
+  const storeProfilePatch = cleanForFirestore({
+    settings: {
+      expenseCategories: normalized,
+    },
+    updatedAt: nowIso,
+  });
+
+  // 1) Persist directly under stores/{storeId}/settings.expenseCategories
+  try {
+    await withFirestoreTimeout(
+      setDoc(doc(db, 'stores', sid), storeProfilePatch, { merge: true }),
+      'saving store expense categories preference',
+      5000
+    );
+  } catch (storeErr) {
+    console.warn('Could not update stores/{storeId}/settings.expenseCategories directly:', storeErr);
+  }
+
+  // 2) Persist in stores/{storeId}/settings/general for bundle sync
+  try {
+    const docRef = getScopedDocRef('settings', 'general', sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, generalPayload, { merge: true }),
+      'saving general expense categories setting'
+    );
+    invalidateStoreSyncCache(sid, 'settings_bundle');
+  } catch (error) {
+    if (
+      !isQuotaExceededError(error) &&
+      isTransportStallError(error) &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      try {
+        await commitChunkViaRest(
+          scopedColPath,
+          [{ ...generalPayload, id: 'general' }],
+          (item) => cleanForFirestore(item),
+          'saving general expense categories setting'
+        );
+        invalidateStoreSyncCache(sid, 'settings_bundle');
+        return;
+      } catch (restError) {
+        handleFirestoreError(restError, OperationType.WRITE, generalPath);
+        throw restError;
+      }
+    }
+    handleFirestoreError(error, OperationType.WRITE, generalPath);
+    throw error;
+  }
+}
+
+// ---------------- ONE-SHOT TTL SETTINGS BUNDLE LOADER ----------------
+
+export interface StoreSettingsBundle {
+  transaction?: Record<string, any>;
+  shop_controls?: Record<string, any>;
+  item?: Record<string, any>;
+  general?: {
+    language?: string;
+    currency?: string;
+    expenseCategories?: string[];
+    [key: string]: any;
+  };
+  security_config?: StoreSecurityConfig;
+  mpesa_config?: Record<string, any>;
+}
+
+const SETTINGS_BUNDLE_CACHE_PREFIX = 'rofani_settings_bundle_';
+
+function readCachedSettingsBundle(storeId: string): StoreSettingsBundle | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(`${SETTINGS_BUNDLE_CACHE_PREFIX}${storeId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as StoreSettingsBundle) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedSettingsBundle(storeId: string, bundle: StoreSettingsBundle): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`${SETTINGS_BUNDLE_CACHE_PREFIX}${storeId}`, JSON.stringify(bundle));
+    }
+  } catch {}
+}
+
+export async function fetchStoreSettingsBundleFromCloud(
+  storeId?: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<StoreSettingsBundle> {
+  const sid = resolveCloudStoreId(storeId);
+  const cached = readCachedSettingsBundle(sid);
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+    return cached || {};
+  }
+  if (!options?.forceRefresh && cached && isCollectionCacheFresh(sid, 'settings_bundle', DEFAULT_SETTINGS_CACHE_TTL_MS)) {
+    return cached;
+  }
+
+  const [settingsDocs, storeSettingsDocs] = await Promise.all([
+    fetchCollectionWithFallback<any>(
+      getScopedCollectionPath('settings', sid),
+      'fetching store settings bundle',
+      { bypassQuotaLock: options?.bypassQuotaLock }
+    ).catch(() => []),
+    fetchCollectionWithFallback<any>(
+      getScopedCollectionPath('store_settings', sid),
+      'fetching store security & M-Pesa bundle',
+      { bypassQuotaLock: options?.bypassQuotaLock }
+    ).catch(() => []),
+  ]);
+
+  const bundle: StoreSettingsBundle = { ...(cached || {}) };
+  settingsDocs.forEach((d: any) => {
+    if (d?.id === 'transaction') bundle.transaction = d;
+    if (d?.id === 'shop_controls') bundle.shop_controls = d;
+    if (d?.id === 'item') bundle.item = d;
+    if (d?.id === 'general') bundle.general = d;
+  });
+  storeSettingsDocs.forEach((d: any) => {
+    if (d?.id === 'security_config') bundle.security_config = d as StoreSecurityConfig;
+    if (d?.id === 'mpesa_config') bundle.mpesa_config = d;
+  });
+
+  saveCachedSettingsBundle(sid, bundle);
+  markCollectionSynced(sid, 'settings_bundle');
+  return bundle;
 }
 
 // ---------------- USERS (STAFF & WORKERS) LIVE SYNC ----------------
@@ -1648,21 +2246,28 @@ export function subscribeToUsers(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('users', sid);
   const colRef = getScopedCollectionRef('users', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      if (!snapshot.empty) {
-        const loaded: User[] = [];
-        snapshot.forEach((d) => {
-          loaded.push({ id: d.id, ...d.data() } as User);
-        });
-        onUpdate(loaded);
-      }
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<User[]>(
+    `${sid}::users`,
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: User[] = [];
+          if (!snapshot.empty) {
+            snapshot.forEach((d) => {
+              loaded.push({ id: d.id, ...d.data() } as User);
+            });
+          }
+          markCollectionSynced(sid, 'users');
+          if (loaded.length > 0) emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -1704,10 +2309,16 @@ export async function bulkUploadUsersToCloud(users: User[], storeId?: string): P
   }
 }
 
-export async function fetchUsersFromCloud(storeId?: string): Promise<User[]> {
-  return fetchCollectionWithFallback<User>(
-    getScopedCollectionPath('users', storeId),
-    'fetching staff users from Cloud Firestore'
+export async function fetchUsersFromCloud(
+  storeId?: string,
+  options?: CloudFetchOptions
+): Promise<User[]> {
+  return fetchCachedStoreCollection<User>(
+    'users',
+    'retail_pos_users',
+    'fetching staff users from Cloud Firestore',
+    storeId,
+    options
   );
 }
 
@@ -1721,22 +2332,30 @@ export function subscribeToAuditLogs(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('sensitive_action_logs', sid);
   const colRef = getScopedCollectionRef('sensitive_action_logs', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      if (!snapshot.empty) {
-        const loaded: SensitiveActionLog[] = [];
-        snapshot.forEach((d) => {
-          loaded.push({ id: d.id, ...d.data() } as SensitiveActionLog);
-        });
-        loaded.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-        onUpdate(loaded);
-      }
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  const scopedQuery = query(colRef, orderBy('timestamp', 'desc'), limit(100));
+  return subscribeSharedChannel<SensitiveActionLog[]>(
+    `${sid}::sensitive_action_logs`,
+    (emit, emitError) =>
+      onSnapshot(
+        scopedQuery,
+        (snapshot) => {
+          const loaded: SensitiveActionLog[] = [];
+          if (!snapshot.empty) {
+            snapshot.forEach((d) => {
+              loaded.push({ id: d.id, ...d.data() } as SensitiveActionLog);
+            });
+            loaded.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+          }
+          markCollectionSynced(sid, 'sensitive_action_logs');
+          if (loaded.length > 0) emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -1755,22 +2374,50 @@ export async function saveAuditLogToCloud(log: SensitiveActionLog, storeId?: str
 
 // ---------------- MULTI-TENANT STORE PROFILE & SUBSCRIPTIONS ----------------
 
-export async function fetchStoreProfile(storeId: string): Promise<StoreSubscriptionProfile | null> {
+const storeProfileMemoryCache = new Map<string, { profile: StoreSubscriptionProfile | null; fetchedAt: number }>();
+
+export async function fetchStoreProfile(
+  storeId: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<StoreSubscriptionProfile | null> {
   const path = `stores/${storeId}`;
+  const mem = storeProfileMemoryCache.get(storeId);
+  if (!options?.forceRefresh && mem && Date.now() - mem.fetchedAt < 2 * 60 * 1000) {
+    return mem.profile;
+  }
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+    if (mem) return mem.profile;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const raw = window.localStorage.getItem('rofani_pos_store_profile');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.id === storeId) return parsed as StoreSubscriptionProfile;
+        }
+      }
+    } catch {}
+    return null;
+  }
   try {
     const snap = await withFirestoreTimeout(
       getDoc(doc(db, 'stores', storeId)),
       `fetching store profile ${storeId}`,
       3000
     );
-    if (!snap.exists()) return null;
+    if (!snap.exists()) {
+      storeProfileMemoryCache.set(storeId, { profile: null, fetchedAt: Date.now() });
+      return null;
+    }
     const raw = snap.data() as any;
     const resolvedBusinessType = raw?.businessType || raw?.profile?.businessType;
-    return {
+    const resolved = {
       id: snap.id,
       ...raw,
       ...(resolvedBusinessType ? { businessType: resolvedBusinessType } : {}),
     } as StoreSubscriptionProfile;
+    storeProfileMemoryCache.set(storeId, { profile: resolved, fetchedAt: Date.now() });
+    markCollectionSynced(storeId, 'store_profile');
+    return resolved;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
     throw error;
@@ -1784,25 +2431,35 @@ export function subscribeToStoreProfile(
 ) {
   const path = `stores/${storeId}`;
   const docRef = doc(db, 'stores', storeId);
-  return onSnapshot(
-    docRef,
-    (snapshot) => {
-      if (!snapshot.exists()) {
-        onUpdate(null);
-      } else {
-        const raw = snapshot.data() as any;
-        const resolvedBusinessType = raw?.businessType || raw?.profile?.businessType;
-        onUpdate({
-          id: snapshot.id,
-          ...raw,
-          ...(resolvedBusinessType ? { businessType: resolvedBusinessType } : {}),
-        } as StoreSubscriptionProfile);
-      }
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<StoreSubscriptionProfile | null>(
+    `${storeId}::store_profile_doc`,
+    (emit, emitError) =>
+      onSnapshot(
+        docRef,
+        (snapshot) => {
+          if (!snapshot.exists()) {
+            storeProfileMemoryCache.set(storeId, { profile: null, fetchedAt: Date.now() });
+            emit(null);
+          } else {
+            const raw = snapshot.data() as any;
+            const resolvedBusinessType = raw?.businessType || raw?.profile?.businessType;
+            const resolved = {
+              id: snapshot.id,
+              ...raw,
+              ...(resolvedBusinessType ? { businessType: resolvedBusinessType } : {}),
+            } as StoreSubscriptionProfile;
+            storeProfileMemoryCache.set(storeId, { profile: resolved, fetchedAt: Date.now() });
+            markCollectionSynced(storeId, 'store_profile');
+            emit(resolved);
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -2328,22 +2985,30 @@ export function subscribeToReferralRewards(
 ) {
   if (!storeId) return () => {};
   const rewardsColRef = collection(db, 'stores', storeId, 'referral_rewards');
-  return onSnapshot(
-    rewardsColRef,
-    (snapshot) => {
-      let hasUnapplied = false;
-      snapshot.forEach((d) => {
-        const data = d.data() as ReferralRewardClaim;
-        if (data && data.applied !== true) {
-          hasUnapplied = true;
+  return subscribeSharedChannel<boolean>(
+    `${storeId}::referral_rewards`,
+    (emit, emitError) =>
+      onSnapshot(
+        rewardsColRef,
+        (snapshot) => {
+          let hasUnapplied = false;
+          snapshot.forEach((d) => {
+            const data = d.data() as ReferralRewardClaim;
+            if (data && data.applied !== true) {
+              hasUnapplied = true;
+            }
+          });
+          if (hasUnapplied) {
+            emit(true);
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, `stores/${storeId}/referral_rewards`);
+          emitError(error);
         }
-      });
-      if (hasUnapplied) {
-        onPendingRewardsDetected();
-      }
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, `stores/${storeId}/referral_rewards`);
+      ),
+    (hasUnapplied) => {
+      if (hasUnapplied) onPendingRewardsDetected();
     }
   );
 }
@@ -2510,13 +3175,16 @@ export async function activateStoreSubscription(
 
 // ---------------- SUPER ADMIN CONTROL PANEL (OWNER ONLY) ----------------
 
-export async function fetchAllStoresForSuperAdmin(): Promise<StoreSubscriptionProfile[]> {
+export async function fetchAllStoresForSuperAdmin(
+  options?: { forceRefresh?: boolean }
+): Promise<StoreSubscriptionProfile[]> {
   if (!isOwnerCloudUser(auth.currentUser)) {
     throw new Error('Super Admin privileges required.');
   }
   const list = await fetchCollectionWithFallback<StoreSubscriptionProfile>(
     'stores',
-    'fetching all registered subscriber stores'
+    'fetching all registered subscriber stores',
+    { bypassQuotaLock: options?.forceRefresh }
   );
   list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
   return list;
@@ -2530,20 +3198,26 @@ export function subscribeToAllStoresForSuperAdmin(
     return () => {};
   }
   const colRef = collection(db, 'stores');
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      const loaded: StoreSubscriptionProfile[] = [];
-      snapshot.forEach((d) => {
-        loaded.push({ id: d.id, ...d.data() } as StoreSubscriptionProfile);
-      });
-      loaded.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-      onUpdate(loaded);
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'stores');
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<StoreSubscriptionProfile[]>(
+    '__super_admin__::stores',
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: StoreSubscriptionProfile[] = [];
+          snapshot.forEach((d) => {
+            loaded.push({ id: d.id, ...d.data() } as StoreSubscriptionProfile);
+          });
+          loaded.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+          emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'stores');
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -3158,7 +3832,8 @@ export async function createBranchStoreInGroup(params: {
 export async function fetchBusinessGroupBranches(
   ownerUid: string | null | undefined,
   primaryStoreId: string,
-  fallbackPrimaryProfile?: StoreSubscriptionProfile | null
+  fallbackPrimaryProfile?: StoreSubscriptionProfile | null,
+  options?: { forceRefresh?: boolean }
 ): Promise<StoreSubscriptionProfile[]> {
   const cached = getCachedGroupBranches(primaryStoreId);
   const map = new Map<string, StoreSubscriptionProfile>();
@@ -3173,7 +3848,14 @@ export async function fetchBusinessGroupBranches(
     if (b?.id) map.set(b.id, b);
   });
 
-  if (ownerUid && auth.currentUser && auth.currentUser.emailVerified && typeof navigator !== 'undefined' && navigator.onLine) {
+  const canFetchFromCloud =
+    Boolean(ownerUid) &&
+    canAttemptCloudRead({ bypassQuotaLock: options?.forceRefresh }) &&
+    (options?.forceRefresh ||
+      cached.length === 0 ||
+      !isCollectionCacheFresh(primaryStoreId, 'group_branches', DEFAULT_BRANCHES_CACHE_TTL_MS));
+
+  if (canFetchFromCloud && ownerUid) {
     try {
       const snap = await withFirestoreTimeout(
         getDocs(query(collection(db, 'stores'), where('ownerUid', '==', ownerUid))),
@@ -3191,6 +3873,7 @@ export async function fetchBusinessGroupBranches(
           map.set(docSnap.id, data);
         }
       });
+      markCollectionSynced(primaryStoreId, 'group_branches');
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, 'stores');
     }
@@ -3247,6 +3930,9 @@ export interface MultiBranchCombinedReport {
   generatedAt: string;
 }
 
+const BRANCH_ANALYTICS_REPORT_CACHE_PREFIX = 'rofani_branch_analytics_cache_';
+const branchAnalyticsMemoryCache = new Map<string, { report: MultiBranchCombinedReport; branchSignature: string; cachedAt: number }>();
+
 function readLocalTenantArray<T>(key: string, storeId: string): T[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -3269,14 +3955,23 @@ export async function fetchMultiBranchCombinedAnalytics(
     users: User[];
     salaryPayouts?: any[];
     commissionPayouts?: any[];
-  }
+  },
+  options?: { forceRefresh?: boolean }
 ): Promise<MultiBranchCombinedReport> {
-  const canQueryCloud = Boolean(
-    auth.currentUser &&
-      auth.currentUser.emailVerified &&
-      typeof navigator !== 'undefined' &&
-      navigator.onLine
-  );
+  const branchSignature = branches.map((b) => b.id).sort().join(',');
+  const cacheKey = `${BRANCH_ANALYTICS_REPORT_CACHE_PREFIX}${activeBranchStoreId || 'default'}`;
+
+  if (!options?.forceRefresh && branchAnalyticsMemoryCache.has(cacheKey)) {
+    const mem = branchAnalyticsMemoryCache.get(cacheKey)!;
+    if (
+      mem.branchSignature === branchSignature &&
+      Date.now() - mem.cachedAt < DEFAULT_COLLECTION_CACHE_TTL_MS
+    ) {
+      return mem.report;
+    }
+  }
+
+  const canQueryCloud = canAttemptCloudRead({ bypassQuotaLock: options?.forceRefresh });
 
   const rawSummaries: BranchAnalyticsSummary[] = await Promise.all(
     branches.map(async (branch, idx) => {
@@ -3295,11 +3990,16 @@ export async function fetchMultiBranchCombinedAnalytics(
         : readLocalTenantArray<any>('retail_pos_commission_payouts', sid);
 
       if (!isActive && canQueryCloud) {
+        const fetchOpts: CloudFetchOptions = {
+          forceRefresh: options?.forceRefresh,
+          maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
+          limitCount: DEFAULT_TRANSACTIONS_FETCH_LIMIT,
+        };
         const [cloudProds, cloudSales, cloudExps, cloudUsers] = await Promise.all([
-          fetchProductsFromCloud(sid).catch(() => []),
-          fetchTransactionsFromCloud(sid).catch(() => []),
-          fetchExpensesFromCloud(sid).catch(() => []),
-          fetchUsersFromCloud(sid).catch(() => []),
+          fetchProductsFromCloud(sid, fetchOpts).catch(() => []),
+          fetchTransactionsFromCloud(sid, fetchOpts).catch(() => []),
+          fetchExpensesFromCloud(sid, fetchOpts).catch(() => []),
+          fetchUsersFromCloud(sid, fetchOpts).catch(() => []),
         ]);
         if (cloudProds.length > 0) prods = cloudProds;
         if (cloudSales.length > 0) sales = cloudSales;
@@ -3453,11 +4153,18 @@ export async function fetchMultiBranchCombinedAnalytics(
     }
   );
 
-  return {
+  const report: MultiBranchCombinedReport = {
     branches: analyzed,
     totals,
     generatedAt: new Date().toISOString(),
   };
+
+  branchAnalyticsMemoryCache.set(cacheKey, {
+    report,
+    branchSignature,
+    cachedAt: Date.now(),
+  });
+  return report;
 }
 
 export async function syncCrossBranchStaffAssignment(params: {
@@ -3531,20 +4238,27 @@ export function subscribeToCustomerDeposits(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('customer_deposits', sid);
   const colRef = getScopedCollectionRef('customer_deposits', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      const loaded: CustomerDepositRecord[] = [];
-      snapshot.forEach((d) => {
-        loaded.push({ id: d.id, ...d.data() } as CustomerDepositRecord);
-      });
-      loaded.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-      onUpdate(loaded);
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<CustomerDepositRecord[]>(
+    `${sid}::customer_deposits`,
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: CustomerDepositRecord[] = [];
+          snapshot.forEach((d) => {
+            loaded.push({ id: d.id, ...d.data() } as CustomerDepositRecord);
+          });
+          loaded.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          markCollectionSynced(sid, 'customer_deposits');
+          emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -3564,6 +4278,7 @@ export async function saveCustomerDepositToCloud(
       setDoc(docRef, cleaned, { merge: true }),
       `saving customer deposit ${record.receiptRef || record.id}`
     );
+    invalidateStoreSyncCache(sid, 'customer_deposits');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
@@ -3580,20 +4295,27 @@ export function subscribeToCustomerComplaints(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('customer_complaints', sid);
   const colRef = getScopedCollectionRef('customer_complaints', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      const loaded: CustomerComplaint[] = [];
-      snapshot.forEach((d) => {
-        loaded.push({ id: d.id, ...d.data() } as CustomerComplaint);
-      });
-      loaded.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      onUpdate(loaded);
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<CustomerComplaint[]>(
+    `${sid}::customer_complaints`,
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: CustomerComplaint[] = [];
+          snapshot.forEach((d) => {
+            loaded.push({ id: d.id, ...d.data() } as CustomerComplaint);
+          });
+          loaded.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          markCollectionSynced(sid, 'customer_complaints');
+          emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
 }
 
@@ -3613,6 +4335,7 @@ export async function saveCustomerComplaintToCloud(
       setDoc(docRef, cleaned, { merge: true }),
       `saving customer complaint ${complaint.complaintNumber || complaint.id}`
     );
+    invalidateStoreSyncCache(sid, 'customer_complaints');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
@@ -3629,21 +4352,69 @@ export function subscribeToCustomerReturns(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('customer_returns', sid);
   const colRef = getScopedCollectionRef('customer_returns', sid);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
-      const loaded: CustomerReturnRecord[] = [];
-      snapshot.forEach((d) => {
-        loaded.push({ id: d.id, ...d.data() } as CustomerReturnRecord);
-      });
-      loaded.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-      onUpdate(loaded);
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-      if (onError) onError(error);
-    }
+  return subscribeSharedChannel<CustomerReturnRecord[]>(
+    `${sid}::customer_returns`,
+    (emit, emitError) =>
+      onSnapshot(
+        colRef,
+        (snapshot) => {
+          const loaded: CustomerReturnRecord[] = [];
+          snapshot.forEach((d) => {
+            loaded.push({ id: d.id, ...d.data() } as CustomerReturnRecord);
+          });
+          loaded.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          markCollectionSynced(sid, 'customer_returns');
+          emit(loaded);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+          emitError(error);
+        }
+      ),
+    onUpdate,
+    onError
   );
+}
+
+export async function fetchSecondaryCustomerLedgersFromCloud(
+  storeId?: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<{
+  deposits: CustomerDepositRecord[];
+  complaints: CustomerComplaint[];
+  returns: CustomerReturnRecord[];
+}> {
+  const sid = resolveCloudStoreId(storeId);
+  const fetchOpts: CloudFetchOptions = {
+    forceRefresh: options?.forceRefresh,
+    bypassQuotaLock: options?.bypassQuotaLock,
+    maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
+    limitCount: 100,
+  };
+  const [deposits, complaints, returns] = await Promise.all([
+    fetchCachedStoreCollection<CustomerDepositRecord>(
+      'customer_deposits',
+      'retail_pos_customer_deposits',
+      'fetching customer deposits from Cloud Firestore',
+      sid,
+      fetchOpts
+    ).catch(() => readCachedLocalArray<CustomerDepositRecord>('retail_pos_customer_deposits', sid)),
+    fetchCachedStoreCollection<CustomerComplaint>(
+      'customer_complaints',
+      'retail_pos_customer_complaints',
+      'fetching customer complaints from Cloud Firestore',
+      sid,
+      fetchOpts
+    ).catch(() => readCachedLocalArray<CustomerComplaint>('retail_pos_customer_complaints', sid)),
+    fetchCachedStoreCollection<CustomerReturnRecord>(
+      'customer_returns',
+      'retail_pos_customer_returns',
+      'fetching customer returns from Cloud Firestore',
+      sid,
+      fetchOpts
+    ).catch(() => readCachedLocalArray<CustomerReturnRecord>('retail_pos_customer_returns', sid)),
+  ]);
+  return { deposits, complaints, returns };
 }
 
 export async function saveCustomerReturnToCloud(

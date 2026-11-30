@@ -67,7 +67,11 @@ import {
   CashTransaction,
   CustomerReturnRecord,
   EtimsComplianceConfig,
+  Supplier,
+  BusinessTypeId,
 } from '../../types';
+import { DEFAULT_BUSINESS_TYPE } from '../../utils/businessTypes';
+import { AddEditProductModal } from '../Inventory/AddEditProductModal';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { AiReceiptScannerModal } from './AiReceiptScannerModal';
 import { isLegacyRofaniStoreBrand } from '../../lib/cloudSync';
@@ -157,6 +161,10 @@ interface POSViewProps {
   onNewSaleStarted?: () => void;
   onSaveProduct?: (product: Product) => void;
   onBatchImportProducts?: (products: Product[], replaceExisting: boolean) => void;
+  suppliers?: Supplier[];
+  onAddSupplier?: (supplier: Supplier) => void;
+  onOpenCategoryManager?: () => void;
+  businessType?: BusinessTypeId;
   inPhoneFrame?: boolean;
   onMobileSearchActiveChange?: (active: boolean) => void;
   onMobileCartOpenChange?: (isOpen: boolean) => void;
@@ -198,6 +206,10 @@ export const POSView: React.FC<POSViewProps> = ({
   onNewSaleStarted,
   onSaveProduct,
   onBatchImportProducts,
+  suppliers = [],
+  onAddSupplier,
+  onOpenCategoryManager,
+  businessType = DEFAULT_BUSINESS_TYPE,
   inPhoneFrame = false,
   onMobileSearchActiveChange,
   onMobileCartOpenChange,
@@ -782,6 +794,14 @@ export const POSView: React.FC<POSViewProps> = ({
   // Modals State
   const [showScanner, setShowScanner] = useState(false);
   const [showAiReceiptScanner, setShowAiReceiptScanner] = useState(false);
+  const [showQuickAddItemModal, setShowQuickAddItemModal] = useState(false);
+  const [quickAddInitialName, setQuickAddInitialName] = useState('');
+
+  const openQuickAddProductModal = (prefillName?: string) => {
+    const cleanName = (prefillName !== undefined ? prefillName : searchTerm).trim();
+    setQuickAddInitialName(cleanName);
+    setShowQuickAddItemModal(true);
+  };
   const [showCheckoutModal, setShowCheckoutModal] = useState<boolean>(() =>
     Boolean(initialSavedDraftRef.current?.showCheckoutModal)
   );
@@ -989,6 +1009,66 @@ export const POSView: React.FC<POSViewProps> = ({
       type: 'success',
       message: `✨ Added ${sanitizedItems.length} new product(s) to store catalog${andAddToCart ? ' & sales receipt' : ''}!`,
     });
+    setTimeout(() => setPosNotice(null), 3500);
+  };
+
+  // Handle saving a quick-added item from POS Checkout mode and optionally adding to current cart
+  const handleQuickAddProductSaved = (savedProduct: Product, options?: { addToCart: boolean }) => {
+    onSaveProduct?.(savedProduct);
+    setShowQuickAddItemModal(false);
+    handleClearSearch();
+
+    if (options?.addToCart) {
+      const effectiveStock = Math.max(1, Number(savedProduct.stockQuantity || 0));
+      const cartReadyProduct: Product =
+        savedProduct.stockQuantity >= 1
+          ? savedProduct
+          : { ...savedProduct, stockQuantity: effectiveStock };
+
+      setCart((prev) => {
+        const existingIdx = prev.findIndex((item) => item.product.id === cartReadyProduct.id);
+        if (existingIdx > -1) {
+          const existing = prev[existingIdx];
+          const newQty = Math.min(existing.quantity + 1, Math.max(1, cartReadyProduct.stockQuantity));
+          const updated = [...prev];
+          updated[existingIdx] = {
+            ...existing,
+            product: cartReadyProduct,
+            quantity: newQty,
+            total: Math.max(0, existing.unitPrice - existing.discount) * newQty,
+          };
+          return updated;
+        }
+        const autoDisc =
+          globalItemDiscountPct > 0
+            ? Math.min(
+                cartReadyProduct.sellingPrice,
+                Math.round((globalItemDiscountPct / 100) * cartReadyProduct.sellingPrice)
+              )
+            : 0;
+        return [
+          ...prev,
+          {
+            product: cartReadyProduct,
+            quantity: 1,
+            unitPrice: cartReadyProduct.sellingPrice,
+            discount: autoDisc,
+            total: Math.max(0, cartReadyProduct.sellingPrice - autoDisc),
+          },
+        ];
+      });
+      setSelectedCartItemId(cartReadyProduct.id);
+      playItemSelectAudioCue();
+      setPosNotice({
+        type: 'success',
+        message: `Added "${savedProduct.name}" to inventory & current sale cart!`,
+      });
+    } else {
+      setPosNotice({
+        type: 'success',
+        message: `Saved "${savedProduct.name}" to store inventory!`,
+      });
+    }
     setTimeout(() => setPosNotice(null), 3500);
   };
 
@@ -3598,6 +3678,20 @@ export const POSView: React.FC<POSViewProps> = ({
                   <span>New Sale</span>
                 </button>
 
+                {/* Compact Quick Add Item Button */}
+                {onSaveProduct && (
+                  <button
+                    id="btn-pos-quick-add-item"
+                    type="button"
+                    onClick={() => openQuickAddProductModal(searchTerm.trim())}
+                    className="bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/50 active:scale-95 text-sky-300 hover:text-white font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1 shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Quickly add a new item to store inventory and active sale cart"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Add Item</span>
+                  </button>
+                )}
+
                 {/* AI Camera Scan to Receipt Button */}
                 <button
                   id="btn-pos-ai-scan-receipt"
@@ -4289,6 +4383,18 @@ export const POSView: React.FC<POSViewProps> = ({
               </span>
             </div>
             <div className="flex items-center gap-1.5">
+              {onSaveProduct && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => openQuickAddProductModal(searchTerm.trim())}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 hover:text-white border border-emerald-500/40 font-bold text-[11px] transition cursor-pointer"
+                  title="Quickly add a new item to inventory"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Item</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleScrollPosListDown}
@@ -4336,9 +4442,35 @@ export const POSView: React.FC<POSViewProps> = ({
                   {visibleProducts.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="p-6 text-center text-slate-500">
-                        {debouncedSearchTerm !== searchTerm
-                          ? `Searching "${searchTerm}"...`
-                          : `No items matching "${debouncedSearchTerm}".`}
+                        <div className="flex flex-col items-center justify-center gap-3">
+                          <div className="text-sm font-semibold text-slate-300">
+                            {debouncedSearchTerm !== searchTerm
+                              ? `Searching "${searchTerm}"...`
+                              : `No items matching "${debouncedSearchTerm}".`}
+                          </div>
+                          {debouncedSearchTerm === searchTerm && searchTerm.trim() && (
+                            <div className="flex flex-wrap items-center justify-center gap-2">
+                              {onSaveProduct && (
+                                <button
+                                  type="button"
+                                  onClick={() => openQuickAddProductModal(searchTerm.trim())}
+                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 active:scale-95 text-white font-extrabold text-xs shadow-lg shadow-emerald-600/25 transition cursor-pointer"
+                                >
+                                  <Plus className="w-4 h-4 shrink-0" />
+                                  <span>Add &quot;{searchTerm.trim()}&quot; to Inventory</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={handleClearSearch}
+                                className="inline-flex items-center gap-1 text-xs font-bold text-sky-400 hover:text-sky-300 bg-sky-950/60 border border-sky-900/60 px-3 py-2 rounded-xl transition cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>Clear Search</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ) : (
@@ -4382,7 +4514,7 @@ export const POSView: React.FC<POSViewProps> = ({
             /* Product Cards Grid */
             <div ref={posItemListRef} className="grid grid-cols-2 sm:grid-cols-3 gap-3 content-start lg:flex-1 lg:max-h-[calc(100vh-280px)] lg:overflow-y-auto lg:pr-1">
               {visibleProducts.length === 0 ? (
-                <div className="col-span-full py-10 text-center text-slate-500 bg-slate-950/40 rounded-2xl border border-dashed border-slate-800 p-6 space-y-2">
+                <div className="col-span-full py-10 text-center text-slate-500 bg-slate-950/40 rounded-2xl border border-dashed border-slate-800 p-6 space-y-3">
                   <Search className="w-7 h-7 text-slate-600 mx-auto" />
                   <p className="text-sm font-semibold text-slate-300">
                     {debouncedSearchTerm !== searchTerm
@@ -4394,16 +4526,28 @@ export const POSView: React.FC<POSViewProps> = ({
                       {enableBarcode ? 'Check spelling or try searching by SKU or Barcode' : 'Check spelling or try searching by item name or SKU'}
                     </p>
                   )}
-                  {searchTerm && (
-                    <button
-                      type="button"
-                      onClick={handleClearSearch}
-                      className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-sky-400 hover:text-sky-300 bg-sky-950/60 border border-sky-900/60 px-3 py-1 rounded-lg"
-                    >
-                      <X className="w-3 h-3" />
-                      <span>Clear Search</span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {debouncedSearchTerm === searchTerm && searchTerm.trim() && onSaveProduct && (
+                      <button
+                        type="button"
+                        onClick={() => openQuickAddProductModal(searchTerm.trim())}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 active:scale-95 text-white font-extrabold text-xs shadow-lg shadow-emerald-600/25 transition cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4 shrink-0" />
+                        <span>Add &quot;{searchTerm.trim()}&quot; to Inventory</span>
+                      </button>
+                    )}
+                    {searchTerm && (
+                      <button
+                        type="button"
+                        onClick={handleClearSearch}
+                        className="inline-flex items-center gap-1 text-xs font-bold text-sky-400 hover:text-sky-300 bg-sky-950/60 border border-sky-900/60 px-3 py-2 rounded-xl transition cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Clear Search</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <>
@@ -5197,6 +5341,28 @@ export const POSView: React.FC<POSViewProps> = ({
           onAddNewProduct={handleAddNewProductFromAiReceipt}
           onBatchAddNewProducts={handleBatchAddNewProductsFromAiReceipt}
           onClose={() => setShowAiReceiptScanner(false)}
+        />
+      )}
+
+      {/* MODAL: QUICK ADD NEW ITEM DIRECTLY FROM SALE / POS CHECKOUT */}
+      {showQuickAddItemModal && (
+        <AddEditProductModal
+          isOpen={showQuickAddItemModal}
+          onClose={() => setShowQuickAddItemModal(false)}
+          products={products}
+          categories={categories}
+          suppliers={suppliers}
+          currentUser={currentUser}
+          activeStoreId={activeStoreId}
+          businessType={businessType}
+          initialName={quickAddInitialName}
+          initialCategory={selectedCategory !== 'All' ? selectedCategory : undefined}
+          showAddToCartOption={true}
+          defaultAddToCart={true}
+          allowStockEntryForNewItem={true}
+          onSaveProduct={handleQuickAddProductSaved}
+          onAddSupplier={onAddSupplier}
+          onOpenCategoryManager={onOpenCategoryManager}
         />
       )}
 

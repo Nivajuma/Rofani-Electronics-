@@ -145,6 +145,7 @@ import { PrintBarcodesUtilityModal } from './components/Inventory/PrintBarcodesU
 import { ItemAuditMiniPage } from './components/Inventory/ItemAuditMiniPage';
 import { StockAlertNotificationModal } from './components/Inventory/StockAlertNotificationModal';
 import { CategoryManagerModal } from './components/Inventory/CategoryManagerModal';
+import { ExpenseCategoryManagerModal } from './components/Expenses/ExpenseCategoryManagerModal';
 import { CameraStartupPrompt } from './components/Common/CameraStartupPrompt';
 import { AppMenuView } from './components/Common/AppMenuView';
 import { AboutUsView } from './components/Common/AboutUsView';
@@ -228,7 +229,6 @@ import {
   batchSaveExpensesToCloud,
   subscribeToRestockRecords,
   saveRestockRecordToCloud,
-  subscribeToStoreSecurity,
   saveStoreSecurityToCloud,
   StoreSecurityConfig,
   subscribeToUsers,
@@ -243,7 +243,6 @@ import {
   fetchSuppliersFromCloud,
   fetchExpensesFromCloud,
   fetchUsersFromCloud,
-  subscribeToMpesaConfig,
   fetchStoreProfile,
   subscribeToStoreProfile,
   ensureOwnerPrimaryStoreProfile,
@@ -251,14 +250,8 @@ import {
   migrateLegacyRootCollectionsToOwnerStoreIfNeeded,
   ensureReferralCodeForStore,
   reconcileIncomingReferralRewards,
-  subscribeToReferralRewards,
   normalizeReferralCode,
-  subscribeToTransactionSettings,
-  subscribeToShopProtectionSettings,
-  subscribeToItemSettings,
-  subscribeToStoreLanguage,
   saveStoreLanguageToCloud,
-  subscribeToStoreCurrency,
   saveStoreCurrencyToCloud,
   saveShopProtectionSettingsToCloud,
   deleteTransactionFromCloud,
@@ -270,12 +263,13 @@ import {
   getCachedGroupBranches,
   saveCachedGroupBranches,
   syncCrossBranchStaffAssignment,
-  subscribeToCustomerDeposits,
   saveCustomerDepositToCloud,
-  subscribeToCustomerComplaints,
   saveCustomerComplaintToCloud,
-  subscribeToCustomerReturns,
   saveCustomerReturnToCloud,
+  canAttemptCloudRead,
+  fetchStoreSettingsBundleFromCloud,
+  fetchSecondaryCustomerLedgersFromCloud,
+  saveExpenseCategoriesToCloud,
 } from './lib/cloudSync';
 import { registerNativeBiometricCredential } from './utils/biometricAuth';
 import { loadMpesaConfig, saveMpesaConfig } from './utils/mpesa';
@@ -293,6 +287,15 @@ import {
   saveItemSettingsLocal,
   normalizeItemSettings,
 } from './utils/itemSettings';
+import {
+  DEFAULT_EXPENSE_CATEGORIES,
+  EXPENSE_CATEGORIES_EVENT,
+  cleanExpenseCategoryName,
+  getExpenseCategoryComparisonKey,
+  loadExpenseCategoriesLocal,
+  normalizeExpenseCategories,
+  saveExpenseCategoriesLocal,
+} from './utils/expenseCategories';
 import {
   DEFAULT_BUSINESS_TYPE,
   getBusinessTypeConfig,
@@ -321,6 +324,10 @@ import {
   testFirestoreConnection,
   refreshFirestoreConnection,
   isQuotaExceededError,
+  getIsQuotaExceeded,
+  markQuotaExceeded,
+  clearQuotaExceeded,
+  subscribeToQuotaExceeded,
   FIREBASE_UPGRADE_URL,
 } from './lib/firebase';
 import {
@@ -995,7 +1002,52 @@ export default function App() {
   const isCloudAuthReady =
     !isClientDemoMode && isFirebaseAuthReady && isAuthorizedCloudUser(firebaseUser);
   const canAutoSyncCloud = () =>
-    !isClientDemoMode && getIsOnline() && isAuthorizedCloudUser(auth.currentUser);
+    !isClientDemoMode &&
+    !getIsQuotaExceeded() &&
+    getIsOnline() &&
+    isAuthorizedCloudUser(auth.currentUser);
+  const [isCloudQuotaExceeded, setIsCloudQuotaExceeded] = useState<boolean>(() => getIsQuotaExceeded());
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'synced' | 'syncing' | 'offline' | 'error' | 'quota_exceeded'>(() =>
+    getIsQuotaExceeded() ? 'quota_exceeded' : 'offline'
+  );
+  const [showQuotaBanner, setShowQuotaBanner] = useState<boolean>(true);
+  const [lastSyncedTime, setLastSyncedTime] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeToQuotaExceeded((exceeded) => {
+      setIsCloudQuotaExceeded(exceeded);
+      if (exceeded) {
+        setCloudSyncStatus('quota_exceeded');
+        setShowQuotaBanner(true);
+      } else {
+        setCloudSyncStatus((prev) =>
+          prev === 'quota_exceeded'
+            ? typeof navigator !== 'undefined' && !navigator.onLine
+              ? 'offline'
+              : 'synced'
+            : prev
+        );
+      }
+    });
+  }, []);
+
+  // Strict 3-second maximum cap on any active cloud sync indicator
+  useEffect(() => {
+    if (cloudSyncStatus !== 'syncing') return;
+    const syncSpinnerTimeout = setTimeout(() => {
+      setCloudSyncStatus((prev) =>
+        prev === 'syncing'
+          ? getIsQuotaExceeded()
+            ? 'quota_exceeded'
+            : typeof navigator !== 'undefined' && !navigator.onLine
+            ? 'offline'
+            : 'synced'
+          : prev
+      );
+    }, 3000);
+    return () => clearTimeout(syncSpinnerTimeout);
+  }, [cloudSyncStatus]);
+
   const prevTenantScopeRef = useRef<string>(getActiveTenantStoreId());
 
   const reloadAppStateForTenantScope = (
@@ -1407,6 +1459,13 @@ export default function App() {
     };
 
     const runReferralReconciliation = () => {
+      if (!canAttemptCloudRead()) return;
+      const refCheckKey = `rofani_ref_check_ts_${nextCloudStoreId}`;
+      try {
+        const lastCheck = Number(localStorage.getItem(refCheckKey) || 0);
+        if (lastCheck > 0 && Date.now() - lastCheck < 30 * 60 * 1000) return;
+        localStorage.setItem(refCheckKey, String(Date.now()));
+      } catch {}
       reconcileIncomingReferralRewards(nextCloudStoreId)
         .then((res) => {
           if (cancelled || res.newlyAppliedCount <= 0) return;
@@ -1436,9 +1495,25 @@ export default function App() {
       if (!cancelled) setIsCheckingStoreProfile(false);
     }, 3000);
 
+    // Quota / offline mode: serve cached profile immediately with 0 Firestore reads
+    if (!canAttemptCloudRead()) {
+      if (cachedProfile) {
+        applyStoreProfileToWorkspace(cachedProfile);
+      }
+      setIsCheckingStoreProfile(false);
+      return () => {
+        cancelled = true;
+        clearTimeout(profileTimeoutId);
+      };
+    }
+
+    let profileSettled = false;
+    let fallbackProfileTimer: ReturnType<typeof setTimeout> | undefined;
+
     if (isOwnerCloudUser(firebaseUser)) {
       ensureOwnerPrimaryStoreProfile(firebaseUser)
         .then((prof) => {
+          profileSettled = true;
           applyStoreProfileToWorkspace(prof);
           if (!cancelled) setIsCheckingStoreProfile(false);
           runReferralReconciliation();
@@ -1486,46 +1561,51 @@ export default function App() {
         .catch(() => {
           if (!cancelled) setIsCheckingStoreProfile(false);
         });
-    } else {
-      fetchStoreProfile(nextCloudStoreId)
-        .then((prof) => {
-          if (prof && !prof.referralCode) {
-            ensureReferralCodeForStore(prof)
-              .then((ensured) => applyStoreProfileToWorkspace(ensured))
-              .catch(() => applyStoreProfileToWorkspace(prof));
-          } else {
-            applyStoreProfileToWorkspace(prof);
-          }
-          if (!cancelled) setIsCheckingStoreProfile(false);
-          if (prof) {
-            runReferralReconciliation();
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setIsCheckingStoreProfile(false);
-        });
+    } else if (!cachedProfile) {
+      // Only fetch one-shot fallback if live listener hasn't resolved within 2.2s and no cached profile exists
+      fallbackProfileTimer = setTimeout(() => {
+        if (cancelled || profileSettled || !canAttemptCloudRead()) return;
+        fetchStoreProfile(nextCloudStoreId)
+          .then((prof) => {
+            profileSettled = true;
+            if (prof && !prof.referralCode) {
+              ensureReferralCodeForStore(prof)
+                .then((ensured) => applyStoreProfileToWorkspace(ensured))
+                .catch(() => applyStoreProfileToWorkspace(prof));
+            } else {
+              applyStoreProfileToWorkspace(prof);
+            }
+            if (!cancelled) setIsCheckingStoreProfile(false);
+            if (prof) {
+              runReferralReconciliation();
+            }
+          })
+          .catch(() => {
+            if (!cancelled) setIsCheckingStoreProfile(false);
+          });
+      }, 2200);
     }
 
-    let unsubscribeRewards: (() => void) | undefined;
     try {
       unsubscribeProfile = subscribeToStoreProfile(
         nextCloudStoreId,
         (prof) => {
+          profileSettled = true;
           applyStoreProfileToWorkspace(prof);
           if (!cancelled) setIsCheckingStoreProfile(false);
-          if (prof && !prof.referralCode) {
-            ensureReferralCodeForStore(prof)
-              .then((ensured) => applyStoreProfileToWorkspace(ensured))
-              .catch(() => {});
+          if (prof) {
+            runReferralReconciliation();
+            if (!prof.referralCode) {
+              ensureReferralCodeForStore(prof)
+                .then((ensured) => applyStoreProfileToWorkspace(ensured))
+                .catch(() => {});
+            }
           }
         },
         () => {
           if (!cancelled) setIsCheckingStoreProfile(false);
         }
       );
-      unsubscribeRewards = subscribeToReferralRewards(nextCloudStoreId, () => {
-        if (!cancelled) runReferralReconciliation();
-      });
     } catch {
       if (!cancelled) setIsCheckingStoreProfile(false);
     }
@@ -1533,44 +1613,10 @@ export default function App() {
     return () => {
       cancelled = true;
       clearTimeout(profileTimeoutId);
+      if (fallbackProfileTimer) clearTimeout(fallbackProfileTimer);
       if (unsubscribeProfile) unsubscribeProfile();
-      if (unsubscribeRewards) unsubscribeRewards();
     };
-  }, [isClientDemoMode, isFirebaseAuthReady, hasAuthSettledFromFirebase, firebaseUser?.uid, allowOfflineOwnerMode]);
-
-  // Hydrate Store Security (PIN / Password / Biometric Unlock) from Firestore
-  useEffect(() => {
-    const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
-    if (!isCloudAuthReady || !activeUid) return;
-    let unsubscribe: (() => void) | undefined;
-    try {
-      unsubscribe = subscribeToStoreSecurity(
-        (cfg) => {
-          if (!cfg) return;
-          if (typeof cfg.requirePinOnStartup === 'boolean') {
-            setRequirePinOnStartup(cfg.requirePinOnStartup);
-            safeSetJSON('retail_pos_require_pin_startup', cfg.requirePinOnStartup);
-          }
-          if (typeof cfg.biometricUnlockEnabled === 'boolean') {
-            setBiometricUnlockEnabled(cfg.biometricUnlockEnabled);
-            safeSetJSON('retail_pos_biometric_unlock', cfg.biometricUnlockEnabled);
-          }
-          if (cfg.masterPin && cfg.masterPin.trim().length >= 4) {
-            setMasterPin(cfg.masterPin.trim());
-            safeSetJSON('retail_pos_master_pin', cfg.masterPin.trim());
-            safeSetJSON('rofani_app_pin', cfg.masterPin.trim());
-          }
-        },
-        (err) => console.warn('Store security subscription notice:', err),
-        activeUid
-      );
-    } catch (err) {
-      console.warn('Could not subscribe to store security:', err);
-    }
-    return () => {
-      if (unsubscribe) unsubscribe();
-    };
-  }, [isCloudAuthReady, firebaseUser?.uid, effectiveCloudStoreId]);
+  }, [isClientDemoMode, isFirebaseAuthReady, hasAuthSettledFromFirebase, firebaseUser?.uid, allowOfflineOwnerMode, isCloudQuotaExceeded]);
 
   // Hydrate Multi-Branch Business Group branches whenever primary store or multi-branch status updates
   useEffect(() => {
@@ -1585,7 +1631,7 @@ export default function App() {
       setGroupBranches([storeProfile]);
     }
 
-    if (isCloudAuthReady && (storeProfile?.isMultiBranch || cached.length > 1)) {
+    if (isCloudAuthReady && !isCloudQuotaExceeded && (storeProfile?.isMultiBranch || cached.length > 1)) {
       fetchBusinessGroupBranches(firebaseUser?.uid || primaryId, primaryId, storeProfile)
         .then((branches) => {
           if (!cancelled && branches.length > 0) {
@@ -1600,6 +1646,7 @@ export default function App() {
     };
   }, [
     isCloudAuthReady,
+    isCloudQuotaExceeded,
     firebaseUser?.uid,
     primaryCloudStoreId,
     storeProfile?.id,
@@ -1611,6 +1658,7 @@ export default function App() {
   useEffect(() => {
     if (
       !isCloudAuthReady ||
+      isCloudQuotaExceeded ||
       !effectiveCloudStoreId ||
       !primaryCloudStoreId ||
       effectiveCloudStoreId === primaryCloudStoreId
@@ -1639,26 +1687,8 @@ export default function App() {
       cancelled = true;
       if (unsubscribe) unsubscribe();
     };
-  }, [isCloudAuthReady, effectiveCloudStoreId, primaryCloudStoreId]);
+  }, [isCloudAuthReady, isCloudQuotaExceeded, effectiveCloudStoreId, primaryCloudStoreId]);
 
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<'synced' | 'syncing' | 'offline' | 'error' | 'quota_exceeded'>('offline');
-  // Strict 3-second maximum cap on any active cloud sync indicator
-  useEffect(() => {
-    if (cloudSyncStatus !== 'syncing') return;
-    const syncSpinnerTimeout = setTimeout(() => {
-      setCloudSyncStatus((prev) =>
-        prev === 'syncing'
-          ? typeof navigator !== 'undefined' && !navigator.onLine
-            ? 'offline'
-            : 'synced'
-          : prev
-      );
-    }, 3000);
-    return () => clearTimeout(syncSpinnerTimeout);
-  }, [cloudSyncStatus]);
-  const [isCloudQuotaExceeded, setIsCloudQuotaExceeded] = useState<boolean>(false);
-  const [showQuotaBanner, setShowQuotaBanner] = useState<boolean>(true);
-  const [lastSyncedTime, setLastSyncedTime] = useState<string | null>(null);
   const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
   const [isConflictModalOpen, setIsConflictModalOpen] = useState<boolean>(false);
   const resolvedConflictFingerprintsRef = useRef<Set<string>>(new Set());
@@ -1690,6 +1720,7 @@ export default function App() {
   const [backupBanner, setBackupBanner] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
   const [lowStockPushAlerts, setLowStockPushAlerts] = useState<LowStockPushAlert[]>([]);
   const [showCategoryManagerModal, setShowCategoryManagerModal] = useState<boolean>(false);
+  const [showExpenseCategoryManagerModal, setShowExpenseCategoryManagerModal] = useState<boolean>(false);
   const [soundEffectsEnabled, setSoundEffectsEnabled] = useState<boolean>(() => isSoundEnabled());
 
   useEffect(() => {
@@ -2791,11 +2822,13 @@ export default function App() {
         handleBackupSnapshot();
       } else if (document.visibilityState === 'visible') {
         const now = Date.now();
-        if (now - lastWakeSyncAt < 3000) return;
+        if (now - lastWakeSyncAt < 30000) return;
         lastWakeSyncAt = now;
+        if (getIsQuotaExceeded() || !getIsOnline() || getPendingSyncCount() === 0) return;
+        if (now - lastAutoSyncFailedAtRef.current < 180000) return;
         refreshFirestoreConnection()
           .then((ok) => {
-            if (ok && getIsOnline() && isAuthorizedCloudUser(auth.currentUser) && getPendingSyncCount() > 0) {
+            if (ok && getIsOnline() && !getIsQuotaExceeded() && isAuthorizedCloudUser(auth.currentUser) && getPendingSyncCount() > 0) {
               syncPendingQueueToCloudRef.current().catch(() => {});
             }
           })
@@ -2814,10 +2847,10 @@ export default function App() {
     };
   }, []);
 
-  // Real-time synchronization subscription for transactions with conflict detection
+  // Real-time synchronization subscription for recent transactions (scoped to 150 latest) with conflict detection
   useEffect(() => {
     const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
-    if (!isCloudAuthReady || !activeUid) return;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded) return;
     let cancelled = false;
     let receivedSnapshot = false;
     let unsubscribe: (() => void) | undefined;
@@ -2851,14 +2884,25 @@ export default function App() {
           }
         },
         (err) => {
-          console.warn('Transactions subscription notice:', err);
+          if (isQuotaExceededError(err)) {
+            markQuotaExceeded();
+          } else {
+            console.warn('Transactions subscription notice:', err);
+          }
         },
         activeUid
       );
 
-      // Delayed REST/getDocs fallback only if onSnapshot has not delivered within 2.5s
+      // Delayed REST/getDocs fallback ONLY if local cache is empty and onSnapshot has not delivered within 2.5s
       fallbackTimer = setTimeout(() => {
-        if (cancelled || receivedSnapshot) return;
+        if (
+          cancelled ||
+          receivedSnapshot ||
+          transactionsRef.current.length > 0 ||
+          !canAttemptCloudRead()
+        ) {
+          return;
+        }
         fetchTransactionsFromCloud(activeUid).then((sales) => {
           if (cancelled || !sales || sales.length === 0) return;
           const currentLocal = transactionsRef.current.length > 0
@@ -2880,7 +2924,9 @@ export default function App() {
           if (conflicts.length > 0) {
             enqueueSyncConflicts(conflicts, true);
           }
-        }).catch((e) => console.warn('Startup transactions fetch notice:', e));
+        }).catch((e) => {
+          if (!isQuotaExceededError(e)) console.warn('Startup transactions fetch notice:', e);
+        });
       }, 2500);
     } catch (err) {
       console.warn('Could not subscribe to transactions:', err);
@@ -2890,12 +2936,12 @@ export default function App() {
       if (fallbackTimer) clearTimeout(fallbackTimer);
       if (unsubscribe) unsubscribe();
     };
-  }, [isCloudAuthReady, firebaseUser?.uid, effectiveCloudStoreId]);
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId]);
 
   // Real-time synchronization subscription for products with ID-based local preservation & exact-ms conflict detection
   useEffect(() => {
     const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
-    if (!isCloudAuthReady || !activeUid) return;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded) return;
     let cancelled = false;
     let receivedSnapshot = false;
     let unsubscribe: (() => void) | undefined;
@@ -2931,6 +2977,7 @@ export default function App() {
         },
         (err) => {
           if (isQuotaExceededError(err)) {
+            markQuotaExceeded();
             setIsCloudQuotaExceeded(true);
             setCloudSyncStatus('quota_exceeded');
           } else {
@@ -2940,9 +2987,16 @@ export default function App() {
         activeUid
       );
 
-      // Delayed REST/getDocs fallback only if onSnapshot has not delivered within 2.5s
+      // Delayed REST/getDocs fallback ONLY if local cache is empty and onSnapshot has not delivered within 2.5s
       fallbackTimer = setTimeout(() => {
-        if (cancelled || receivedSnapshot) return;
+        if (
+          cancelled ||
+          receivedSnapshot ||
+          productsRef.current.length > 0 ||
+          !canAttemptCloudRead()
+        ) {
+          return;
+        }
         fetchProductsFromCloud(activeUid).then((cloudItems) => {
           if (cancelled || !cloudItems || cloudItems.length === 0) return;
           const deletedIds = getDeletedProductIds();
@@ -2965,7 +3019,9 @@ export default function App() {
           if (conflicts.length > 0) {
             enqueueSyncConflicts(conflicts, true);
           }
-        }).catch((e) => console.warn('Startup products cloud fetch notice:', e));
+        }).catch((e) => {
+          if (!isQuotaExceededError(e)) console.warn('Startup products cloud fetch notice:', e);
+        });
       }, 2500);
     } catch (err) {
       console.warn('Could not subscribe to products:', err);
@@ -2975,112 +3031,9 @@ export default function App() {
       if (fallbackTimer) clearTimeout(fallbackTimer);
       if (unsubscribe) unsubscribe();
     };
-  }, [isCloudAuthReady, firebaseUser?.uid, effectiveCloudStoreId]);
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId]);
 
-  // Real-time synchronization subscription for M-PESA & Daraja store configuration
-  useEffect(() => {
-    const activeUid = firebaseUser?.uid;
-    if (!isCloudAuthReady || !activeUid) return;
-    let unsubscribe: (() => void) | undefined;
-    try {
-      unsubscribe = subscribeToMpesaConfig(
-        (remoteConfig) => {
-          if (remoteConfig && typeof remoteConfig === 'object') {
-            const current = loadMpesaConfig();
-            const merged = {
-              ...current,
-              ...remoteConfig,
-              consumerKey: remoteConfig.consumerKey?.trim() || current.consumerKey || '',
-              consumerSecret: remoteConfig.consumerSecret?.trim() || current.consumerSecret || '',
-              passkey: remoteConfig.passkey?.trim() || current.passkey || '',
-              shortcode: remoteConfig.shortcode?.trim() || current.shortcode || (isOwnerAccount ? '1833804' : ''),
-              storeNumber: remoteConfig.storeNumber?.trim() || current.storeNumber || (isOwnerAccount ? '1365369' : ''),
-            };
-            safeSetJSON('rofani_pos_mpesa_config', merged);
-          }
-        },
-        (err) => console.warn('Mpesa config subscription notice:', err),
-        activeUid
-      );
-    } catch (err) {
-      console.warn('Could not subscribe to M-Pesa config:', err);
-    }
-    return () => {
-      if (unsubscribe) unsubscribe();
-    };
-  }, [isCloudAuthReady, firebaseUser?.uid, isOwnerAccount]);
-
-  // Real-time synchronization subscription for per-store Transaction Settings & Shop Protection Controls
-  useEffect(() => {
-    const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
-    if (!isCloudAuthReady || !activeUid) return;
-    let isCancelled = false;
-    let unsubscribeTx: (() => void) | undefined;
-    let unsubscribeControls: (() => void) | undefined;
-    let unsubscribeItem: (() => void) | undefined;
-    let unsubscribeLang: (() => void) | undefined;
-    let unsubscribeCurrency: (() => void) | undefined;
-    try {
-      unsubscribeTx = subscribeToTransactionSettings(
-        (remoteConfig) => {
-          if (isCancelled) return;
-          if (remoteConfig && typeof remoteConfig === 'object') {
-            saveTransactionSettingsLocal(normalizeTransactionSettings(remoteConfig), activeUid);
-          }
-        },
-        (err) => console.warn('Transaction settings subscription notice:', err),
-        activeUid
-      );
-      unsubscribeControls = subscribeToShopProtectionSettings(
-        (remoteConfig) => {
-          if (isCancelled) return;
-          if (remoteConfig && typeof remoteConfig === 'object') {
-            saveShopProtectionSettingsLocal(normalizeShopProtectionSettings(remoteConfig), activeUid);
-          }
-        },
-        (err) => console.warn('Shop protection settings subscription notice:', err),
-        activeUid
-      );
-      unsubscribeItem = subscribeToItemSettings(
-        (remoteConfig) => {
-          if (isCancelled) return;
-          if (remoteConfig && typeof remoteConfig === 'object') {
-            saveItemSettingsLocal(normalizeItemSettings(remoteConfig), activeUid);
-          }
-        },
-        (err) => console.warn('Item settings subscription notice:', err),
-        activeUid
-      );
-      unsubscribeLang = subscribeToStoreLanguage(
-        (remoteLang) => {
-          if (isCancelled) return;
-          saveStoreLanguageLocal(remoteLang, activeUid);
-          setActiveLanguage(remoteLang);
-        },
-        (err) => console.warn('Store language subscription notice:', err),
-        activeUid
-      );
-      unsubscribeCurrency = subscribeToStoreCurrency(
-        (remoteCurrency) => {
-          if (isCancelled) return;
-          saveStoreCurrencyLocal(remoteCurrency, activeUid);
-          setActiveCurrency(remoteCurrency);
-        },
-        (err) => console.warn('Store currency subscription notice:', err),
-        activeUid
-      );
-    } catch (err) {
-      console.warn('Could not subscribe to transaction/shop/item settings:', err);
-    }
-    return () => {
-      isCancelled = true;
-      if (unsubscribeTx) unsubscribeTx();
-      if (unsubscribeControls) unsubscribeControls();
-      if (unsubscribeItem) unsubscribeItem();
-      if (unsubscribeLang) unsubscribeLang();
-      if (unsubscribeCurrency) unsubscribeCurrency();
-    };
-  }, [isCloudAuthReady, firebaseUser?.uid, effectiveCloudStoreId]);
+  // Unified settings bundle sync moved below activeLanguage/activeCurrency declarations to prevent stale reads and eliminate 7 permanent onSnapshot streams.
 
   const resolvedSettingsStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
   const [shopControls] = useShopProtectionSettings(resolvedSettingsStoreId);
@@ -3171,6 +3124,111 @@ export default function App() {
     [effectiveCloudStoreId, primaryCloudStoreId, firebaseUser, isClientDemoMode]
   );
 
+  const [storeExpenseCategories, setStoreExpenseCategories] = useState<string[]>(() =>
+    loadExpenseCategoriesLocal(resolvedSettingsStoreId)
+  );
+  const remoteStoreExpenseCategories =
+    activeBranchProfile?.settings?.expenseCategories || storeProfile?.settings?.expenseCategories;
+
+  useEffect(() => {
+    if (Array.isArray(remoteStoreExpenseCategories) && remoteStoreExpenseCategories.length > 0) {
+      const normalized = normalizeExpenseCategories(remoteStoreExpenseCategories);
+      saveExpenseCategoriesLocal(normalized, resolvedSettingsStoreId);
+      setStoreExpenseCategories(normalized);
+    } else {
+      setStoreExpenseCategories(loadExpenseCategoriesLocal(resolvedSettingsStoreId));
+    }
+  }, [resolvedSettingsStoreId, remoteStoreExpenseCategories]);
+
+  useEffect(() => {
+    const onExpCatEvent = (ev: Event) => {
+      const custom = ev as CustomEvent<{ storeId?: string; categories?: string[] }>;
+      if (custom?.detail?.storeId && custom.detail.storeId !== resolvedSettingsStoreId) return;
+      if (Array.isArray(custom?.detail?.categories)) {
+        setStoreExpenseCategories(normalizeExpenseCategories(custom.detail.categories));
+      } else {
+        setStoreExpenseCategories(loadExpenseCategoriesLocal(resolvedSettingsStoreId));
+      }
+    };
+    window.addEventListener(EXPENSE_CATEGORIES_EVENT, onExpCatEvent);
+    return () => window.removeEventListener(EXPENSE_CATEGORIES_EVENT, onExpCatEvent);
+  }, [resolvedSettingsStoreId]);
+
+  // One-shot TTL-cached bundle fetch for store settings, security, M-Pesa, language & currency
+  useEffect(() => {
+    const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded) return;
+    let cancelled = false;
+
+    fetchStoreSettingsBundleFromCloud(activeUid)
+      .then((bundle) => {
+        if (cancelled || !bundle) return;
+        if (bundle.security_config) {
+          const cfg = bundle.security_config;
+          if (typeof cfg.requirePinOnStartup === 'boolean') {
+            setRequirePinOnStartup(cfg.requirePinOnStartup);
+            safeSetJSON('retail_pos_require_pin_startup', cfg.requirePinOnStartup);
+          }
+          if (typeof cfg.biometricUnlockEnabled === 'boolean') {
+            setBiometricUnlockEnabled(cfg.biometricUnlockEnabled);
+            safeSetJSON('retail_pos_biometric_unlock', cfg.biometricUnlockEnabled);
+          }
+          if (cfg.masterPin && cfg.masterPin.trim().length >= 4) {
+            setMasterPin(cfg.masterPin.trim());
+            safeSetJSON('retail_pos_master_pin', cfg.masterPin.trim());
+            safeSetJSON('rofani_app_pin', cfg.masterPin.trim());
+          }
+        }
+        if (bundle.mpesa_config && typeof bundle.mpesa_config === 'object') {
+          const remoteConfig = bundle.mpesa_config;
+          const current = loadMpesaConfig();
+          const merged = {
+            ...current,
+            ...remoteConfig,
+            consumerKey: remoteConfig.consumerKey?.trim() || current.consumerKey || '',
+            consumerSecret: remoteConfig.consumerSecret?.trim() || current.consumerSecret || '',
+            passkey: remoteConfig.passkey?.trim() || current.passkey || '',
+            shortcode: remoteConfig.shortcode?.trim() || current.shortcode || (isOwnerAccount ? '1833804' : ''),
+            storeNumber: remoteConfig.storeNumber?.trim() || current.storeNumber || (isOwnerAccount ? '1365369' : ''),
+          };
+          safeSetJSON('rofani_pos_mpesa_config', merged);
+        }
+        if (bundle.transaction && typeof bundle.transaction === 'object') {
+          saveTransactionSettingsLocal(normalizeTransactionSettings(bundle.transaction), activeUid);
+        }
+        if (bundle.shop_controls && typeof bundle.shop_controls === 'object') {
+          saveShopProtectionSettingsLocal(normalizeShopProtectionSettings(bundle.shop_controls), activeUid);
+        }
+        if (bundle.item && typeof bundle.item === 'object') {
+          saveItemSettingsLocal(normalizeItemSettings(bundle.item), activeUid);
+        }
+        if (typeof bundle.general?.language === 'string' && bundle.general.language.trim()) {
+          const normLang = normalizeLanguageCode(bundle.general.language);
+          saveStoreLanguageLocal(normLang, activeUid);
+          setActiveLanguage(normLang);
+        }
+        if (typeof bundle.general?.currency === 'string' && bundle.general.currency.trim()) {
+          const normCurr = normalizeCurrencyCode(bundle.general.currency);
+          saveStoreCurrencyLocal(normCurr, activeUid);
+          setActiveCurrency(normCurr);
+        }
+        if (Array.isArray(bundle.general?.expenseCategories) && bundle.general.expenseCategories.length > 0) {
+          const normExpCats = normalizeExpenseCategories(bundle.general.expenseCategories);
+          saveExpenseCategoriesLocal(normExpCats, activeUid);
+          setStoreExpenseCategories(normExpCats);
+        }
+      })
+      .catch((err) => {
+        if (!isQuotaExceededError(err)) {
+          console.warn('Store settings bundle sync notice:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount]);
+
   const t = (key: string): string => translate(activeLanguage || DEFAULT_APP_LANGUAGE, key);
   const appDir = getLanguageConfig(activeLanguage || DEFAULT_APP_LANGUAGE).dir;
 
@@ -3248,11 +3306,11 @@ export default function App() {
   // Real-time synchronization subscription for users & staff accounts
   useEffect(() => {
     const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
-    if (!isCloudAuthReady || !activeUid) return;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded) return;
     let unsubscribe: (() => void) | undefined;
     try {
       unsubscribe = subscribeToUsers(
-          (incomingRemoteUsers) => {
+        (incomingRemoteUsers) => {
           if (incomingRemoteUsers && incomingRemoteUsers.length > 0) {
             const { merged, conflicts } = mergeRecordsWithConflictDetection<User>({
               recordType: 'user',
@@ -3271,7 +3329,13 @@ export default function App() {
             }
           }
         },
-        (err) => console.warn('Users cloud subscription notice:', err),
+        (err) => {
+          if (isQuotaExceededError(err)) {
+            markQuotaExceeded();
+          } else {
+            console.warn('Users cloud subscription notice:', err);
+          }
+        },
         activeUid
       );
     } catch (err) {
@@ -3280,83 +3344,66 @@ export default function App() {
     return () => {
       if (unsubscribe) unsubscribe();
     };
-  }, [isCloudAuthReady, firebaseUser?.uid, effectiveCloudStoreId]);
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId]);
 
-  // Real-time synchronization subscriptions for Customer Deposits, Complaints & Goods Returns
+  const mergeByTimestampList = useCallback(<T extends { id: string; updatedAt?: string }>(
+    localList: T[],
+    incomingList: T[],
+    sortKey: keyof T
+  ): T[] => {
+    const map = new Map<string, T>();
+    localList.forEach((item) => map.set(item.id, item));
+    incomingList.forEach((remote) => {
+      const existing = map.get(remote.id);
+      if (!existing) {
+        map.set(remote.id, remote);
+      } else {
+        const remoteMs = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
+        const localMs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
+        if (remoteMs >= localMs) {
+          map.set(remote.id, remote);
+        }
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => {
+      const da = Date.parse(String(a[sortKey] || '')) || 0;
+      const db = Date.parse(String(b[sortKey] || '')) || 0;
+      return db - da;
+    });
+  }, []);
+
+  // One-shot TTL-cached loader for Customer Deposits, Complaints & Goods Returns (replaces 3 permanent listeners)
   useEffect(() => {
     const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
-    if (!isCloudAuthReady || !activeUid) return;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded) return;
+    let cancelled = false;
 
-    const mergeByTimestamp = <T extends { id: string; updatedAt?: string }>(
-      localList: T[],
-      incomingList: T[],
-      sortKey: keyof T
-    ): T[] => {
-      const map = new Map<string, T>();
-      localList.forEach((item) => map.set(item.id, item));
-      incomingList.forEach((remote) => {
-        const existing = map.get(remote.id);
-        if (!existing) {
-          map.set(remote.id, remote);
-        } else {
-          const remoteMs = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
-          const localMs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
-          if (remoteMs >= localMs) {
-            map.set(remote.id, remote);
-          }
+    fetchSecondaryCustomerLedgersFromCloud(activeUid)
+      .then(({ deposits, complaints, returns }) => {
+        if (cancelled) return;
+        if (deposits && deposits.length > 0) {
+          setCustomerDeposits((prev) => mergeByTimestampList(prev, deposits, 'date'));
+        }
+        if (complaints && complaints.length > 0) {
+          setCustomerComplaints((prev) => mergeByTimestampList(prev, complaints, 'createdAt'));
+        }
+        if (returns && returns.length > 0) {
+          setCustomerReturns((prev) => mergeByTimestampList(prev, returns, 'date'));
+        }
+      })
+      .catch((err) => {
+        if (!isQuotaExceededError(err)) {
+          console.warn('Secondary customer ledgers fetch notice:', err);
         }
       });
-      return Array.from(map.values()).sort((a, b) => {
-        const da = Date.parse(String(a[sortKey] || '')) || 0;
-        const db = Date.parse(String(b[sortKey] || '')) || 0;
-        return db - da;
-      });
-    };
-
-    let unsubDeposits: (() => void) | undefined;
-    let unsubComplaints: (() => void) | undefined;
-    let unsubReturns: (() => void) | undefined;
-
-    try {
-      unsubDeposits = subscribeToCustomerDeposits(
-        (incoming) => {
-          if (incoming && incoming.length > 0) {
-            setCustomerDeposits((prev) => mergeByTimestamp(prev, incoming, 'date'));
-          }
-        },
-        (err) => console.warn('Customer deposits subscription notice:', err),
-        activeUid
-      );
-      unsubComplaints = subscribeToCustomerComplaints(
-        (incoming) => {
-          if (incoming && incoming.length > 0) {
-            setCustomerComplaints((prev) => mergeByTimestamp(prev, incoming, 'createdAt'));
-          }
-        },
-        (err) => console.warn('Customer complaints subscription notice:', err),
-        activeUid
-      );
-      unsubReturns = subscribeToCustomerReturns(
-        (incoming) => {
-          if (incoming && incoming.length > 0) {
-            setCustomerReturns((prev) => mergeByTimestamp(prev, incoming, 'date'));
-          }
-        },
-        (err) => console.warn('Customer returns subscription notice:', err),
-        activeUid
-      );
-    } catch (err) {
-      console.warn('Could not subscribe to customer ledgers:', err);
-    }
 
     return () => {
-      if (unsubDeposits) unsubDeposits();
-      if (unsubComplaints) unsubComplaints();
-      if (unsubReturns) unsubReturns();
+      cancelled = true;
     };
-  }, [isCloudAuthReady, firebaseUser?.uid, effectiveCloudStoreId]);
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, mergeByTimestampList]);
 
   const syncInFlightPromiseRef = useRef<Promise<SyncRetryResult> | null>(null);
+  const lastAutoSyncFailedAtRef = useRef<number>(0);
 
   // Offline and bidirectional cloud sync handler (serialized via in-flight promise lock to avoid race conditions)
   const syncPendingQueueToCloud = useCallback((): Promise<SyncRetryResult> => {
@@ -3366,6 +3413,15 @@ export default function App() {
 
     const runSync = async (): Promise<SyncRetryResult> => {
       const initialQueue = getPendingSyncQueue();
+      if (getIsQuotaExceeded()) {
+        setIsCloudQuotaExceeded(true);
+        setCloudSyncStatus('quota_exceeded');
+        return {
+          syncedCount: 0,
+          remainingCount: initialQueue.length,
+          errorMessage: 'Cloud Firestore daily free quota reached. Operating safely in Local Cache Mode.',
+        };
+      }
       if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
         setCloudSyncStatus('offline');
         const errMsg = 'Device is offline. Connect to Wi-Fi or mobile data and try again.';
@@ -3447,11 +3503,14 @@ export default function App() {
               await saveCustomerComplaintToCloud(item.data);
             } else if (item.type === 'customer_return') {
               await saveCustomerReturnToCloud(item.data);
+            } else if (item.type === 'expense_categories') {
+              await saveExpenseCategoriesToCloud(item.data?.categories || [], item.data?.storeId);
             }
             removePendingSyncItem(item.id);
             syncedCount += 1;
           } catch (err) {
             if (isQuotaExceededError(err)) {
+              markQuotaExceeded();
               setIsCloudQuotaExceeded(true);
               setCloudSyncStatus('quota_exceeded');
               return {
@@ -3466,30 +3525,7 @@ export default function App() {
           }
         }
 
-        // 2. Bidirectional Sync Guarantee: Batch-push recent local sales
-        const localSales = safeGetJSON<Transaction[]>('retail_pos_transactions', transactionsRef.current);
-        if (localSales && localSales.length > 0) {
-          try {
-            await batchSaveTransactionsToCloud(localSales.slice(0, 100));
-          } catch (err) {
-            if (isQuotaExceededError(err)) {
-              setIsCloudQuotaExceeded(true);
-              setCloudSyncStatus('quota_exceeded');
-              return {
-                syncedCount,
-                remainingCount: getPendingSyncCount(),
-                errorMessage: 'Cloud Firestore daily free quota limit reached.',
-              };
-            }
-            hadError = true;
-            if (!lastErrorMessage) {
-              lastErrorMessage = err instanceof Error ? err.message : String(err);
-            }
-            console.warn('[Sync] Could not batch push local sales to cloud:', err);
-          }
-        }
-
-        // 3. Preserve Local Sales State without unnecessary re-renders
+        // Preserve Local Sales State without re-uploading 100 sales on every routine queue flush
         const existingLocalSales = safeGetJSON<Transaction[]>('retail_pos_transactions', transactionsRef.current);
         if (haveTransactionListsChanged(transactionsRef.current, existingLocalSales)) {
           setTransactions(existingLocalSales);
@@ -3497,6 +3533,7 @@ export default function App() {
 
         const remainingCount = getPendingSyncCount();
         if (hadError || remainingCount > 0) {
+          lastAutoSyncFailedAtRef.current = Date.now();
           setCloudSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
           addSyncHistoryEntry({
             operation: 'queue_flush',
@@ -3510,6 +3547,11 @@ export default function App() {
             errorDetails: lastErrorMessage || 'Could not reach Cloud Firestore.',
           });
         } else {
+          lastAutoSyncFailedAtRef.current = 0;
+          if (syncedCount > 0) {
+            clearQuotaExceeded();
+            setIsCloudQuotaExceeded(false);
+          }
           setLastSyncedTime(new Date().toLocaleTimeString());
           setCloudSyncStatus('synced');
           if (syncedCount > 0 || initialQueue.length > 0) {
@@ -3521,7 +3563,7 @@ export default function App() {
               summary:
                 syncedCount > 0
                   ? `Uploaded ${syncedCount} queued offline record${syncedCount === 1 ? '' : 's'} to Cloud Firestore`
-                  : 'Verified local sales & offline queue in sync with Cloud Firestore',
+                  : 'Verified offline queue in sync with Cloud Firestore',
             });
           }
         }
@@ -3533,7 +3575,9 @@ export default function App() {
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        lastAutoSyncFailedAtRef.current = Date.now();
         if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
           setIsCloudQuotaExceeded(true);
           setCloudSyncStatus('quota_exceeded');
         } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -3570,12 +3614,20 @@ export default function App() {
 
   // Proactively attempt flushing any queued offline records shortly after app launch & Google auth readiness when Aggressive Auto-Sync is enabled
   useEffect(() => {
-    if (!isCloudAuthReady || !getAggressiveAutoSync() || !getIsOnline() || getPendingSyncCount() === 0) return;
+    if (
+      !isCloudAuthReady ||
+      isCloudQuotaExceeded ||
+      !getAggressiveAutoSync() ||
+      !getIsOnline() ||
+      getPendingSyncCount() === 0
+    ) {
+      return;
+    }
     const timer = setTimeout(() => {
       syncPendingQueueToCloudRef.current().catch(() => {});
     }, 1500);
     return () => clearTimeout(timer);
-  }, [isCloudAuthReady, firebaseUser?.uid]);
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid]);
 
   // Comprehensive pull from Cloud Firestore handler with safety merge & backup snapshot
   const handlePullFromCloud = async () => {
@@ -3617,17 +3669,69 @@ export default function App() {
           return [];
         });
 
-      const [cloudProducts, cloudSales, cloudCustomers, cloudSuppliers, cloudExpenses, cloudUsers] = await Promise.all([
-        trackFetch(fetchProductsFromCloud()),
-        trackFetch(fetchTransactionsFromCloud()),
-        trackFetch(fetchCustomersFromCloud()),
-        trackFetch(fetchSuppliersFromCloud()),
-        trackFetch(fetchExpensesFromCloud()),
-        trackFetch(fetchUsersFromCloud()),
+      const targetPullStoreId = effectiveCloudStoreId || undefined;
+      const pullFetchOpts = { forceRefresh: true, bypassQuotaLock: true };
+      const [
+        cloudProducts,
+        cloudSales,
+        cloudCustomers,
+        cloudSuppliers,
+        cloudExpenses,
+        cloudUsers,
+        pulledSettingsBundle,
+        pulledSecondaryLedgers,
+      ] = await Promise.all([
+        trackFetch(fetchProductsFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch(fetchTransactionsFromCloud(targetPullStoreId, { ...pullFetchOpts, fullHistory: true })),
+        trackFetch(fetchCustomersFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch(fetchSuppliersFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch(fetchExpensesFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch(fetchUsersFromCloud(targetPullStoreId, pullFetchOpts)),
+        fetchStoreSettingsBundleFromCloud(targetPullStoreId, pullFetchOpts).catch(() => null),
+        fetchSecondaryCustomerLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch(() => null),
       ]);
 
       if (failedCollections === 6 && lastFetchError) {
         throw lastFetchError;
+      }
+
+      // Apply pulled settings bundle & secondary customer ledgers
+      if (pulledSettingsBundle && targetPullStoreId) {
+        if (pulledSettingsBundle.transaction) {
+          saveTransactionSettingsLocal(normalizeTransactionSettings(pulledSettingsBundle.transaction), targetPullStoreId);
+        }
+        if (pulledSettingsBundle.shop_controls) {
+          saveShopProtectionSettingsLocal(normalizeShopProtectionSettings(pulledSettingsBundle.shop_controls), targetPullStoreId);
+        }
+        if (pulledSettingsBundle.item) {
+          saveItemSettingsLocal(normalizeItemSettings(pulledSettingsBundle.item), targetPullStoreId);
+        }
+        if (typeof pulledSettingsBundle.general?.language === 'string' && pulledSettingsBundle.general.language.trim()) {
+          const normLang = normalizeLanguageCode(pulledSettingsBundle.general.language);
+          saveStoreLanguageLocal(normLang, targetPullStoreId);
+          setActiveLanguage(normLang);
+        }
+        if (typeof pulledSettingsBundle.general?.currency === 'string' && pulledSettingsBundle.general.currency.trim()) {
+          const normCurr = normalizeCurrencyCode(pulledSettingsBundle.general.currency);
+          saveStoreCurrencyLocal(normCurr, targetPullStoreId);
+          setActiveCurrency(normCurr);
+        }
+        if (Array.isArray(pulledSettingsBundle.general?.expenseCategories) && pulledSettingsBundle.general.expenseCategories.length > 0) {
+          const normExpCats = normalizeExpenseCategories(pulledSettingsBundle.general.expenseCategories);
+          saveExpenseCategoriesLocal(normExpCats, targetPullStoreId);
+          setStoreExpenseCategories(normExpCats);
+        }
+      }
+      if (pulledSecondaryLedgers) {
+        if (pulledSecondaryLedgers.deposits?.length > 0) {
+          setCustomerDeposits((prev) => mergeByTimestampList(prev, pulledSecondaryLedgers.deposits, 'date'));
+        }
+        if (pulledSecondaryLedgers.complaints?.length > 0) {
+          setCustomerComplaints((prev) => mergeByTimestampList(prev, pulledSecondaryLedgers.complaints, 'createdAt'));
+        }
+        if (pulledSecondaryLedgers.returns?.length > 0) {
+          setCustomerReturns((prev) => mergeByTimestampList(prev, pulledSecondaryLedgers.returns, 'date'));
+        }
       }
 
       // 3. ID-based union merge with exact-ms conflict detection: NEVER discard local items or newer local edits
@@ -3738,6 +3842,8 @@ export default function App() {
         enqueueSyncConflicts(pullConflicts, true);
       }
 
+      clearQuotaExceeded();
+      setIsCloudQuotaExceeded(false);
       setCloudSyncStatus('synced');
       setLastSyncedTime(new Date().toLocaleTimeString());
 
@@ -3772,6 +3878,7 @@ export default function App() {
       };
     } catch (err) {
       if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
         setIsCloudQuotaExceeded(true);
         setCloudSyncStatus('quota_exceeded');
       } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -4143,10 +4250,16 @@ export default function App() {
     }
   };
 
-  // Automatically attempt sync when network connection transitions from offline to online (if Aggressive Auto-Sync is enabled)
+  // Automatically attempt sync when network connection transitions from offline to online (if Aggressive Auto-Sync is enabled & quota not exceeded)
   useEffect(() => {
     const handleReconnected = () => {
-      if (getAggressiveAutoSync() && isAuthorizedCloudUser(auth.currentUser)) {
+      if (
+        !getIsQuotaExceeded() &&
+        getAggressiveAutoSync() &&
+        isAuthorizedCloudUser(auth.currentUser) &&
+        getPendingSyncCount() > 0 &&
+        Date.now() - lastAutoSyncFailedAtRef.current >= 180000
+      ) {
         syncPendingQueueToCloudRef.current().catch(() => {});
       }
     };
@@ -4161,6 +4274,10 @@ export default function App() {
   // Only executes after Firebase Auth initializes and store owner account is verified.
   useEffect(() => {
     if (!isFirebaseAuthReady) return;
+    if (isCloudQuotaExceeded || getIsQuotaExceeded()) {
+      setCloudSyncStatus('quota_exceeded');
+      return;
+    }
     if (!isCloudAuthReady) {
       setCloudSyncStatus('offline');
       return;
@@ -4171,25 +4288,27 @@ export default function App() {
       if (!active) return;
       if (connected) {
         setCloudSyncStatus('synced');
-        setLastSyncedTime(new Date().toLocaleTimeString());
-      } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        setCloudSyncStatus('offline');
+        setLastSyncedTime((prev) => prev || new Date().toLocaleTimeString());
+      } else if (getIsQuotaExceeded()) {
+        setIsCloudQuotaExceeded(true);
+        setCloudSyncStatus('quota_exceeded');
       } else {
-        setCloudSyncStatus('synced');
+        setCloudSyncStatus('offline');
       }
     }).catch(() => {
       if (!active) return;
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        setCloudSyncStatus('offline');
+      if (getIsQuotaExceeded()) {
+        setIsCloudQuotaExceeded(true);
+        setCloudSyncStatus('quota_exceeded');
       } else {
-        setCloudSyncStatus('synced');
+        setCloudSyncStatus('offline');
       }
     });
 
     return () => {
       active = false;
     };
-  }, [isFirebaseAuthReady, isCloudAuthReady, firebaseUser?.uid]);
+  }, [isFirebaseAuthReady, isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid]);
 
   // Sensitive Action Role Authorization & Audit Trail State
   const [auditLogs, setAuditLogs] = useState<SensitiveActionLog[]>(() =>
@@ -6582,6 +6701,175 @@ export default function App() {
     }
   };
 
+  const handleSaveExpenseCategories = (nextCategories: string[]) => {
+    const targetSid =
+      effectiveCloudStoreId || primaryCloudStoreId || getActiveTenantStoreId();
+    const normalized = saveExpenseCategoriesLocal(nextCategories, targetSid);
+    setStoreExpenseCategories(normalized);
+    setStoreProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...(prev.settings || {}),
+              expenseCategories: normalized,
+            },
+          }
+        : prev
+    );
+
+    if (isAuthorizedCloudUser(firebaseUser) && !isClientDemoMode) {
+      const queueCategoriesSync = () => {
+        addPendingSyncItem({
+          type: 'expense_categories',
+          description: `Expense Categories (${normalized.length})`,
+          data: { storeId: targetSid, categories: normalized },
+        });
+      };
+      if (!canAutoSyncCloud()) {
+        queueCategoriesSync();
+      } else {
+        saveExpenseCategoriesToCloud(normalized, targetSid).catch(() => {
+          queueCategoriesSync();
+        });
+      }
+    }
+  };
+
+  const handleAddExpenseCategory = (name: string) => {
+    const cleaned = cleanExpenseCategoryName(name);
+    if (!cleaned) return;
+    const compKey = getExpenseCategoryComparisonKey(cleaned);
+    if (compKey === 'all') return;
+    const alreadyExists = storeExpenseCategories.some(
+      (c) => getExpenseCategoryComparisonKey(c) === compKey
+    );
+    if (alreadyExists) return;
+    handleSaveExpenseCategories([...storeExpenseCategories, cleaned]);
+  };
+
+  const handleRenameExpenseCategory = (
+    oldName: string,
+    newName: string,
+    updatePastRecords: boolean
+  ) => {
+    const cleaned = cleanExpenseCategoryName(newName);
+    if (!cleaned) return;
+    const oldKey = getExpenseCategoryComparisonKey(oldName);
+    const updatedList = storeExpenseCategories.map((c) =>
+      getExpenseCategoryComparisonKey(c) === oldKey ? cleaned : c
+    );
+    handleSaveExpenseCategories(updatedList);
+
+    if (updatePastRecords) {
+      const nowIso = new Date().toISOString();
+      const changedExpenses: Expense[] = [];
+      const nextExpenses = (expensesRef.current || []).map((exp) => {
+        if (
+          exp.category === oldName ||
+          getExpenseCategoryComparisonKey(exp.category || '') === oldKey
+        ) {
+          const updatedExp: Expense = { ...exp, category: cleaned, updatedAt: nowIso };
+          changedExpenses.push(updatedExp);
+          return updatedExp;
+        }
+        return exp;
+      });
+
+      if (changedExpenses.length > 0) {
+        expensesRef.current = nextExpenses;
+        setExpenses(nextExpenses);
+        const targetSid =
+          effectiveCloudStoreId || primaryCloudStoreId || getActiveTenantStoreId();
+        if (isAuthorizedCloudUser(firebaseUser) && !isClientDemoMode) {
+          const queueChangedExpenses = () => {
+            changedExpenses.forEach((exp) => {
+              addPendingSyncItem({
+                type: 'expense',
+                description: `Expense Category Rename: ${exp.category}`,
+                data: exp,
+              });
+            });
+          };
+          if (!canAutoSyncCloud()) {
+            queueChangedExpenses();
+          } else {
+            batchSaveExpensesToCloud(changedExpenses, undefined, targetSid).catch(() => {
+              queueChangedExpenses();
+            });
+          }
+        }
+      }
+    }
+  };
+
+  const handleDeleteExpenseCategory = (categoryName: string, reassignTo?: string) => {
+    const targetKey = getExpenseCategoryComparisonKey(categoryName);
+    const nextList = storeExpenseCategories.filter(
+      (c) => getExpenseCategoryComparisonKey(c) !== targetKey
+    );
+    handleSaveExpenseCategories(nextList);
+
+    if (reassignTo) {
+      const cleanedTarget = cleanExpenseCategoryName(reassignTo);
+      if (!cleanedTarget) return;
+      const nowIso = new Date().toISOString();
+      const changedExpenses: Expense[] = [];
+      const nextExpenses = (expensesRef.current || []).map((exp) => {
+        if (
+          exp.category === categoryName ||
+          getExpenseCategoryComparisonKey(exp.category || '') === targetKey
+        ) {
+          const updatedExp: Expense = {
+            ...exp,
+            category: cleanedTarget,
+            updatedAt: nowIso,
+          };
+          changedExpenses.push(updatedExp);
+          return updatedExp;
+        }
+        return exp;
+      });
+
+      if (changedExpenses.length > 0) {
+        expensesRef.current = nextExpenses;
+        setExpenses(nextExpenses);
+        const targetSid =
+          effectiveCloudStoreId || primaryCloudStoreId || getActiveTenantStoreId();
+        if (isAuthorizedCloudUser(firebaseUser) && !isClientDemoMode) {
+          const queueChangedExpenses = () => {
+            changedExpenses.forEach((exp) => {
+              addPendingSyncItem({
+                type: 'expense',
+                description: `Expense Category Reassign: ${exp.category}`,
+                data: exp,
+              });
+            });
+          };
+          if (!canAutoSyncCloud()) {
+            queueChangedExpenses();
+          } else {
+            batchSaveExpensesToCloud(changedExpenses, undefined, targetSid).catch(() => {
+              queueChangedExpenses();
+            });
+          }
+        }
+      }
+    }
+  };
+
+  const handleRestoreDefaultExpenseCategories = () => {
+    const existingKeys = new Set(
+      storeExpenseCategories.map((c) => getExpenseCategoryComparisonKey(c))
+    );
+    const missingDefaults = DEFAULT_EXPENSE_CATEGORIES.filter(
+      (defCat) => !existingKeys.has(getExpenseCategoryComparisonKey(defCat))
+    );
+    if (missingDefaults.length > 0) {
+      handleSaveExpenseCategories([...storeExpenseCategories, ...missingDefaults]);
+    }
+  };
+
   const handleAddCashTransaction = (tx: CashTransaction) => {
     setCashTransactions((prev) => [tx, ...prev]);
   };
@@ -7400,9 +7688,9 @@ export default function App() {
     // 2. Collect all local & cloud product IDs to permanently purge inventory
     const localIds = (productsRef.current || []).map((p) => p.id).filter(Boolean);
     let cloudIds: string[] = [];
-    if (targetCloudStoreId && targetCloudStoreId !== '__unauthenticated__' && isAuthorizedCloudUser(firebaseUser)) {
+    if (targetCloudStoreId && targetCloudStoreId !== '__unauthenticated__' && isAuthorizedCloudUser(firebaseUser) && canAttemptCloudRead()) {
       try {
-        const remoteProds = await fetchProductsFromCloud(targetCloudStoreId);
+        const remoteProds = await fetchProductsFromCloud(targetCloudStoreId, { forceRefresh: true });
         cloudIds = remoteProds.map((p) => p.id).filter(Boolean);
       } catch {}
     }
@@ -8004,6 +8292,10 @@ export default function App() {
           newSaleTrigger={newSaleTrigger}
           onSaveProduct={handleSaveProduct}
           onBatchImportProducts={handleBatchImportProducts}
+          suppliers={suppliers}
+          onAddSupplier={handleSaveSupplier}
+          onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
+          businessType={activeBusinessType}
           inPhoneFrame={deviceFormat === 'phone'}
           onMobileSearchActiveChange={setIsMobileSearchActive}
           onMobileCartOpenChange={setIsMobileCartOpen}
@@ -8154,6 +8446,9 @@ export default function App() {
           onOpenAuditLogs={() => setActiveTab('auditlogs')}
           allUsers={allUsers}
           activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
+          onSaveExpenseCategories={handleSaveExpenseCategories}
+          onRenameExpenseCategory={handleRenameExpenseCategory}
+          onDeleteExpenseCategory={handleDeleteExpenseCategory}
         />
       )}
 
@@ -8304,6 +8599,7 @@ export default function App() {
           onChangePasswordOrPin={handleChangePasswordOrPin}
           onOpenStoreManager={() => setShowStoreManagerModal(true)}
           onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
+          onOpenExpenseCategoryManager={() => setShowExpenseCategoryManagerModal(true)}
           lastSyncedTime={lastSyncedTime}
           onCloudSyncSuccess={() => {
             setCloudSyncStatus('synced');
@@ -8876,6 +9172,18 @@ export default function App() {
           onAddSubcategory={handleAddSubcategory}
           onEditSubcategory={handleEditSubcategory}
           onDeleteSubcategory={handleDeleteSubcategory}
+        />
+
+        {/* Expense Categories Management Modal (Phone Format Mode) */}
+        <ExpenseCategoryManagerModal
+          isOpen={showExpenseCategoryManagerModal}
+          onClose={() => setShowExpenseCategoryManagerModal(false)}
+          categories={storeExpenseCategories}
+          expenses={expenses}
+          onAddCategory={handleAddExpenseCategory}
+          onRenameCategory={handleRenameExpenseCategory}
+          onDeleteCategory={handleDeleteExpenseCategory}
+          onRestoreDefaults={handleRestoreDefaultExpenseCategories}
         />
 
         {/* Stock Alert & Daily Digest Email Notification Center Modal (Phone Format Mode) */}
@@ -10057,10 +10365,18 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowCloudSyncModal(true)}
-                  title="Cloud Sync & Multi-Phone Share"
+                  title={
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'Firestore Daily Quota Reached — Serving from Local Cache Mode'
+                      : cloudSyncStatus === 'offline'
+                      ? 'Serving from Local Cache Mode (Offline)'
+                      : 'Live Cloud Sync & Multi-Phone Share'
+                  }
                   className={`px-2.5 py-1.5 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm cursor-pointer ${
                     cloudSyncStatus === 'quota_exceeded'
                       ? 'bg-amber-950/90 text-amber-200 border-amber-700'
+                      : cloudSyncStatus === 'offline'
+                      ? 'bg-slate-800 text-slate-200 border-slate-700'
                       : cloudSyncStatus === 'error'
                       ? 'bg-rose-950/90 text-rose-200 border-rose-700'
                       : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
@@ -10069,11 +10385,23 @@ export default function App() {
                   <Cloud className={`w-3.5 h-3.5 ${
                     cloudSyncStatus === 'quota_exceeded'
                       ? 'text-amber-400'
+                      : cloudSyncStatus === 'offline'
+                      ? 'text-slate-400'
                       : cloudSyncStatus === 'error'
                       ? 'text-rose-400'
                       : 'text-sky-400'
                   }`} />
-                  <span>{cloudSyncStatus === 'error' ? 'Sync Retry' : cloudSyncStatus === 'syncing' ? 'Syncing...' : 'Sync & Share'}</span>
+                  <span>
+                    {cloudSyncStatus === 'quota_exceeded'
+                      ? 'Local Cache'
+                      : cloudSyncStatus === 'offline'
+                      ? 'Local Mode'
+                      : cloudSyncStatus === 'error'
+                      ? 'Sync Retry'
+                      : cloudSyncStatus === 'syncing'
+                      ? 'Syncing...'
+                      : 'Live Sync'}
+                  </span>
                   <span
                     className={`w-1.5 h-1.5 rounded-full ${
                       cloudSyncStatus === 'quota_exceeded'
@@ -10134,10 +10462,18 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowCloudSyncModal(true)}
-                title="Cloud Sync & Multi-Phone Share"
+                title={
+                  cloudSyncStatus === 'quota_exceeded'
+                    ? 'Firestore Daily Quota Reached — Serving from Local Cache Mode'
+                    : cloudSyncStatus === 'offline'
+                    ? 'Serving from Local Cache Mode (Offline)'
+                    : 'Live Cloud Sync & Multi-Phone Share'
+                }
               className={`px-2.5 py-1 rounded-xl border transition flex items-center gap-1.5 text-[11px] font-bold shadow-sm cursor-pointer shrink-0 ${
                 cloudSyncStatus === 'quota_exceeded'
                   ? 'bg-amber-950/90 text-amber-200 border-amber-700'
+                  : cloudSyncStatus === 'offline'
+                  ? 'bg-slate-800 text-slate-200 border-slate-700'
                   : cloudSyncStatus === 'error'
                   ? 'bg-rose-950/90 text-rose-200 border-rose-700'
                   : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
@@ -10146,11 +10482,23 @@ export default function App() {
               <Cloud className={`w-3.5 h-3.5 ${
                 cloudSyncStatus === 'quota_exceeded'
                   ? 'text-amber-400'
+                  : cloudSyncStatus === 'offline'
+                  ? 'text-slate-400'
                   : cloudSyncStatus === 'error'
                   ? 'text-rose-400'
                   : 'text-sky-400'
               }`} />
-              <span>{cloudSyncStatus === 'error' ? 'Sync Retry' : cloudSyncStatus === 'syncing' ? 'Syncing...' : 'Cloud Live Sync'}</span>
+              <span>
+                {cloudSyncStatus === 'quota_exceeded'
+                  ? 'Local Cache'
+                  : cloudSyncStatus === 'offline'
+                  ? 'Local Mode'
+                  : cloudSyncStatus === 'error'
+                  ? 'Sync Retry'
+                  : cloudSyncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : 'Live Sync'}
+              </span>
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
                   cloudSyncStatus === 'quota_exceeded'
@@ -10253,16 +10601,20 @@ export default function App() {
               onClick={() => setShowCloudSyncModal(true)}
               title={
                 cloudSyncStatus === 'quota_exceeded'
-                  ? 'Firestore Daily Quota Reached: Operating in Offline Local Storage Mode'
+                  ? 'Firestore Daily Quota Reached: Operating smoothly in Local Cache Mode'
+                  : cloudSyncStatus === 'offline'
+                  ? 'Offline Local Cache Mode: Changes stay saved locally until cloud sync resumes'
                   : cloudSyncStatus === 'error'
                   ? 'Last cloud sync had an error — click to view details & retry'
                   : lastSyncedTime
-                  ? `Real-Time Cloud Sync Active (Last synced: ${lastSyncedTime})`
-                  : 'Real-Time Cloud Synchronization & Share with Worker Mobile Phones'
+                  ? `Live Cloud Sync Active (Last synced: ${lastSyncedTime})`
+                  : 'Live Cloud Synchronization & Share with Worker Mobile Phones'
               }
               className={`px-3 py-2 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer ${
                 cloudSyncStatus === 'quota_exceeded'
                   ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
+                  : cloudSyncStatus === 'offline'
+                  ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
                   : cloudSyncStatus === 'error'
                   ? 'bg-rose-50 hover:bg-rose-100 text-rose-900 border-rose-300'
                   : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
@@ -10271,18 +10623,22 @@ export default function App() {
               <Cloud className={`w-4 h-4 ${
                 cloudSyncStatus === 'quota_exceeded'
                   ? 'text-amber-600'
+                  : cloudSyncStatus === 'offline'
+                  ? 'text-slate-600'
                   : cloudSyncStatus === 'error'
                   ? 'text-rose-600'
                   : 'text-sky-600'
               }`} />
               <span className="inline">
                 {cloudSyncStatus === 'quota_exceeded'
-                  ? 'Cloud Quota'
+                  ? 'Local Cache'
+                  : cloudSyncStatus === 'offline'
+                  ? 'Local Mode'
                   : cloudSyncStatus === 'error'
                   ? 'Sync Issue'
                   : cloudSyncStatus === 'syncing'
                   ? 'Syncing...'
-                  : 'Share & Sync'}
+                  : 'Live Sync'}
               </span>
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
@@ -10298,10 +10654,12 @@ export default function App() {
                 }`}
                 title={
                   cloudSyncStatus === 'quota_exceeded'
-                    ? 'Local storage mode'
+                    ? 'Local Cache Mode (Cloud Quota Reached)'
+                    : cloudSyncStatus === 'offline'
+                    ? 'Local Cache Mode (Offline)'
                     : cloudSyncStatus === 'error'
                     ? 'Sync error — click to retry'
-                    : 'Cloud connection active'
+                    : 'Live Cloud Sync active'
                 }
               />
             </button>
@@ -10963,6 +11321,18 @@ export default function App() {
         onAddSubcategory={handleAddSubcategory}
         onEditSubcategory={handleEditSubcategory}
         onDeleteSubcategory={handleDeleteSubcategory}
+      />
+
+      {/* Expense Categories Management Modal */}
+      <ExpenseCategoryManagerModal
+        isOpen={showExpenseCategoryManagerModal}
+        onClose={() => setShowExpenseCategoryManagerModal(false)}
+        categories={storeExpenseCategories}
+        expenses={expenses}
+        onAddCategory={handleAddExpenseCategory}
+        onRenameCategory={handleRenameExpenseCategory}
+        onDeleteCategory={handleDeleteExpenseCategory}
+        onRestoreDefaults={handleRestoreDefaultExpenseCategories}
       />
 
       {/* Push-Style Low Stock Alert Notification (Desktop Mode) */}

@@ -242,10 +242,12 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
                 className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 cursor-pointer"
                 title={
                   cloudSyncStatus === 'quota_exceeded'
-                    ? 'Firestore Daily Quota Reached: Operating in Offline Local Storage Mode'
+                    ? 'Firestore Daily Quota Reached: Serving from Local Cache Mode'
+                    : cloudSyncStatus === 'offline'
+                    ? 'Offline: Serving from Local Cache Mode'
                     : cloudSyncStatus === 'error'
                     ? 'Last cloud sync had an error — tap to retry'
-                    : 'Cloud Sync & Multi-Device Share'
+                    : 'Live Cloud Sync & Multi-Device Share'
                 }
                 aria-label="Cloud Sync Status"
               >
@@ -253,6 +255,8 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
                   className={`w-3.5 h-3.5 ${
                     cloudSyncStatus === 'quota_exceeded'
                       ? 'text-amber-400'
+                      : cloudSyncStatus === 'offline'
+                      ? 'text-slate-400'
                       : cloudSyncStatus === 'error'
                       ? 'text-rose-400'
                       : 'text-sky-400'
@@ -301,11 +305,11 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
           <div
             onClick={onOpenCloudSync}
             className="print:hidden bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 py-1.5 text-[11px] font-bold flex items-center justify-between shrink-0 cursor-pointer shadow-sm transition"
-            title="Click to view Cloud Quota status & upgrade info"
+            title="Click to view Local Cache & Cloud Quota details"
           >
             <span className="flex items-center gap-1.5 truncate">
               <AlertTriangle className="w-3.5 h-3.5 text-slate-950 shrink-0" />
-              <span className="truncate">Cloud Quota Limit: Local Mode Active</span>
+              <span className="truncate">Local Cache Mode Active (Daily Cloud Quota)</span>
             </span>
             <span className="text-[10px] underline ml-1 shrink-0 font-black">Details</span>
           </div>

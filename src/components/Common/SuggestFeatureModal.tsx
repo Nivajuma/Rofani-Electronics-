@@ -33,6 +33,7 @@ import {
   subscribeToMyFeatureRequests,
   syncPendingFeatureRequestsToCloud,
 } from '../../lib/featureRequestsService';
+import { getIsQuotaExceeded } from '../../lib/firebase';
 
 export interface SuggestFeatureModalProps {
   isOpen: boolean;
@@ -87,8 +88,15 @@ export const SuggestFeatureModal: React.FC<SuggestFeatureModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    setIsLoadingHistory(true);
+    let settled = false;
     setMyRequests(loadLocalFeatureRequests());
+
+    if (getIsQuotaExceeded()) {
+      setIsLoadingHistory(false);
+      return;
+    }
+
+    setIsLoadingHistory(true);
 
     if (isCloudSignedIn) {
       syncPendingFeatureRequestsToCloud().catch(() => {});
@@ -96,29 +104,35 @@ export const SuggestFeatureModal: React.FC<SuggestFeatureModalProps> = ({
 
     const unsubscribe = subscribeToMyFeatureRequests(
       (list) => {
+        settled = true;
         if (!active) return;
         setMyRequests(list);
         setIsLoadingHistory(false);
       },
       () => {
+        settled = true;
         if (!active) return;
         setMyRequests(loadLocalFeatureRequests());
         setIsLoadingHistory(false);
       }
     );
 
-    fetchMyFeatureRequests()
-      .then((list) => {
-        if (!active) return;
-        setMyRequests(list);
-        setIsLoadingHistory(false);
-      })
-      .catch(() => {
-        if (active) setIsLoadingHistory(false);
-      });
+    const fallbackTimer = window.setTimeout(() => {
+      if (!active || settled || getIsQuotaExceeded()) return;
+      fetchMyFeatureRequests()
+        .then((list) => {
+          if (!active) return;
+          setMyRequests(list);
+          setIsLoadingHistory(false);
+        })
+        .catch(() => {
+          if (active) setIsLoadingHistory(false);
+        });
+    }, 2500);
 
     return () => {
       active = false;
+      window.clearTimeout(fallbackTimer);
       unsubscribe();
     };
   }, [isOpen, isCloudSignedIn]);

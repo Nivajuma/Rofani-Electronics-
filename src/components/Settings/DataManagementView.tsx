@@ -132,6 +132,7 @@ interface DataManagementViewProps {
   onLockNow?: () => void;
   onOpenAuditLogs?: () => void;
   onOpenCategoryManager?: () => void;
+  onOpenExpenseCategoryManager?: () => void;
   lastSyncedTime?: string | null;
   onCloudSyncSuccess?: () => void;
   onCloudSyncError?: () => void;
@@ -201,6 +202,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onOpenStoreManager,
   onEmergencyRestore,
   onOpenCategoryManager,
+  onOpenExpenseCategoryManager,
   lastSyncedTime = null,
   onCloudSyncSuccess,
   onCloudSyncError,
@@ -966,6 +968,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         onLockNow={onLockNow}
         onOpenAuditLogs={onOpenAuditLogs}
         onOpenCategoryManager={onOpenCategoryManager}
+        onOpenExpenseCategoryManager={onOpenExpenseCategoryManager}
         accountEmail={accountEmail}
         ownerPhone={ownerPhone || storePhone}
         ownerDisplayName={ownerDisplayName}

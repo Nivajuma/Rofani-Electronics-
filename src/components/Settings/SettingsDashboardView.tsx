@@ -38,7 +38,8 @@ import {
   AlertCircle,
   Briefcase,
   Layers,
-  Globe
+  Globe,
+  Tag
 } from 'lucide-react';
 import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, Role, WorkerPermissions, BusinessTypeId } from '../../types';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
@@ -100,6 +101,7 @@ interface SettingsDashboardViewProps {
   onLockNow?: () => void;
   onOpenAuditLogs?: () => void;
   onOpenCategoryManager?: () => void;
+  onOpenExpenseCategoryManager?: () => void;
   storeKraPin?: string;
   onUpdateStoreKraPin?: (kraPin: string) => Promise<void> | void;
   onOpenShopQrShare?: () => void;
@@ -131,6 +133,7 @@ type SettingCategoryKey =
   | 'reminders'
   | 'party'
   | 'inventory'
+  | 'expense_categories'
   | 'currency';
 
 export const PERMISSION_CATEGORIES = [
@@ -360,6 +363,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   onLockNow,
   onOpenAuditLogs,
   onOpenCategoryManager,
+  onOpenExpenseCategoryManager,
   storeKraPin,
   onUpdateStoreKraPin,
   onOpenShopQrShare,
@@ -822,6 +826,14 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       title: 'Item / Inventory Defaults',
       description: 'Default unit categories, low stock trigger numbers.',
       keywords: ['item', 'inventory', 'unit', 'category', 'trigger', 'stock']
+    },
+    {
+      id: 'expense_categories' as SettingCategoryKey,
+      icon: Tag,
+      color: 'text-rose-400 bg-rose-500/10 border-rose-500/30',
+      title: 'Expense Categories',
+      description: 'Add, edit, or remove custom operating expense categories saved per store.',
+      keywords: ['expense', 'expenses', 'category', 'categories', 'rent', 'utilities', 'salaries', 'wages', 'transport', 'restock', 'maintenance']
     },
     {
       id: 'currency' as SettingCategoryKey,
@@ -1504,6 +1516,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 onClick={() => {
                   if (item.id === 'data' && onOpenDataManagement) {
                     onOpenDataManagement();
+                  } else if (item.id === 'expense_categories' && onOpenExpenseCategoryManager) {
+                    onOpenExpenseCategoryManager();
                   } else {
                     setActiveSubPanel(item.id);
                   }

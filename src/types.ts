@@ -518,10 +518,21 @@ export interface WorkerLoan {
 
 export type RecurringFrequency = 'One-Time' | 'Daily' | 'Monthly' | 'Yearly';
 
+export type DefaultExpenseCategory =
+  | 'Rent'
+  | 'Utilities'
+  | 'Salaries'
+  | 'Transport'
+  | 'Restock'
+  | 'Maintenance'
+  | 'Miscellaneous';
+
+export type ExpenseCategory = string;
+
 export interface Expense {
   id: string;
   date: string;
-  category: 'Rent' | 'Utilities' | 'Salaries' | 'Transport' | 'Restock' | 'Maintenance' | 'Miscellaneous';
+  category: ExpenseCategory;
   description: string;
   amount: number;
   paymentMethod: PaymentMethod;
@@ -861,6 +872,7 @@ export interface StoreSubscriptionProfile {
   settings?: {
     language?: string;
     currency?: string;
+    expenseCategories?: string[];
   };
   phone: string;
   kraPin?: string;

@@ -18,9 +18,12 @@ import {
   isAuthorizedCloudUser,
   isOwnerCloudUser,
   isQuotaExceededError,
+  getIsQuotaExceeded,
+  markQuotaExceeded,
+  subscribeToQuotaExceeded,
   OperationType,
 } from './firebase';
-import { withFirestoreTimeout } from './cloudSync';
+import { canAttemptCloudRead, withFirestoreTimeout } from './cloudSync';
 import { safeGetJSON, safeSetJSON } from '../utils/safeStorage';
 import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_TEL } from '../utils/supportConfig';
 import {
@@ -292,7 +295,7 @@ export async function submitFeatureRequest(input: SubmitFeatureRequestInput): Pr
 
 export async function syncPendingFeatureRequestsToCloud(): Promise<number> {
   const user = auth.currentUser;
-  if (!isAuthorizedCloudUser(user) || !user?.uid || !user?.email) {
+  if (!canAttemptCloudRead() || !isAuthorizedCloudUser(user) || !user?.uid || !user?.email) {
     return 0;
   }
 
@@ -343,13 +346,13 @@ export function subscribeToMyFeatureRequests(
   onError?: (err: any) => void
 ): () => void {
   const user = auth.currentUser;
-  if (!isAuthorizedCloudUser(user) || !user?.uid) {
+  if (!canAttemptCloudRead() || !isAuthorizedCloudUser(user) || !user?.uid) {
     onUpdate(loadLocalFeatureRequests());
     return () => {};
   }
 
   const q = query(collection(db, COLLECTION_NAME), where('ownerUid', '==', user.uid));
-  return onSnapshot(
+  const unsubSnapshot = onSnapshot(
     q,
     (snapshot) => {
       const cloudItems: FeatureRequest[] = [];
@@ -359,15 +362,29 @@ export function subscribeToMyFeatureRequests(
       onUpdate(mergeWithPendingLocal(cloudItems));
     },
     (error) => {
+      if (isQuotaExceededError(error)) markQuotaExceeded();
       handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
       if (onError) onError(error);
     }
   );
+  const unsubQuota = subscribeToQuotaExceeded((exceeded) => {
+    if (exceeded) {
+      try {
+        unsubSnapshot();
+      } catch {}
+    }
+  });
+  return () => {
+    unsubQuota();
+    try {
+      unsubSnapshot();
+    } catch {}
+  };
 }
 
 export async function fetchMyFeatureRequests(): Promise<FeatureRequest[]> {
   const user = auth.currentUser;
-  if (!isAuthorizedCloudUser(user) || !user?.uid) {
+  if (!canAttemptCloudRead() || !isAuthorizedCloudUser(user) || !user?.uid) {
     return loadLocalFeatureRequests();
   }
 
@@ -380,6 +397,7 @@ export async function fetchMyFeatureRequests(): Promise<FeatureRequest[]> {
     });
     return mergeWithPendingLocal(cloudItems);
   } catch (error) {
+    if (isQuotaExceededError(error)) markQuotaExceeded();
     handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
     return loadLocalFeatureRequests();
   }
@@ -412,11 +430,11 @@ export function subscribeToAllFeatureRequestsForAdmin(
   onUpdate: (requests: FeatureRequest[]) => void,
   onError?: (err: any) => void
 ): () => void {
-  if (!isOwnerCloudUser(auth.currentUser)) {
+  if (!canAttemptCloudRead() || !isOwnerCloudUser(auth.currentUser)) {
     return () => {};
   }
 
-  return onSnapshot(
+  const unsubSnapshot = onSnapshot(
     collection(db, COLLECTION_NAME),
     (snapshot) => {
       const list: FeatureRequest[] = [];
@@ -426,15 +444,32 @@ export function subscribeToAllFeatureRequestsForAdmin(
       onUpdate(sortNewestFirst(list));
     },
     (error) => {
+      if (isQuotaExceededError(error)) markQuotaExceeded();
       handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
       if (onError) onError(error);
     }
   );
+  const unsubQuota = subscribeToQuotaExceeded((exceeded) => {
+    if (exceeded) {
+      try {
+        unsubSnapshot();
+      } catch {}
+    }
+  });
+  return () => {
+    unsubQuota();
+    try {
+      unsubSnapshot();
+    } catch {}
+  };
 }
 
 export async function fetchAllFeatureRequestsForAdmin(): Promise<FeatureRequest[]> {
   if (!isOwnerCloudUser(auth.currentUser)) {
     throw new Error('Super Admin privileges required.');
+  }
+  if (getIsQuotaExceeded()) {
+    return [];
   }
 
   try {
@@ -449,6 +484,7 @@ export async function fetchAllFeatureRequestsForAdmin(): Promise<FeatureRequest[
     });
     return sortNewestFirst(list);
   } catch (error) {
+    if (isQuotaExceededError(error)) markQuotaExceeded();
     handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
     throw error;
   }

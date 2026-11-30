@@ -30,6 +30,13 @@ import {
 } from 'lucide-react';
 import { Expense } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import {
+  DEFAULT_EXPENSE_CATEGORY_PALETTE,
+  formatExpenseCategoryLabel,
+  getExpenseCategoryStyle,
+  mergeWithObservedExpenseCategories,
+  useExpenseCategories,
+} from '../../utils/expenseCategories';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -43,29 +50,23 @@ export interface MonthlyExpenseCategoryChartProps {
   expenses: Expense[];
   activeCategoryFilter?: string;
   onCategoryFilterChange?: (category: string) => void;
+  activeStoreId?: string;
 }
 
-export const CATEGORY_PALETTE: Record<
-  string,
-  { fill: string; badgeBg: string; badgeText: string; borderColor: string }
-> = {
-  Rent: { fill: '#3b82f6', badgeBg: 'bg-blue-950/70', badgeText: 'text-blue-300', borderColor: 'border-blue-700/60' },
-  Utilities: { fill: '#06b6d4', badgeBg: 'bg-cyan-950/70', badgeText: 'text-cyan-300', borderColor: 'border-cyan-700/60' },
-  Salaries: { fill: '#8b5cf6', badgeBg: 'bg-purple-950/70', badgeText: 'text-purple-300', borderColor: 'border-purple-700/60' },
-  Transport: { fill: '#f59e0b', badgeBg: 'bg-amber-950/70', badgeText: 'text-amber-300', borderColor: 'border-amber-700/60' },
-  Restock: { fill: '#10b981', badgeBg: 'bg-emerald-950/70', badgeText: 'text-emerald-300', borderColor: 'border-emerald-700/60' },
-  Maintenance: { fill: '#f97316', badgeBg: 'bg-orange-950/70', badgeText: 'text-orange-300', borderColor: 'border-orange-700/60' },
-  Miscellaneous: { fill: '#ec4899', badgeBg: 'bg-pink-950/70', badgeText: 'text-pink-300', borderColor: 'border-pink-700/60' },
-};
-
-const DEFAULT_COLOR = '#94a3b8';
+export const CATEGORY_PALETTE = DEFAULT_EXPENSE_CATEGORY_PALETTE;
 
 export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartProps> = ({
   expenses,
   activeCategoryFilter = 'All',
   onCategoryFilterChange,
+  activeStoreId,
 }) => {
   const { symbol, formatMoney } = useCurrency();
+  const [managedCategories] = useExpenseCategories(activeStoreId);
+  const allChartCategories = useMemo(
+    () => mergeWithObservedExpenseCategories(managedCategories, expenses),
+    [managedCategories, expenses]
+  );
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   // 1. Determine all unique months in the dataset (format: YYYY-MM)
@@ -131,14 +132,9 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
 
     const entries = Object.entries(totals).map(([category, data]) => {
       const percentage = grandTotal > 0 ? (data.amount / grandTotal) * 100 : 0;
-      const palette = CATEGORY_PALETTE[category] || {
-        fill: DEFAULT_COLOR,
-        badgeBg: 'bg-slate-800',
-        badgeText: 'text-slate-300',
-        borderColor: 'border-slate-700',
-      };
+      const palette = getExpenseCategoryStyle(category);
       return {
-        name: category,
+        name: formatExpenseCategoryLabel(category),
         category,
         amount: data.amount,
         count: data.count,
@@ -164,7 +160,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
   // 4. Monthly Trend Data across recent months (up to 6 months)
   const monthlyTrendData = useMemo(() => {
     const sortedMonths = [...availableMonths].reverse().slice(-6); // last 6 months in chronological order
-    const categories = Object.keys(CATEGORY_PALETTE);
+    const categories = allChartCategories;
 
     return sortedMonths.map((ym) => {
       const [year, month] = ym.split('-').map(Number);
@@ -194,7 +190,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
 
       return entry;
     });
-  }, [expenses, availableMonths]);
+  }, [expenses, availableMonths, allChartCategories]);
 
   // Category click handler: filters the expense list below to show only items belonging to that category
   const handleCategoryClick = (categoryName?: string) => {
@@ -459,7 +455,7 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
           <span className="text-[11px] text-slate-400 font-medium">Active Categories</span>
           <div className="text-xl sm:text-2xl font-black text-sky-400 font-mono">
             {categoryBreakdown.items.length}{' '}
-            <span className="text-xs text-slate-400 font-normal">/ 7 categories</span>
+            <span className="text-xs text-slate-400 font-normal">/ {allChartCategories.length} categories</span>
           </div>
           <span className="text-[10px] text-slate-500 block">Operating overhead types</span>
         </div>
@@ -706,24 +702,25 @@ export const MonthlyExpenseCategoryChart: React.FC<MonthlyExpenseCategoryChartPr
                             ? 'text-slate-500 hover:text-slate-300'
                             : 'text-slate-300 hover:text-white'
                         }`}
-                        title={`Click to filter expense records by ${val}`}
+                        title={`Click to filter expense records by ${formatExpenseCategoryLabel(String(val))}`}
                       >
-                        {val} {isSelected && '✓'}
+                        {formatExpenseCategoryLabel(String(val))} {isSelected && '✓'}
                       </span>
                     );
                   }}
                 />
-                {Object.keys(CATEGORY_PALETTE).map((cat) => {
+                {allChartCategories.map((cat, idx) => {
                   const isSelected = activeCategoryFilter === cat;
                   const isFiltered = activeCategoryFilter !== 'All';
+                  const style = getExpenseCategoryStyle(cat);
                   return (
                     <Bar
                       key={cat}
                       dataKey={cat}
                       stackId="monthlyStack"
-                      fill={CATEGORY_PALETTE[cat].fill}
+                      fill={style.fill}
                       fillOpacity={!isFiltered || isSelected ? 1 : 0.25}
-                      radius={cat === 'Miscellaneous' ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                      radius={idx === allChartCategories.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
                       cursor="pointer"
                       onClick={() => handleCategoryClick(cat)}
                     />

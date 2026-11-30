@@ -1,10 +1,20 @@
-import React, { useState, useEffect } from 'react';
-import { DollarSign, Plus, Calendar, Tag, CreditCard, Trash2, X, TrendingDown, RefreshCw, Clock, Repeat, Sparkles, AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { DollarSign, Plus, Calendar, Tag, CreditCard, Trash2, X, TrendingDown, RefreshCw, Clock, Repeat, Sparkles, AlertTriangle, CheckCircle2, ShieldAlert, Settings2 } from 'lucide-react';
 import { Expense, PaymentMethod, User, RecurringFrequency } from '../../types';
 import { detectDuplicateExpenses, deduplicateExpenses, processDueRecurringExpenses, computeNextDueDate } from '../../utils/deduplicate';
 import { hasWorkerPermission } from '../../utils/permissions';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
-import { MonthlyExpenseCategoryChart, CATEGORY_PALETTE } from './MonthlyExpenseCategoryChart';
+import { MonthlyExpenseCategoryChart } from './MonthlyExpenseCategoryChart';
+import { ExpenseCategoryManagerModal } from './ExpenseCategoryManagerModal';
+import {
+  DEFAULT_EXPENSE_CATEGORIES,
+  cleanExpenseCategoryName,
+  formatExpenseCategoryLabel,
+  getExpenseCategoryComparisonKey,
+  getExpenseCategoryStyle,
+  mergeWithObservedExpenseCategories,
+  useExpenseCategories,
+} from '../../utils/expenseCategories';
 import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
 import { jsPDF } from 'jspdf';
@@ -25,6 +35,9 @@ interface ExpensesViewProps {
   onOpenAuditLogs?: () => void;
   allUsers?: User[];
   activeStoreId?: string;
+  onSaveExpenseCategories?: (categories: string[]) => void;
+  onRenameExpenseCategory?: (oldName: string, newName: string, updatePastRecords: boolean) => void;
+  onDeleteExpenseCategory?: (categoryName: string, reassignTo?: string) => void;
 }
 
 export const ExpensesView: React.FC<ExpensesViewProps> = ({
@@ -36,9 +49,21 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   onOpenAuditLogs,
   allUsers = [],
   activeStoreId,
+  onSaveExpenseCategories,
+  onRenameExpenseCategory,
+  onDeleteExpenseCategory,
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
+  const [managedExpenseCategories, setManagedExpenseCategoriesLocal] = useExpenseCategories(activeStoreId);
+  const allFilterCategories = useMemo(
+    () => mergeWithObservedExpenseCategories(managedExpenseCategories, expenses),
+    [managedExpenseCategories, expenses]
+  );
+  const [showCategoryManagerModal, setShowCategoryManagerModal] = useState(false);
+  const [isAddingCategoryInline, setIsAddingCategoryInline] = useState(false);
+  const [inlineNewCatName, setInlineNewCatName] = useState('');
+  const [inlineCatError, setInlineCatError] = useState<string | null>(null);
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const [showModal, setShowModal] = useState<boolean>(() =>
@@ -215,12 +240,126 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
     onAddExpense(newExp);
     setShowModal(false);
+    setIsAddingCategoryInline(false);
+    setInlineNewCatName('');
+    setInlineCatError(null);
     setDescription('');
     setAmount('');
     setReceiptNo('');
     setRecurringType('One-Time');
     setExpenseDate(todayStr);
     setSelectedWorkerId('');
+  };
+
+  const persistCategories = (nextCats: string[]) => {
+    const saved = setManagedExpenseCategoriesLocal(nextCats);
+    onSaveExpenseCategories?.(saved);
+    return saved;
+  };
+
+  const handleAddExpenseCategory = (name: string) => {
+    const cleaned = cleanExpenseCategoryName(name);
+    if (!cleaned) return;
+    const compKey = getExpenseCategoryComparisonKey(cleaned);
+    if (compKey === 'all') return;
+    if (managedExpenseCategories.some((c) => getExpenseCategoryComparisonKey(c) === compKey)) {
+      return;
+    }
+    persistCategories([...managedExpenseCategories, cleaned]);
+  };
+
+  const handleRenameExpenseCategoryLocalOrRemote = (
+    oldName: string,
+    newName: string,
+    updatePastRecords: boolean
+  ) => {
+    const cleaned = cleanExpenseCategoryName(newName);
+    if (!cleaned) return;
+    if (onRenameExpenseCategory) {
+      onRenameExpenseCategory(oldName, cleaned, updatePastRecords);
+    } else {
+      const updatedList = managedExpenseCategories.map((c) =>
+        getExpenseCategoryComparisonKey(c) === getExpenseCategoryComparisonKey(oldName) ? cleaned : c
+      );
+      persistCategories(updatedList);
+      if (updatePastRecords && onBatchUpdateExpenses) {
+        const nowIso = new Date().toISOString();
+        onBatchUpdateExpenses(
+          expenses.map((exp) =>
+            exp.category === oldName ? { ...exp, category: cleaned, updatedAt: nowIso } : exp
+          )
+        );
+      }
+    }
+    if (getExpenseCategoryComparisonKey(category) === getExpenseCategoryComparisonKey(oldName)) {
+      setCategory(cleaned);
+    }
+    if (getExpenseCategoryComparisonKey(filterCategory) === getExpenseCategoryComparisonKey(oldName)) {
+      setFilterCategory(cleaned);
+    }
+  };
+
+  const handleDeleteExpenseCategoryLocalOrRemote = (categoryName: string, reassignTo?: string) => {
+    if (onDeleteExpenseCategory) {
+      onDeleteExpenseCategory(categoryName, reassignTo);
+    } else {
+      const nextList = managedExpenseCategories.filter(
+        (c) => getExpenseCategoryComparisonKey(c) !== getExpenseCategoryComparisonKey(categoryName)
+      );
+      persistCategories(nextList);
+      if (reassignTo && onBatchUpdateExpenses) {
+        const nowIso = new Date().toISOString();
+        onBatchUpdateExpenses(
+          expenses.map((exp) =>
+            exp.category === categoryName ? { ...exp, category: reassignTo, updatedAt: nowIso } : exp
+          )
+        );
+      }
+    }
+    if (getExpenseCategoryComparisonKey(category) === getExpenseCategoryComparisonKey(categoryName)) {
+      setCategory(reassignTo || managedExpenseCategories.find((c) => c !== categoryName) || 'Miscellaneous');
+    }
+    if (getExpenseCategoryComparisonKey(filterCategory) === getExpenseCategoryComparisonKey(categoryName)) {
+      setFilterCategory('All');
+    }
+  };
+
+  const handleRestoreDefaultCategories = () => {
+    const existingKeys = new Set(
+      managedExpenseCategories.map((c) => getExpenseCategoryComparisonKey(c))
+    );
+    const missing = DEFAULT_EXPENSE_CATEGORIES.filter(
+      (def) => !existingKeys.has(getExpenseCategoryComparisonKey(def))
+    );
+    if (missing.length > 0) {
+      persistCategories([...managedExpenseCategories, ...missing]);
+    }
+  };
+
+  const handleInlineAddCategory = () => {
+    setInlineCatError(null);
+    const cleaned = cleanExpenseCategoryName(inlineNewCatName);
+    if (!cleaned) {
+      setInlineCatError('Enter a category name.');
+      return;
+    }
+    const compKey = getExpenseCategoryComparisonKey(cleaned);
+    if (compKey === 'all') {
+      setInlineCatError('"All" cannot be used as a category name.');
+      return;
+    }
+    const existing = managedExpenseCategories.find(
+      (c) => getExpenseCategoryComparisonKey(c) === compKey
+    );
+    if (existing) {
+      setInlineCatError(`"${formatExpenseCategoryLabel(existing)}" already exists.`);
+      return;
+    }
+    persistCategories([...managedExpenseCategories, cleaned]);
+    setCategory(cleaned);
+    setInlineNewCatName('');
+    setIsAddingCategoryInline(false);
+    setActionToast(`Added & selected expense category "${cleaned}".`);
   };
 
   const handleProcessNextCycle = (exp: Expense) => {
@@ -413,6 +552,17 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             </button>
           )}
 
+          <button
+            type="button"
+            id="btn-manage-expense-categories"
+            onClick={() => setShowCategoryManagerModal(true)}
+            className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+            title="Add, edit, or delete expense categories"
+          >
+            <Tag className="w-4 h-4 text-sky-400" />
+            <span>Manage Categories</span>
+          </button>
+
           <HeaderDownloadButton
             onClick={() => setIsDownloadModalOpen(true)}
             isBusy={isExportBusy}
@@ -547,6 +697,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         expenses={expenses}
         activeCategoryFilter={filterCategory}
         onCategoryFilterChange={setFilterCategory}
+        activeStoreId={activeStoreId}
       />
 
       {/* Expense Logs Table */}
@@ -559,9 +710,9 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-950/90 border border-sky-500/60 text-sky-300 animate-fadeIn">
                   <span
                     className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: CATEGORY_PALETTE[filterCategory]?.fill || '#38bdf8' }}
+                    style={{ backgroundColor: getExpenseCategoryStyle(filterCategory).fill }}
                   />
-                  <span>Category: {filterCategory}</span>
+                  <span>Category: {formatExpenseCategoryLabel(filterCategory)}</span>
                   <button
                     type="button"
                     onClick={() => setFilterCategory('All')}
@@ -614,13 +765,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               className="bg-slate-950 border border-slate-800 text-slate-200 text-xs px-3 py-1.5 rounded-xl focus:outline-none cursor-pointer"
             >
               <option value="All">All Categories</option>
-              <option value="Rent">Rent</option>
-              <option value="Utilities">Utilities</option>
-              <option value="Salaries">Salaries</option>
-              <option value="Transport">Transport</option>
-              <option value="Restock">Restock</option>
-              <option value="Maintenance">Maintenance</option>
-              <option value="Miscellaneous">Miscellaneous</option>
+              {allFilterCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {formatExpenseCategoryLabel(cat)}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -668,9 +817,20 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                     </td>
 
                     <td className="p-3.5">
-                      <span className="bg-slate-800 border border-slate-700 text-sky-400 font-medium px-2.5 py-1 rounded-lg text-[11px]">
-                        {exp.category}
-                      </span>
+                      {(() => {
+                        const catStyle = getExpenseCategoryStyle(exp.category);
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-1.5 border font-medium px-2.5 py-1 rounded-lg text-[11px] ${catStyle.badgeBg} ${catStyle.badgeText} ${catStyle.borderColor}`}
+                          >
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: catStyle.fill }}
+                            />
+                            <span>{formatExpenseCategoryLabel(exp.category)}</span>
+                          </span>
+                        );
+                      })()}
                     </td>
 
                     <td className="p-3.5">
@@ -760,22 +920,103 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Expense Category *</label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-slate-400">Expense Category *</label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAddingCategoryInline((v) => !v);
+                          setInlineCatError(null);
+                        }}
+                        className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-700/60 px-2 py-0.5 rounded-lg inline-flex items-center gap-0.5 transition cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>New</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowCategoryManagerModal(true)}
+                        className="text-[11px] font-bold text-sky-400 hover:text-sky-300 bg-sky-950/60 hover:bg-sky-900/70 border border-sky-700/60 px-2 py-0.5 rounded-lg inline-flex items-center gap-0.5 transition cursor-pointer"
+                        title="Edit or remove expense categories"
+                      >
+                        <Settings2 className="w-3 h-3" />
+                        <span>Manage</span>
+                      </button>
+                    </div>
+                  </div>
                   <select
                     value={category}
-                    onChange={(e) => setCategory(e.target.value as any)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__add_new__') {
+                        setIsAddingCategoryInline(true);
+                        setInlineCatError(null);
+                      } else {
+                        setCategory(val);
+                      }
+                    }}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
                   >
-                    <option value="Rent">Rent</option>
-                    <option value="Utilities">Utilities</option>
-                    <option value="Salaries">Salaries &amp; Wages</option>
-                    <option value="Transport">Transport</option>
-                    <option value="Restock">Restock</option>
-                    <option value="Maintenance">Maintenance</option>
-                    <option value="Miscellaneous">Miscellaneous</option>
+                    {allFilterCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {formatExpenseCategoryLabel(cat)}
+                      </option>
+                    ))}
+                    <option value="__add_new__">+ Add New Category...</option>
                   </select>
                 </div>
               </div>
+
+              {isAddingCategoryInline && (
+                <div className="bg-slate-950/90 border border-emerald-600/40 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-emerald-300">
+                      New Expense Category
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAddingCategoryInline(false);
+                        setInlineCatError(null);
+                      }}
+                      className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={64}
+                      autoFocus
+                      value={inlineNewCatName}
+                      onChange={(e) => {
+                        setInlineNewCatName(e.target.value);
+                        if (inlineCatError) setInlineCatError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleInlineAddCategory();
+                        }
+                      }}
+                      placeholder="e.g. Packaging, Security, Internet..."
+                      className="flex-1 bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-lg px-3 py-1.5 text-slate-100 text-xs focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleInlineAddCategory}
+                      className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-1.5 rounded-lg text-xs shrink-0 transition cursor-pointer"
+                    >
+                      Save &amp; Select
+                    </button>
+                  </div>
+                  {inlineCatError && (
+                    <p className="text-[11px] text-rose-400 font-semibold">{inlineCatError}</p>
+                  )}
+                </div>
+              )}
 
               {category === 'Salaries' && allUsers.length > 0 && (
                 <div>
@@ -1020,6 +1261,18 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           </div>
         </div>
       )}
+
+      <ExpenseCategoryManagerModal
+        isOpen={showCategoryManagerModal}
+        onClose={() => setShowCategoryManagerModal(false)}
+        categories={managedExpenseCategories}
+        expenses={expenses}
+        onAddCategory={handleAddExpenseCategory}
+        onRenameCategory={handleRenameExpenseCategoryLocalOrRemote}
+        onDeleteCategory={handleDeleteExpenseCategoryLocalOrRemote}
+        onRestoreDefaults={handleRestoreDefaultCategories}
+        onSelectCategory={showModal ? (catName) => setCategory(catName) : undefined}
+      />
 
       <DownloadAsModal
         isOpen={isDownloadModalOpen}

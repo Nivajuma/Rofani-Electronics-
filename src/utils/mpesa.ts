@@ -186,7 +186,7 @@ export const formatMpesaConfirmationSms = (
   const dateStr = now.toLocaleDateString('en-GB'); // DD/MM/YYYY
   const timeStr = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
   
-  return `${receiptCode} Confirmed. Ksh ${amount.toLocaleString(undefined, { minimumFractionDigits: 2 })} sent to ${storeName.toUpperCase()} ${tillOrPaybill ? `(Till ${tillOrPaybill})` : ''} on ${dateStr} at ${timeStr}. New M-PESA balance is Ksh ${balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}. Transaction cost, Ksh 0.00.`;
+  return `${receiptCode} Confirmed. Ksh ${Number(amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} sent to ${storeName.toUpperCase()} ${tillOrPaybill ? `(Till ${tillOrPaybill})` : ''} on ${dateStr} at ${timeStr}. New M-PESA balance is Ksh ${Number(balance || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Transaction cost, Ksh 0.00.`;
 };
 
 /**

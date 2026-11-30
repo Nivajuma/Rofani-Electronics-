@@ -212,47 +212,72 @@ export const formatMoney = (
     }
   }
 
+  const clampDigits = (val: unknown, fallback: number): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(0, Math.min(20, Math.trunc(n)));
+  };
+
   let minDecimals: number;
   let maxDecimals: number;
 
   if (options?.minimumFractionDigits !== undefined) {
-    minDecimals = Math.max(0, Math.min(4, options.minimumFractionDigits));
+    minDecimals = Math.min(4, clampDigits(options.minimumFractionDigits, 0));
     maxDecimals =
       options?.maximumFractionDigits !== undefined
-        ? Math.max(minDecimals, Math.min(4, options.maximumFractionDigits))
+        ? Math.max(minDecimals, Math.min(20, clampDigits(options.maximumFractionDigits, minDecimals)))
         : Math.max(minDecimals, 2);
   } else if (options?.showDecimals === true) {
     minDecimals = 2;
     maxDecimals =
       options?.maximumFractionDigits !== undefined
-        ? Math.max(2, options.maximumFractionDigits)
+        ? clampDigits(options.maximumFractionDigits, 2)
         : 2;
+    if (options?.maximumFractionDigits !== undefined) {
+      minDecimals = Math.min(minDecimals, maxDecimals);
+    }
   } else if (options?.showDecimals === false) {
     minDecimals = 0;
     maxDecimals =
-      options?.maximumFractionDigits !== undefined ? options.maximumFractionDigits : 0;
+      options?.maximumFractionDigits !== undefined
+        ? clampDigits(options.maximumFractionDigits, 0)
+        : 0;
   } else if (cfg.defaultDecimals > 0) {
-    minDecimals = cfg.defaultDecimals;
+    minDecimals = clampDigits(cfg.defaultDecimals, 2);
     maxDecimals =
       options?.maximumFractionDigits !== undefined
-        ? Math.max(minDecimals, options.maximumFractionDigits)
-        : cfg.defaultDecimals;
+        ? clampDigits(options.maximumFractionDigits, minDecimals)
+        : minDecimals;
+    if (options?.maximumFractionDigits !== undefined) {
+      minDecimals = Math.min(minDecimals, maxDecimals);
+    }
   } else {
     // East African whole-unit currencies (KES, UGX, TZS, RWF): "KSh 1,500", or 2 decimals if fractional
     const hasFraction = Math.abs(abs - Math.round(abs)) >= 0.005;
     minDecimals = hasFraction ? 2 : 0;
     maxDecimals =
       options?.maximumFractionDigits !== undefined
-        ? options.maximumFractionDigits
+        ? clampDigits(options.maximumFractionDigits, hasFraction ? 2 : 0)
         : hasFraction
           ? 2
           : 0;
+    if (options?.maximumFractionDigits !== undefined) {
+      minDecimals = Math.min(minDecimals, maxDecimals);
+    }
   }
 
-  const formattedNum = new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: minDecimals,
-    maximumFractionDigits: maxDecimals,
-  }).format(abs);
+  minDecimals = Math.max(0, Math.min(20, Math.trunc(minDecimals)));
+  maxDecimals = Math.max(minDecimals, Math.min(20, Math.trunc(maxDecimals)));
+
+  let formattedNum: string;
+  try {
+    formattedNum = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: minDecimals,
+      maximumFractionDigits: maxDecimals,
+    }).format(abs);
+  } catch {
+    formattedNum = abs.toFixed(Math.min(4, minDecimals));
+  }
 
   return `${sign}${symbol} ${formattedNum}`;
 };
@@ -284,12 +309,16 @@ export const formatKES = (
 ): string => {
   const numeric = safeMoneyNumber(amount);
   const minDecimals = showDecimals ? 2 : 0;
-  return new Intl.NumberFormat('en-KE', {
-    style: 'currency',
-    currency: 'KES',
-    minimumFractionDigits: minDecimals,
-    maximumFractionDigits: 2,
-  }).format(numeric);
+  try {
+    return new Intl.NumberFormat('en-KE', {
+      style: 'currency',
+      currency: 'KES',
+      minimumFractionDigits: minDecimals,
+      maximumFractionDigits: 2,
+    }).format(numeric);
+  } catch {
+    return `KES ${numeric.toFixed(minDecimals)}`;
+  }
 };
 
 /**

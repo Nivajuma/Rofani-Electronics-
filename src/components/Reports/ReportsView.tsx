@@ -179,6 +179,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   // Historical Transaction Edit & PIN-Protected Delete State & Handlers
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [editCustomerName, setEditCustomerName] = useState('');
+  const [editDate, setEditDate] = useState('');
   const [editPaymentMethod, setEditPaymentMethod] = useState('');
   const [editCuin, setEditCuin] = useState('');
   const [editItems, setEditItems] = useState<Array<{ product: Product; quantity: number; unitPrice: number }>>([]);
@@ -186,9 +187,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [pinPromptInput, setPinPromptInput] = useState('');
   const [pinPromptError, setPinPromptError] = useState<string | null>(null);
 
+  const toLocalDateTimeInput = (isoOrDate: string): string => {
+    const d = new Date(isoOrDate);
+    const target = Number.isNaN(d.getTime()) ? new Date() : d;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`;
+  };
+
   const openEditReceiptDirect = (tx: Transaction) => {
     setEditingTransaction(tx);
     setEditCustomerName(tx.customerName || '');
+    setEditDate(toLocalDateTimeInput(tx.date));
     setEditPaymentMethod(tx.paymentMethod || 'cash');
     setEditCuin(tx.cuin || '');
     setEditItems(tx.items.map(item => ({ ...item })));
@@ -296,8 +305,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const taxTotal = editingTransaction.taxTotal || 0;
     const grandTotal = Math.max(0, newSubtotal - discountTotal + taxTotal);
 
+    let updatedDateIso = editingTransaction.date;
+    if (editDate) {
+      const parsedDate = new Date(editDate);
+      if (!Number.isNaN(parsedDate.getTime())) {
+        updatedDateIso = parsedDate.toISOString();
+      }
+    }
+
     const updatedTx: Transaction = {
       ...editingTransaction,
+      date: updatedDateIso,
       customerName: editCustomerName,
       paymentMethod: editPaymentMethod as any,
       cuin: editCuin,
@@ -2543,7 +2561,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
 
           <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-5 overflow-y-auto text-xs pb-6">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Sale Date &amp; Time</label>
+                <input
+                  type="datetime-local"
+                  value={editDate}
+                  onChange={(e) => setEditDate(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono font-semibold text-slate-900"
+                />
+              </div>
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Customer Name</label>
                 <input

@@ -7756,15 +7756,25 @@ export default function App() {
 
   const handleUpdateTransaction = (updatedTx: Transaction, updatedProducts: Product[]) => {
     const nowIso = new Date().toISOString();
+    const persistedTx: Transaction = { ...updatedTx, editedAt: nowIso, updatedAt: nowIso };
     setTransactions((prev) => {
       const next = prev.map((t) =>
-        t.id === updatedTx.id ? { ...updatedTx, editedAt: nowIso, updatedAt: nowIso } : t
+        t.id === updatedTx.id ? persistedTx : t
       );
       safeSetJSON('retail_pos_transactions', next);
       safeSetJSON('pos_store_sales', next);
       return next;
     });
     setProducts(updatedProducts);
+    if (isCloudAuthReady && (effectiveCloudStoreId || firebaseUser?.uid)) {
+      saveTransactionToCloud(persistedTx).catch(() =>
+        addPendingSyncItem({
+          type: 'sale',
+          description: `Edited Sale ${persistedTx.receiptNumber}`,
+          data: persistedTx,
+        })
+      );
+    }
     if (shopControls.alertOnSaleEditDelete) {
       pushActivityAlert(
         'warning',

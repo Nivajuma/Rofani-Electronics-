@@ -105,6 +105,12 @@ import {
 } from '../../utils/itemSettings';
 import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
+import {
+  getLocalDateString,
+  getYesterdayLocalDateString,
+  getTransactionLocalDateKey,
+  parseLocalYmd,
+} from '../../utils/dateHelpers';
 
 const SEARCH_RESULT_PAGE_SIZE = 25;
 const ACTIVE_SALE_DRAFT_KEY = 'retail_pos_active_sale_draft';
@@ -723,10 +729,10 @@ export const POSView: React.FC<POSViewProps> = ({
   const selectedSalesRep = (allUsers || []).find((u) => u.id === selectedSalesRepId) || currentUser;
 
   // Active Sales Rep Today's Commission Stats
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalDateString();
   const repTodayTx = transactions.filter(
     (tx) => (tx.salesRepId === selectedSalesRep.id || (!tx.salesRepId && (tx.cashierId === selectedSalesRep.id || tx.cashierName === selectedSalesRep.name))) &&
-      tx.date.slice(0, 10) === todayStr
+      getTransactionLocalDateKey(tx) === todayStr
   );
   const repTodaySales = repTodayTx.reduce((sum, tx) => sum + tx.grandTotal, 0);
 
@@ -1216,13 +1222,6 @@ export const POSView: React.FC<POSViewProps> = ({
     () => initialSavedDraftRef.current?.saleNotes ?? ''
   );
 
-  const getLocalDateString = (d: Date = new Date()) => {
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
-
   const [saleDate, setSaleDate] = useState<string>(() => {
     const draftDate = initialSavedDraftRef.current?.saleDate;
     if (typeof draftDate === 'string' && draftDate.length === 10) return draftDate;
@@ -1421,43 +1420,32 @@ export const POSView: React.FC<POSViewProps> = ({
     };
   }, [shopControls.enableCacheOnCart]);
 
-  const mainDateInputRef = useRef<HTMLInputElement>(null);
-  const modalDateInputRef = useRef<HTMLInputElement>(null);
-
-  const handleSetToday = () => {
-    setSaleDate(getLocalDateString());
-  };
-
-  const handleSetYesterday = () => {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    setSaleDate(getLocalDateString(d));
-  };
-
-  const buildFinalTxDate = (dateVal: string): { isoDate: string; timestamp: number } => {
+  const buildFinalTxDate = (dateVal: string): { isoDate: string; timestamp: number; saleDate: string } => {
     const now = new Date();
+    const todayLocal = getLocalDateString(now);
     if (!dateVal || !dateVal.trim()) {
-      return { isoDate: now.toISOString(), timestamp: now.getTime() };
+      return { isoDate: now.toISOString(), timestamp: now.getTime(), saleDate: todayLocal };
     }
     const clean = dateVal.trim();
     // Format: YYYY-MM-DD
     if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
-      const [y, m, d] = clean.split('-').map(Number);
+      const clamped = clean > todayLocal ? todayLocal : clean;
+      const [y, m, d] = clamped.split('-').map(Number);
       const target = new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds());
-      return { isoDate: target.toISOString(), timestamp: target.getTime() };
+      return { isoDate: target.toISOString(), timestamp: target.getTime(), saleDate: clamped };
     }
     // Format: YYYY-MM-DDTHH:mm
     if (clean.includes('T')) {
       const target = new Date(clean);
       if (!isNaN(target.getTime())) {
-        return { isoDate: target.toISOString(), timestamp: target.getTime() };
+        return { isoDate: target.toISOString(), timestamp: target.getTime(), saleDate: getLocalDateString(target) };
       }
     }
     const target = new Date(clean);
     if (!isNaN(target.getTime())) {
-      return { isoDate: target.toISOString(), timestamp: target.getTime() };
+      return { isoDate: target.toISOString(), timestamp: target.getTime(), saleDate: getLocalDateString(target) };
     }
-    return { isoDate: now.toISOString(), timestamp: now.getTime() };
+    return { isoDate: now.toISOString(), timestamp: now.getTime(), saleDate: todayLocal };
   };
 
   // Consolidate categories from categories prop and all unique categories in products
@@ -2119,9 +2107,9 @@ export const POSView: React.FC<POSViewProps> = ({
 
   // Instant finalize sale directly after customer enters M-Pesa PIN
   const handleMpesaDirectFinalize = (receiptCode: string, phone: string) => {
-    const { isoDate: finalTxDate, timestamp: finalTxTimestamp } = buildFinalTxDate(saleDate);
+    const { isoDate: finalTxDate, timestamp: finalTxTimestamp, saleDate: finalSaleDate } = buildFinalTxDate(saleDate);
 
-    const txDateObj = new Date(finalTxDate);
+    const txDateObj = parseLocalYmd(finalSaleDate) || new Date(finalTxDate);
     const activePrefixes = getActiveFirmPrefixes(txSettings, activeStoreId);
     const receiptNo = formatDocumentNumberWithPrefix(activePrefixes.saleInvoice, txDateObj);
 
@@ -2134,6 +2122,7 @@ export const POSView: React.FC<POSViewProps> = ({
       id: `tx-${Date.now()}`,
       receiptNumber: receiptNo,
       date: finalTxDate,
+      saleDate: finalSaleDate,
       timestamp: finalTxTimestamp,
       items: [...cart],
       subtotal,
@@ -2333,9 +2322,9 @@ export const POSView: React.FC<POSViewProps> = ({
       paymentStatus = 'Partial';
     }
 
-    const { isoDate: finalTxDate, timestamp: finalTxTimestamp } = buildFinalTxDate(saleDate);
+    const { isoDate: finalTxDate, timestamp: finalTxTimestamp, saleDate: finalSaleDate } = buildFinalTxDate(saleDate);
 
-    const txDateObj = new Date(finalTxDate);
+    const txDateObj = parseLocalYmd(finalSaleDate) || new Date(finalTxDate);
     const activePrefixes = getActiveFirmPrefixes(txSettings, activeStoreId);
     const receiptNo = formatDocumentNumberWithPrefix(activePrefixes.saleInvoice, txDateObj);
 
@@ -2364,6 +2353,7 @@ export const POSView: React.FC<POSViewProps> = ({
       id: `tx-${Date.now()}`,
       receiptNumber: receiptNo,
       date: finalTxDate,
+      saleDate: finalSaleDate,
       timestamp: finalTxTimestamp,
       items: [...cart],
       subtotal,
@@ -3314,147 +3304,99 @@ export const POSView: React.FC<POSViewProps> = ({
   );
 
   const renderMobileDateSelector = () => {
-    const [yearStr, monthStr, dayStr] = (saleDate || getLocalDateString()).split('-');
-    const currentYear = parseInt(yearStr, 10) || new Date().getFullYear();
-    const currentMonth = parseInt(monthStr, 10) || (new Date().getMonth() + 1);
-    const currentDay = parseInt(dayStr, 10) || new Date().getDate();
-
-    const updateDateParts = (y: number, m: number, d: number) => {
-      const maxD = new Date(y, m, 0).getDate();
-      const safeD = Math.min(Math.max(1, d), maxD);
-      const yS = String(y);
-      const mS = String(m).padStart(2, '0');
-      const dS = String(safeD).padStart(2, '0');
-      setSaleDate(`${yS}-${mS}-${dS}`);
-    };
-
-    const handlePreset = (offsetDays: number) => {
-      const d = new Date();
-      d.setDate(d.getDate() - offsetDays);
-      setSaleDate(getLocalDateString(d));
-    };
-
-    const monthNames = [
-      { val: 1, name: 'Jan' },
-      { val: 2, name: 'Feb' },
-      { val: 3, name: 'Mar' },
-      { val: 4, name: 'Apr' },
-      { val: 5, name: 'May' },
-      { val: 6, name: 'Jun' },
-      { val: 7, name: 'Jul' },
-      { val: 8, name: 'Aug' },
-      { val: 9, name: 'Sep' },
-      { val: 10, name: 'Oct' },
-      { val: 11, name: 'Nov' },
-      { val: 12, name: 'Dec' },
-    ];
-
-    const yearsList = [new Date().getFullYear(), new Date().getFullYear() - 1, new Date().getFullYear() - 2];
+    const todayLocalDate = getLocalDateString();
+    const yesterdayLocalDate = getYesterdayLocalDateString();
+    const canBackdate = hasWorkerPermission(currentUser, 'canBackdateEntries');
+    const effectiveSaleDate =
+      saleDate && /^\d{4}-\d{2}-\d{2}$/.test(saleDate) && saleDate <= todayLocalDate
+        ? saleDate
+        : todayLocalDate;
+    const isBackdated = effectiveSaleDate < todayLocalDate;
 
     const displayFormatted = (() => {
-      try {
-        const [y, m, d] = (saleDate || '').split('-').map(Number);
-        const dt = new Date(y, m - 1, d);
-        if (isNaN(dt.getTime())) return saleDate;
-        return dt.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-      } catch (_) {
-        return saleDate;
-      }
+      const dt = parseLocalYmd(effectiveSaleDate);
+      if (!dt) return effectiveSaleDate;
+      return dt.toLocaleDateString(undefined, {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
     })();
 
     return (
       <div className="bg-slate-900 p-3 rounded-2xl border border-slate-800 space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <label className="text-xs text-slate-300 font-semibold flex items-center gap-1.5">
             <Calendar className="w-3.5 h-3.5 text-sky-400" />
             <span>Sale Date / Backdate Mode</span>
           </label>
-          <span className="text-[10px] text-slate-400 font-mono">Mobile Touch Picker</span>
+          <span
+            className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+              isBackdated
+                ? 'bg-amber-950/80 border-amber-700/70 text-amber-300'
+                : 'bg-emerald-950/70 border-emerald-800/70 text-emerald-300'
+            }`}
+          >
+            {isBackdated ? 'Backdated' : 'Today'}
+          </span>
         </div>
 
-        {/* 1-Tap Preset Buttons */}
-        <div className="grid grid-cols-3 gap-1.5">
-          <button
-            type="button"
-            onClick={() => handlePreset(0)}
-            className="py-1.5 px-2 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-800/80 rounded-xl text-[11px] font-bold transition flex items-center justify-center gap-1 cursor-pointer"
-          >
-            <span>🟢 Today</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handlePreset(1)}
-            className="py-1.5 px-2 bg-amber-950/80 hover:bg-amber-900 text-amber-300 border border-amber-800/80 rounded-xl text-[11px] font-bold transition flex items-center justify-center gap-1 cursor-pointer"
-          >
-            <span>🟡 Yesterday</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handlePreset(2)}
-            className="py-1.5 px-2 bg-orange-950/80 hover:bg-orange-900 text-orange-300 border border-orange-800/80 rounded-xl text-[11px] font-bold transition flex items-center justify-center gap-1 cursor-pointer"
-          >
-            <span>🟠 2 Days Ago</span>
-          </button>
-        </div>
+        {/* Full Past-Date Picker + Compact Today / Yesterday Quick-Select Pills */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <input
+            type="date"
+            aria-label="Sale Date"
+            disabled={!canBackdate}
+            value={effectiveSaleDate}
+            max={todayLocalDate}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (!val) {
+                setSaleDate(todayLocalDate);
+                return;
+              }
+              setSaleDate(val > todayLocalDate ? todayLocalDate : val);
+            }}
+            className="flex-1 min-w-[148px] bg-slate-950 border border-slate-800 text-slate-100 px-3 py-2 rounded-xl text-xs font-mono font-bold outline-none focus:border-sky-500 disabled:opacity-50 cursor-pointer [color-scheme:dark]"
+          />
 
-        {/* 3 Native Mobile Dropdowns (Day, Month, Year) */}
-        <div className="grid grid-cols-3 gap-2">
-          {/* Day */}
-          <div>
-            <span className="text-[10px] text-slate-400 block mb-1 font-semibold uppercase">Day</span>
-            <select
-              disabled={!hasWorkerPermission(currentUser, 'canBackdateEntries')}
-              value={currentDay}
-              onChange={(e) => updateDateParts(currentYear, currentMonth, parseInt(e.target.value, 10))}
-              className="w-full bg-slate-950 border border-slate-800 text-slate-200 px-2 py-2 rounded-xl text-xs font-mono font-bold outline-none focus:border-sky-500 cursor-pointer"
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={!canBackdate}
+              onClick={() => setSaleDate(todayLocalDate)}
+              className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition cursor-pointer disabled:opacity-50 ${
+                effectiveSaleDate === todayLocalDate
+                  ? 'bg-emerald-600/25 border-emerald-500/70 text-emerald-300 shadow-sm'
+                  : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-300'
+              }`}
             >
-              {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
-                <option key={d} value={d}>
-                  {String(d).padStart(2, '0')}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Month */}
-          <div>
-            <span className="text-[10px] text-slate-400 block mb-1 font-semibold uppercase">Month</span>
-            <select
-              disabled={!hasWorkerPermission(currentUser, 'canBackdateEntries')}
-              value={currentMonth}
-              onChange={(e) => updateDateParts(currentYear, parseInt(e.target.value, 10), currentDay)}
-              className="w-full bg-slate-950 border border-slate-800 text-slate-200 px-2 py-2 rounded-xl text-xs font-semibold outline-none focus:border-sky-500 cursor-pointer"
+              Today
+            </button>
+            <button
+              type="button"
+              disabled={!canBackdate}
+              onClick={() => setSaleDate(yesterdayLocalDate)}
+              className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition cursor-pointer disabled:opacity-50 ${
+                effectiveSaleDate === yesterdayLocalDate
+                  ? 'bg-amber-500/25 border-amber-500/70 text-amber-300 shadow-sm'
+                  : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-300'
+              }`}
             >
-              {monthNames.map((m) => (
-                <option key={m.val} value={m.val}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Year */}
-          <div>
-            <span className="text-[10px] text-slate-400 block mb-1 font-semibold uppercase">Year</span>
-            <select
-              disabled={!hasWorkerPermission(currentUser, 'canBackdateEntries')}
-              value={currentYear}
-              onChange={(e) => updateDateParts(parseInt(e.target.value, 10), currentMonth, currentDay)}
-              className="w-full bg-slate-950 border border-slate-800 text-slate-200 px-2 py-2 rounded-xl text-xs font-mono font-bold outline-none focus:border-sky-500 cursor-pointer"
-            >
-              {yearsList.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
+              Yesterday
+            </button>
           </div>
         </div>
 
         {/* Active Date Display Confirmation Badge */}
-        <div className="bg-sky-950/40 border border-sky-800/60 p-2.5 rounded-xl flex items-center justify-between text-xs">
-          <span className="text-slate-400 text-[11px]">Selected Sale Date:</span>
-          <span className="font-bold text-sky-300 font-mono">{displayFormatted}</span>
+        <div className="bg-sky-950/40 border border-sky-800/60 p-2.5 rounded-xl flex items-center justify-between gap-2 text-xs">
+          <span className="text-slate-400 text-[11px]">
+            {canBackdate ? 'Selected Sale Date:' : 'Sale Date (Backdate Locked):'}
+          </span>
+          <span className="font-bold text-sky-300 font-mono text-right">
+            {displayFormatted} <span className="text-slate-400 font-normal">({effectiveSaleDate})</span>
+          </span>
         </div>
       </div>
     );

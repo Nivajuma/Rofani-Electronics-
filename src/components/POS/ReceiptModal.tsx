@@ -20,6 +20,7 @@ import { resolveActiveStoreKraPin } from '../../utils/supportConfig';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { formatTransactionDateDisplay } from '../../utils/dateHelpers';
 
 interface ReceiptModalProps {
   transaction: Transaction;
@@ -126,9 +127,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     }
   }, [currentTx]);
 
-  const formattedDateDisplay = showTime
-    ? new Date(currentTx.date).toLocaleString()
-    : new Date(currentTx.date).toLocaleDateString();
+  const formattedDateDisplay = formatTransactionDateDisplay(currentTx, showTime);
 
   // Format receipt message string for WhatsApp and SMS sharing
   const formatReceiptText = () => {

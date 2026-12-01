@@ -42,6 +42,7 @@ import {
 import { AppLanguageCode, normalizeLanguageCode } from '../utils/i18n';
 import { StoreCurrencyCode, normalizeCurrencyCode, formatMoney } from '../utils/currency';
 import { normalizeExpenseCategories } from '../utils/expenseCategories';
+import { getTransactionLocalDateKey, parseLocalYmd } from '../utils/dateHelpers';
 import {
   Product,
   Transaction,
@@ -1521,12 +1522,25 @@ export async function fetchTransactionsByDateRangeFromCloud(
   const endDay = endIso.slice(0, 10);
   const rangeChannel = `range_tx_${startDay}_${endDay}`;
   const cachedLocal = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
-  const startMs = Date.parse(startIso);
-  const endMs = Date.parse(endIso);
+  const parsedStartLocal = parseLocalYmd(startIso);
+  const parsedEndLocal = parseLocalYmd(endIso);
+  const queryStartIso = parsedStartLocal
+    ? new Date(parsedStartLocal.getFullYear(), parsedStartLocal.getMonth(), parsedStartLocal.getDate(), 0, 0, 0, 0).toISOString()
+    : startIso;
+  const queryEndIso = parsedEndLocal
+    ? new Date(parsedEndLocal.getFullYear(), parsedEndLocal.getMonth(), parsedEndLocal.getDate(), 23, 59, 59, 999).toISOString()
+    : endIso;
+
   const filterLocal = (items: Transaction[]) =>
     items
       .filter((tx) => {
+        const txKey = getTransactionLocalDateKey(tx);
+        if (txKey && /^\d{4}-\d{2}-\d{2}$/.test(startDay) && /^\d{4}-\d{2}-\d{2}$/.test(endDay)) {
+          return txKey >= startDay && txKey <= endDay;
+        }
         const ms = Date.parse(tx.date);
+        const startMs = Date.parse(queryStartIso);
+        const endMs = Date.parse(queryEndIso);
         return Number.isFinite(ms) && (!Number.isFinite(startMs) || ms >= startMs) && (!Number.isFinite(endMs) || ms <= endMs);
       })
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -1545,8 +1559,8 @@ export async function fetchTransactionsByDateRangeFromCloud(
   try {
     const q = query(
       colRef,
-      where('date', '>=', startIso),
-      where('date', '<=', endIso),
+      where('date', '>=', queryStartIso),
+      where('date', '<=', queryEndIso),
       orderBy('date', 'desc'),
       limit(rangeLimit)
     );

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { Transaction, Product } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -114,10 +115,8 @@ export const TopSellingProductsCard: React.FC<TopSellingProductsCardProps> = ({
   // Filter transactions within the selected date range
   const filteredTransactions = useMemo(() => {
     return transactions.filter((tx) => {
-      if (!tx.date) return false;
-      const txDate = new Date(tx.date);
-      if (isNaN(txDate.getTime())) return false;
-      const txDateStr = toDateStr(txDate);
+      const txDateStr = getTransactionLocalDateKey(tx);
+      if (!txDateStr) return false;
       return txDateStr >= startDate && txDateStr <= endDate;
     });
   }, [transactions, startDate, endDate]);

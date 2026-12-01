@@ -279,6 +279,7 @@ import {
   StoreSettingsBundle,
 } from './lib/cloudSync';
 import { registerNativeBiometricCredential } from './utils/biometricAuth';
+import { getLocalDateString, getTransactionLocalDateKey } from './utils/dateHelpers';
 import { loadMpesaConfig, saveMpesaConfig } from './utils/mpesa';
 import {
   saveTransactionSettingsLocal,
@@ -5058,9 +5059,9 @@ export default function App() {
   const lowStockCount = lowStockProducts.length;
 
   // Header Calculations for Today's Sales and Gross Profit
-  const todayStr = new Date().toDateString();
+  const todayLocalKey = getLocalDateString();
   const todayTransactions = transactions.filter(
-    (tx) => new Date(tx.date).toDateString() === todayStr
+    (tx) => getTransactionLocalDateKey(tx) === todayLocalKey
   );
 
   const todaySales = todayTransactions.reduce((sum, tx) => sum + tx.grandTotal, 0);

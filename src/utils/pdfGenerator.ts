@@ -9,6 +9,7 @@ import {
   resolveActiveStoreKraPin,
 } from './supportConfig';
 import { formatMoney, getActiveCurrencySymbol } from './currency';
+import { formatTransactionDateDisplay } from './dateHelpers';
 
 /**
  * Common Header styling for reports
@@ -53,7 +54,7 @@ export const exportSalesReportPDF = (transactions: Transaction[], dateRangeStr: 
 
     return [
       tx.receiptNumber,
-      new Date(tx.date).toLocaleDateString(),
+      formatTransactionDateDisplay(tx, false),
       tx.customerName || 'Walk-in',
       tx.items.length.toString(),
       formatMoney(tx.grandTotal, { showDecimals: true }),
@@ -334,7 +335,7 @@ export const exportKRATaxReportPDF = (
 
   const txRows = transactions.map((tx) => [
     tx.receiptNumber,
-    new Date(tx.date).toLocaleDateString(),
+    formatTransactionDateDisplay(tx, false),
     tx.customerName || 'Walk-in',
     tx.isEtimsRequested ? 'e-TIMS Issued' : 'Standard Slip',
     formatMoney(tx.grandTotal, { showDecimals: true }),
@@ -367,9 +368,7 @@ export const exportReceiptPDF = (
 ) => {
   const showInvoiceNumber = !tx.hideInvoiceNumber;
   const showTime = tx.showTimeOnReceipt !== false;
-  const formattedDate = showTime
-    ? new Date(tx.date).toLocaleString()
-    : new Date(tx.date).toLocaleDateString();
+  const formattedDate = formatTransactionDateDisplay(tx, showTime);
   const resolvedKraPin = resolveActiveStoreKraPin(options?.storeKraPin);
 
   const extraLines =

@@ -44,6 +44,7 @@ import {
   exportCommissionStatementPDF,
   exportCommissionPayoutSlipPDF
 } from '../../utils/pdfGenerator';
+import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
@@ -204,7 +205,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
   // Filtered Transactions in Period
   const periodTransactions = useMemo(() => {
     return transactions.filter((tx) => {
-      const txDateStr = tx.date.slice(0, 10);
+      const txDateStr = getTransactionLocalDateKey(tx);
       return txDateStr >= dateRangeStart && txDateStr <= dateRangeEnd;
     });
   }, [transactions, dateRangeStart, dateRangeEnd]);
@@ -386,8 +387,9 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
         };
 
         const commDetails = computeWorkerCommissionForTx(worker, tx);
+        const txKey = getTransactionLocalDateKey(tx);
         const isPaid = commissionPayouts.some(
-          (p) => p.employeeId === worker.id && p.date === tx.date.slice(0, 10) && p.status === 'Paid'
+          (p) => p.employeeId === worker.id && p.date === txKey && p.status === 'Paid'
         );
 
         return {

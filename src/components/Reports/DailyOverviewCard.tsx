@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { Transaction, Product, Expense } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -88,7 +89,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
     >();
 
     transactions.forEach((tx) => {
-      const key = getLocalDateKey(tx.date);
+      const key = getTransactionLocalDateKey(tx) || getLocalDateKey(tx.date);
       const prev = txByDay.get(key) || { sales: 0, cogs: 0, units: 0, txCount: 0 };
       let txCogs = 0;
       let txUnits = 0;

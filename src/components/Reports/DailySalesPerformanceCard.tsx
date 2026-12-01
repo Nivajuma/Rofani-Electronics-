@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { Transaction } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -170,10 +171,8 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
   // Filter transactions strictly for the active date range [startDate, endDate]
   const rangeTransactions = useMemo(() => {
     return transactions.filter((tx) => {
-      if (!tx.date) return false;
-      const txDate = new Date(tx.date);
-      if (isNaN(txDate.getTime())) return false;
-      const txDateStr = toDateStr(txDate);
+      const txDateStr = getTransactionLocalDateKey(tx);
+      if (!txDateStr) return false;
       return txDateStr >= startDate && txDateStr <= endDate;
     });
   }, [transactions, startDate, endDate]);
@@ -257,8 +256,8 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
 
     rangeTransactions.forEach((tx) => {
       const txDate = new Date(tx.date);
-      const h = txDate.getHours();
-      const txDateStr = toDateStr(txDate);
+      const h = Number.isNaN(txDate.getTime()) ? 12 : txDate.getHours();
+      const txDateStr = getTransactionLocalDateKey(tx);
       const revenue = tx.grandTotal || tx.total || 0;
       const itemsCount = tx.items?.reduce((s, it) => s + (it.quantity || 1), 0) || 0;
 

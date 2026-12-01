@@ -365,6 +365,7 @@ export interface Transaction {
   id: string;
   receiptNumber: string;
   date: string; // ISO string
+  saleDate?: string; // Explicit YYYY-MM-DD local calendar date (supports accurate backdating across months)
   timestamp?: number;
   items: CartItem[];
   subtotal: number;

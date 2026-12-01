@@ -21,6 +21,7 @@ import {
 } from '../../types';
 import { HomepageSummaryCardToggles } from '../../utils/shopProtectionSettings';
 import { useCurrency } from '../../utils/currency';
+import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
 
 interface HomepageSummaryStripProps {
   toggles: HomepageSummaryCardToggles;
@@ -68,7 +69,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
 
   const metrics = useMemo(() => {
     const todayKey = getTodayIsoPrefix();
-    const todayTx = transactions.filter((t) => isToday(t.date || t.timestamp, todayKey));
+    const todayTx = transactions.filter((t) => getTransactionLocalDateKey(t) === todayKey);
 
     const todaysSales = todayTx.reduce((s, t) => s + (t.grandTotal || 0), 0);
     const todaysSalesCount = todayTx.length;

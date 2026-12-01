@@ -13,6 +13,7 @@ import {
 } from '../../lib/cloudSync';
 import { auth, isAuthorizedCloudUser } from '../../lib/firebase';
 import { useCurrency } from '../../utils/currency';
+import { getTransactionLocalDateKey, getLocalDateString } from '../../utils/dateHelpers';
 import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
 import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
@@ -145,9 +146,9 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
     const map = new Map<string, Transaction[]>();
 
     transactions.forEach((tx) => {
-      const d = new Date(tx.date || Date.now());
-      if (isNaN(d.getTime())) return;
-      const monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const dateKey = getTransactionLocalDateKey(tx) || getLocalDateString();
+      const monthKey = dateKey.slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
       if (!map.has(monthKey)) {
         map.set(monthKey, []);
       }

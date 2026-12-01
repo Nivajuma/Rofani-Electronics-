@@ -57,6 +57,13 @@ import {
 } from '../../utils/useExportShareLock';
 import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 import {
+  getLocalDateString,
+  getYesterdayLocalDateString,
+  getTransactionLocalDateKey,
+  formatLocalYmd,
+  formatTransactionDateDisplay,
+} from '../../utils/dateHelpers';
+import {
   exportSalesReportPDF,
   exportProfitReportPDF,
   exportItemMovementPDF,
@@ -368,16 +375,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const grandTotal = Math.max(0, newSubtotal - discountTotal + taxTotal);
 
     let updatedDateIso = editingTransaction.date;
+    let updatedSaleDate = editingTransaction.saleDate || getTransactionLocalDateKey(editingTransaction);
     if (editDate) {
       const parsedDate = new Date(editDate);
       if (!Number.isNaN(parsedDate.getTime())) {
         updatedDateIso = parsedDate.toISOString();
+        updatedSaleDate = getLocalDateString(parsedDate);
       }
     }
 
     const updatedTx: Transaction = {
       ...editingTransaction,
       date: updatedDateIso,
+      saleDate: updatedSaleDate,
       customerName: editCustomerName,
       paymentMethod: editPaymentMethod as any,
       cuin: editCuin,
@@ -503,24 +513,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const reportData = useMemo(() => {
     if (!selectedReport) return null;
 
-    // Filter transactions by date preset
+    // Filter transactions by date preset using local YYYY-MM-DD / explicit saleDate
     const now = new Date();
+    const todayYmd = getLocalDateString(now);
+    const yesterdayYmd = getYesterdayLocalDateString(now);
+    const weekStartObj = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
+    const weekStartYmd = getLocalDateString(weekStartObj);
+    const currentMonthKey = todayYmd.slice(0, 7);
+
     const filteredTx = transactions.filter((tx) => {
-      const txDate = new Date(tx.date);
+      const txKey = getTransactionLocalDateKey(tx);
+      if (!txKey) return false;
       if (datePreset === 'today') {
-        return txDate.toDateString() === now.toDateString();
+        return txKey === todayYmd;
       } else if (datePreset === 'yesterday') {
-        const yest = new Date();
-        yest.setDate(now.getDate() - 1);
-        return txDate.toDateString() === yest.toDateString();
+        return txKey === yesterdayYmd;
       } else if (datePreset === 'week') {
-        const weekAgo = new Date();
-        weekAgo.setDate(now.getDate() - 7);
-        return txDate >= weekAgo;
+        return txKey >= weekStartYmd && txKey <= todayYmd;
       } else if (datePreset === 'month') {
-        return txDate.getMonth() === now.getMonth() && txDate.getFullYear() === now.getFullYear();
+        return txKey.slice(0, 7) === currentMonthKey;
       } else if (datePreset === 'custom' && customStartDate && customEndDate) {
-        return txDate >= new Date(customStartDate) && txDate <= new Date(customEndDate + 'T23:59:59');
+        return txKey >= customStartDate && txKey <= customEndDate;
       }
       return true;
     });
@@ -546,20 +559,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     // Net Profit safeguard: If totalRev == 0, netProfit is 0 (preventing negative expense math)
     const netProfit = totalRev === 0 ? 0 : grossProfit - totalExpenses - kraTot;
 
-    // Helper to get local YYYY-MM-DD string regardless of timezone
-    const getLocalTxDateStr = (dateInput: string | Date) => {
-      const dt = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
-      if (isNaN(dt.getTime())) return String(dateInput).slice(0, 10);
-      const y = dt.getFullYear();
-      const m = String(dt.getMonth() + 1).padStart(2, '0');
-      const d = String(dt.getDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
-    };
-
     // Group transactions by date for Sales Report
     const salesByDateMap = new Map<string, Transaction[]>();
     filteredTx.forEach(tx => {
-      const dStr = getLocalTxDateStr(tx.date);
+      const dStr = getTransactionLocalDateKey(tx);
       const list = salesByDateMap.get(dStr) || [];
       list.push(tx);
       salesByDateMap.set(dStr, list);
@@ -845,7 +848,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ...reportData.transactions.map((tx) =>
             [
               esc(tx.receiptNumber),
-              esc(new Date(tx.date).toLocaleDateString()),
+              esc(formatTransactionDateDisplay(tx, false)),
               esc(tx.customerName || 'Walk-in'),
               esc(tx.paymentMethod),
               tx.grandTotal,
@@ -1517,7 +1520,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             <div>
                               <div className="font-bold text-slate-100 font-sans flex items-center gap-1.5">
                                 <Calendar className="w-3.5 h-3.5 text-blue-400" />
-                                <span>{new Date(group.dateStr).toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })}</span>
+                                <span>{formatLocalYmd(group.dateStr)}</span>
                               </div>
                               <span className="text-[10px] text-blue-400 opacity-0 group-hover:opacity-100 transition font-bold">Tap to view items sold on this date &gt;</span>
                             </div>
@@ -1572,7 +1575,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             <div>
                               <div className="font-bold text-slate-100 font-sans flex items-center gap-1.5">
                                 <Calendar className="w-3.5 h-3.5 text-purple-400" />
-                                <span>{new Date(group.dateStr).toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })}</span>
+                                <span>{formatLocalYmd(group.dateStr)}</span>
                               </div>
                               <span className="text-[10px] text-purple-400 opacity-0 group-hover:opacity-100 transition font-bold">Tap to view restocked items on this date &gt;</span>
                             </div>
@@ -2425,7 +2428,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </button>
                 <div className="min-w-0">
                   <h3 className="font-bold text-sm sm:text-base text-slate-100 truncate">
-                    Items Sold on {new Date(selectedSaleDateGroup.dateStr).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}
+                    Items Sold on {formatLocalYmd(selectedSaleDateGroup.dateStr, { year: 'numeric', month: 'long', day: 'numeric' })}
                   </h3>
                   <p className="text-[11px] text-slate-400">{selectedSaleDateGroup.transactions.length} receipts processed on this date</p>
                 </div>
@@ -2526,7 +2529,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </button>
               <div>
                 <h3 className="font-bold text-base text-slate-100">
-                  Items Purchased on {new Date(selectedPurchaseDateGroup.dateStr).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}
+                  Items Purchased on {formatLocalYmd(selectedPurchaseDateGroup.dateStr, { year: 'numeric', month: 'long', day: 'numeric' })}
                 </h3>
                 <p className="text-[11px] text-slate-400">{selectedPurchaseDateGroup.orders.length} restocking purchase orders recorded</p>
               </div>

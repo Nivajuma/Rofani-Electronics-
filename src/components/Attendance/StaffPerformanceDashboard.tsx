@@ -39,6 +39,7 @@ import {
   StaffCommissionPayout
 } from '../../types';
 import { useCurrency } from '../../utils/currency';
+import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
 
 export interface StaffPerformanceDashboardProps {
   allUsers: Employee[];
@@ -178,7 +179,7 @@ export const StaffPerformanceDashboard: React.FC<StaffPerformanceDashboardProps>
   // Filtered transactions for this period
   const periodTransactions = useMemo(() => {
     return transactions.filter((tx) => {
-      const txDateStr = (tx.date || '').slice(0, 10);
+      const txDateStr = getTransactionLocalDateKey(tx);
       return txDateStr >= startDateStr && txDateStr <= endDateStr;
     });
   }, [transactions, startDateStr, endDateStr]);

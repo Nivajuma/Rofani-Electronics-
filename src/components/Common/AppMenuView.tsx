@@ -47,7 +47,14 @@ import {
   GitBranch,
   Play,
 } from 'lucide-react';
-import { TabKey } from '../../utils/permissions';
+import {
+  TabKey,
+  hasTabPermission,
+  hasWorkerPermission,
+  canEditInventory,
+  hasRole,
+  isShopOwnerRole,
+} from '../../utils/permissions';
 import { User, StoreSubscriptionProfile } from '../../types';
 import { generateStoreReferralCode } from '../../lib/cloudSync';
 import { CustomerCareSupportCard } from './CustomerCareSupportCard';
@@ -321,6 +328,24 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const tiktokShareUrl = 'https://www.tiktok.com/';
 
   const displayName = storeName || 'Rofani POS';
+  const isShopOwner = isShopOwnerRole(currentUser);
+  const isSuperAdmin = Boolean(isOwnerAccount && isShopOwner);
+  const canManageBranches = isShopOwner || (currentUser ? hasRole(currentUser, 'Manager') : false);
+  const allowTab = (tab: TabKey) => !currentUser || hasTabPermission(currentUser, tab);
+  const canSaleSection = allowTab('pos') || allowTab('reports');
+  const canPurchaseSection = allowTab('purchasing');
+  const canExpensesRow = allowTab('expenses');
+  const canOnlineStoreRow = allowTab('onlinestore');
+  const canReportsRow = allowTab('reports');
+  const hasMyBusinessItems =
+    canSaleSection || canPurchaseSection || canExpensesRow || canOnlineStoreRow || canReportsRow;
+  const canCashBankSection = allowTab('cashmanagement');
+  const canUseInventoryTools =
+    isShopOwner ||
+    (currentUser
+      ? canEditInventory(currentUser) || hasWorkerPermission(currentUser, 'canGenerateBarcode')
+      : false);
+  const hasImportantUtilitiesItems = isShopOwner || canManageBranches || canUseInventoryTools;
 
   const syncDotClass =
     cloudSyncStatus === 'quota_exceeded'
@@ -348,37 +373,39 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-nowrap pr-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (onOpenCloudSync) onOpenCloudSync();
-                else handleManualSync();
-              }}
-              className="w-8 h-8 rounded-xl bg-[#1e293b] hover:bg-slate-800 border border-slate-700/70 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 cursor-pointer"
-              title={
-                cloudSyncStatus === 'quota_exceeded'
-                  ? 'Local Cache Mode (Daily Cloud Quota Reached)'
-                  : cloudSyncStatus === 'offline'
-                  ? 'Local Cache Mode (Offline)'
-                  : cloudSyncStatus === 'error'
-                  ? 'Sync Issue — Tap to retry'
-                  : 'Live Cloud Sync Active'
-              }
-              aria-label="Cloud Sync Status"
-            >
-              <Cloud
-                className={`w-4 h-4 ${
+            {isShopOwner && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenCloudSync) onOpenCloudSync();
+                  else handleManualSync();
+                }}
+                className="w-8 h-8 rounded-xl bg-[#1e293b] hover:bg-slate-800 border border-slate-700/70 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 cursor-pointer"
+                title={
                   cloudSyncStatus === 'quota_exceeded'
-                    ? 'text-amber-400'
+                    ? 'Local Cache Mode (Daily Cloud Quota Reached)'
                     : cloudSyncStatus === 'offline'
-                    ? 'text-slate-400'
+                    ? 'Local Cache Mode (Offline)'
                     : cloudSyncStatus === 'error'
-                    ? 'text-rose-400'
-                    : 'text-sky-400'
-                }`}
-              />
-              <span className={`w-2 h-2 rounded-full absolute top-1 right-1 ${syncDotClass}`} />
-            </button>
+                    ? 'Sync Issue — Tap to retry'
+                    : 'Live Cloud Sync Active'
+                }
+                aria-label="Cloud Sync Status"
+              >
+                <Cloud
+                  className={`w-4 h-4 ${
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'text-amber-400'
+                      : cloudSyncStatus === 'offline'
+                      ? 'text-slate-400'
+                      : cloudSyncStatus === 'error'
+                      ? 'text-rose-400'
+                      : 'text-sky-400'
+                  }`}
+                />
+                <span className={`w-2 h-2 rounded-full absolute top-1 right-1 ${syncDotClass}`} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -398,15 +425,17 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => onSelectTab('settings')}
-              className="w-8 h-8 rounded-xl bg-[#1e293b] hover:bg-slate-800 border border-slate-700/70 text-slate-300 hover:text-white transition flex items-center justify-center shrink-0 cursor-pointer"
-              title="Settings"
-              aria-label="Settings"
-            >
-              <Settings className="w-4 h-4 text-slate-300" />
-            </button>
+            {isShopOwner && (
+              <button
+                type="button"
+                onClick={() => onSelectTab('settings')}
+                className="w-8 h-8 rounded-xl bg-[#1e293b] hover:bg-slate-800 border border-slate-700/70 text-slate-300 hover:text-white transition flex items-center justify-center shrink-0 cursor-pointer"
+                title="Settings"
+                aria-label="Settings"
+              >
+                <Settings className="w-4 h-4 text-slate-300" />
+              </button>
+            )}
           </div>
         </header>
       )}
@@ -431,33 +460,37 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       {/* 2. Scrollable Grouped Dark Cards */}
       <div className={`max-w-xl mx-auto ${inPhoneFrame ? 'pb-4' : 'px-3 sm:px-4 pb-4'} space-y-3 text-xs`}>
         {/* Instant Mobile Make Sale Shortcut */}
-        <button
-          type="button"
-          id="btn-menu-make-sale-shortcut"
-          onClick={() => onSelectTab('pos')}
-          className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-[0.99] text-white rounded-2xl px-4 py-3.5 flex items-center justify-between shadow-lg shadow-emerald-950/40 border border-emerald-400/30 transition cursor-pointer"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-              <Plus className="w-5 h-5 text-white" />
-            </div>
-            <div className="text-left">
-              <div className="text-sm font-extrabold tracking-tight">Make Sale</div>
-              <div className="text-[11px] text-emerald-100/90 font-medium">
-                Jump straight to POS checkout &amp; M-Pesa Push
+        {allowTab('pos') && (
+          <button
+            type="button"
+            id="btn-menu-make-sale-shortcut"
+            onClick={() => onSelectTab('pos')}
+            className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-[0.99] text-white rounded-2xl px-4 py-3.5 flex items-center justify-between shadow-lg shadow-emerald-950/40 border border-emerald-400/30 transition cursor-pointer"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                <Plus className="w-5 h-5 text-white" />
+              </div>
+              <div className="text-left">
+                <div className="text-sm font-extrabold tracking-tight">Make Sale</div>
+                <div className="text-[11px] text-emerald-100/90 font-medium">
+                  Jump straight to POS checkout &amp; M-Pesa Push
+                </div>
               </div>
             </div>
-          </div>
-          <ChevronRight className="w-5 h-5 text-white/90 shrink-0" />
-        </button>
+            <ChevronRight className="w-5 h-5 text-white/90 shrink-0" />
+          </button>
+        )}
 
         {/* Card 1: My Business */}
+        {hasMyBusinessItems && (
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 overflow-hidden divide-y divide-slate-700/70">
           <div className="px-4 py-3 text-xs font-bold text-slate-300 tracking-wide">
             My Business
           </div>
 
           {/* Sale Accordion */}
+          {canSaleSection && (
           <div>
             <button
               type="button"
@@ -476,35 +509,43 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </button>
             {accordions.sale && (
               <div className="bg-[#0f172a]/70 border-t border-slate-700/60 divide-y divide-slate-800/80 pl-11 pr-4">
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('pos')}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
-                >
-                  <span className="font-medium">POS Checkout</span>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('reports')}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
-                >
-                  <span className="font-medium">Sales History</span>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('reports')}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
-                >
-                  <span className="font-medium">Invoices / Receipts</span>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </button>
+                {allowTab('pos') && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectTab('pos')}
+                    className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                  >
+                    <span className="font-medium">POS Checkout</span>
+                    <ChevronRight className="w-4 h-4 text-slate-500" />
+                  </button>
+                )}
+                {allowTab('reports') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab('reports')}
+                      className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                    >
+                      <span className="font-medium">Sales History</span>
+                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab('reports')}
+                      className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                    >
+                      <span className="font-medium">Invoices / Receipts</span>
+                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
+          )}
 
           {/* Purchase Accordion */}
+          {canPurchaseSection && (
           <div>
             <button
               type="button"
@@ -542,8 +583,10 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Expenses */}
+          {canExpensesRow && (
           <button
             type="button"
             onClick={() => onSelectTab('expenses')}
@@ -555,8 +598,10 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
+          )}
 
           {/* My Online Store */}
+          {canOnlineStoreRow && (
           <button
             type="button"
             onClick={() => onSelectTab('onlinestore')}
@@ -568,8 +613,10 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
+          )}
 
           {/* Reports */}
+          {canReportsRow && (
           <button
             type="button"
             onClick={() => onSelectTab('reports')}
@@ -581,9 +628,12 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
+          )}
         </section>
+        )}
 
         {/* Card 2: Cash & Bank */}
+        {canCashBankSection && (
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 overflow-hidden divide-y divide-slate-700/70">
           <div className="px-4 py-3 text-xs font-bold text-slate-300 tracking-wide">
             Cash & Bank
@@ -637,13 +687,16 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
         </section>
+        )}
 
         {/* Card 3: Important Utilities */}
+        {hasImportantUtilitiesItems && (
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 overflow-hidden divide-y divide-slate-700/70">
           <div className="px-4 py-3 text-xs font-bold text-slate-300 tracking-wide">
             Important Utilities
           </div>
 
+          {isShopOwner && (
           <button
             type="button"
             onClick={() => {
@@ -658,7 +711,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
+          )}
 
+          {canManageBranches && (
           <button
             type="button"
             id="btn-menu-multi-branch"
@@ -689,7 +744,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             </div>
           </button>
+          )}
 
+          {canManageBranches && (
           <button
             type="button"
             onClick={() => {
@@ -704,8 +761,10 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
+          )}
 
           {/* Backup/Restore Accordion */}
+          {isShopOwner && (
           <div>
             <button
               type="button"
@@ -768,8 +827,10 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Utilities Accordion */}
+          {canUseInventoryTools && (
           <div>
             <button
               type="button"
@@ -788,37 +849,45 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </button>
             {accordions.utilities && (
               <div className="bg-[#0f172a]/70 border-t border-slate-700/60 divide-y divide-slate-800/80 pl-11 pr-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onOpenBarcodePrinter) onOpenBarcodePrinter();
-                    else onSelectTab('inventory');
-                  }}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
-                >
-                  <span className="font-medium">Barcode Label Generator</span>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('inventory')}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
-                >
-                  <span className="font-medium">Import Items</span>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('inventory')}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
-                >
-                  <span className="font-medium">Bulk Price Update</span>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </button>
+                {(isShopOwner || hasWorkerPermission(currentUser, 'canGenerateBarcode')) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onOpenBarcodePrinter) onOpenBarcodePrinter();
+                      else onSelectTab('inventory');
+                    }}
+                    className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                  >
+                    <span className="font-medium">Barcode Label Generator</span>
+                    <ChevronRight className="w-4 h-4 text-slate-500" />
+                  </button>
+                )}
+                {(isShopOwner || (currentUser ? canEditInventory(currentUser) : false)) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab('inventory')}
+                      className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                    >
+                      <span className="font-medium">Import Items</span>
+                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab('inventory')}
+                      className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                    >
+                      <span className="font-medium">Bulk Price Update</span>
+                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
+          )}
         </section>
+        )}
 
         {/* Card 4: Others */}
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 overflow-hidden divide-y divide-slate-700/70">
@@ -826,6 +895,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             Others
           </div>
 
+          {isShopOwner && (
           <button
             type="button"
             onClick={() => {
@@ -883,7 +953,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             </div>
           </button>
+          )}
 
+          {isShopOwner && (
           <button
             type="button"
             onClick={openShareAppModal}
@@ -902,8 +974,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             </div>
           </button>
+          )}
 
-          {onOpenShopQrShare && (
+          {isShopOwner && onOpenShopQrShare && (
             <button
               type="button"
               onClick={onOpenShopQrShare}
@@ -924,7 +997,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </button>
           )}
 
-          {onOpenDigitalBusinessCard && (
+          {isShopOwner && onOpenDigitalBusinessCard && (
             <button
               type="button"
               id="btn-menu-digital-business-card"
@@ -946,7 +1019,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </button>
           )}
 
-          {isOwnerAccount && onOpenSuperAdmin && (
+          {isSuperAdmin && onOpenSuperAdmin && (
             <button
               type="button"
               id="btn-menu-super-admin-subscribers"
@@ -956,12 +1029,12 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               <div className="flex items-center gap-3.5 min-w-0">
                 <ShieldCheck className="w-4 h-4 text-[#38bdf8] shrink-0" strokeWidth={1.75} />
                 <span className="text-[13px] font-semibold text-white truncate">
-                  Super Admin: Manage Subscribers
+                  Manage Subscribers
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-500/40 text-[10px] font-extrabold text-sky-300 uppercase">
-                  Owner
+                  Super Admin
                 </span>
                 <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
               </div>
@@ -984,7 +1057,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
 
-          {(onStartClientDemo || onExitClientDemo) && (
+          {isShopOwner && (onStartClientDemo || onExitClientDemo) && (
             <button
               type="button"
               id="btn-menu-live-client-demo"
@@ -1013,6 +1086,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           )}
 
           {/* Grow Your Business Accordion */}
+          {isShopOwner && (
           <div>
             <button
               type="button"
@@ -1082,7 +1156,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               </div>
             )}
           </div>
+          )}
 
+          {isShopOwner && (
           <button
             type="button"
             onClick={() => onSelectTab('settings')}
@@ -1094,6 +1170,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
+          )}
 
           {/* Help & Support Accordion */}
           <div>
@@ -1131,7 +1208,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     if (onOpenAiAssistant) {
                       onOpenAiAssistant();
                     } else {
-                      showToast('Quick-Start Guide: Use Home for POS checkout, Items for stock, and Sync & Share to connect worker phones.');
+                      showToast('Quick-Start Guide: Use Home for POS checkout and Items for stock lookup.');
                     }
                   }}
                   className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
@@ -1142,31 +1219,35 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onOpenCloudSync) onOpenCloudSync();
-                    else handleManualSync();
-                  }}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
-                >
-                  <span className="font-medium flex items-center gap-2.5">
-                    <LifeBuoy className="w-3.5 h-3.5 text-slate-400" />
-                    Remote Support
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </button>
-                <button
-                  type="button"
-                  onClick={openShareAppModal}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
-                >
-                  <span className="font-medium flex items-center gap-2.5">
-                    <Share2 className="w-3.5 h-3.5 text-slate-400" />
-                    Share App Details &amp; Social Media
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </button>
+                {isShopOwner && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenCloudSync) onOpenCloudSync();
+                        else handleManualSync();
+                      }}
+                      className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                    >
+                      <span className="font-medium flex items-center gap-2.5">
+                        <LifeBuoy className="w-3.5 h-3.5 text-slate-400" />
+                        Remote Support
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openShareAppModal}
+                      className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                    >
+                      <span className="font-medium flex items-center gap-2.5">
+                        <Share2 className="w-3.5 h-3.5 text-slate-400" />
+                        Share App Details &amp; Social Media
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   id="btn-help-about-us"
@@ -1182,7 +1263,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
-                {onOpenSuggestFeature && (
+                {isShopOwner && onOpenSuggestFeature && (
                   <button
                     type="button"
                     id="btn-help-suggest-feature"
@@ -1203,7 +1284,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             )}
           </div>
 
-          {onOpenSuggestFeature && (
+          {isShopOwner && onOpenSuggestFeature && (
             <button
               type="button"
               id="btn-menu-suggest-feature"

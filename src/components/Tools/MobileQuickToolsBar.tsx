@@ -15,8 +15,8 @@ import {
   Building2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { StoreLocation } from '../../types';
-import { TabKey } from '../../utils/permissions';
+import { StoreLocation, User } from '../../types';
+import { TabKey, hasTabPermission, hasRole, isShopOwnerRole } from '../../utils/permissions';
 import { CalculatorConverterSuiteModal } from './CalculatorConverterSuiteModal';
 
 export interface MobileCartSummary {
@@ -48,6 +48,7 @@ interface MobileQuickToolsBarProps {
   onClearQuickDiscount?: () => void;
   cartSummary?: MobileCartSummary;
   canGiveDiscounts?: boolean;
+  currentUser?: User;
 }
 
 export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
@@ -63,7 +64,11 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
   onSelectActiveStore,
   onUseCalcAmountInPos,
   cartSummary,
+  currentUser,
 }) => {
+  const isShopOwner = isShopOwnerRole(currentUser);
+  const canManageBranches = isShopOwner || hasRole(currentUser, 'Manager');
+  const allowTab = (tab: TabKey) => !currentUser || hasTabPermission(currentUser, tab);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isCalculatorSuiteOpen, setIsCalculatorSuiteOpen] = useState(false);
   const [showShopDropdown, setShowShopDropdown] = useState(false);
@@ -90,12 +95,14 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
     icon: React.ReactNode;
     accentClass: string;
     onClick: () => void;
+    visible: boolean;
   }[] = [
     {
       id: 'home',
       label: 'Home',
       icon: <Home className="w-5 h-5" />,
       accentClass: 'text-blue-400',
+      visible: allowTab('reports'),
       onClick: () => handleShortcutNavigate('reports'),
     },
     {
@@ -103,6 +110,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Sell',
       icon: <ShoppingBag className="w-5 h-5" />,
       accentClass: 'text-emerald-400',
+      visible: allowTab('pos'),
       onClick: () => {
         setIsShortcutsOpen(false);
         setShowShopDropdown(false);
@@ -114,6 +122,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Re-Stock',
       icon: <PackagePlus className="w-5 h-5" />,
       accentClass: 'text-amber-400',
+      visible: allowTab('purchasing'),
       onClick: () => handleShortcutNavigate('purchasing'),
     },
     {
@@ -121,6 +130,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Expenses',
       icon: <Receipt className="w-5 h-5" />,
       accentClass: 'text-rose-400',
+      visible: allowTab('expenses'),
       onClick: () => handleShortcutNavigate('expenses'),
     },
     {
@@ -128,6 +138,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Sales Manager',
       icon: <ClipboardList className="w-5 h-5" />,
       accentClass: 'text-sky-400',
+      visible: allowTab('reports'),
       onClick: () => handleShortcutNavigate('reports'),
     },
     {
@@ -135,6 +146,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Stock Setup',
       icon: <Boxes className="w-5 h-5" />,
       accentClass: 'text-teal-400',
+      visible: allowTab('inventory'),
       onClick: () => handleShortcutNavigate('inventory'),
     },
     {
@@ -142,6 +154,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'AI Assistant',
       icon: <Sparkles className="w-5 h-5" />,
       accentClass: 'text-indigo-400',
+      visible: true,
       onClick: () => {
         setIsShortcutsOpen(false);
         setShowShopDropdown(false);
@@ -153,6 +166,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Calculator & Tools',
       icon: <Calculator className="w-5 h-5" />,
       accentClass: 'text-blue-300',
+      visible: true,
       onClick: () => {
         setIsShortcutsOpen(false);
         setShowShopDropdown(false);
@@ -164,6 +178,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Add Shop',
       icon: <Store className="w-5 h-5" />,
       accentClass: 'text-orange-400',
+      visible: canManageBranches,
       onClick: () => {
         setIsShortcutsOpen(false);
         setShowShopDropdown(false);
@@ -174,7 +189,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
         }
       },
     },
-  ];
+  ].filter((item) => item.visible);
 
   // Compact 9-dot circular trigger classes
   const triggerPositionClass =
@@ -301,7 +316,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
                         </button>
                       );
                     })}
-                    {onOpenStoreManager && (
+                    {onOpenStoreManager && canManageBranches && (
                       <button
                         type="button"
                         onClick={() => {

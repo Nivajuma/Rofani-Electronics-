@@ -20,6 +20,7 @@ import {
   isQuotaExceededError,
   getIsQuotaExceeded,
   markQuotaExceeded,
+  markFirestoreConnectionVerified,
   subscribeToQuotaExceeded,
   OperationType,
 } from './firebase';
@@ -74,7 +75,11 @@ export const FEATURE_REQUEST_BOUNDS = {
 } as const;
 
 const LOCAL_FEATURE_REQUESTS_KEY = 'rofani_pos_feature_requests_local';
+const MY_FEATURE_REQUESTS_META_KEY = 'rofani_feat_req_last_fetch';
+const FEATURE_REQUESTS_CACHE_TTL_MS = 5 * 60 * 1000;
 const COLLECTION_NAME = 'feature_requests';
+
+let cachedAdminRequestsState: { items: FeatureRequest[]; fetchedAt: number } | null = null;
 
 function toIsoString(value: unknown, fallbackIso: string): string {
   if (typeof value === 'string' && value.trim()) return value;
@@ -270,6 +275,7 @@ export async function submitFeatureRequest(input: SubmitFeatureRequestInput): Pr
       syncedRecord,
       ...loadLocalFeatureRequests().filter((r) => r.id !== id),
     ]);
+    safeSetJSON(MY_FEATURE_REQUESTS_META_KEY, Date.now());
     return { request: syncedRecord, syncedToCloud: true };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -382,9 +388,16 @@ export function subscribeToMyFeatureRequests(
   };
 }
 
-export async function fetchMyFeatureRequests(): Promise<FeatureRequest[]> {
+export async function fetchMyFeatureRequests(options?: {
+  forceRefresh?: boolean;
+}): Promise<FeatureRequest[]> {
   const user = auth.currentUser;
   if (!canAttemptCloudRead() || !isAuthorizedCloudUser(user) || !user?.uid) {
+    return loadLocalFeatureRequests();
+  }
+
+  const lastFetchedAt = safeGetJSON<number>(MY_FEATURE_REQUESTS_META_KEY, 0);
+  if (!options?.forceRefresh && lastFetchedAt > 0 && Date.now() - lastFetchedAt < FEATURE_REQUESTS_CACHE_TTL_MS) {
     return loadLocalFeatureRequests();
   }
 
@@ -395,6 +408,8 @@ export async function fetchMyFeatureRequests(): Promise<FeatureRequest[]> {
     snap.forEach((d) => {
       cloudItems.push(normalizeDocSnapshot(d.id, d.data() as Record<string, any>));
     });
+    markFirestoreConnectionVerified(user.uid);
+    safeSetJSON(MY_FEATURE_REQUESTS_META_KEY, Date.now());
     return mergeWithPendingLocal(cloudItems);
   } catch (error) {
     if (isQuotaExceededError(error)) markQuotaExceeded();
@@ -418,6 +433,7 @@ export async function deleteMyPendingFeatureRequest(requestId: string): Promise<
       deleteDoc(doc(db, COLLECTION_NAME, requestId)),
       'removing pending feature request'
     );
+    safeSetJSON(MY_FEATURE_REQUESTS_META_KEY, Date.now());
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
     throw error;
@@ -464,12 +480,21 @@ export function subscribeToAllFeatureRequestsForAdmin(
   };
 }
 
-export async function fetchAllFeatureRequestsForAdmin(): Promise<FeatureRequest[]> {
+export async function fetchAllFeatureRequestsForAdmin(options?: {
+  forceRefresh?: boolean;
+}): Promise<FeatureRequest[]> {
   if (!isOwnerCloudUser(auth.currentUser)) {
     throw new Error('Super Admin privileges required.');
   }
-  if (getIsQuotaExceeded()) {
-    return [];
+  if (!canAttemptCloudRead()) {
+    return cachedAdminRequestsState?.items || [];
+  }
+  if (
+    !options?.forceRefresh &&
+    cachedAdminRequestsState &&
+    Date.now() - cachedAdminRequestsState.fetchedAt < FEATURE_REQUESTS_CACHE_TTL_MS
+  ) {
+    return cachedAdminRequestsState.items;
   }
 
   try {
@@ -482,10 +507,16 @@ export async function fetchAllFeatureRequestsForAdmin(): Promise<FeatureRequest[
     snap.forEach((d) => {
       list.push(normalizeDocSnapshot(d.id, d.data() as Record<string, any>));
     });
-    return sortNewestFirst(list);
+    const sorted = sortNewestFirst(list);
+    markFirestoreConnectionVerified(auth.currentUser?.uid);
+    cachedAdminRequestsState = { items: sorted, fetchedAt: Date.now() };
+    return sorted;
   } catch (error) {
     if (isQuotaExceededError(error)) markQuotaExceeded();
     handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
+    if (cachedAdminRequestsState) {
+      return cachedAdminRequestsState.items;
+    }
     throw error;
   }
 }
@@ -517,6 +548,21 @@ export async function superAdminUpdateFeatureRequest(
       updateDoc(doc(db, COLLECTION_NAME, requestId), patch),
       'updating feature request status'
     );
+    if (cachedAdminRequestsState) {
+      cachedAdminRequestsState = {
+        ...cachedAdminRequestsState,
+        items: cachedAdminRequestsState.items.map((item) =>
+          item.id === requestId
+            ? {
+                ...item,
+                status: updates.status,
+                ...(cleanNotes !== undefined ? { adminNotes: cleanNotes } : {}),
+                updatedAt: new Date().toISOString(),
+              }
+            : item
+        ),
+      };
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
     throw error;

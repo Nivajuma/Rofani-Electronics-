@@ -195,13 +195,29 @@ export async function signOutFromCloud(): Promise<void> {
   await signOut(auth);
 }
 
-const CONNECTION_CHECK_TTL_MS = 5 * 60 * 1000;
+const CONNECTION_CHECK_TTL_MS = 15 * 60 * 1000;
 let lastConnectionVerifiedAt = 0;
 let lastConnectionVerifiedUid = '';
 
+export function markFirestoreConnectionVerified(uid?: string | null): void {
+  const targetUid = uid || auth.currentUser?.uid || '';
+  if (!targetUid) return;
+  lastConnectionVerifiedAt = Date.now();
+  lastConnectionVerifiedUid = targetUid;
+}
+
+export function isFirestoreConnectionRecentlyVerified(uid?: string | null): boolean {
+  const targetUid = uid || auth.currentUser?.uid || '';
+  if (!targetUid) return false;
+  return (
+    lastConnectionVerifiedUid === targetUid &&
+    Date.now() - lastConnectionVerifiedAt < CONNECTION_CHECK_TTL_MS
+  );
+}
+
 // Connection test helper: verifies live Firestore connectivity against the server within 4s
 // with HTTPS REST fallback when WebChannel is slow or blocked in iframe/mobile proxies.
-// Respects quota lockout and caches positive checks for 5 minutes to save reads.
+// Respects quota lockout and caches positive checks for 15 minutes to save reads.
 export async function testFirestoreConnection(force: boolean = false): Promise<boolean> {
   if (
     !firebaseConfig?.projectId ||
@@ -225,11 +241,7 @@ export async function testFirestoreConnection(force: boolean = false): Promise<b
   }
 
   const uid = auth.currentUser.uid;
-  if (
-    !force &&
-    lastConnectionVerifiedUid === uid &&
-    Date.now() - lastConnectionVerifiedAt < CONNECTION_CHECK_TTL_MS
-  ) {
+  if (!force && isFirestoreConnectionRecentlyVerified(uid)) {
     return true;
   }
 
@@ -240,8 +252,7 @@ export async function testFirestoreConnection(force: boolean = false): Promise<b
       setTimeout(() => reject(new Error('Connection check timeout')), 4000)
     );
     await Promise.race([fetchDoc, timeout]);
-    lastConnectionVerifiedAt = Date.now();
-    lastConnectionVerifiedUid = uid;
+    markFirestoreConnectionVerified(uid);
     return true;
   } catch (error) {
     if (isQuotaExceededError(error)) {

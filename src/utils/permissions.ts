@@ -231,7 +231,76 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canGenerateBarcode: true,
     canPreviewReceipt: true,
   },
+  Owner: {
+    canMakeSales: true,
+    canManageCustomerOrders: true,
+    canUpdateSalesOrderStatus: true,
+    canViewManageCustomers: true,
+    canEnableSalesCommission: true,
+    canAddStockIn: true,
+    canManageSupplierOrders: true,
+    canViewManageSupplies: true,
+    canAddBadStock: true,
+    canAddNewProducts: true,
+    canCreateOffers: true,
+    canViewOutOfStock: true,
+    canCountUpdateStockBalance: true,
+    canAddExpenses: true,
+    canGiveDiscounts: true,
+    canEditDailyEntries: true,
+    canDeleteDailyEntries: true,
+    canBackdateEntries: true,
+    canReturnStocks: true,
+    canGenerateBarcode: true,
+    canPreviewReceipt: true,
+  },
   Cashier: {
+    canMakeSales: true,
+    canManageCustomerOrders: true,
+    canUpdateSalesOrderStatus: true,
+    canViewManageCustomers: true,
+    canEnableSalesCommission: false,
+    canAddStockIn: false,
+    canManageSupplierOrders: false,
+    canViewManageSupplies: false,
+    canAddBadStock: false,
+    canAddNewProducts: false,
+    canCreateOffers: false,
+    canViewOutOfStock: false,
+    canCountUpdateStockBalance: false,
+    canAddExpenses: false,
+    canGiveDiscounts: false,
+    canEditDailyEntries: false,
+    canDeleteDailyEntries: false,
+    canBackdateEntries: false,
+    canReturnStocks: false,
+    canGenerateBarcode: false,
+    canPreviewReceipt: true,
+  },
+  Staff: {
+    canMakeSales: true,
+    canManageCustomerOrders: true,
+    canUpdateSalesOrderStatus: true,
+    canViewManageCustomers: true,
+    canEnableSalesCommission: false,
+    canAddStockIn: false,
+    canManageSupplierOrders: false,
+    canViewManageSupplies: false,
+    canAddBadStock: false,
+    canAddNewProducts: false,
+    canCreateOffers: false,
+    canViewOutOfStock: false,
+    canCountUpdateStockBalance: false,
+    canAddExpenses: false,
+    canGiveDiscounts: false,
+    canEditDailyEntries: false,
+    canDeleteDailyEntries: false,
+    canBackdateEntries: false,
+    canReturnStocks: false,
+    canGenerateBarcode: false,
+    canPreviewReceipt: true,
+  },
+  Attendant: {
     canMakeSales: true,
     canManageCustomerOrders: true,
     canUpdateSalesOrderStatus: true,
@@ -411,6 +480,33 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
     canEditCostPrices: true,
     canAuthorizeDiscounts: true,
   },
+  Owner: {
+    label: 'Shop Owner',
+    description: 'Full store owner access to operations, subscription plans, branches, cloud sync, and store settings.',
+    allowedTabs: [
+      'pos',
+      'inventory',
+      'purchasing',
+      'stocktake',
+      'contacts',
+      'cashmanagement',
+      'expenses',
+      'attendance',
+      'reports',
+      'onlinestore',
+      'onlineorders',
+      'settings',
+      'auditlogs',
+      'menu',
+    ],
+    canManageStaff: true,
+    canViewStaffPins: true,
+    canViewGrossProfit: true,
+    canManageSettings: true,
+    canDeleteInventory: true,
+    canEditCostPrices: true,
+    canAuthorizeDiscounts: true,
+  },
   Manager: {
     label: 'Branch Manager',
     description: 'Oversees daily sales operations, inventory restocking, expenses, and staff attendance without root configuration access.',
@@ -438,8 +534,32 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
   },
   Cashier: {
     label: 'Sales Cashier',
-    description: 'Operates POS checkout, receives payments, manages customer orders, and reviews daily cashier shift logs.',
-    allowedTabs: ['pos', 'contacts', 'onlineorders'],
+    description: 'Operates POS checkout, checks inventory availability, receives payments, and manages customer orders.',
+    allowedTabs: ['pos', 'inventory', 'contacts', 'onlineorders'],
+    canManageStaff: false,
+    canViewStaffPins: false,
+    canViewGrossProfit: false,
+    canManageSettings: false,
+    canDeleteInventory: false,
+    canEditCostPrices: false,
+    canAuthorizeDiscounts: false,
+  },
+  Staff: {
+    label: 'Shop Staff',
+    description: 'Operates permitted daily shop checkout, stock lookup, and customer service.',
+    allowedTabs: ['pos', 'inventory', 'contacts', 'onlineorders'],
+    canManageStaff: false,
+    canViewStaffPins: false,
+    canViewGrossProfit: false,
+    canManageSettings: false,
+    canDeleteInventory: false,
+    canEditCostPrices: false,
+    canAuthorizeDiscounts: false,
+  },
+  Attendant: {
+    label: 'Shop Attendant',
+    description: 'Operates daily POS checkout, item lookup, and customer orders.',
+    allowedTabs: ['pos', 'inventory', 'contacts', 'onlineorders'],
     canManageStaff: false,
     canViewStaffPins: false,
     canViewGrossProfit: false,
@@ -695,8 +815,11 @@ export const ALL_21_GRANULAR_ROLES: GranularRoleInfo[] = [
 
 const ROLE_DISPLAY_LABEL_MAP: Record<string, string> = {
   'Admin': 'Admin',
+  'Owner': 'Owner',
   'Manager': 'Manager',
   'Cashier': 'Cashier',
+  'Staff': 'Staff',
+  'Attendant': 'Attendant',
   'Inventory Staff': 'Inventory Staff',
   'Sales Role': 'Sales Role',
   'Stock Ins Role': 'Stock Ins Role',
@@ -742,11 +865,46 @@ export function formatRoleDisplayLabel(role: string): string {
 
 export function isProtectedOwnerAccount(user?: User | null): boolean {
   if (!user) return false;
+  const email = user.email?.trim().toLowerCase() || '';
   return (
     user.id === 'usr-1' ||
-    user.email?.toLowerCase() === 'admin@rofani.co.ke' ||
-    user.email?.toLowerCase() === 'nivajuma@gmail.com'
+    user.id === 'usr-owner' ||
+    email === 'admin@rofani.co.ke' ||
+    email === 'nivajuma@gmail.com' ||
+    email === 'rofanipos@gmail.com'
   );
+}
+
+/**
+ * Returns true when the active user is the Shop Owner / Store Admin
+ * (Super Admin, paying client store owner, or Admin/Owner terminal role).
+ */
+export function isShopOwnerRole(user?: User | null): boolean {
+  if (!user) return false;
+  if (isProtectedOwnerAccount(user)) return true;
+  const primary = (user.role || '').toString().trim().toLowerCase();
+  if (primary === 'admin' || primary === 'owner') return true;
+  if (Array.isArray(user.roles)) {
+    if (
+      user.roles.some((r) => {
+        const norm = r?.toString().trim().toLowerCase();
+        return norm === 'admin' || norm === 'owner';
+      })
+    ) {
+      return true;
+    }
+  }
+  if (Array.isArray(user.assignedRoles)) {
+    if (
+      user.assignedRoles.some((r) => {
+        const norm = r?.toString().trim().toLowerCase();
+        return norm === 'admin' || norm === 'owner';
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -803,11 +961,7 @@ export function getUserRoles(user?: User | null): Role[] {
   }
 
   // 4. Default owner accounts always retain Admin
-  if (
-    user.id === 'usr-1' ||
-    user.email?.toLowerCase() === 'admin@rofani.co.ke' ||
-    user.email?.toLowerCase() === 'nivajuma@gmail.com'
-  ) {
+  if (isProtectedOwnerAccount(user)) {
     list.add('Admin');
   }
 
@@ -833,20 +987,14 @@ export function hasRole(userOrRole?: User | Role | null, roleToCheck?: Role | st
   if (typeof userOrRole === 'string') {
     const directStr = userOrRole.trim().toLowerCase();
     if (directStr === targetStr) return true;
-    if (directStr === 'admin') return true; // Admin has all roles
+    if (directStr === 'admin' || directStr === 'owner') return true; // Admin/Owner has all roles
     return false;
   }
 
   const user = userOrRole;
 
   // Store owner or Admin account always has all roles
-  if (
-    user.id === 'usr-1' ||
-    user.email?.toLowerCase() === 'admin@rofani.co.ke' ||
-    user.email?.toLowerCase() === 'nivajuma@gmail.com' ||
-    user.role === 'Admin' ||
-    (Array.isArray(user.roles) && user.roles.some((r) => r?.toString().toLowerCase() === 'admin'))
-  ) {
+  if (isShopOwnerRole(user)) {
     return true;
   }
 
@@ -946,14 +1094,22 @@ export const DEFAULT_EMPTY_PERMISSIONS: WorkerPermissions = {
  * Combine permissions granted by multiple roles (union of allowed privileges across all assigned roles)
  */
 export function getCombinedPermissionsForRoles(roles: Role[]): WorkerPermissions {
-  if (roles.some((r) => r?.toString().toLowerCase() === 'admin')) {
+  if (roles.some((r) => {
+    const norm = r?.toString().trim().toLowerCase();
+    return norm === 'admin' || norm === 'owner';
+  })) {
     return { ...DEFAULT_ROLE_WORKER_PERMISSIONS['Admin'] };
   }
   const combined: WorkerPermissions = { ...DEFAULT_EMPTY_PERMISSIONS };
 
   roles.forEach((r) => {
-    // 1. Check if it's one of the bundle roles
-    const roleDef = DEFAULT_ROLE_WORKER_PERMISSIONS[r as Role];
+    // 1. Check if it's one of the bundle roles (case-insensitive fallback)
+    const rNorm = r?.toString().trim().toLowerCase();
+    const roleDef =
+      DEFAULT_ROLE_WORKER_PERMISSIONS[r as Role] ||
+      Object.entries(DEFAULT_ROLE_WORKER_PERMISSIONS).find(
+        ([k]) => k.toLowerCase() === rNorm
+      )?.[1];
     if (roleDef) {
       for (const [key, val] of Object.entries(roleDef)) {
         if (val) {
@@ -1024,7 +1180,7 @@ export function hasWorkerPermission(
  * Enhanced: checks both role baseline and custom worker permissions!
  */
 export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean {
-  if (tab === 'about') return true;
+  if (tab === 'about' || tab === 'menu') return true;
   if (typeof roleOrUser === 'string') {
     const config = ROLE_CONFIGURATIONS[roleOrUser];
     if (!config) return false;
@@ -1034,11 +1190,16 @@ export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean 
   const user = roleOrUser;
   if (hasRole(user, 'Admin')) return true;
 
-  // Check all assigned roles
+  // Check all assigned roles (case-insensitive lookup against ROLE_CONFIGURATIONS)
   const roles = getUserRoles(user);
   for (const r of roles) {
-    const config = ROLE_CONFIGURATIONS[r];
-    if (config && config.allowedTabs.includes(tab)) {
+    const directConfig = ROLE_CONFIGURATIONS[r];
+    const matchedConfig =
+      directConfig ||
+      Object.entries(ROLE_CONFIGURATIONS).find(
+        ([k]) => k.toLowerCase() === r.toString().trim().toLowerCase()
+      )?.[1];
+    if (matchedConfig && matchedConfig.allowedTabs.includes(tab)) {
       return true;
     }
   }
@@ -1064,6 +1225,8 @@ export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean 
       return perms.canEnableSalesCommission;
     case 'auditlogs':
       return hasRole(user, 'Admin') || hasRole(user, 'Manager') || perms.canDeleteDailyEntries || perms.canEditDailyEntries;
+    case 'settings':
+      return isShopOwnerRole(user) || canManageSettings(user);
     default:
       return false;
   }
@@ -1181,6 +1344,7 @@ export function getRoleBadgeStyle(role: Role): {
 } {
   switch (role) {
     case 'Admin':
+    case 'Owner':
       return {
         badgeBg: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
         badgeText: 'text-rose-400',
@@ -1195,6 +1359,8 @@ export function getRoleBadgeStyle(role: Role): {
         pillColor: 'bg-amber-500 text-white',
       };
     case 'Cashier':
+    case 'Staff':
+    case 'Attendant':
       return {
         badgeBg: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
         badgeText: 'text-emerald-400',
@@ -1330,18 +1496,15 @@ export function setWorkerRoles(worker: User, newRoles: Role[]): User {
   let safeRoles: Role[] = newRoles.length > 0 ? Array.from(new Set(newRoles)) : ['Cashier'];
 
   // Protect store owner from losing Admin
-  if (
-    (worker.id === 'usr-1' ||
-      worker.email?.toLowerCase() === 'admin@rofani.co.ke' ||
-      worker.email?.toLowerCase() === 'nivajuma@gmail.com') &&
-    !safeRoles.includes('Admin')
-  ) {
+  if (isProtectedOwnerAccount(worker) && !safeRoles.includes('Admin')) {
     safeRoles.push('Admin');
   }
 
-  // Primary display role priority: Admin > Manager > first role
+  // Primary display role priority: Admin > Owner > Manager > first role
   const primaryRole: Role = safeRoles.includes('Admin')
     ? 'Admin'
+    : safeRoles.includes('Owner')
+    ? 'Owner'
     : safeRoles.includes('Manager')
     ? 'Manager'
     : safeRoles[0];
@@ -1380,12 +1543,7 @@ export function addRoleToWorker(worker: User, roleToAdd: Role): User {
  */
 export function removeRoleFromWorker(worker: User, roleToRemove: Role): User {
   const currentRoles = getUserRoles(worker);
-  if (
-    roleToRemove === 'Admin' &&
-    (worker.id === 'usr-1' ||
-      worker.email?.toLowerCase() === 'admin@rofani.co.ke' ||
-      worker.email?.toLowerCase() === 'nivajuma@gmail.com')
-  ) {
+  if (roleToRemove === 'Admin' && isProtectedOwnerAccount(worker)) {
     return worker;
   }
   const updatedRoles = currentRoles.filter((r) => r !== roleToRemove);

@@ -26,7 +26,6 @@ import {
 } from '../../types';
 import {
   fetchAllStoresForSuperAdmin,
-  subscribeToAllStoresForSuperAdmin,
   superAdminUpdateStoreSubscription,
   superAdminBulkUpdateOwnerGroup,
   superAdminSetOwnerMaxBranches,
@@ -39,7 +38,6 @@ import {
   FEATURE_REQUEST_BOUNDS,
   FEATURE_REQUEST_STATUSES,
   fetchAllFeatureRequestsForAdmin,
-  subscribeToAllFeatureRequestsForAdmin,
   superAdminUpdateFeatureRequest,
 } from '../../lib/featureRequestsService';
 import {
@@ -90,78 +88,41 @@ export const SuperAdminSubscribersModal: React.FC<SuperAdminSubscribersModalProp
       return;
     }
 
-    setIsLoading(true);
-    setIsLoadingRequests(true);
     let active = true;
-    let storesSettled = false;
-    let requestsSettled = false;
 
-    const unsubscribe = subscribeToAllStoresForSuperAdmin(
-      (list) => {
-        storesSettled = true;
-        if (!active) return;
-        setStores(list);
-        setIsLoading(false);
-      },
-      (err) => {
-        storesSettled = true;
-        if (!active) return;
-        setIsLoading(false);
-        setFeedback({
-          type: 'error',
-          text: err?.message || 'Could not load subscriber stores.',
+    if (adminTab === 'subscribers') {
+      setIsLoading(true);
+      fetchAllStoresForSuperAdmin()
+        .then((list) => {
+          if (!active) return;
+          setStores(list);
+          setIsLoading(false);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setIsLoading(false);
+          setFeedback({
+            type: 'error',
+            text: err?.message || 'Could not load subscriber stores.',
+          });
         });
-      }
-    );
-
-    const unsubscribeRequests = subscribeToAllFeatureRequestsForAdmin(
-      (list) => {
-        requestsSettled = true;
-        if (!active) return;
-        setFeatureRequests(list);
-        setIsLoadingRequests(false);
-      },
-      () => {
-        requestsSettled = true;
-        if (active) setIsLoadingRequests(false);
-      }
-    );
-
-    const fallbackTimer = window.setTimeout(() => {
-      if (!active || getIsQuotaExceeded()) return;
-      if (!storesSettled) {
-        fetchAllStoresForSuperAdmin()
-          .then((list) => {
-            if (active && list.length > 0) {
-              setStores(list);
-              setIsLoading(false);
-            }
-          })
-          .catch(() => {
-            if (active) setIsLoading(false);
-          });
-      }
-      if (!requestsSettled) {
-        fetchAllFeatureRequestsForAdmin()
-          .then((list) => {
-            if (active) {
-              setFeatureRequests(list);
-              setIsLoadingRequests(false);
-            }
-          })
-          .catch(() => {
-            if (active) setIsLoadingRequests(false);
-          });
-      }
-    }, 2500);
+    } else {
+      setIsLoadingRequests(true);
+      fetchAllFeatureRequestsForAdmin()
+        .then((list) => {
+          if (!active) return;
+          setFeatureRequests(list);
+          setIsLoadingRequests(false);
+        })
+        .catch(() => {
+          if (active) setIsLoadingRequests(false);
+        });
+    }
 
     return () => {
       active = false;
-      window.clearTimeout(fallbackTimer);
-      unsubscribe();
-      unsubscribeRequests();
     };
-  }, [isOpen]);
+  }, [isOpen, adminTab]);
 
   const enrichedStores = useMemo(() => {
     const referredByCounts: Record<string, number> = {};
@@ -303,6 +264,8 @@ export const SuperAdminSubscribersModal: React.FC<SuperAdminSubscribersModalProp
     setFeedback(null);
     try {
       await superAdminUpdateStoreSubscription(store.id, action, store, customDays);
+      const refreshed = await fetchAllStoresForSuperAdmin({ forceRefresh: true }).catch(() => null);
+      if (refreshed) setStores(refreshed);
       const label =
         action === 'extend_30d'
           ? 'extended by +30 Days'
@@ -338,6 +301,8 @@ export const SuperAdminSubscribersModal: React.FC<SuperAdminSubscribersModalProp
     setFeedback(null);
     try {
       const updatedCount = await superAdminBulkUpdateOwnerGroup(ownerBranches, action, customDays);
+      const refreshed = await fetchAllStoresForSuperAdmin({ forceRefresh: true }).catch(() => null);
+      if (refreshed) setStores(refreshed);
       const label =
         action === 'extend_30d'
           ? 'extended by +30 Days'
@@ -372,6 +337,8 @@ export const SuperAdminSubscribersModal: React.FC<SuperAdminSubscribersModalProp
     setFeedback(null);
     try {
       const saved = await superAdminSetOwnerMaxBranches(ownerBranches, nextMax);
+      const refreshed = await fetchAllStoresForSuperAdmin({ forceRefresh: true }).catch(() => null);
+      if (refreshed) setStores(refreshed);
       setFeedback({
         type: 'success',
         text: `${groupName} max allowed branches updated to ${saved}.`,
@@ -422,7 +389,7 @@ export const SuperAdminSubscribersModal: React.FC<SuperAdminSubscribersModalProp
     if (adminTab === 'feature_requests') {
       setIsLoadingRequests(true);
       try {
-        const list = await fetchAllFeatureRequestsForAdmin();
+        const list = await fetchAllFeatureRequestsForAdmin({ forceRefresh: true });
         setFeatureRequests(list);
       } catch (err: any) {
         setFeedback({
@@ -437,7 +404,7 @@ export const SuperAdminSubscribersModal: React.FC<SuperAdminSubscribersModalProp
 
     setIsLoading(true);
     try {
-      const list = await fetchAllStoresForSuperAdmin();
+      const list = await fetchAllStoresForSuperAdmin({ forceRefresh: true });
       setStores(list);
     } catch (err: any) {
       setFeedback({

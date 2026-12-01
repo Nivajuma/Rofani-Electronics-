@@ -220,10 +220,11 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(requestId)
+      allow delete: if isSignedIn()
+        && isValidId(requestId)
         && (
           isSuperAdmin()
-          || (isSignedIn() && existing().ownerUid == request.auth.uid && existing().status == 'Pending')
+          || (existing().ownerUid == request.auth.uid && existing().status == 'Pending')
         );
     }
 

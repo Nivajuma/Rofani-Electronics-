@@ -191,6 +191,7 @@ import {
   canManageStaff,
   canViewGrossProfit,
   canManageSettings,
+  isShopOwnerRole,
   getRoleBadgeStyle,
   ROLE_CONFIGURATIONS,
   DEFAULT_ROLE_WORKER_PERMISSIONS,
@@ -270,6 +271,12 @@ import {
   fetchStoreSettingsBundleFromCloud,
   fetchSecondaryCustomerLedgersFromCloud,
   saveExpenseCategoriesToCloud,
+  syncStoreIncrementalDeltaFromCloud,
+  fetchTransactionsByDateRangeFromCloud,
+  fetchExpensesByDateRangeFromCloud,
+  invalidateStoreSyncCache,
+  isNonRetryableCloudError,
+  StoreSettingsBundle,
 } from './lib/cloudSync';
 import { registerNativeBiometricCredential } from './utils/biometricAuth';
 import { loadMpesaConfig, saveMpesaConfig } from './utils/mpesa';
@@ -323,6 +330,7 @@ import {
   signOutFromCloud,
   testFirestoreConnection,
   refreshFirestoreConnection,
+  isFirestoreConnectionRecentlyVerified,
   isQuotaExceededError,
   getIsQuotaExceeded,
   markQuotaExceeded,
@@ -987,6 +995,9 @@ export default function App() {
     (isOwnerCloudUser(firebaseUser) ||
       (!hasAuthSettledFromFirebase && Boolean(cachedCloudSession?.isOwner)) ||
       (allowOfflineOwnerMode && typeof window !== 'undefined' && localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1'));
+  const isShopOwner = isShopOwnerRole(currentUser);
+  const isSuperAdmin = Boolean(isOwnerAccount && isShopOwner);
+  const canManageBranches = isShopOwner || hasRole(currentUser, 'Manager');
   const primaryCloudStoreId = isClientDemoMode
     ? CLIENT_DEMO_STORE_ID
     : getStoreIdForUser(firebaseUser) || cachedCloudSession?.uid || null;
@@ -2886,7 +2897,9 @@ export default function App() {
         (err) => {
           if (isQuotaExceededError(err)) {
             markQuotaExceeded();
-          } else {
+            setIsCloudQuotaExceeded(true);
+            setCloudSyncStatus('quota_exceeded');
+          } else if (!isNonRetryableCloudError(err)) {
             console.warn('Transactions subscription notice:', err);
           }
         },
@@ -2967,6 +2980,9 @@ export default function App() {
             if (haveProductListsChanged(productsRef.current, merged)) {
               productsRef.current = merged;
               setProducts(merged);
+              try {
+                saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
+              } catch {}
             }
             if (conflicts.length > 0) {
               enqueueSyncConflicts(conflicts, true);
@@ -2980,7 +2996,7 @@ export default function App() {
             markQuotaExceeded();
             setIsCloudQuotaExceeded(true);
             setCloudSyncStatus('quota_exceeded');
-          } else {
+          } else if (!isNonRetryableCloudError(err)) {
             console.warn('Products Firestore subscription notice:', err);
           }
         },
@@ -3332,7 +3348,9 @@ export default function App() {
         (err) => {
           if (isQuotaExceededError(err)) {
             markQuotaExceeded();
-          } else {
+            setIsCloudQuotaExceeded(true);
+            setCloudSyncStatus('quota_exceeded');
+          } else if (!isNonRetryableCloudError(err)) {
             console.warn('Users cloud subscription notice:', err);
           }
         },
@@ -3659,17 +3677,23 @@ export default function App() {
         }
       } catch {}
 
+      const targetPullStoreId = effectiveCloudStoreId || undefined;
+      invalidateStoreSyncCache(targetPullStoreId);
+
       // 2. Fetch all collections from Cloud Firestore, distinguishing network failure from empty cloud
       let failedCollections = 0;
+      let quotaErrorHit = false;
       let lastFetchError: any = null;
       const trackFetch = <T,>(promise: Promise<T[]>): Promise<T[]> =>
         promise.catch((err) => {
           failedCollections += 1;
           lastFetchError = err;
+          if (isQuotaExceededError(err)) {
+            quotaErrorHit = true;
+          }
           return [];
         });
 
-      const targetPullStoreId = effectiveCloudStoreId || undefined;
       const pullFetchOpts = { forceRefresh: true, bypassQuotaLock: true };
       const [
         cloudProducts,
@@ -3687,8 +3711,14 @@ export default function App() {
         trackFetch(fetchSuppliersFromCloud(targetPullStoreId, pullFetchOpts)),
         trackFetch(fetchExpensesFromCloud(targetPullStoreId, pullFetchOpts)),
         trackFetch(fetchUsersFromCloud(targetPullStoreId, pullFetchOpts)),
-        fetchStoreSettingsBundleFromCloud(targetPullStoreId, pullFetchOpts).catch(() => null),
-        fetchSecondaryCustomerLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch(() => null),
+        fetchStoreSettingsBundleFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+          if (isQuotaExceededError(err)) quotaErrorHit = true;
+          return null;
+        }),
+        fetchSecondaryCustomerLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+          if (isQuotaExceededError(err)) quotaErrorHit = true;
+          return null;
+        }),
       ]);
 
       if (failedCollections === 6 && lastFetchError) {
@@ -3842,10 +3872,18 @@ export default function App() {
         enqueueSyncConflicts(pullConflicts, true);
       }
 
-      clearQuotaExceeded();
-      setIsCloudQuotaExceeded(false);
-      setCloudSyncStatus('synced');
-      setLastSyncedTime(new Date().toLocaleTimeString());
+      if (quotaErrorHit || getIsQuotaExceeded()) {
+        markQuotaExceeded();
+        setIsCloudQuotaExceeded(true);
+        setCloudSyncStatus('quota_exceeded');
+      } else if (failedCollections === 0) {
+        clearQuotaExceeded();
+        setIsCloudQuotaExceeded(false);
+        setCloudSyncStatus('synced');
+        setLastSyncedTime(new Date().toLocaleTimeString());
+      } else {
+        setCloudSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
+      }
 
       const totalPulled =
         cloudProducts.length +
@@ -3856,17 +3894,21 @@ export default function App() {
         cloudUsers.length;
       addSyncHistoryEntry({
         operation: 'cloud_pull',
-        status: failedCollections > 0 ? 'partial' : 'success',
+        status: quotaErrorHit || failedCollections > 0 ? 'partial' : 'success',
         syncedCount: totalPulled,
         failedCount: failedCollections,
         summary: `Pulled ${cloudProducts.length} products, ${cloudSales.length} sales, ${cloudCustomers.length} customers from Cloud Firestore`,
         errorDetails:
-          failedCollections > 0 && lastFetchError
+          (quotaErrorHit || failedCollections > 0) && lastFetchError
             ? lastFetchError instanceof Error
               ? lastFetchError.message
               : String(lastFetchError)
             : undefined,
       });
+
+      if (quotaErrorHit && totalPulled === 0) {
+        throw lastFetchError || new Error('Cloud Firestore daily quota reached. Serving from Local Cache Mode.');
+      }
 
       return {
         productsCount: cloudProducts.length,
@@ -3897,6 +3939,229 @@ export default function App() {
       throw err;
     }
   };
+
+  // Lightweight incremental delta sync (queries only updatedAt > cursor records + 10m TTL)
+  const applySettingsBundleIncremental = useCallback(
+    (bundle: StoreSettingsBundle | null, targetSid: string) => {
+      if (!bundle || !targetSid) return;
+      if (bundle.transaction && typeof bundle.transaction === 'object') {
+        saveTransactionSettingsLocal(normalizeTransactionSettings(bundle.transaction), targetSid);
+      }
+      if (bundle.shop_controls && typeof bundle.shop_controls === 'object') {
+        saveShopProtectionSettingsLocal(normalizeShopProtectionSettings(bundle.shop_controls), targetSid);
+      }
+      if (bundle.item && typeof bundle.item === 'object') {
+        saveItemSettingsLocal(normalizeItemSettings(bundle.item), targetSid);
+      }
+      if (typeof bundle.general?.language === 'string' && bundle.general.language.trim()) {
+        const normLang = normalizeLanguageCode(bundle.general.language);
+        saveStoreLanguageLocal(normLang, targetSid);
+        setActiveLanguage(normLang);
+      }
+      if (typeof bundle.general?.currency === 'string' && bundle.general.currency.trim()) {
+        const normCurr = normalizeCurrencyCode(bundle.general.currency);
+        saveStoreCurrencyLocal(normCurr, targetSid);
+        setActiveCurrency(normCurr);
+      }
+      if (Array.isArray(bundle.general?.expenseCategories) && bundle.general.expenseCategories.length > 0) {
+        const normExpCats = normalizeExpenseCategories(bundle.general.expenseCategories);
+        saveExpenseCategoriesLocal(normExpCats, targetSid);
+        setStoreExpenseCategories(normExpCats);
+      }
+    },
+    []
+  );
+
+  const handleSyncDeltaFromCloud = useCallback(
+    async (force = false): Promise<{ syncedDocsCount: number; skipped: boolean }> => {
+      if (getIsQuotaExceeded()) {
+        setIsCloudQuotaExceeded(true);
+        setCloudSyncStatus('quota_exceeded');
+        return { syncedDocsCount: 0, skipped: true };
+      }
+      if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        setCloudSyncStatus('offline');
+        return { syncedDocsCount: 0, skipped: true };
+      }
+      if (!isAuthorizedCloudUser(auth.currentUser)) {
+        return { syncedDocsCount: 0, skipped: true };
+      }
+
+      const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
+      try {
+        const res = await syncStoreIncrementalDeltaFromCloud(effectiveCloudStoreId || undefined, { force });
+        if (res.skipped) {
+          return { syncedDocsCount: 0, skipped: true };
+        }
+
+        const deltaConflicts: SyncConflict[] = [];
+        if (res.products.length > 0) {
+          const { merged, conflicts } = mergeRecordsWithConflictDetection<Product>({
+            recordType: 'product',
+            localRecords: productsRef.current,
+            incomingRecords: res.products,
+            deletedIds: getDeletedProductIds(),
+            pendingMap: getPendingProductMap(),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Incremental Delta Sync',
+          });
+          if (haveProductListsChanged(productsRef.current, merged)) {
+            productsRef.current = merged;
+            setProducts(merged);
+            try {
+              saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
+            } catch {}
+          }
+          deltaConflicts.push(...conflicts);
+        }
+
+        if (res.transactions.length > 0) {
+          const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+            recordType: 'transaction',
+            localRecords: transactionsRef.current,
+            incomingRecords: res.transactions,
+            pendingMap: getPendingRecordMap<Transaction>('sale'),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Incremental Delta Sync',
+          });
+          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+            transactionsRef.current = merged;
+            setTransactions(merged);
+          }
+          deltaConflicts.push(...conflicts);
+        }
+
+        if (res.expenses.length > 0) {
+          const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
+            recordType: 'expense',
+            localRecords: expensesRef.current,
+            incomingRecords: res.expenses,
+            pendingMap: getPendingRecordMap<Expense>('expense'),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Incremental Delta Sync',
+          });
+          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          expensesRef.current = merged;
+          setExpenses(merged);
+          deltaConflicts.push(...conflicts);
+        }
+
+        if (res.users.length > 0) {
+          const { merged, conflicts } = mergeRecordsWithConflictDetection<User>({
+            recordType: 'user',
+            localRecords: allUsersRef.current,
+            incomingRecords: res.users,
+            pendingMap: getPendingRecordMap<User>('user'),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Incremental Delta Sync',
+          });
+          if (haveUserListsChanged(allUsersRef.current, merged)) {
+            allUsersRef.current = merged;
+            setAllUsers(merged);
+          }
+          deltaConflicts.push(...conflicts);
+        }
+
+        if (res.settingsBundle && targetSid) {
+          applySettingsBundleIncremental(res.settingsBundle, targetSid);
+        }
+
+        if (deltaConflicts.length > 0) {
+          enqueueSyncConflicts(deltaConflicts, true);
+        }
+
+        setCloudSyncStatus('synced');
+        setLastSyncedTime(new Date().toLocaleTimeString());
+        return { syncedDocsCount: res.syncedDocsCount, skipped: false };
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
+          setIsCloudQuotaExceeded(true);
+          setCloudSyncStatus('quota_exceeded');
+        }
+        return { syncedDocsCount: 0, skipped: true };
+      }
+    },
+    [effectiveCloudStoreId, applySettingsBundleIncremental]
+  );
+
+  // Interval delta refresh (every 10 minutes while visible, online, and within quota)
+  useEffect(() => {
+    if (!isCloudAuthReady || isCloudQuotaExceeded) return;
+    const intervalId = window.setInterval(() => {
+      if (
+        document.visibilityState === 'visible' &&
+        getIsOnline() &&
+        !getIsQuotaExceeded() &&
+        isAuthorizedCloudUser(auth.currentUser)
+      ) {
+        handleSyncDeltaFromCloud(false).catch(() => {});
+      }
+    }, 10 * 60 * 1000);
+    return () => window.clearInterval(intervalId);
+  }, [isCloudAuthReady, isCloudQuotaExceeded, handleSyncDeltaFromCloud]);
+
+  // Scoped date-range loader for historical ReportsView presets/custom ranges
+  const handleSyncReportDateRange = useCallback(
+    async (startIso: string, endIso: string): Promise<{ salesCount: number; expensesCount: number }> => {
+      const sid = effectiveCloudStoreId || undefined;
+      if (!canAttemptCloudRead()) {
+        return { salesCount: 0, expensesCount: 0 };
+      }
+      try {
+        const [rangeSales, rangeExpenses] = await Promise.all([
+          fetchTransactionsByDateRangeFromCloud(sid, startIso, endIso),
+          fetchExpensesByDateRangeFromCloud(sid, startIso, endIso),
+        ]);
+        const rangeConflicts: SyncConflict[] = [];
+        if (rangeSales.length > 0) {
+          const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+            recordType: 'transaction',
+            localRecords: transactionsRef.current,
+            incomingRecords: rangeSales,
+            pendingMap: getPendingRecordMap<Transaction>('sale'),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Scoped Report Date-Range Sync',
+          });
+          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+            transactionsRef.current = merged;
+            setTransactions(merged);
+          }
+          rangeConflicts.push(...conflicts);
+        }
+        if (rangeExpenses.length > 0) {
+          const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
+            recordType: 'expense',
+            localRecords: expensesRef.current,
+            incomingRecords: rangeExpenses,
+            pendingMap: getPendingRecordMap<Expense>('expense'),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Scoped Report Date-Range Sync',
+          });
+          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          expensesRef.current = merged;
+          setExpenses(merged);
+          rangeConflicts.push(...conflicts);
+        }
+        if (rangeConflicts.length > 0) {
+          enqueueSyncConflicts(rangeConflicts, false);
+        }
+        setCloudSyncStatus('synced');
+        setLastSyncedTime(new Date().toLocaleTimeString());
+        return { salesCount: rangeSales.length, expensesCount: rangeExpenses.length };
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
+          setIsCloudQuotaExceeded(true);
+          setCloudSyncStatus('quota_exceeded');
+        }
+        return { salesCount: 0, expensesCount: 0 };
+      }
+    },
+    [effectiveCloudStoreId]
+  );
 
   // Resolve a timestamp-tie sync conflict chosen in the Conflict Resolution Assistant modal
   const handleResolveSyncConflict = async (
@@ -4271,7 +4536,7 @@ export default function App() {
   }, [isCloudAuthReady, firebaseUser?.uid]);
 
   // Optimized Firebase Cloud Connection Test & Local Storage Cache Strategy
-  // Only executes after Firebase Auth initializes and store owner account is verified.
+  // Skips extra getDocFromServer read whenever active streams/fetches have verified connectivity within the 15-min TTL.
   useEffect(() => {
     if (!isFirebaseAuthReady) return;
     if (isCloudQuotaExceeded || getIsQuotaExceeded()) {
@@ -4282,31 +4547,47 @@ export default function App() {
       setCloudSyncStatus('offline');
       return;
     }
+    if (isFirestoreConnectionRecentlyVerified(firebaseUser?.uid)) {
+      setCloudSyncStatus('synced');
+      setLastSyncedTime((prev) => prev || new Date().toLocaleTimeString());
+      return;
+    }
     let active = true;
 
-    testFirestoreConnection().then((connected) => {
+    const timer = window.setTimeout(() => {
       if (!active) return;
-      if (connected) {
+      if (isFirestoreConnectionRecentlyVerified(firebaseUser?.uid)) {
         setCloudSyncStatus('synced');
         setLastSyncedTime((prev) => prev || new Date().toLocaleTimeString());
-      } else if (getIsQuotaExceeded()) {
-        setIsCloudQuotaExceeded(true);
-        setCloudSyncStatus('quota_exceeded');
-      } else {
-        setCloudSyncStatus('offline');
+        return;
       }
-    }).catch(() => {
-      if (!active) return;
-      if (getIsQuotaExceeded()) {
-        setIsCloudQuotaExceeded(true);
-        setCloudSyncStatus('quota_exceeded');
-      } else {
-        setCloudSyncStatus('offline');
-      }
-    });
+      testFirestoreConnection()
+        .then((connected) => {
+          if (!active) return;
+          if (connected) {
+            setCloudSyncStatus('synced');
+            setLastSyncedTime((prev) => prev || new Date().toLocaleTimeString());
+          } else if (getIsQuotaExceeded()) {
+            setIsCloudQuotaExceeded(true);
+            setCloudSyncStatus('quota_exceeded');
+          } else {
+            setCloudSyncStatus('offline');
+          }
+        })
+        .catch(() => {
+          if (!active) return;
+          if (getIsQuotaExceeded()) {
+            setIsCloudQuotaExceeded(true);
+            setCloudSyncStatus('quota_exceeded');
+          } else {
+            setCloudSyncStatus('offline');
+          }
+        });
+    }, 1500);
 
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, [isFirebaseAuthReady, isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid]);
 
@@ -8506,6 +8787,7 @@ export default function App() {
           onBack={navigateBack}
           groupBranches={groupBranches}
           onOpenMultiBranch={() => setShowMultiBranchModal(true)}
+          onSyncDateRangeFromCloud={handleSyncReportDateRange}
         />
       )}
 
@@ -8947,7 +9229,7 @@ export default function App() {
           onLockTerminal={() => setIsTerminalLocked(true)}
           onOpenStaffModal={() => setShowStaffModal(true)}
           onNewSale={handleGlobalNewSale}
-          onOpenCloudSync={() => setShowCloudSyncModal(true)}
+          onOpenCloudSync={isShopOwner ? () => setShowCloudSyncModal(true) : undefined}
           onOpenStockAlerts={() => setShowStockAlertModal(true)}
           cloudSyncStatus={cloudSyncStatus}
           onTriggerSync={syncPendingQueueToCloud}
@@ -9001,6 +9283,7 @@ export default function App() {
               onClearQuickDiscount={handleMobileClearQuickDiscount}
               cartSummary={mobileCartSummary}
               canGiveDiscounts={hasWorkerPermission(currentUser, 'canGiveDiscounts')}
+              currentUser={currentUser}
             />
           }
         >
@@ -9061,7 +9344,7 @@ export default function App() {
           onOpenAiAssistant={() => setShowAiAssistantModal(true)}
         />
 
-        {isOwnerAccount && (
+        {isSuperAdmin && (
           <SuperAdminSubscribersModal
             isOpen={showSuperAdminModal}
             onClose={() => setShowSuperAdminModal(false)}
@@ -9392,690 +9675,785 @@ export default function App() {
         />
       )}
 
-      {/* Left Sidebar: Professional Polish Navigation */}
-      <nav
-        className={`print:hidden bg-slate-900 flex flex-col border-r border-slate-800 text-slate-300 shrink-0 transition-all duration-300 z-50 ${
-          isSidebarCollapsed ? 'lg:w-16' : 'lg:w-64'
-        } ${
-          isMobileMenuOpen
-            ? 'fixed inset-y-0 left-0 w-72 shadow-2xl flex'
-            : 'hidden lg:flex'
-        }`}
-      >
-        <div className="p-4 border-b border-slate-800 flex items-center justify-between">
-          {(!isSidebarCollapsed || isMobileMenuOpen) && (
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 bg-blue-600 rounded-lg flex items-center justify-center font-extrabold text-white shadow-lg shadow-blue-600/30 shrink-0">
-                R
-              </div>
-              <div className="truncate">
-                <span className="text-sm font-extrabold text-white tracking-wider block leading-tight">
-                  Rofani POS
-                </span>
-                <span className="text-[10px] text-slate-400 font-mono block truncate">
-                  {(() => {
-                    const activeName = stores.find((s) => s.id === activeStoreId)?.name || storeProfile?.storeName || '';
-                    return activeName && !isLegacyRofaniStoreBrand(activeName)
-                      ? activeName
-                      : 'RETAIL & WHOLESALE';
-                  })()}
-                </span>
-              </div>
-            </div>
-          )}
+      {/* Left Sidebar: Clean SaaS Navigation */}
+      {(() => {
+        const showSidebarLabels = !isSidebarCollapsed || isMobileMenuOpen;
+        const pendingPurchaseOrdersCount = purchaseOrders.filter((p) => p.status === 'Pending').length;
+        const pendingOnlineOrdersCount = onlineOrders.filter((o) => o.orderStatus === 'Pending').length;
+        const creditCustomersCount = customers.filter((c) => (c.currentBalanceDue || 0) > 0).length;
+        const isCloudLive =
+          !isCloudQuotaExceeded &&
+          cloudSyncStatus !== 'offline' &&
+          cloudSyncStatus !== 'quota_exceeded' &&
+          cloudSyncStatus !== 'error';
 
-          <div className="flex items-center gap-1.5 ml-auto">
-            <button
-              onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-              title={isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar for Full View"}
-              className="hidden lg:flex p-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white transition cursor-pointer"
-            >
-              {isSidebarCollapsed ? <PanelLeft className="w-5 h-5 text-sky-400" /> : <PanelLeftClose className="w-5 h-5 text-slate-400" />}
-            </button>
-            <button
-              onClick={() => setIsMobileMenuOpen(false)}
-              title="Close Menu"
-              className="lg:hidden p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
+        const navRowClass = (isActive: boolean) =>
+          `w-full flex items-center ${
+            showSidebarLabels ? 'justify-between px-2.5' : 'justify-center px-2'
+          } py-2 rounded-lg text-[13px] font-medium transition-colors duration-150 cursor-pointer ${
+            isActive
+              ? 'bg-blue-600 text-white font-semibold shadow-sm'
+              : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+          }`;
 
-        {/* Quick Action: Hero "+ New Sale" Button & Secondary "Print Barcodes" in Sidebar */}
-        <div className="px-2 pt-3 pb-1 border-b border-slate-800/80">
-          {isSidebarCollapsed ? (
-            <div className="flex flex-col gap-1.5">
-              <button
-                id="btn-sidebar-new-sale"
-                onClick={handleGlobalNewSale}
-                title="Create New POS Sale"
-                className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-95 text-white font-extrabold rounded-xl shadow-md shadow-emerald-600/25 transition flex items-center justify-center p-2.5"
-              >
-                <Plus className="w-4 h-4 shrink-0" />
-              </button>
-              <button
-                id="btn-sidebar-print-barcodes"
-                onClick={() => setShowPrintBarcodesModal(true)}
-                title="Print QR Codes Utility - Batch print QR labels from scan history & catalog"
-                className="w-full bg-slate-800/90 hover:bg-slate-700 active:scale-95 text-sky-400 hover:text-white font-bold rounded-xl border border-slate-700/80 hover:border-sky-500/50 shadow-sm transition flex items-center justify-center p-2.5 cursor-pointer"
-              >
-                <QrCode className="w-4 h-4 shrink-0" />
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5">
-              <button
-                id="btn-sidebar-new-sale"
-                onClick={handleGlobalNewSale}
-                title="Create New POS Sale"
-                className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-95 text-white font-extrabold rounded-xl shadow-md shadow-emerald-600/25 transition flex items-center justify-center gap-1.5 py-2.5 px-2 text-xs truncate cursor-pointer"
-              >
-                <Plus className="w-4 h-4 shrink-0" />
-                <span className="truncate">+ {t('header.newSale')}</span>
-              </button>
-              <button
-                id="btn-sidebar-print-barcodes"
-                onClick={() => setShowPrintBarcodesModal(true)}
-                title="Print QR Codes Utility - Batch print QR labels from scan history & catalog"
-                className="bg-slate-800/90 hover:bg-slate-700 active:scale-95 text-sky-300 hover:text-white font-bold rounded-xl border border-slate-700/80 hover:border-sky-500/60 shadow-sm transition flex items-center gap-1.5 py-2.5 px-2.5 text-xs shrink-0 cursor-pointer"
-              >
-                <QrCode className="w-3.5 h-3.5 shrink-0 text-sky-400" />
-                <span className="font-semibold">Print QR Labels</span>
-              </button>
-            </div>
-          )}
-        </div>
+        const countBadgeClass = (isActive: boolean, tone: 'rose' | 'amber' | 'neutral') => {
+          if (isActive) {
+            return 'ml-2 shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono tabular-nums bg-white/20 text-white';
+          }
+          if (tone === 'rose') {
+            return 'ml-2 shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono tabular-nums bg-rose-500/90 text-white';
+          }
+          if (tone === 'amber') {
+            return 'ml-2 shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono tabular-nums bg-amber-500 text-slate-950';
+          }
+          return 'ml-2 shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-semibold font-mono tabular-nums bg-slate-800 text-slate-300 border border-slate-700/80';
+        };
 
-        {/* Navigation Items */}
-        <div className="flex-1 py-3 px-2 space-y-1.5 text-xs font-semibold overflow-y-auto">
-          <button
-            onClick={() => setActiveTab('pos')}
-            title="Point of Sale (POS)"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'pos'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
+        const sectionHeaderClass =
+          'px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500 select-none';
+
+        const canPosTab = hasTabPermission(currentUser, 'pos');
+        const canInventoryTab = hasTabPermission(currentUser, 'inventory');
+        const canPurchasingTab = hasTabPermission(currentUser, 'purchasing');
+        const canStocktakeTab = hasTabPermission(currentUser, 'stocktake');
+        const canOnlineOrdersTab = hasTabPermission(currentUser, 'onlineorders');
+        const hasOperationsSection =
+          canPosTab || canInventoryTab || canPurchasingTab || canStocktakeTab || canOnlineOrdersTab;
+
+        const canCashMgmtTab = hasTabPermission(currentUser, 'cashmanagement');
+        const canExpensesTab = hasTabPermission(currentUser, 'expenses');
+        const canAttendanceTab = hasTabPermission(currentUser, 'attendance') || canManageStaff(currentUser);
+        const canContactsTab = hasTabPermission(currentUser, 'contacts');
+        const canReportsTab = hasTabPermission(currentUser, 'reports');
+        const canAuditLogsTab = hasTabPermission(currentUser, 'auditlogs');
+        const hasFinanceSection =
+          canCashMgmtTab || canExpensesTab || canAttendanceTab || canContactsTab || canReportsTab || canAuditLogsTab;
+
+        const canOnlineStoreTab = hasTabPermission(currentUser, 'onlinestore');
+        const canSettingsTab = isShopOwner && hasTabPermission(currentUser, 'settings');
+
+        return (
+          <nav
+            className={`print:hidden bg-slate-900 flex flex-col border-r border-slate-800 text-slate-300 shrink-0 transition-all duration-300 z-50 ${
+              isSidebarCollapsed ? 'lg:w-16' : 'lg:w-64'
+            } ${
+              isMobileMenuOpen
+                ? 'fixed inset-y-0 left-0 w-72 shadow-2xl flex'
+                : 'hidden lg:flex'
             }`}
           >
-            <div className="flex items-center gap-3">
-              <ShoppingBag className="w-4 h-4 opacity-90 shrink-0" />
-              {!isSidebarCollapsed && <span>{t('sidebar.pos')}</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[10px] bg-slate-800/80 px-1.5 py-0.5 rounded font-mono text-slate-300">
-                POS
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveTab('inventory');
-              setInventoryLowStockOnly(false);
-            }}
-            title="Inventory Control & Stock"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'inventory'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Package className="w-4 h-4 opacity-90 shrink-0" />
-              {!isSidebarCollapsed && <span>{t('sidebar.inventory')}</span>}
-            </div>
-            {lowStockCount > 0 && (
-              <span
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActiveTab('inventory');
-                  setInventoryLowStockOnly(true);
-                }}
-                className="bg-rose-500 hover:bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full cursor-pointer shadow-sm"
-                title="Click to view only low stock / alerted items"
-              >
-                {lowStockCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('purchasing')}
-            title="Purchase Orders & Supplier Inventory Receiving"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'purchasing'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Truck className="w-4 h-4 opacity-90 shrink-0 text-emerald-400" />
-              {!isSidebarCollapsed && <span>{t('sidebar.purchasing')}</span>}
-            </div>
-            {!isSidebarCollapsed && purchaseOrders.filter((p) => p.status === 'Pending').length > 0 && (
-              <span className="text-[10px] bg-amber-500 text-slate-950 font-bold px-1.5 py-0.5 rounded-full font-mono">
-                {purchaseOrders.filter((p) => p.status === 'Pending').length}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('stocktake')}
-            title="Physical Stock Take Audit"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'stocktake'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <ClipboardList className="w-4 h-4 opacity-90 shrink-0" />
-              {!isSidebarCollapsed && <span>{t('sidebar.stocktake')}</span>}
-            </div>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('contacts')}
-            title="Customers & Suppliers Management (CRM & SRM)"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'contacts'
-                ? 'bg-sky-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Users className="w-4 h-4 opacity-90 shrink-0 text-sky-400" />
-              {!isSidebarCollapsed && <span>{t('sidebar.contacts')}</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <div className="flex items-center gap-1">
-                {customers.filter((c) => (c.currentBalanceDue || 0) > 0).length > 0 && (
-                  <span className="text-[10px] bg-rose-500 text-white px-1.5 py-0.5 rounded-full font-bold font-mono">
-                    {customers.filter((c) => (c.currentBalanceDue || 0) > 0).length}
-                  </span>
-                )}
-                <span className="text-[10px] bg-sky-950/80 text-sky-300 border border-sky-800/80 px-1.5 py-0.5 rounded font-mono">
-                  CRM
-                </span>
-              </div>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('cashmanagement')}
-            title="Cash In & Cash Out Ledger (Loans, Deposits, Vault)"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'cashmanagement'
-                ? 'bg-emerald-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Landmark className="w-4 h-4 opacity-90 shrink-0 text-emerald-400" />
-              {!isSidebarCollapsed && <span>{t('sidebar.cashInOut')}</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[10px] bg-emerald-950/80 text-emerald-300 border border-emerald-800/80 px-1.5 py-0.5 rounded font-mono">
-                Vault
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('expenses')}
-            title="Expense Manager"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'expenses'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <DollarSign className="w-4 h-4 opacity-90 shrink-0" />
-              {!isSidebarCollapsed && <span>{t('sidebar.expenses')}</span>}
-            </div>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('attendance')}
-            title="Staff Attendance & Worker Loans Management"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'attendance'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <UserCheck className="w-4 h-4 opacity-90 shrink-0 text-emerald-400" />
-              {!isSidebarCollapsed && <span>{t('sidebar.workersLoans')}</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[10px] bg-emerald-950/80 text-emerald-300 border border-emerald-800/80 px-1.5 py-0.5 rounded font-mono font-bold">
-                Loans 💳
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('reports')}
-            title="Reports & Analytics"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'reports'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <FileText className="w-4 h-4 opacity-90 shrink-0" />
-              {!isSidebarCollapsed && <span>{t('sidebar.reports')}</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[10px] bg-slate-800/80 px-1.5 py-0.5 rounded font-mono text-slate-300">
-                PDF
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('auditlogs')}
-            title="Worker Role Authorization Audit Trail"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'auditlogs'
-                ? 'bg-purple-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <ShieldAlert className="w-4 h-4 opacity-90 shrink-0 text-purple-400" />
-              {!isSidebarCollapsed && <span>{t('sidebar.auditTrail')}</span>}
-            </div>
-            {!isSidebarCollapsed && auditLogs.length > 0 && (
-              <span className="text-[10px] bg-purple-950/80 text-purple-300 border border-purple-800/80 px-1.5 py-0.5 rounded font-mono font-bold">
-                {auditLogs.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('onlinestore')}
-            title="Online Web Storefront"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'onlinestore'
-                ? 'bg-sky-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Globe className="w-4 h-4 opacity-90 shrink-0 text-sky-400" />
-              {!isSidebarCollapsed && <span>{t('sidebar.onlineStore')}</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[10px] bg-sky-950/80 text-sky-300 border border-sky-800/80 px-1.5 py-0.5 rounded font-mono">
-                Web
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('onlineorders')}
-            title="Online Customer Orders & Offers"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'onlineorders'
-                ? 'bg-amber-600 text-slate-950 shadow-md font-bold'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Tag className="w-4 h-4 opacity-90 shrink-0 text-amber-400" />
-              {!isSidebarCollapsed && <span>{t('sidebar.ordersDeals')}</span>}
-            </div>
-            {onlineOrders.filter((o) => o.orderStatus === 'Pending').length > 0 && (
-              <span className="bg-amber-500 text-slate-950 text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shadow-sm">
-                {onlineOrders.filter((o) => o.orderStatus === 'Pending').length}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setShowStoreManagerModal(true)}
-            title="Manage Multi-Store Branches, Add Outlets & Inter-Store Stock Transfers"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition hover:bg-slate-800 text-indigo-200 border border-indigo-900/50 bg-indigo-950/30`}
-          >
-            <div className="flex items-center gap-3">
-              <Building2 className="w-4 h-4 opacity-90 shrink-0 text-indigo-400" />
-              {!isSidebarCollapsed && <span className="font-semibold">{t('sidebar.multiStore')}</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[10px] bg-indigo-900/80 text-indigo-200 border border-indigo-700/80 px-1.5 py-0.5 rounded font-mono font-bold">
-                {stores.length} Outlets
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('settings')}
-            title="Data Management & Store Settings"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition ${
-              activeTab === 'settings'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Database className="w-4 h-4 opacity-90 shrink-0" />
-              {!isSidebarCollapsed && <span>{t('sidebar.dataSettings')}</span>}
-            </div>
-          </button>
-
-          {/* Cloud Sync & Multi-Phone Share Button in Sidebar */}
-          <button
-            onClick={() => setShowCloudSyncModal(true)}
-            title="Real-Time Cloud Synchronization & Multi-Phone Share"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition bg-gradient-to-r from-sky-950/80 to-blue-950/80 text-sky-200 border border-sky-800/60 hover:border-sky-500 hover:text-white shadow-sm`}
-          >
-            <div className="flex items-center gap-3">
-              <Cloud className="w-4 h-4 opacity-90 shrink-0 text-sky-400" />
-              {!isSidebarCollapsed && <span>Cloud Sync & Share</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.5 rounded-full font-mono flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Live
-              </span>
-            )}
-          </button>
-
-          {/* AI Worker Assistant & Onboarding Button */}
-          <button
-            onClick={() => setShowAiAssistantModal(true)}
-            title="ROFANI Worker AI Assistant & Onboarding Co-Pilot"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition bg-gradient-to-r from-indigo-950/90 via-purple-950/90 to-sky-950/90 text-indigo-300 border border-indigo-700/60 hover:border-indigo-400 hover:text-white shadow-md`}
-          >
-            <div className="flex items-center gap-3">
-              <Sparkles className="w-4 h-4 shrink-0 text-amber-400 animate-pulse" />
-              {!isSidebarCollapsed && <span className="font-bold">AI Worker Co-Pilot</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[9px] bg-indigo-500 text-white px-1.5 py-0.5 rounded-full font-extrabold uppercase tracking-wider">
-                24/7 AI
-              </span>
-            )}
-          </button>
-
-          {/* Subscription Plans & Pricing Button */}
-          <button
-            type="button"
-            onClick={() => setShowPlansModal(true)}
-            title="Plans & Pricing / M-Pesa Subscription Renewal"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition bg-slate-800/80 hover:bg-amber-500/20 text-amber-200 border border-amber-500/40 hover:border-amber-400 shadow-sm cursor-pointer`}
-          >
-            <div className="flex items-center gap-3">
-              <Award className="w-4 h-4 shrink-0 text-amber-400" />
-              {!isSidebarCollapsed && <span className="font-bold">Plans &amp; Pricing</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[9px] bg-amber-500/20 text-amber-300 border border-amber-400/30 px-1.5 py-0.5 rounded-full font-bold uppercase">
-                {isOwnerAccount ? 'Owner' : storeProfile?.planType || 'Trial'}
-              </span>
-            )}
-          </button>
-
-          {/* Menu & Share on Social Media Hub */}
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('menu');
-              setIsMobileMenuOpen(false);
-            }}
-            title="App Menu, Referral Code & Share on Social Media"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition cursor-pointer ${
-              activeTab === 'menu'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Share2 className="w-4 h-4 shrink-0 text-sky-400" />
-              {!isSidebarCollapsed && <span>Share &amp; Menu Hub</span>}
-            </div>
-          </button>
-
-          {/* About Us & Why Choose Us Screen */}
-          <button
-            type="button"
-            id="btn-sidebar-about-us"
-            onClick={() => {
-              setActiveTab('about');
-              setIsMobileMenuOpen(false);
-            }}
-            title="About Rofani POS & Support"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition cursor-pointer ${
-              activeTab === 'about'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'hover:bg-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Info className="w-4 h-4 shrink-0 text-orange-400" />
-              {!isSidebarCollapsed && <span>About Us</span>}
-            </div>
-          </button>
-
-          {/* Live Client Demo Mode Toggle */}
-          <button
-            type="button"
-            id="btn-sidebar-client-demo"
-            onClick={() => {
-              if (isClientDemoMode) {
-                handleExitClientDemo();
-              } else {
-                handleStartClientDemo();
-              }
-              setIsMobileMenuOpen(false);
-            }}
-            title={
-              isClientDemoMode
-                ? 'Exit Live Client Demo Sandbox'
-                : 'Launch isolated Live Client Demo for new prospective customers'
-            }
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition border cursor-pointer ${
-              isClientDemoMode
-                ? 'bg-emerald-950/70 border-emerald-500/50 text-emerald-200 hover:bg-emerald-900/60'
-                : 'bg-slate-800/70 border-slate-700/70 text-emerald-300 hover:bg-slate-800'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <Play className="w-4 h-4 shrink-0 text-emerald-400 fill-current" />
-              {!isSidebarCollapsed && (
-                <span className="font-semibold">
-                  {isClientDemoMode ? 'Exit Client Demo' : 'Live Client Demo'}
-                </span>
+            {/* Top Brand Header */}
+            <div className="px-3.5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+              {showSidebarLabels && (
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center font-extrabold text-sm text-white shadow-md shadow-blue-600/25 shrink-0">
+                    R
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-sm font-extrabold text-white tracking-wide block leading-tight truncate">
+                      Rofani POS
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono block truncate">
+                      {(() => {
+                        const activeName = stores.find((s) => s.id === activeStoreId)?.name || storeProfile?.storeName || '';
+                        return activeName && !isLegacyRofaniStoreBrand(activeName)
+                          ? activeName
+                          : 'RETAIL & WHOLESALE';
+                      })()}
+                    </span>
+                  </div>
+                </div>
               )}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded font-bold uppercase">
-                {isClientDemoMode ? 'Active' : 'Pitch'}
-              </span>
-            )}
-          </button>
 
-          {/* Suggest a Special Feature */}
-          <button
-            type="button"
-            id="btn-sidebar-suggest-feature"
-            onClick={() => {
-              setShowSuggestFeatureModal(true);
-              setIsMobileMenuOpen(false);
-            }}
-            title="Suggest a Special Feature or Custom Integration"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition hover:bg-slate-800 text-amber-200 border border-amber-500/25 bg-amber-500/5 cursor-pointer`}
-          >
-            <div className="flex items-center gap-3">
-              <Lightbulb className="w-4 h-4 shrink-0 text-amber-400" />
-              {!isSidebarCollapsed && <span>Suggest a Feature</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[9px] bg-sky-500/15 text-sky-300 border border-sky-500/30 px-1.5 py-0.5 rounded-full font-bold uppercase">
-                Ideas
-              </span>
-            )}
-          </button>
-
-          {/* Owner-Only Super Admin Subscribers Panel */}
-          {isOwnerAccount && (
-            <button
-              type="button"
-              id="btn-sidebar-super-admin"
-              onClick={() => setShowSuperAdminModal(true)}
-              title="Super Admin: Manage Subscribers"
-              className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition bg-sky-950/90 hover:bg-sky-800 text-sky-200 border border-sky-500/50 shadow-sm cursor-pointer`}
-            >
-              <div className="flex items-center gap-3">
-                <ShieldCheck className="w-4 h-4 shrink-0 text-sky-400" />
-                {!isSidebarCollapsed && <span className="font-bold">Manage Subscribers</span>}
-              </div>
-              {!isSidebarCollapsed && (
-                <span className="text-[9px] bg-sky-500/20 text-sky-300 border border-sky-400/30 px-1.5 py-0.5 rounded-full font-bold uppercase">
-                  Admin
-                </span>
-              )}
-            </button>
-          )}
-
-          {/* Switch Layout: Mobile Phone vs Desktop Version */}
-          <button
-            type="button"
-            id="btn-sidebar-switch-to-mobile"
-            onClick={() => {
-              setDeviceFormat('phone');
-              setIsMobileMenuOpen(false);
-            }}
-            title="Switch to Mobile Phone Version"
-            className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-lg transition bg-slate-800/90 hover:bg-blue-600 text-slate-100 border border-slate-700 hover:border-blue-400 shadow-sm cursor-pointer`}
-          >
-            <div className="flex items-center gap-3">
-              <Smartphone className="w-4 h-4 shrink-0 text-sky-400" />
-              {!isSidebarCollapsed && <span className="font-bold">Mobile Phone View</span>}
-            </div>
-            {!isSidebarCollapsed && (
-              <span className="text-[9px] bg-sky-500/20 text-sky-300 border border-sky-400/30 px-1.5 py-0.5 rounded-full font-bold uppercase">
-                Mobile
-              </span>
-            )}
-          </button>
-
-          {firebaseUser && (
-            <button
-              type="button"
-              onClick={async () => {
-                setAllowOfflineOwnerMode(false);
-                setActiveBranchCloudStoreId(null);
-                setActiveBranchStoreIdState(null);
-                setGroupBranches([]);
-                await signOutFromCloud();
-              }}
-              title="Sign Out of Cloud Account"
-              className={`w-full flex items-center ${isSidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2 rounded-lg transition bg-slate-900/80 hover:bg-rose-950/60 text-slate-300 hover:text-rose-200 border border-slate-800 hover:border-rose-500/40 cursor-pointer`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <LogOut className="w-4 h-4 shrink-0 text-rose-400" />
-                {!isSidebarCollapsed && (
-                  <span className="truncate text-xs font-semibold">
-                    Sign Out ({firebaseUser.email?.split('@')[0]})
-                  </span>
-                )}
-              </div>
-            </button>
-          )}
-        </div>
-
-        {/* User Account / Role Switcher Footer */}
-        <div className="p-3 border-t border-slate-800 relative">
-          <button
-            onClick={() => setShowRoleSwitcher(!showRoleSwitcher)}
-            className="w-full flex items-center justify-between bg-slate-800/60 hover:bg-slate-800 p-2.5 rounded-xl border border-slate-700/60 transition text-left"
-          >
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-full bg-blue-600/30 text-blue-300 flex items-center justify-center text-xs font-bold border border-blue-500/40">
-                {getUserInitials(currentUser.name)}
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-white truncate">{currentUser.name}</p>
-                <p className="text-[10px] uppercase tracking-wider text-slate-400">
-                  {currentUser.role}
-                </p>
-              </div>
-            </div>
-            <ChevronDown className="w-4 h-4 text-slate-400" />
-          </button>
-
-          {/* Role selection menu dropdown */}
-          {showRoleSwitcher && (
-            <div className="absolute bottom-16 left-3 right-3 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-2 space-y-1 text-xs z-50">
-              <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800">
-                Switch Staff Role
-              </div>
-              {allUsers.map((u) => (
+              <div className="flex items-center gap-1 ml-auto shrink-0">
                 <button
-                  key={u.id}
-                  onClick={() => {
-                    setShowRoleSwitcher(false);
-                    if (u.id === currentUser.id) return;
-                    setPinModalTargetUser(u);
-                    setIsTerminalLocked(true);
-                  }}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition ${
-                    u.id === currentUser.id
-                      ? 'bg-blue-600 text-white font-bold'
-                      : 'hover:bg-slate-800 text-slate-300'
-                  }`}
+                  type="button"
+                  onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+                  title={isSidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar for Full View'}
+                  className="hidden lg:flex p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
                 >
-                  <span className="truncate">{u.name}</span>
-                  <span className="text-[9px] opacity-80 uppercase">{u.role}</span>
+                  {isSidebarCollapsed ? <PanelLeft className="w-4 h-4 text-sky-400" /> : <PanelLeftClose className="w-4 h-4" />}
                 </button>
-              ))}
-              <div className="pt-1.5 border-t border-slate-800 space-y-1">
                 <button
-                  onClick={() => {
-                    setShowRoleSwitcher(false);
-                    setShowStaffModal(true);
-                  }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-sky-300 hover:bg-sky-950/40 transition font-semibold"
+                  type="button"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  title="Close Menu"
+                  aria-label="Close Menu"
+                  className="lg:hidden p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
                 >
-                  <Users className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Manage Workers & PINs</span>
+                  <X className="w-4 h-4" />
                 </button>
+              </div>
+            </div>
 
-                <button
-                  onClick={() => {
-                    setShowRoleSwitcher(false);
-                    setPinModalTargetUser(null);
-                    setIsTerminalLocked(true);
-                  }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-amber-300 hover:bg-amber-950/40 transition font-semibold"
-                >
-                  <Lock className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Lock Terminal (PIN)</span>
-                </button>
-
-                {hasRole(currentUser, 'Admin') && (
+            {/* Quick Actions: + New Sale & Print QR Labels */}
+            <div className="px-2.5 py-2.5 border-b border-slate-800/90">
+              {!showSidebarLabels ? (
+                <div className="flex flex-col gap-1.5">
                   <button
-                    onClick={() => {
-                      handleResetData();
-                      setShowRoleSwitcher(false);
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-rose-400 hover:bg-rose-950/40 transition"
+                    type="button"
+                    id="btn-sidebar-new-sale"
+                    onClick={handleGlobalNewSale}
+                    title="New Sale"
+                    className="w-full bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-semibold rounded-lg shadow-sm transition flex items-center justify-center p-2 cursor-pointer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset Sample Data</span>
+                    <Plus className="w-4 h-4 shrink-0" />
                   </button>
-                )}
+                  <button
+                    type="button"
+                    id="btn-sidebar-print-barcodes"
+                    onClick={() => {
+                      setShowPrintBarcodesModal(true);
+                      setIsMobileMenuOpen(false);
+                    }}
+                    title="Print QR Labels"
+                    className="w-full bg-slate-800 hover:bg-slate-700 active:scale-95 text-sky-400 hover:text-white rounded-lg border border-slate-700/80 transition flex items-center justify-center p-2 cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4 shrink-0" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    id="btn-sidebar-new-sale"
+                    onClick={handleGlobalNewSale}
+                    title="Create New POS Sale"
+                    className="flex-1 min-w-0 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold rounded-lg shadow-sm transition flex items-center justify-center gap-1 py-2 px-2 text-xs whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t('header.newSale')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-sidebar-print-barcodes"
+                    onClick={() => {
+                      setShowPrintBarcodesModal(true);
+                      setIsMobileMenuOpen(false);
+                    }}
+                    title="Batch print QR labels from scan history & catalog"
+                    className="shrink-0 bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-slate-200 hover:text-white font-semibold rounded-lg border border-slate-700/80 transition flex items-center gap-1.5 py-2 px-2.5 text-xs whitespace-nowrap cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+                    <span>Print QR Labels</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Grouped Navigation Sections */}
+            <div className="flex-1 py-3 px-2 space-y-4 overflow-y-auto">
+              {/* SECTION 1: OPERATIONS */}
+              {hasOperationsSection && (
+              <div>
+                {showSidebarLabels && <div className={sectionHeaderClass}>OPERATIONS</div>}
+                <div className="space-y-0.5">
+                  {canPosTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('pos');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.pos')}
+                      className={navRowClass(activeTab === 'pos')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <ShoppingBag className={`w-4 h-4 shrink-0 ${activeTab === 'pos' ? 'text-white' : 'text-slate-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.pos')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {canInventoryTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('inventory');
+                        setInventoryLowStockOnly(false);
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.inventory')}
+                      className={navRowClass(activeTab === 'inventory')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Package className={`w-4 h-4 shrink-0 ${activeTab === 'inventory' ? 'text-white' : 'text-slate-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.inventory')}</span>}
+                      </span>
+                      {showSidebarLabels && lowStockCount > 0 && (
+                        <span
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveTab('inventory');
+                            setInventoryLowStockOnly(true);
+                            setIsMobileMenuOpen(false);
+                          }}
+                          className={countBadgeClass(activeTab === 'inventory', 'rose')}
+                          title="View low stock items"
+                        >
+                          {lowStockCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  {canPurchasingTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('purchasing');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.purchasing')}
+                      className={navRowClass(activeTab === 'purchasing')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Truck className={`w-4 h-4 shrink-0 ${activeTab === 'purchasing' ? 'text-white' : 'text-emerald-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.purchasing')}</span>}
+                      </span>
+                      {showSidebarLabels && pendingPurchaseOrdersCount > 0 && (
+                        <span className={countBadgeClass(activeTab === 'purchasing', 'amber')}>
+                          {pendingPurchaseOrdersCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  {canStocktakeTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('stocktake');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.stocktake')}
+                      className={navRowClass(activeTab === 'stocktake')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <ClipboardList className={`w-4 h-4 shrink-0 ${activeTab === 'stocktake' ? 'text-white' : 'text-slate-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.stocktake')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {canOnlineOrdersTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('onlineorders');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.ordersDeals')}
+                      className={navRowClass(activeTab === 'onlineorders')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Tag className={`w-4 h-4 shrink-0 ${activeTab === 'onlineorders' ? 'text-white' : 'text-amber-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.ordersDeals')}</span>}
+                      </span>
+                      {showSidebarLabels && pendingOnlineOrdersCount > 0 && (
+                        <span className={countBadgeClass(activeTab === 'onlineorders', 'amber')}>
+                          {pendingOnlineOrdersCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+              )}
+
+              {/* SECTION 2: FINANCE, STAFF & REPORTS */}
+              {hasFinanceSection && (
+              <div className="pt-3 border-t border-slate-800/70">
+                {showSidebarLabels && <div className={sectionHeaderClass}>FINANCE, STAFF &amp; REPORTS</div>}
+                <div className="space-y-0.5">
+                  {canCashMgmtTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('cashmanagement');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.cashInOut')}
+                      className={navRowClass(activeTab === 'cashmanagement')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Landmark className={`w-4 h-4 shrink-0 ${activeTab === 'cashmanagement' ? 'text-white' : 'text-emerald-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.cashInOut')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {canExpensesTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('expenses');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.expenses')}
+                      className={navRowClass(activeTab === 'expenses')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <DollarSign className={`w-4 h-4 shrink-0 ${activeTab === 'expenses' ? 'text-white' : 'text-slate-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.expenses')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {canAttendanceTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('attendance');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.workersLoans')}
+                      className={navRowClass(activeTab === 'attendance')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <UserCheck className={`w-4 h-4 shrink-0 ${activeTab === 'attendance' ? 'text-white' : 'text-emerald-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.workersLoans')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {canContactsTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('contacts');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.contacts')}
+                      className={navRowClass(activeTab === 'contacts')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Users className={`w-4 h-4 shrink-0 ${activeTab === 'contacts' ? 'text-white' : 'text-sky-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.contacts')}</span>}
+                      </span>
+                      {showSidebarLabels && creditCustomersCount > 0 && (
+                        <span className={countBadgeClass(activeTab === 'contacts', 'rose')} title="Customers with unpaid balances">
+                          {creditCustomersCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  {canReportsTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('reports');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.reports')}
+                      className={navRowClass(activeTab === 'reports')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <FileText className={`w-4 h-4 shrink-0 ${activeTab === 'reports' ? 'text-white' : 'text-slate-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.reports')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {canAuditLogsTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('auditlogs');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.auditTrail')}
+                      className={navRowClass(activeTab === 'auditlogs')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <ShieldAlert className={`w-4 h-4 shrink-0 ${activeTab === 'auditlogs' ? 'text-white' : 'text-purple-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.auditTrail')}</span>}
+                      </span>
+                      {showSidebarLabels && auditLogs.length > 0 && (
+                        <span className={countBadgeClass(activeTab === 'auditlogs', 'neutral')}>
+                          {auditLogs.length}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+              )}
+
+              {/* SECTION 3: STOREFRONT, AI & GROWTH */}
+              <div className="pt-3 border-t border-slate-800/70">
+                {showSidebarLabels && <div className={sectionHeaderClass}>STOREFRONT, AI &amp; GROWTH</div>}
+                <div className="space-y-0.5">
+                  {canOnlineStoreTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('onlinestore');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.onlineStore')}
+                      className={navRowClass(activeTab === 'onlinestore')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Globe className={`w-4 h-4 shrink-0 ${activeTab === 'onlinestore' ? 'text-white' : 'text-sky-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.onlineStore')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {canManageBranches && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowStoreManagerModal(true);
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.multiStore')}
+                      className={navRowClass(showStoreManagerModal)}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Building2 className={`w-4 h-4 shrink-0 ${showStoreManagerModal ? 'text-white' : 'text-indigo-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.multiStore')}</span>}
+                      </span>
+                      {showSidebarLabels && stores.length > 0 && (
+                        <span className={countBadgeClass(showStoreManagerModal, 'neutral')}>
+                          {stores.length}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAiAssistantModal(true);
+                      setIsMobileMenuOpen(false);
+                    }}
+                    title="AI Worker Co-Pilot"
+                    className={navRowClass(showAiAssistantModal)}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Sparkles className={`w-4 h-4 shrink-0 ${showAiAssistantModal ? 'text-white' : 'text-amber-400'}`} />
+                      {showSidebarLabels && <span className="truncate whitespace-nowrap">AI Worker Co-Pilot</span>}
+                    </span>
+                  </button>
+
+                  {isShopOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('menu');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title="Share & Menu Hub"
+                      className={navRowClass(activeTab === 'menu')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Share2 className={`w-4 h-4 shrink-0 ${activeTab === 'menu' ? 'text-white' : 'text-sky-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">Share &amp; Menu Hub</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {isShopOwner && (
+                    <button
+                      type="button"
+                      id="btn-sidebar-client-demo"
+                      onClick={() => {
+                        if (isClientDemoMode) {
+                          handleExitClientDemo();
+                        } else {
+                          handleStartClientDemo();
+                        }
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={
+                        isClientDemoMode
+                          ? 'Exit Live Client Demo Sandbox'
+                          : 'Launch isolated Live Client Demo for prospective customers'
+                      }
+                      className={navRowClass(isClientDemoMode)}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Play className={`w-4 h-4 shrink-0 ${isClientDemoMode ? 'text-white' : 'text-emerald-400'}`} />
+                        {showSidebarLabels && (
+                          <span className="truncate whitespace-nowrap">
+                            {isClientDemoMode ? 'Exit Client Demo' : 'Live Client Demo'}
+                          </span>
+                        )}
+                      </span>
+                      {showSidebarLabels && isClientDemoMode && (
+                        <span className="ml-2 shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
+                          Active
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  {isShopOwner && (
+                    <button
+                      type="button"
+                      id="btn-sidebar-suggest-feature"
+                      onClick={() => {
+                        setShowSuggestFeatureModal(true);
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title="Suggest a Feature"
+                      className={navRowClass(showSuggestFeatureModal)}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Lightbulb className={`w-4 h-4 shrink-0 ${showSuggestFeatureModal ? 'text-white' : 'text-amber-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">Suggest a Feature</span>}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* SECTION 4: SYSTEM & ACCOUNT */}
+              <div className="pt-3 border-t border-slate-800/70">
+                {showSidebarLabels && <div className={sectionHeaderClass}>SYSTEM &amp; ACCOUNT</div>}
+                <div className="space-y-0.5">
+                  {canSettingsTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('settings');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.dataSettings')}
+                      className={navRowClass(activeTab === 'settings')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Database className={`w-4 h-4 shrink-0 ${activeTab === 'settings' ? 'text-white' : 'text-slate-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.dataSettings')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {isShopOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCloudSyncModal(true);
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title="Cloud Sync & Share"
+                      className={navRowClass(showCloudSyncModal)}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Cloud className={`w-4 h-4 shrink-0 ${showCloudSyncModal ? 'text-white' : 'text-sky-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">Cloud Sync &amp; Share</span>}
+                      </span>
+                      {showSidebarLabels && (
+                        <span
+                          className={`ml-2 shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-semibold inline-flex items-center gap-1 ${
+                            showCloudSyncModal
+                              ? 'bg-white/20 text-white'
+                              : isCloudLive
+                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                              : 'bg-slate-800 text-slate-300 border border-slate-700'
+                          }`}
+                        >
+                          {isCloudLive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                          {isCloudLive ? 'Live' : 'Local'}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  {isShopOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPlansModal(true);
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title="Plans & Pricing"
+                      className={navRowClass(showPlansModal)}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Award className={`w-4 h-4 shrink-0 ${showPlansModal ? 'text-white' : 'text-amber-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">Plans &amp; Pricing</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {isSuperAdmin && (
+                    <button
+                      type="button"
+                      id="btn-sidebar-super-admin"
+                      onClick={() => {
+                        setShowSuperAdminModal(true);
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title="Manage Subscribers"
+                      className={navRowClass(showSuperAdminModal)}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <ShieldCheck className={`w-4 h-4 shrink-0 ${showSuperAdminModal ? 'text-white' : 'text-sky-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">Manage Subscribers</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    id="btn-sidebar-about-us"
+                    onClick={() => {
+                      setActiveTab('about');
+                      setIsMobileMenuOpen(false);
+                    }}
+                    title="About Us"
+                    className={navRowClass(activeTab === 'about')}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Info className={`w-4 h-4 shrink-0 ${activeTab === 'about' ? 'text-white' : 'text-orange-400'}`} />
+                      {showSidebarLabels && <span className="truncate whitespace-nowrap">About Us</span>}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
-          )}
-        </div>
-      </nav>
+
+            {/* Bottom-Anchored Mode & Account Actions */}
+            <div className="px-2 py-2 border-t border-slate-800 space-y-0.5 bg-slate-900">
+              <button
+                type="button"
+                id="btn-sidebar-switch-to-mobile"
+                onClick={() => {
+                  setDeviceFormat('phone');
+                  setIsMobileMenuOpen(false);
+                }}
+                title="Switch to Mobile Phone View"
+                className={navRowClass(false)}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Smartphone className="w-4 h-4 shrink-0 text-sky-400" />
+                  {showSidebarLabels && <span className="truncate whitespace-nowrap">Mobile Phone View</span>}
+                </span>
+              </button>
+
+              {firebaseUser && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setAllowOfflineOwnerMode(false);
+                    setActiveBranchCloudStoreId(null);
+                    setActiveBranchStoreIdState(null);
+                    setGroupBranches([]);
+                    await signOutFromCloud();
+                  }}
+                  title={firebaseUser.email ? `Sign Out (${firebaseUser.email})` : 'Sign Out'}
+                  className={`w-full flex items-center ${
+                    showSidebarLabels ? 'justify-between px-2.5' : 'justify-center px-2'
+                  } py-2 rounded-lg text-[13px] font-medium transition-colors duration-150 text-slate-300 hover:bg-rose-950/60 hover:text-rose-200 cursor-pointer`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <LogOut className="w-4 h-4 shrink-0 text-rose-400" />
+                    {showSidebarLabels && <span className="truncate whitespace-nowrap">Sign Out</span>}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {/* User Account / Role Switcher Footer */}
+            <div className="p-2.5 border-t border-slate-800 relative">
+              <button
+                type="button"
+                onClick={() => setShowRoleSwitcher(!showRoleSwitcher)}
+                title={`${currentUser.name} (${currentUser.role})`}
+                className={`w-full flex items-center ${
+                  showSidebarLabels ? 'justify-between p-2' : 'justify-center p-1.5'
+                } bg-slate-800/60 hover:bg-slate-800 rounded-xl border border-slate-700/60 transition text-left cursor-pointer`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-full bg-blue-600/30 text-blue-300 flex items-center justify-center text-xs font-bold border border-blue-500/40 shrink-0">
+                    {getUserInitials(currentUser.name)}
+                  </div>
+                  {showSidebarLabels && (
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-white truncate">{currentUser.name}</p>
+                      <p className="text-[10px] uppercase tracking-wider text-slate-400 truncate">
+                        {currentUser.role}
+                      </p>
+                    </div>
+                  )}
+                </div>
+                {showSidebarLabels && <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
+              </button>
+
+              {/* Role selection menu dropdown */}
+              {showRoleSwitcher && (
+                <div className="absolute bottom-16 left-3 right-3 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-2 space-y-1 text-xs z-50">
+                  <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800">
+                    Switch Staff Role
+                  </div>
+                  {allUsers.map((u) => (
+                    <button
+                      key={u.id}
+                      onClick={() => {
+                        setShowRoleSwitcher(false);
+                        if (u.id === currentUser.id) return;
+                        setPinModalTargetUser(u);
+                        setIsTerminalLocked(true);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition ${
+                        u.id === currentUser.id
+                          ? 'bg-blue-600 text-white font-bold'
+                          : 'hover:bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <span className="truncate">{u.name}</span>
+                      <span className="text-[9px] opacity-80 uppercase">{u.role}</span>
+                    </button>
+                  ))}
+                  <div className="pt-1.5 border-t border-slate-800 space-y-1">
+                    {canManageStaff(currentUser) && (
+                      <button
+                        onClick={() => {
+                          setShowRoleSwitcher(false);
+                          setShowStaffModal(true);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-sky-300 hover:bg-sky-950/40 transition font-semibold"
+                      >
+                        <Users className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Manage Workers &amp; PINs</span>
+                      </button>
+                    )}
+
+                    <button
+                      onClick={() => {
+                        setShowRoleSwitcher(false);
+                        setPinModalTargetUser(null);
+                        setIsTerminalLocked(true);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-amber-300 hover:bg-amber-950/40 transition font-semibold"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Lock Terminal (PIN)</span>
+                    </button>
+
+                    {hasRole(currentUser, 'Admin') && (
+                      <button
+                        onClick={() => {
+                          handleResetData();
+                          setShowRoleSwitcher(false);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-rose-400 hover:bg-rose-950/40 transition"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Reset Sample Data</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </nav>
+        );
+      })()}
 
       {/* Main Container */}
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden print-unlock-overflow">
@@ -10319,17 +10697,19 @@ export default function App() {
                               );
                             })}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowMobileHeaderBranchMenu(false);
-                              setShowMultiBranchModal(true);
-                            }}
-                            className="w-full mt-1 pt-1.5 border-t border-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <GitBranch className="w-3 h-3" />
-                            <span>Manage Branches &amp; Group Report</span>
-                          </button>
+                          {canManageBranches && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowMobileHeaderBranchMenu(false);
+                                setShowMultiBranchModal(true);
+                              }}
+                              className="w-full mt-1 pt-1.5 border-t border-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <GitBranch className="w-3 h-3" />
+                              <span>Manage Branches &amp; Group Report</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </>
@@ -10360,62 +10740,64 @@ export default function App() {
                   <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
                   <span>{t('header.sell')}</span>
                 </button>
-                <NetworkStatusBadge onClick={() => setShowCloudSyncModal(true)} />
+                <NetworkStatusBadge onClick={isShopOwner ? () => setShowCloudSyncModal(true) : undefined} />
 
-                <button
-                  type="button"
-                  onClick={() => setShowCloudSyncModal(true)}
-                  title={
-                    cloudSyncStatus === 'quota_exceeded'
-                      ? 'Firestore Daily Quota Reached — Serving from Local Cache Mode'
-                      : cloudSyncStatus === 'offline'
-                      ? 'Serving from Local Cache Mode (Offline)'
-                      : 'Live Cloud Sync & Multi-Phone Share'
-                  }
-                  className={`px-2.5 py-1.5 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm cursor-pointer ${
-                    cloudSyncStatus === 'quota_exceeded'
-                      ? 'bg-amber-950/90 text-amber-200 border-amber-700'
-                      : cloudSyncStatus === 'offline'
-                      ? 'bg-slate-800 text-slate-200 border-slate-700'
-                      : cloudSyncStatus === 'error'
-                      ? 'bg-rose-950/90 text-rose-200 border-rose-700'
-                      : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
-                  }`}
-                >
-                  <Cloud className={`w-3.5 h-3.5 ${
-                    cloudSyncStatus === 'quota_exceeded'
-                      ? 'text-amber-400'
-                      : cloudSyncStatus === 'offline'
-                      ? 'text-slate-400'
-                      : cloudSyncStatus === 'error'
-                      ? 'text-rose-400'
-                      : 'text-sky-400'
-                  }`} />
-                  <span>
-                    {cloudSyncStatus === 'quota_exceeded'
-                      ? 'Local Cache'
-                      : cloudSyncStatus === 'offline'
-                      ? 'Local Mode'
-                      : cloudSyncStatus === 'error'
-                      ? 'Sync Retry'
-                      : cloudSyncStatus === 'syncing'
-                      ? 'Syncing...'
-                      : 'Live Sync'}
-                  </span>
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
+                {isShopOwner && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCloudSyncModal(true)}
+                    title={
                       cloudSyncStatus === 'quota_exceeded'
-                        ? 'bg-amber-400'
+                        ? 'Firestore Daily Quota Reached — Serving from Local Cache Mode'
                         : cloudSyncStatus === 'offline'
-                        ? 'bg-slate-400'
+                        ? 'Serving from Local Cache Mode (Offline)'
+                        : 'Live Cloud Sync & Multi-Phone Share'
+                    }
+                    className={`px-2.5 py-1.5 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm cursor-pointer ${
+                      cloudSyncStatus === 'quota_exceeded'
+                        ? 'bg-amber-950/90 text-amber-200 border-amber-700'
+                        : cloudSyncStatus === 'offline'
+                        ? 'bg-slate-800 text-slate-200 border-slate-700'
                         : cloudSyncStatus === 'error'
-                        ? 'bg-rose-400'
-                        : cloudSyncStatus === 'syncing'
-                        ? 'bg-sky-400 animate-pulse'
-                        : 'bg-emerald-400'
+                        ? 'bg-rose-950/90 text-rose-200 border-rose-700'
+                        : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
                     }`}
-                  />
-                </button>
+                  >
+                    <Cloud className={`w-3.5 h-3.5 ${
+                      cloudSyncStatus === 'quota_exceeded'
+                        ? 'text-amber-400'
+                        : cloudSyncStatus === 'offline'
+                        ? 'text-slate-400'
+                        : cloudSyncStatus === 'error'
+                        ? 'text-rose-400'
+                        : 'text-sky-400'
+                    }`} />
+                    <span>
+                      {cloudSyncStatus === 'quota_exceeded'
+                        ? 'Local Cache'
+                        : cloudSyncStatus === 'offline'
+                        ? 'Local Mode'
+                        : cloudSyncStatus === 'error'
+                        ? 'Sync Retry'
+                        : cloudSyncStatus === 'syncing'
+                        ? 'Syncing...'
+                        : 'Live Sync'}
+                    </span>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        cloudSyncStatus === 'quota_exceeded'
+                          ? 'bg-amber-400'
+                          : cloudSyncStatus === 'offline'
+                          ? 'bg-slate-400'
+                          : cloudSyncStatus === 'error'
+                          ? 'bg-rose-400'
+                          : cloudSyncStatus === 'syncing'
+                          ? 'bg-sky-400 animate-pulse'
+                          : 'bg-emerald-400'
+                      }`}
+                    />
+                  </button>
+                )}
               </div>
 
               <button
@@ -10445,7 +10827,7 @@ export default function App() {
 
           {/* Secondary Strip on Phones (<768px): Dedicated row for Network Status, Sell & Cloud Live Sync */}
           <div className="md:hidden px-3 py-1.5 bg-slate-950/75 border-t border-slate-800/80 flex items-center justify-between gap-2">
-            <NetworkStatusBadge onClick={() => setShowCloudSyncModal(true)} />
+            <NetworkStatusBadge onClick={isShopOwner ? () => setShowCloudSyncModal(true) : undefined} />
 
             <div className="flex items-center gap-1.5 shrink-0">
               <button
@@ -10459,60 +10841,62 @@ export default function App() {
                 <span>{t('header.sell')}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setShowCloudSyncModal(true)}
-                title={
+              {isShopOwner && (
+                <button
+                  type="button"
+                  onClick={() => setShowCloudSyncModal(true)}
+                  title={
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'Firestore Daily Quota Reached — Serving from Local Cache Mode'
+                      : cloudSyncStatus === 'offline'
+                      ? 'Serving from Local Cache Mode (Offline)'
+                      : 'Live Cloud Sync & Multi-Phone Share'
+                  }
+                className={`px-2.5 py-1 rounded-xl border transition flex items-center gap-1.5 text-[11px] font-bold shadow-sm cursor-pointer shrink-0 ${
                   cloudSyncStatus === 'quota_exceeded'
-                    ? 'Firestore Daily Quota Reached — Serving from Local Cache Mode'
+                    ? 'bg-amber-950/90 text-amber-200 border-amber-700'
                     : cloudSyncStatus === 'offline'
-                    ? 'Serving from Local Cache Mode (Offline)'
-                    : 'Live Cloud Sync & Multi-Phone Share'
-                }
-              className={`px-2.5 py-1 rounded-xl border transition flex items-center gap-1.5 text-[11px] font-bold shadow-sm cursor-pointer shrink-0 ${
-                cloudSyncStatus === 'quota_exceeded'
-                  ? 'bg-amber-950/90 text-amber-200 border-amber-700'
-                  : cloudSyncStatus === 'offline'
-                  ? 'bg-slate-800 text-slate-200 border-slate-700'
-                  : cloudSyncStatus === 'error'
-                  ? 'bg-rose-950/90 text-rose-200 border-rose-700'
-                  : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
-              }`}
-            >
-              <Cloud className={`w-3.5 h-3.5 ${
-                cloudSyncStatus === 'quota_exceeded'
-                  ? 'text-amber-400'
-                  : cloudSyncStatus === 'offline'
-                  ? 'text-slate-400'
-                  : cloudSyncStatus === 'error'
-                  ? 'text-rose-400'
-                  : 'text-sky-400'
-              }`} />
-              <span>
-                {cloudSyncStatus === 'quota_exceeded'
-                  ? 'Local Cache'
-                  : cloudSyncStatus === 'offline'
-                  ? 'Local Mode'
-                  : cloudSyncStatus === 'error'
-                  ? 'Sync Retry'
-                  : cloudSyncStatus === 'syncing'
-                  ? 'Syncing...'
-                  : 'Live Sync'}
-              </span>
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  cloudSyncStatus === 'quota_exceeded'
-                    ? 'bg-amber-400'
-                    : cloudSyncStatus === 'offline'
-                    ? 'bg-slate-400'
+                    ? 'bg-slate-800 text-slate-200 border-slate-700'
                     : cloudSyncStatus === 'error'
-                    ? 'bg-rose-400'
-                    : cloudSyncStatus === 'syncing'
-                    ? 'bg-sky-400 animate-pulse'
-                    : 'bg-emerald-400'
+                    ? 'bg-rose-950/90 text-rose-200 border-rose-700'
+                    : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
                 }`}
-              />
-              </button>
+              >
+                <Cloud className={`w-3.5 h-3.5 ${
+                  cloudSyncStatus === 'quota_exceeded'
+                    ? 'text-amber-400'
+                    : cloudSyncStatus === 'offline'
+                    ? 'text-slate-400'
+                    : cloudSyncStatus === 'error'
+                    ? 'text-rose-400'
+                    : 'text-sky-400'
+                }`} />
+                <span>
+                  {cloudSyncStatus === 'quota_exceeded'
+                    ? 'Local Cache'
+                    : cloudSyncStatus === 'offline'
+                    ? 'Local Mode'
+                    : cloudSyncStatus === 'error'
+                    ? 'Sync Retry'
+                    : cloudSyncStatus === 'syncing'
+                    ? 'Syncing...'
+                    : 'Live Sync'}
+                </span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'bg-amber-400'
+                      : cloudSyncStatus === 'offline'
+                      ? 'bg-slate-400'
+                      : cloudSyncStatus === 'error'
+                      ? 'bg-rose-400'
+                      : cloudSyncStatus === 'syncing'
+                      ? 'bg-sky-400 animate-pulse'
+                      : 'bg-emerald-400'
+                  }`}
+                />
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -10563,7 +10947,7 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
             {/* Real-Time Network & Offline Status Indicator */}
-            <NetworkStatusBadge onClick={() => setShowCloudSyncModal(true)} />
+            <NetworkStatusBadge onClick={isShopOwner ? () => setShowCloudSyncModal(true) : undefined} />
 
             {/* Stock Alert & Daily Digest Bell Button */}
             <button
@@ -10597,85 +10981,89 @@ export default function App() {
             </button>
 
             {/* Cloud Sync & Share Across Mobile Phones Button in Top Header */}
-            <button
-              onClick={() => setShowCloudSyncModal(true)}
-              title={
-                cloudSyncStatus === 'quota_exceeded'
-                  ? 'Firestore Daily Quota Reached: Operating smoothly in Local Cache Mode'
-                  : cloudSyncStatus === 'offline'
-                  ? 'Offline Local Cache Mode: Changes stay saved locally until cloud sync resumes'
-                  : cloudSyncStatus === 'error'
-                  ? 'Last cloud sync had an error — click to view details & retry'
-                  : lastSyncedTime
-                  ? `Live Cloud Sync Active (Last synced: ${lastSyncedTime})`
-                  : 'Live Cloud Synchronization & Share with Worker Mobile Phones'
-              }
-              className={`px-3 py-2 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer ${
-                cloudSyncStatus === 'quota_exceeded'
-                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
-                  : cloudSyncStatus === 'offline'
-                  ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
-                  : cloudSyncStatus === 'error'
-                  ? 'bg-rose-50 hover:bg-rose-100 text-rose-900 border-rose-300'
-                  : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
-              }`}
-            >
-              <Cloud className={`w-4 h-4 ${
-                cloudSyncStatus === 'quota_exceeded'
-                  ? 'text-amber-600'
-                  : cloudSyncStatus === 'offline'
-                  ? 'text-slate-600'
-                  : cloudSyncStatus === 'error'
-                  ? 'text-rose-600'
-                  : 'text-sky-600'
-              }`} />
-              <span className="inline">
-                {cloudSyncStatus === 'quota_exceeded'
-                  ? 'Local Cache'
-                  : cloudSyncStatus === 'offline'
-                  ? 'Local Mode'
-                  : cloudSyncStatus === 'error'
-                  ? 'Sync Issue'
-                  : cloudSyncStatus === 'syncing'
-                  ? 'Syncing...'
-                  : 'Live Sync'}
-              </span>
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  cloudSyncStatus === 'quota_exceeded'
-                    ? 'bg-amber-500'
-                    : cloudSyncStatus === 'offline'
-                    ? 'bg-slate-400'
-                    : cloudSyncStatus === 'error'
-                    ? 'bg-rose-500'
-                    : cloudSyncStatus === 'syncing'
-                    ? 'bg-sky-500 animate-pulse'
-                    : 'bg-emerald-500'
-                }`}
+            {isShopOwner && (
+              <button
+                onClick={() => setShowCloudSyncModal(true)}
                 title={
                   cloudSyncStatus === 'quota_exceeded'
-                    ? 'Local Cache Mode (Cloud Quota Reached)'
+                    ? 'Firestore Daily Quota Reached: Operating smoothly in Local Cache Mode'
                     : cloudSyncStatus === 'offline'
-                    ? 'Local Cache Mode (Offline)'
+                    ? 'Offline Local Cache Mode: Changes stay saved locally until cloud sync resumes'
                     : cloudSyncStatus === 'error'
-                    ? 'Sync error — click to retry'
-                    : 'Live Cloud Sync active'
+                    ? 'Last cloud sync had an error — click to view details & retry'
+                    : lastSyncedTime
+                    ? `Live Cloud Sync Active (Last synced: ${lastSyncedTime})`
+                    : 'Live Cloud Synchronization & Share with Worker Mobile Phones'
                 }
-              />
-            </button>
+                className={`px-3 py-2 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer ${
+                  cloudSyncStatus === 'quota_exceeded'
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
+                    : cloudSyncStatus === 'offline'
+                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+                    : cloudSyncStatus === 'error'
+                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-900 border-rose-300'
+                    : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
+                }`}
+              >
+                <Cloud className={`w-4 h-4 ${
+                  cloudSyncStatus === 'quota_exceeded'
+                    ? 'text-amber-600'
+                    : cloudSyncStatus === 'offline'
+                    ? 'text-slate-600'
+                    : cloudSyncStatus === 'error'
+                    ? 'text-rose-600'
+                    : 'text-sky-600'
+                }`} />
+                <span className="inline">
+                  {cloudSyncStatus === 'quota_exceeded'
+                    ? 'Local Cache'
+                    : cloudSyncStatus === 'offline'
+                    ? 'Local Mode'
+                    : cloudSyncStatus === 'error'
+                    ? 'Sync Issue'
+                    : cloudSyncStatus === 'syncing'
+                    ? 'Syncing...'
+                    : 'Live Sync'}
+                </span>
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'bg-amber-500'
+                      : cloudSyncStatus === 'offline'
+                      ? 'bg-slate-400'
+                      : cloudSyncStatus === 'error'
+                      ? 'bg-rose-500'
+                      : cloudSyncStatus === 'syncing'
+                      ? 'bg-sky-500 animate-pulse'
+                      : 'bg-emerald-500'
+                  }`}
+                  title={
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'Local Cache Mode (Cloud Quota Reached)'
+                      : cloudSyncStatus === 'offline'
+                      ? 'Local Cache Mode (Offline)'
+                      : cloudSyncStatus === 'error'
+                      ? 'Sync error — click to retry'
+                      : 'Live Cloud Sync active'
+                  }
+                />
+              </button>
+            )}
 
             {/* Daily Automatic Email Backup (Gmail) Button */}
-            <button
-              type="button"
-              id="btn-header-email-backup"
-              data-feedback="backup"
-              onClick={() => setShowDailyEmailBackupModal(true)}
-              title="Daily Automatic Email Backup (Gmail) & Full JSON Backup"
-              className="px-3 py-2 bg-gradient-to-r from-emerald-600 via-teal-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 text-white rounded-xl border border-emerald-400/70 ring-2 ring-emerald-400/30 transition flex items-center gap-1.5 text-xs font-extrabold shadow-md shadow-emerald-600/25 shrink-0 cursor-pointer active:scale-95"
-            >
-              <Mail className="w-4 h-4 text-amber-200" />
-              <span className="hidden xl:inline">Full Backup</span>
-            </button>
+            {isShopOwner && (
+              <button
+                type="button"
+                id="btn-header-email-backup"
+                data-feedback="backup"
+                onClick={() => setShowDailyEmailBackupModal(true)}
+                title="Daily Automatic Email Backup (Gmail) & Full JSON Backup"
+                className="px-3 py-2 bg-gradient-to-r from-emerald-600 via-teal-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 text-white rounded-xl border border-emerald-400/70 ring-2 ring-emerald-400/30 transition flex items-center gap-1.5 text-xs font-extrabold shadow-md shadow-emerald-600/25 shrink-0 cursor-pointer active:scale-95"
+              >
+                <Mail className="w-4 h-4 text-amber-200" />
+                <span className="hidden xl:inline">Full Backup</span>
+              </button>
+            )}
 
             {/* Button Sound Feedback On/Off Toggle */}
             <button
@@ -10704,114 +11092,118 @@ export default function App() {
             </button>
 
             {/* Multi-Store Branch Selector / 1-Tap Switcher Button */}
-            <div className="relative shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  if (groupBranches.length > 1) {
-                    setShowDesktopBranchMenu((prev) => !prev);
-                  } else {
-                    setShowStoreManagerModal(true);
-                  }
-                }}
-                title="Manage & Switch Multi-Store Branches / Outlets"
-                className="p-2 lg:px-2.5 lg:py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl border border-indigo-200 transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer"
-              >
-                {groupBranches.length > 1 ? (
-                  <GitBranch className="w-4 h-4 text-indigo-600 shrink-0" />
-                ) : (
-                  <Building2 className="w-4 h-4 text-indigo-600 shrink-0" />
-                )}
-                <span className="hidden xl:inline max-w-[120px] truncate">
-                  {displayedStoreName}
-                </span>
-                {groupBranches.length > 1 && <ChevronDown className="w-3.5 h-3.5 text-indigo-600 shrink-0" />}
-              </button>
+            {canManageBranches && (
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (groupBranches.length > 1) {
+                      setShowDesktopBranchMenu((prev) => !prev);
+                    } else {
+                      setShowStoreManagerModal(true);
+                    }
+                  }}
+                  title="Manage & Switch Multi-Store Branches / Outlets"
+                  className="p-2 lg:px-2.5 lg:py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl border border-indigo-200 transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer"
+                >
+                  {groupBranches.length > 1 ? (
+                    <GitBranch className="w-4 h-4 text-indigo-600 shrink-0" />
+                  ) : (
+                    <Building2 className="w-4 h-4 text-indigo-600 shrink-0" />
+                  )}
+                  <span className="hidden xl:inline max-w-[120px] truncate">
+                    {displayedStoreName}
+                  </span>
+                  {groupBranches.length > 1 && <ChevronDown className="w-3.5 h-3.5 text-indigo-600 shrink-0" />}
+                </button>
 
-              {showDesktopBranchMenu && groupBranches.length > 1 && (
-                <div className="absolute right-0 top-full mt-2 w-72 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-2 z-50 text-slate-100 space-y-1.5">
-                  <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-                    <span>Switch Active Branch</span>
-                    <span>{groupBranches.length} Shops</span>
-                  </div>
-                  <div className="max-h-60 overflow-y-auto space-y-1">
-                    {groupBranches.map((br) => {
-                      const isCurrent = br.id === (effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID);
-                      const eff = getEffectiveBranchStatus(br, isOwnerAccount);
-                      return (
-                        <button
-                          key={br.id}
-                          type="button"
-                          onClick={() => {
-                            setShowDesktopBranchMenu(false);
-                            handleSwitchBranchStore(br.id);
-                          }}
-                          className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between gap-2 cursor-pointer transition ${
-                            isCurrent
-                              ? 'bg-sky-600/25 border border-sky-500/40 text-white font-bold'
-                              : 'hover:bg-slate-800 text-slate-200'
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate">{br.branchName || br.storeName}</div>
-                            <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
-                              <span>{br.branchCity || 'Branch'}</span>
-                              <span>•</span>
-                              <span
-                                className={`capitalize font-semibold ${
-                                  eff === 'active'
-                                    ? 'text-emerald-400'
-                                    : eff === 'trial'
-                                    ? 'text-sky-400'
-                                    : 'text-rose-400'
-                                }`}
-                              >
-                                {eff}
-                              </span>
+                {showDesktopBranchMenu && groupBranches.length > 1 && (
+                  <div className="absolute right-0 top-full mt-2 w-72 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-2 z-50 text-slate-100 space-y-1.5">
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                      <span>Switch Active Branch</span>
+                      <span>{groupBranches.length} Shops</span>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto space-y-1">
+                      {groupBranches.map((br) => {
+                        const isCurrent = br.id === (effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID);
+                        const eff = getEffectiveBranchStatus(br, isOwnerAccount);
+                        return (
+                          <button
+                            key={br.id}
+                            type="button"
+                            onClick={() => {
+                              setShowDesktopBranchMenu(false);
+                              handleSwitchBranchStore(br.id);
+                            }}
+                            className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between gap-2 cursor-pointer transition ${
+                              isCurrent
+                                ? 'bg-sky-600/25 border border-sky-500/40 text-white font-bold'
+                                : 'hover:bg-slate-800 text-slate-200'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate">{br.branchName || br.storeName}</div>
+                              <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
+                                <span>{br.branchCity || 'Branch'}</span>
+                                <span>•</span>
+                                <span
+                                  className={`capitalize font-semibold ${
+                                    eff === 'active'
+                                      ? 'text-emerald-400'
+                                      : eff === 'trial'
+                                      ? 'text-sky-400'
+                                      : 'text-rose-400'
+                                  }`}
+                                >
+                                  {eff}
+                                </span>
+                              </div>
                             </div>
-                          </div>
-                          {isCurrent && <Check className="w-4 h-4 text-sky-400 shrink-0" />}
-                        </button>
-                      );
-                    })}
+                            {isCurrent && <Check className="w-4 h-4 text-sky-400 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="pt-1.5 border-t border-slate-800 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDesktopBranchMenu(false);
+                          setShowMultiBranchModal(true);
+                        }}
+                        className="px-2.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <GitBranch className="w-3.5 h-3.5" />
+                        <span>Branch Hub</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDesktopBranchMenu(false);
+                          setShowStoreManagerModal(true);
+                        }}
+                        className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Building2 className="w-3.5 h-3.5" />
+                        <span>Stock Transfers</span>
+                      </button>
+                    </div>
                   </div>
-                  <div className="pt-1.5 border-t border-slate-800 grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowDesktopBranchMenu(false);
-                        setShowMultiBranchModal(true);
-                      }}
-                      className="px-2.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <GitBranch className="w-3.5 h-3.5" />
-                      <span>Branch Hub</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowDesktopBranchMenu(false);
-                        setShowStoreManagerModal(true);
-                      }}
-                      className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Building2 className="w-3.5 h-3.5" />
-                      <span>Stock Transfers</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
 
             {/* Manage Workers (Add, Edit, Delete, PINs) */}
-            <button
-              onClick={() => setShowStaffModal(true)}
-              title="Manage Workers (Add, Edit, Delete) & Terminal PINs"
-              className="p-2 lg:px-2.5 lg:py-2 bg-purple-50 hover:bg-purple-100 text-purple-700 rounded-xl border border-purple-200 transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer"
-            >
-              <Users className="w-4 h-4 text-purple-600 shrink-0" />
-              <span className="hidden xl:inline">Workers</span>
-            </button>
+            {canManageStaff(currentUser) && (
+              <button
+                onClick={() => setShowStaffModal(true)}
+                title="Manage Workers (Add, Edit, Delete) & Terminal PINs"
+                className="p-2 lg:px-2.5 lg:py-2 bg-purple-50 hover:bg-purple-100 text-purple-700 rounded-xl border border-purple-200 transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer"
+              >
+                <Users className="w-4 h-4 text-purple-600 shrink-0" />
+                <span className="hidden xl:inline">Workers</span>
+              </button>
+            )}
 
             {/* Lock Terminal PIN Screen Button */}
             <button
@@ -10953,6 +11345,7 @@ export default function App() {
             onClearQuickDiscount={handleMobileClearQuickDiscount}
             cartSummary={mobileCartSummary}
             canGiveDiscounts={hasWorkerPermission(currentUser, 'canGiveDiscounts')}
+            currentUser={currentUser}
           />
         </div>
 
@@ -11125,6 +11518,7 @@ export default function App() {
           setCloudSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error')
         }
         onPullFromCloud={handlePullFromCloud}
+        onSyncDelta={() => handleSyncDeltaFromCloud(true)}
         onEmergencyRestore={handleRestoreEmergencyBackup}
         masterPin={masterPin}
         requirePinOnStartup={requirePinOnStartup}
@@ -11155,7 +11549,7 @@ export default function App() {
       />
 
       {/* Owner-Only Super Admin Subscribers Control Panel */}
-      {isOwnerAccount && (
+      {isSuperAdmin && (
         <SuperAdminSubscribersModal
           isOpen={showSuperAdminModal}
           onClose={() => setShowSuperAdminModal(false)}

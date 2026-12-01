@@ -15,7 +15,7 @@ import {
   Check
 } from 'lucide-react';
 import { StoreSubscriptionProfile, User } from '../types';
-import { TabKey } from '../utils/permissions';
+import { TabKey, isShopOwnerRole, hasRole } from '../utils/permissions';
 import { OfflineSyncBanner } from './Network/OfflineSyncBanner';
 import { SyncRetryResult } from '../utils/offlineSync';
 import { isLegacyRofaniStoreBrand } from '../lib/cloudSync';
@@ -62,6 +62,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   phoneOrientation,
   phoneModel,
   onSwitchToComputer,
+  currentUser,
   storeName = 'Rofani POS',
   lowStockCount,
   onLockTerminal: _onLockTerminal,
@@ -84,6 +85,8 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   const { dir, t } = useI18n();
   const [showBranchMenu, setShowBranchMenu] = React.useState(false);
   const isLandscape = phoneOrientation === 'landscape';
+  const isShopOwner = isShopOwnerRole(currentUser);
+  const canManageBranches = isShopOwner || hasRole(currentUser, 'Manager');
 
   const getFrameDimensions = () => {
     if (phoneModel === 'galaxyS24') {
@@ -196,7 +199,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
                           );
                         })}
                       </div>
-                      {onOpenMultiBranch && (
+                      {onOpenMultiBranch && canManageBranches && (
                         <button
                           type="button"
                           onClick={() => {
@@ -235,7 +238,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
               <span>{t('header.sell')}</span>
             </button>
 
-            {onOpenCloudSync && (
+            {onOpenCloudSync && isShopOwner && (
               <button
                 type="button"
                 onClick={onOpenCloudSync}
@@ -288,15 +291,17 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => onSelectTab('settings')}
-              className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-300 hover:text-white transition flex items-center justify-center shrink-0 cursor-pointer"
-              title="Settings"
-              aria-label="Settings"
-            >
-              <Settings className="w-3.5 h-3.5 text-slate-300" />
-            </button>
+            {isShopOwner && (
+              <button
+                type="button"
+                onClick={() => onSelectTab('settings')}
+                className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-300 hover:text-white transition flex items-center justify-center shrink-0 cursor-pointer"
+                title="Settings"
+                aria-label="Settings"
+              >
+                <Settings className="w-3.5 h-3.5 text-slate-300" />
+              </button>
+            )}
           </div>
         </header>
 

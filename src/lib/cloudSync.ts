@@ -30,6 +30,7 @@ import {
   OWNER_CLOUD_EMAIL,
   isOwnerCloudUser,
   isSuperAdminEmail,
+  markFirestoreConnectionVerified,
 } from './firebase';
 import { getActiveTenantStoreId, getActiveBranchCloudStoreId, resolveTenantStorageKey } from '../utils/tenantScope';
 import { getIsOnline } from '../utils/offlineSync';
@@ -65,11 +66,15 @@ const DEFAULT_FIRESTORE_WRITE_TIMEOUT_MS = 18000;
 const DEFAULT_FIRESTORE_BATCH_SDK_TIMEOUT_MS = 10000;
 const DEFAULT_FIRESTORE_READ_TIMEOUT_MS = 20000;
 
-export const DEFAULT_COLLECTION_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-export const DEFAULT_SETTINGS_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
-export const DEFAULT_BRANCHES_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const DEFAULT_COLLECTION_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const DEFAULT_SETTINGS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+export const DEFAULT_BRANCHES_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+export const DEFAULT_RANGE_REPORT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const DELTA_CURSOR_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const LIVE_TRANSACTIONS_QUERY_LIMIT = 150;
 export const DEFAULT_TRANSACTIONS_FETCH_LIMIT = 250;
+export const DEFAULT_EXPENSES_FETCH_LIMIT = 150;
+export const DEFAULT_CUSTOMERS_SUPPLIERS_FETCH_LIMIT = 250;
 
 export interface CloudFetchOptions {
   forceRefresh?: boolean;
@@ -80,7 +85,10 @@ export interface CloudFetchOptions {
 }
 
 const SYNC_META_STORAGE_PREFIX = 'rofani_cloud_sync_meta_';
+const DELTA_CURSOR_STORAGE_PREFIX = 'rofani_cloud_delta_cursors_';
 const memorySyncMeta = new Map<string, Record<string, number>>();
+const memoryDeltaCursors = new Map<string, Record<string, { cursor: string; recordedAt: number }>>();
+const storeCollectionMemoryCache = new Map<string, { data: any[]; fetchedAt: number }>();
 
 function getSyncMetaMap(storeId: string): Record<string, number> {
   const mem = memorySyncMeta.get(storeId);
@@ -97,6 +105,146 @@ function getSyncMetaMap(storeId: string): Record<string, number> {
     }
   } catch {}
   return {};
+}
+
+function getDeltaCursorMap(storeId: string): Record<string, { cursor: string; recordedAt: number }> {
+  const mem = memoryDeltaCursors.get(storeId);
+  if (mem) return mem;
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(`${DELTA_CURSOR_STORAGE_PREFIX}${storeId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        memoryDeltaCursors.set(storeId, parsed);
+        return parsed;
+      }
+    }
+  } catch {}
+  return {};
+}
+
+export function getDeltaCursor(storeId: string, channel: string): string | null {
+  const map = getDeltaCursorMap(storeId);
+  const entry = map[channel];
+  if (!entry || !entry.cursor || !entry.recordedAt) return null;
+  if (Date.now() - entry.recordedAt > DELTA_CURSOR_MAX_AGE_MS) {
+    return null;
+  }
+  return entry.cursor;
+}
+
+export function recordDeltaCursor(
+  storeId: string,
+  channel: string,
+  docsOrIso?: Array<{ updatedAt?: string; editedAt?: string; syncedAt?: string }> | string
+): void {
+  const nowIso = new Date().toISOString();
+  let nextCursor = typeof docsOrIso === 'string' && docsOrIso ? docsOrIso : '';
+  if (Array.isArray(docsOrIso)) {
+    let maxMs = 0;
+    for (const d of docsOrIso) {
+      const candidate = d?.updatedAt || d?.editedAt || d?.syncedAt;
+      if (candidate) {
+        const ms = Date.parse(candidate);
+        if (Number.isFinite(ms) && ms > maxMs && ms <= Date.now() + 60000) {
+          maxMs = ms;
+        }
+      }
+    }
+    if (maxMs > 0) {
+      nextCursor = new Date(maxMs).toISOString();
+    }
+  }
+  if (!nextCursor) {
+    nextCursor = getDeltaCursor(storeId, channel) || nowIso;
+  }
+  const existing = getDeltaCursor(storeId, channel);
+  if (existing && Date.parse(existing) > Date.parse(nextCursor)) {
+    nextCursor = existing;
+  }
+  const map = {
+    ...getDeltaCursorMap(storeId),
+    [channel]: { cursor: nextCursor, recordedAt: Date.now() },
+  };
+  memoryDeltaCursors.set(storeId, map);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`${DELTA_CURSOR_STORAGE_PREFIX}${storeId}`, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+export function clearDeltaCursors(storeId?: string, channel?: string): void {
+  const sid = resolveCloudStoreId(storeId);
+  if (!channel) {
+    memoryDeltaCursors.delete(sid);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(`${DELTA_CURSOR_STORAGE_PREFIX}${sid}`);
+      }
+    } catch {}
+    return;
+  }
+  const map = { ...getDeltaCursorMap(sid) };
+  delete map[channel];
+  memoryDeltaCursors.set(sid, map);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`${DELTA_CURSOR_STORAGE_PREFIX}${sid}`, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+function getMemoryCachedCollection<T>(
+  storeId: string,
+  channel: string,
+  maxAgeMs: number = DEFAULT_COLLECTION_CACHE_TTL_MS
+): T[] | null {
+  const entry = storeCollectionMemoryCache.get(`${storeId}::${channel}`);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt >= maxAgeMs) return null;
+  return entry.data as T[];
+}
+
+function setMemoryCachedCollection<T>(storeId: string, channel: string, data: T[]): void {
+  storeCollectionMemoryCache.set(`${storeId}::${channel}`, {
+    data,
+    fetchedAt: Date.now(),
+  });
+}
+
+function mergeUniqueById<T extends { id: string }>(baseList: T[], incomingList: T[]): T[] {
+  if (!incomingList || incomingList.length === 0) return baseList;
+  const map = new Map<string, T>();
+  baseList.forEach((item) => {
+    if (item?.id) map.set(item.id, item);
+  });
+  incomingList.forEach((item) => {
+    if (item?.id) map.set(item.id, item);
+  });
+  return Array.from(map.values());
+}
+
+export function getStoreCacheSummary(storeId?: string): {
+  storeId: string;
+  lastProductSyncAt: number;
+  lastSalesSyncAt: number;
+  lastExpensesSyncAt: number;
+  lastSettingsSyncAt: number;
+  hasDeltaCursors: boolean;
+} {
+  const sid = resolveCloudStoreId(storeId);
+  const meta = getSyncMetaMap(sid);
+  const cursors = getDeltaCursorMap(sid);
+  return {
+    storeId: sid,
+    lastProductSyncAt: Number(meta.products || 0),
+    lastSalesSyncAt: Number(meta.transactions || 0),
+    lastExpensesSyncAt: Number(meta.expenses || 0),
+    lastSettingsSyncAt: Number(meta.settings_bundle || 0),
+    hasDeltaCursors: Object.keys(cursors).length > 0,
+  };
 }
 
 export function getCollectionLastSyncedAt(storeId: string, channel: string): number {
@@ -118,6 +266,12 @@ export function invalidateStoreSyncCache(storeId?: string, channel?: string): vo
   const sid = resolveCloudStoreId(storeId);
   if (!channel) {
     memorySyncMeta.delete(sid);
+    for (const key of Array.from(storeCollectionMemoryCache.keys())) {
+      if (key.startsWith(`${sid}::`)) {
+        storeCollectionMemoryCache.delete(key);
+      }
+    }
+    clearDeltaCursors(sid);
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.removeItem(`${SYNC_META_STORAGE_PREFIX}${sid}`);
@@ -128,6 +282,8 @@ export function invalidateStoreSyncCache(storeId?: string, channel?: string): vo
   const map = { ...getSyncMetaMap(sid) };
   delete map[channel];
   memorySyncMeta.set(sid, map);
+  storeCollectionMemoryCache.delete(`${sid}::${channel}`);
+  clearDeltaCursors(sid, channel);
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(`${SYNC_META_STORAGE_PREFIX}${sid}`, JSON.stringify(map));
@@ -389,11 +545,18 @@ export function subscribeToProducts(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('products', sid);
   const colRef = getScopedCollectionRef('products', sid);
+  const hasCachedProducts = readCachedLocalArray<Product>('retail_pos_products', sid).length > 0;
+  const deltaCursor = hasCachedProducts ? getDeltaCursor(sid, 'products') : null;
+  const targetQuery: Query<DocumentData> = deltaCursor
+    ? query(colRef, where('updatedAt', '>', deltaCursor))
+    : colRef;
+  const channelKey = deltaCursor ? `${sid}::products::delta_${deltaCursor.slice(0, 19)}` : `${sid}::products`;
+
   return subscribeSharedChannel<Product[]>(
-    `${sid}::products`,
+    channelKey,
     (emit, emitError) =>
       onSnapshot(
-        colRef,
+        targetQuery,
         (snapshot) => {
           const loaded: Product[] = [];
           if (!snapshot.empty) {
@@ -401,8 +564,22 @@ export function subscribeToProducts(
               loaded.push({ id: d.id, ...d.data() } as Product);
             });
           }
+          markFirestoreConnectionVerified();
           markCollectionSynced(sid, 'products');
-          emit(loaded);
+          if (loaded.length > 0) {
+            recordDeltaCursor(sid, 'products', loaded);
+            if (deltaCursor) {
+              const base = getMemoryCachedCollection<Product>(sid, 'products', DELTA_CURSOR_MAX_AGE_MS)
+                || readCachedLocalArray<Product>('retail_pos_products', sid);
+              setMemoryCachedCollection(sid, 'products', mergeUniqueById(base, loaded));
+            } else {
+              setMemoryCachedCollection(sid, 'products', loaded);
+            }
+            emit(loaded);
+          } else if (!deltaCursor) {
+            recordDeltaCursor(sid, 'products', new Date().toISOString());
+            emit(loaded);
+          }
         },
         (error) => {
           handleFirestoreError(error, OperationType.LIST, path);
@@ -727,6 +904,7 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
     snap.forEach((d) => {
       loaded.push({ id: d.id, ...d.data() } as T);
     });
+    markFirestoreConnectionVerified();
     return loaded;
   } catch (error) {
     if (
@@ -737,10 +915,12 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
     ) {
       try {
         console.warn(`[${collectionPath}] SDK getDocs stalled, using HTTPS REST read fallback...`);
-        return await fetchCollectionViaRest<T>(collectionPath, operationLabel, {
+        const restLoaded = await fetchCollectionViaRest<T>(collectionPath, operationLabel, {
           limitCount: queryOptions?.limitCount,
           orderByField: queryOptions?.orderByField,
         });
+        markFirestoreConnectionVerified();
+        return restLoaded;
       } catch (restError) {
         handleFirestoreError(restError, OperationType.LIST, collectionPath);
         throw restError;
@@ -759,28 +939,41 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   options?: CloudFetchOptions & { orderByField?: string }
 ): Promise<T[]> {
   const sid = resolveCloudStoreId(storeId);
-  const cachedLocal = readCachedLocalArray<T>(localStorageKey, sid);
   const maxAgeMs = options?.maxAgeMs ?? DEFAULT_COLLECTION_CACHE_TTL_MS;
+  const memCached = getMemoryCachedCollection<T>(sid, subCollectionName, maxAgeMs);
+  const cachedLocal = memCached && memCached.length > 0 ? memCached : readCachedLocalArray<T>(localStorageKey, sid);
 
-  // Serve directly from local cache if quota-locked, offline, or fresh within TTL
+  // Serve directly from memory / localStorage cache if quota-locked, offline, or fresh within TTL
   if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
     return cachedLocal;
   }
   if (!options?.forceRefresh && cachedLocal.length > 0 && isCollectionCacheFresh(sid, subCollectionName, maxAgeMs)) {
+    setMemoryCachedCollection(sid, subCollectionName, cachedLocal);
     return cachedLocal;
   }
 
+  const effectiveLimit = options?.fullHistory ? undefined : options?.limitCount;
   const loaded = await fetchCollectionWithFallback<T>(
     getScopedCollectionPath(subCollectionName, sid),
     operationLabel,
     {
-      limitCount: options?.fullHistory ? undefined : options?.limitCount,
+      limitCount: effectiveLimit,
       orderByField: options?.orderByField,
       bypassQuotaLock: options?.bypassQuotaLock,
     }
   );
+  const finalList =
+    effectiveLimit && cachedLocal.length > 0
+      ? mergeUniqueById(cachedLocal, loaded)
+      : loaded;
+  setMemoryCachedCollection(sid, subCollectionName, finalList);
   markCollectionSynced(sid, subCollectionName);
-  return loaded;
+  recordDeltaCursor(
+    sid,
+    subCollectionName,
+    loaded.length > 0 ? (loaded as any[]) : new Date().toISOString()
+  );
+  return finalList;
 }
 
 // Direct on-demand retrieval of products from Cloud Firestore (with TTL & quota cache)
@@ -1111,7 +1304,14 @@ export async function batchSaveTransactionsToCloud(
   onProgress?: (uploadedCount: number, totalCount: number, batchIndex: number, totalBatches: number) => void,
   storeId?: string
 ): Promise<number> {
-  return batchSaveCollectionToCloud('transactions', transactions, (tx) => cleanForFirestore(tx), onProgress, storeId);
+  const nowIso = new Date().toISOString();
+  return batchSaveCollectionToCloud(
+    'transactions',
+    transactions,
+    (tx) => cleanForFirestore({ ...tx, updatedAt: tx.updatedAt || tx.editedAt || nowIso }),
+    onProgress,
+    storeId
+  );
 }
 
 export async function batchSaveCustomersToCloud(
@@ -1119,7 +1319,14 @@ export async function batchSaveCustomersToCloud(
   onProgress?: (uploadedCount: number, totalCount: number, batchIndex: number, totalBatches: number) => void,
   storeId?: string
 ): Promise<number> {
-  return batchSaveCollectionToCloud('customers', customers, (c) => cleanForFirestore(c), onProgress, storeId);
+  const nowIso = new Date().toISOString();
+  return batchSaveCollectionToCloud(
+    'customers',
+    customers,
+    (c) => cleanForFirestore({ ...c, updatedAt: (c as any).updatedAt || nowIso }),
+    onProgress,
+    storeId
+  );
 }
 
 export async function batchSaveSuppliersToCloud(
@@ -1127,7 +1334,14 @@ export async function batchSaveSuppliersToCloud(
   onProgress?: (uploadedCount: number, totalCount: number, batchIndex: number, totalBatches: number) => void,
   storeId?: string
 ): Promise<number> {
-  return batchSaveCollectionToCloud('suppliers', suppliers, (s) => cleanForFirestore(s), onProgress, storeId);
+  const nowIso = new Date().toISOString();
+  return batchSaveCollectionToCloud(
+    'suppliers',
+    suppliers,
+    (s) => cleanForFirestore({ ...s, updatedAt: (s as any).updatedAt || nowIso }),
+    onProgress,
+    storeId
+  );
 }
 
 export async function batchSaveExpensesToCloud(
@@ -1135,7 +1349,14 @@ export async function batchSaveExpensesToCloud(
   onProgress?: (uploadedCount: number, totalCount: number, batchIndex: number, totalBatches: number) => void,
   storeId?: string
 ): Promise<number> {
-  return batchSaveCollectionToCloud('expenses', expenses, (e) => cleanForFirestore(e), onProgress, storeId);
+  const nowIso = new Date().toISOString();
+  return batchSaveCollectionToCloud(
+    'expenses',
+    expenses,
+    (e) => cleanForFirestore({ ...e, updatedAt: e.updatedAt || nowIso }),
+    onProgress,
+    storeId
+  );
 }
 
 // ---------------- TRANSACTIONS (SALES) LIVE SYNC ----------------
@@ -1147,6 +1368,7 @@ export async function commitSaleToCloudBatch(
   storeId?: string
 ): Promise<void> {
   const sid = resolveCloudStoreId(storeId);
+  const nowIso = new Date().toISOString();
   try {
     const batch = writeBatch(db);
 
@@ -1155,7 +1377,8 @@ export async function commitSaleToCloudBatch(
       txRef,
       cleanForFirestore({
         ...tx,
-        syncedAt: new Date().toISOString(),
+        updatedAt: tx.updatedAt || tx.editedAt || nowIso,
+        syncedAt: nowIso,
       }),
       { merge: true }
     );
@@ -1238,9 +1461,17 @@ export function subscribeToTransactions(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('transactions', sid);
   const colRef = getScopedCollectionRef('transactions', sid);
-  const scopedQuery = query(colRef, orderBy('date', 'desc'), limit(LIVE_TRANSACTIONS_QUERY_LIMIT));
+  const hasCachedSales = readCachedLocalArray<Transaction>('retail_pos_transactions', sid).length > 0;
+  const deltaCursor = hasCachedSales ? getDeltaCursor(sid, 'transactions') : null;
+  const scopedQuery = deltaCursor
+    ? query(colRef, where('updatedAt', '>', deltaCursor))
+    : query(colRef, orderBy('date', 'desc'), limit(LIVE_TRANSACTIONS_QUERY_LIMIT));
+  const channelKey = deltaCursor
+    ? `${sid}::transactions_delta_${deltaCursor.slice(0, 19)}`
+    : `${sid}::transactions_live_${LIVE_TRANSACTIONS_QUERY_LIMIT}`;
+
   return subscribeSharedChannel<Transaction[]>(
-    `${sid}::transactions_live_${LIVE_TRANSACTIONS_QUERY_LIMIT}`,
+    channelKey,
     (emit, emitError) =>
       onSnapshot(
         scopedQuery,
@@ -1252,8 +1483,22 @@ export function subscribeToTransactions(
             });
             loaded.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
           }
+          markFirestoreConnectionVerified();
           markCollectionSynced(sid, 'transactions');
-          emit(loaded);
+          if (loaded.length > 0) {
+            recordDeltaCursor(sid, 'transactions', loaded);
+            if (deltaCursor) {
+              const base = getMemoryCachedCollection<Transaction>(sid, 'transactions', DELTA_CURSOR_MAX_AGE_MS)
+                || readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
+              setMemoryCachedCollection(sid, 'transactions', mergeUniqueById(base, loaded));
+            } else {
+              setMemoryCachedCollection(sid, 'transactions', loaded);
+            }
+            emit(loaded);
+          } else if (!deltaCursor) {
+            recordDeltaCursor(sid, 'transactions', new Date().toISOString());
+            emit(loaded);
+          }
         },
         (error) => {
           handleFirestoreError(error, OperationType.LIST, path);
@@ -1265,12 +1510,72 @@ export function subscribeToTransactions(
   );
 }
 
+export async function fetchTransactionsByDateRangeFromCloud(
+  storeId: string | undefined,
+  startIso: string,
+  endIso: string,
+  options?: { forceRefresh?: boolean; limitCount?: number; bypassQuotaLock?: boolean }
+): Promise<Transaction[]> {
+  const sid = resolveCloudStoreId(storeId);
+  const startDay = startIso.slice(0, 10);
+  const endDay = endIso.slice(0, 10);
+  const rangeChannel = `range_tx_${startDay}_${endDay}`;
+  const cachedLocal = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  const filterLocal = (items: Transaction[]) =>
+    items
+      .filter((tx) => {
+        const ms = Date.parse(tx.date);
+        return Number.isFinite(ms) && (!Number.isFinite(startMs) || ms >= startMs) && (!Number.isFinite(endMs) || ms <= endMs);
+      })
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+    return filterLocal(cachedLocal);
+  }
+  if (!options?.forceRefresh && isCollectionCacheFresh(sid, rangeChannel, DEFAULT_RANGE_REPORT_CACHE_TTL_MS)) {
+    const mem = getMemoryCachedCollection<Transaction>(sid, rangeChannel, DEFAULT_RANGE_REPORT_CACHE_TTL_MS);
+    return mem || filterLocal(cachedLocal);
+  }
+
+  const colRef = getScopedCollectionRef('transactions', sid);
+  const path = getScopedCollectionPath('transactions', sid);
+  const rangeLimit = Math.max(50, Math.min(options?.limitCount ?? 500, 1000));
+  try {
+    const q = query(
+      colRef,
+      where('date', '>=', startIso),
+      where('date', '<=', endIso),
+      orderBy('date', 'desc'),
+      limit(rangeLimit)
+    );
+    const snap = await withFirestoreTimeout(getDocs(q), 'fetching sales for selected date range', 10000);
+    const fetched: Transaction[] = [];
+    snap.forEach((d) => {
+      fetched.push({ id: d.id, ...d.data() } as Transaction);
+    });
+    fetched.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    markFirestoreConnectionVerified();
+    markCollectionSynced(sid, rangeChannel);
+    setMemoryCachedCollection(sid, rangeChannel, fetched);
+    return fetched;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return filterLocal(cachedLocal);
+  }
+}
+
 export async function saveTransactionToCloud(tx: Transaction, storeId?: string): Promise<void> {
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('transactions', sid)}/${tx.id}`;
+  const nowIso = new Date().toISOString();
   try {
     const docRef = getScopedDocRef('transactions', tx.id, sid);
-    const cleaned = cleanForFirestore(tx);
+    const cleaned = cleanForFirestore({
+      ...tx,
+      updatedAt: tx.updatedAt || tx.editedAt || nowIso,
+    });
     await withFirestoreTimeout(
       setDoc(docRef, cleaned, { merge: true }),
       `saving sale ${tx.receiptNumber || tx.id}`
@@ -1315,6 +1620,7 @@ export function subscribeToCustomers(
               loaded.push({ id: d.id, ...d.data() } as Customer);
             });
           }
+          markFirestoreConnectionVerified();
           markCollectionSynced(sid, 'customers');
           if (loaded.length > 0) emit(loaded);
         },
@@ -1333,7 +1639,10 @@ export async function saveCustomerToCloud(cust: Customer, storeId?: string): Pro
   const path = `${getScopedCollectionPath('customers', sid)}/${cust.id}`;
   try {
     const docRef = getScopedDocRef('customers', cust.id, sid);
-    const cleaned = cleanForFirestore(cust);
+    const cleaned = cleanForFirestore({
+      ...cust,
+      updatedAt: (cust as any).updatedAt || new Date().toISOString(),
+    });
     await withFirestoreTimeout(
       setDoc(docRef, cleaned, { merge: true }),
       `saving customer ${cust.name || cust.id}`
@@ -1365,7 +1674,10 @@ export async function fetchCustomersFromCloud(
     'retail_pos_customers',
     'fetching customers from Cloud Firestore',
     storeId,
-    options
+    {
+      ...options,
+      limitCount: options?.fullHistory ? undefined : (options?.limitCount ?? DEFAULT_CUSTOMERS_SUPPLIERS_FETCH_LIMIT),
+    }
   );
 }
 
@@ -1391,6 +1703,7 @@ export function subscribeToSuppliers(
               loaded.push({ id: d.id, ...d.data() } as Supplier);
             });
           }
+          markFirestoreConnectionVerified();
           markCollectionSynced(sid, 'suppliers');
           if (loaded.length > 0) emit(loaded);
         },
@@ -1409,7 +1722,10 @@ export async function saveSupplierToCloud(supp: Supplier, storeId?: string): Pro
   const path = `${getScopedCollectionPath('suppliers', sid)}/${supp.id}`;
   try {
     const docRef = getScopedDocRef('suppliers', supp.id, sid);
-    const cleaned = cleanForFirestore(supp);
+    const cleaned = cleanForFirestore({
+      ...supp,
+      updatedAt: (supp as any).updatedAt || new Date().toISOString(),
+    });
     await withFirestoreTimeout(
       setDoc(docRef, cleaned, { merge: true }),
       `saving supplier ${supp.name || supp.id}`
@@ -1441,7 +1757,10 @@ export async function fetchSuppliersFromCloud(
     'retail_pos_suppliers',
     'fetching suppliers from Cloud Firestore',
     storeId,
-    options
+    {
+      ...options,
+      limitCount: options?.fullHistory ? undefined : (options?.limitCount ?? DEFAULT_CUSTOMERS_SUPPLIERS_FETCH_LIMIT),
+    }
   );
 }
 
@@ -1455,11 +1774,20 @@ export function subscribeToExpenses(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('expenses', sid);
   const colRef = getScopedCollectionRef('expenses', sid);
+  const hasCachedExpenses = readCachedLocalArray<Expense>('retail_pos_expenses', sid).length > 0;
+  const deltaCursor = hasCachedExpenses ? getDeltaCursor(sid, 'expenses') : null;
+  const scopedQuery: Query<DocumentData> = deltaCursor
+    ? query(colRef, where('updatedAt', '>', deltaCursor))
+    : query(colRef, orderBy('date', 'desc'), limit(DEFAULT_EXPENSES_FETCH_LIMIT));
+  const channelKey = deltaCursor
+    ? `${sid}::expenses_delta_${deltaCursor.slice(0, 19)}`
+    : `${sid}::expenses_live_${DEFAULT_EXPENSES_FETCH_LIMIT}`;
+
   return subscribeSharedChannel<Expense[]>(
-    `${sid}::expenses`,
+    channelKey,
     (emit, emitError) =>
       onSnapshot(
-        colRef,
+        scopedQuery,
         (snapshot) => {
           const loaded: Expense[] = [];
           if (!snapshot.empty) {
@@ -1467,8 +1795,14 @@ export function subscribeToExpenses(
               loaded.push({ id: d.id, ...d.data() } as Expense);
             });
           }
+          markFirestoreConnectionVerified();
           markCollectionSynced(sid, 'expenses');
-          if (loaded.length > 0) emit(loaded);
+          if (loaded.length > 0) {
+            recordDeltaCursor(sid, 'expenses', loaded);
+            emit(loaded);
+          } else if (!deltaCursor) {
+            recordDeltaCursor(sid, 'expenses', new Date().toISOString());
+          }
         },
         (error) => {
           handleFirestoreError(error, OperationType.LIST, path);
@@ -1485,7 +1819,10 @@ export async function saveExpenseToCloud(exp: Expense, storeId?: string): Promis
   const path = `${getScopedCollectionPath('expenses', sid)}/${exp.id}`;
   try {
     const docRef = getScopedDocRef('expenses', exp.id, sid);
-    const cleaned = cleanForFirestore(exp);
+    const cleaned = cleanForFirestore({
+      ...exp,
+      updatedAt: exp.updatedAt || new Date().toISOString(),
+    });
     await withFirestoreTimeout(setDoc(docRef, cleaned, { merge: true }), `saving expense ${exp.id}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1514,11 +1851,71 @@ export async function fetchExpensesFromCloud(
     'retail_pos_expenses',
     'fetching expenses from Cloud Firestore',
     storeId,
-    options
+    {
+      ...options,
+      orderByField: 'date',
+      limitCount: options?.fullHistory ? undefined : (options?.limitCount ?? DEFAULT_EXPENSES_FETCH_LIMIT),
+    }
   );
   const sorted = [...loaded];
   sorted.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   return sorted;
+}
+
+export async function fetchExpensesByDateRangeFromCloud(
+  storeId: string | undefined,
+  startIso: string,
+  endIso: string,
+  options?: { forceRefresh?: boolean; limitCount?: number; bypassQuotaLock?: boolean }
+): Promise<Expense[]> {
+  const sid = resolveCloudStoreId(storeId);
+  const startDay = startIso.slice(0, 10);
+  const endDay = endIso.slice(0, 10);
+  const rangeChannel = `range_exp_${startDay}_${endDay}`;
+  const cachedLocal = readCachedLocalArray<Expense>('retail_pos_expenses', sid);
+  const startMs = Date.parse(startDay);
+  const endMs = Date.parse(`${endDay}T23:59:59.999Z`);
+  const filterLocal = (items: Expense[]) =>
+    items
+      .filter((exp) => {
+        const ms = Date.parse(exp.date);
+        return Number.isFinite(ms) && (!Number.isFinite(startMs) || ms >= startMs) && (!Number.isFinite(endMs) || ms <= endMs);
+      })
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+    return filterLocal(cachedLocal);
+  }
+  if (!options?.forceRefresh && isCollectionCacheFresh(sid, rangeChannel, DEFAULT_RANGE_REPORT_CACHE_TTL_MS)) {
+    const mem = getMemoryCachedCollection<Expense>(sid, rangeChannel, DEFAULT_RANGE_REPORT_CACHE_TTL_MS);
+    return mem || filterLocal(cachedLocal);
+  }
+
+  const colRef = getScopedCollectionRef('expenses', sid);
+  const path = getScopedCollectionPath('expenses', sid);
+  const rangeLimit = Math.max(50, Math.min(options?.limitCount ?? 300, 1000));
+  try {
+    const q = query(
+      colRef,
+      where('date', '>=', startDay),
+      where('date', '<=', `${endDay}T23:59:59.999Z`),
+      orderBy('date', 'desc'),
+      limit(rangeLimit)
+    );
+    const snap = await withFirestoreTimeout(getDocs(q), 'fetching expenses for selected date range', 10000);
+    const fetched: Expense[] = [];
+    snap.forEach((d) => {
+      fetched.push({ id: d.id, ...d.data() } as Expense);
+    });
+    fetched.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    markFirestoreConnectionVerified();
+    markCollectionSynced(sid, rangeChannel);
+    setMemoryCachedCollection(sid, rangeChannel, fetched);
+    return fetched;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return filterLocal(cachedLocal);
+  }
 }
 
 // ---------------- RESTOCK RECORDS LIVE SYNC ----------------
@@ -1543,6 +1940,7 @@ export function subscribeToRestockRecords(
               loaded.push({ id: d.id, ...d.data() } as RestockRecord);
             });
           }
+          markFirestoreConnectionVerified();
           markCollectionSynced(sid, 'restock_records');
           if (loaded.length > 0) emit(loaded);
         },
@@ -1561,7 +1959,10 @@ export async function saveRestockRecordToCloud(rec: RestockRecord, storeId?: str
   const path = `${getScopedCollectionPath('restock_records', sid)}/${rec.id}`;
   try {
     const docRef = getScopedDocRef('restock_records', rec.id, sid);
-    const cleaned = cleanForFirestore(rec);
+    const cleaned = cleanForFirestore({
+      ...rec,
+      updatedAt: (rec as any).updatedAt || new Date().toISOString(),
+    });
     await withFirestoreTimeout(setDoc(docRef, cleaned, { merge: true }), `saving restock record ${rec.id}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -2246,11 +2647,18 @@ export function subscribeToUsers(
   const sid = resolveCloudStoreId(storeId);
   const path = getScopedCollectionPath('users', sid);
   const colRef = getScopedCollectionRef('users', sid);
+  const hasCachedUsers = readCachedLocalArray<User>('retail_pos_users', sid).length > 0;
+  const deltaCursor = hasCachedUsers ? getDeltaCursor(sid, 'users') : null;
+  const targetQuery: Query<DocumentData> = deltaCursor
+    ? query(colRef, where('updatedAt', '>', deltaCursor))
+    : colRef;
+  const channelKey = deltaCursor ? `${sid}::users::delta_${deltaCursor.slice(0, 19)}` : `${sid}::users`;
+
   return subscribeSharedChannel<User[]>(
-    `${sid}::users`,
+    channelKey,
     (emit, emitError) =>
       onSnapshot(
-        colRef,
+        targetQuery,
         (snapshot) => {
           const loaded: User[] = [];
           if (!snapshot.empty) {
@@ -2258,8 +2666,14 @@ export function subscribeToUsers(
               loaded.push({ id: d.id, ...d.data() } as User);
             });
           }
+          markFirestoreConnectionVerified();
           markCollectionSynced(sid, 'users');
-          if (loaded.length > 0) emit(loaded);
+          if (loaded.length > 0) {
+            recordDeltaCursor(sid, 'users', loaded);
+            emit(loaded);
+          } else if (!deltaCursor) {
+            recordDeltaCursor(sid, 'users', new Date().toISOString());
+          }
         },
         (error) => {
           handleFirestoreError(error, OperationType.LIST, path);
@@ -2276,7 +2690,10 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
   const path = `${getScopedCollectionPath('users', sid)}/${user.id}`;
   try {
     const docRef = getScopedDocRef('users', user.id, sid);
-    const cleaned = cleanForFirestore(user);
+    const cleaned = cleanForFirestore({
+      ...user,
+      updatedAt: user.updatedAt || new Date().toISOString(),
+    });
     await withFirestoreTimeout(
       setDoc(docRef, cleaned, { merge: true }),
       `saving staff user ${user.name || user.id}`
@@ -2301,8 +2718,15 @@ export async function deleteUserFromCloud(userId: string, storeId?: string): Pro
 
 export async function bulkUploadUsersToCloud(users: User[], storeId?: string): Promise<number> {
   if (!users || users.length === 0) return 0;
+  const nowIso = new Date().toISOString();
   try {
-    return await batchSaveCollectionToCloud('users', users, (u) => cleanForFirestore(u), undefined, storeId);
+    return await batchSaveCollectionToCloud(
+      'users',
+      users,
+      (u) => cleanForFirestore({ ...u, updatedAt: u.updatedAt || nowIso }),
+      undefined,
+      storeId
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `${getScopedCollectionPath('users', storeId)}/batch`);
     throw error;
@@ -2376,27 +2800,36 @@ export async function saveAuditLogToCloud(log: SensitiveActionLog, storeId?: str
 
 const storeProfileMemoryCache = new Map<string, { profile: StoreSubscriptionProfile | null; fetchedAt: number }>();
 
+function readLocalCachedStoreProfile(storeId: string): StoreSubscriptionProfile | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem('rofani_pos_store_profile');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.id === storeId) return parsed as StoreSubscriptionProfile;
+      }
+    }
+  } catch {}
+  return null;
+}
+
 export async function fetchStoreProfile(
   storeId: string,
   options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
 ): Promise<StoreSubscriptionProfile | null> {
   const path = `stores/${storeId}`;
   const mem = storeProfileMemoryCache.get(storeId);
-  if (!options?.forceRefresh && mem && Date.now() - mem.fetchedAt < 2 * 60 * 1000) {
+  if (!options?.forceRefresh && mem && Date.now() - mem.fetchedAt < DEFAULT_COLLECTION_CACHE_TTL_MS) {
     return mem.profile;
+  }
+  const localCached = readLocalCachedStoreProfile(storeId);
+  if (!options?.forceRefresh && localCached && isCollectionCacheFresh(storeId, 'store_profile', DEFAULT_COLLECTION_CACHE_TTL_MS)) {
+    storeProfileMemoryCache.set(storeId, { profile: localCached, fetchedAt: Date.now() });
+    return localCached;
   }
   if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
     if (mem) return mem.profile;
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        const raw = window.localStorage.getItem('rofani_pos_store_profile');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed?.id === storeId) return parsed as StoreSubscriptionProfile;
-        }
-      }
-    } catch {}
-    return null;
+    return localCached;
   }
   try {
     const snap = await withFirestoreTimeout(
@@ -2404,6 +2837,7 @@ export async function fetchStoreProfile(
       `fetching store profile ${storeId}`,
       3000
     );
+    markFirestoreConnectionVerified();
     if (!snap.exists()) {
       storeProfileMemoryCache.set(storeId, { profile: null, fetchedAt: Date.now() });
       return null;
@@ -2420,6 +2854,8 @@ export async function fetchStoreProfile(
     return resolved;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+    if (mem?.profile) return mem.profile;
+    if (localCached) return localCached;
     throw error;
   }
 }
@@ -2437,6 +2873,7 @@ export function subscribeToStoreProfile(
       onSnapshot(
         docRef,
         (snapshot) => {
+          markFirestoreConnectionVerified();
           if (!snapshot.exists()) {
             storeProfileMemoryCache.set(storeId, { profile: null, fetchedAt: Date.now() });
             emit(null);
@@ -2878,7 +3315,10 @@ export async function reconcileIncomingReferralRewards(storeId: string): Promise
   latestReferredStoreName?: string;
   updatedProfile?: StoreSubscriptionProfile;
 }> {
-  if (!storeId) {
+  if (!storeId || !canAttemptCloudRead()) {
+    return { newlyAppliedCount: 0, totalBonusDays: 0 };
+  }
+  if (isCollectionCacheFresh(storeId, 'referral_rewards', 30 * 60 * 1000)) {
     return { newlyAppliedCount: 0, totalBonusDays: 0 };
   }
 
@@ -2889,6 +3329,7 @@ export async function reconcileIncomingReferralRewards(storeId: string): Promise
       'checking referral rewards',
       4000
     );
+    markCollectionSynced(storeId, 'referral_rewards');
 
     const pendingClaims: ReferralRewardClaim[] = [];
     snap.forEach((d) => {
@@ -3181,12 +3622,20 @@ export async function fetchAllStoresForSuperAdmin(
   if (!isOwnerCloudUser(auth.currentUser)) {
     throw new Error('Super Admin privileges required.');
   }
+  const cacheKey = '__super_admin_stores__';
+  if (!options?.forceRefresh && isCollectionCacheFresh('__super_admin__', 'stores', DEFAULT_COLLECTION_CACHE_TTL_MS)) {
+    const mem = getMemoryCachedCollection<StoreSubscriptionProfile>('__super_admin__', 'stores', DEFAULT_COLLECTION_CACHE_TTL_MS);
+    if (mem && mem.length > 0) return mem;
+  }
   const list = await fetchCollectionWithFallback<StoreSubscriptionProfile>(
     'stores',
     'fetching all registered subscriber stores',
     { bypassQuotaLock: options?.forceRefresh }
   );
   list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  setMemoryCachedCollection('__super_admin__', 'stores', list);
+  markCollectionSynced('__super_admin__', 'stores');
+  void cacheKey;
   return list;
 }
 
@@ -3379,7 +3828,7 @@ export async function superAdminSetOwnerMaxBranches(
 export async function migrateLegacyRootCollectionsToOwnerStoreIfNeeded(
   targetUserId?: string
 ): Promise<boolean> {
-  if (!isOwnerCloudUser(auth.currentUser)) return false;
+  if (!isOwnerCloudUser(auth.currentUser) || !canAttemptCloudRead()) return false;
   const userId = (targetUserId || auth.currentUser?.uid || '').trim();
   if (!userId) return false;
 
@@ -3956,9 +4405,12 @@ export async function fetchMultiBranchCombinedAnalytics(
     salaryPayouts?: any[];
     commissionPayouts?: any[];
   },
-  options?: { forceRefresh?: boolean }
+  options?: { forceRefresh?: boolean; startDateIso?: string; endDateIso?: string }
 ): Promise<MultiBranchCombinedReport> {
-  const branchSignature = branches.map((b) => b.id).sort().join(',');
+  const dateSig = options?.startDateIso || options?.endDateIso
+    ? `${options.startDateIso || ''}_${options.endDateIso || ''}`
+    : 'all';
+  const branchSignature = `${branches.map((b) => b.id).sort().join(',')}::${dateSig}`;
   const cacheKey = `${BRANCH_ANALYTICS_REPORT_CACHE_PREFIX}${activeBranchStoreId || 'default'}`;
 
   if (!options?.forceRefresh && branchAnalyticsMemoryCache.has(cacheKey)) {
@@ -3997,14 +4449,31 @@ export async function fetchMultiBranchCombinedAnalytics(
         };
         const [cloudProds, cloudSales, cloudExps, cloudUsers] = await Promise.all([
           fetchProductsFromCloud(sid, fetchOpts).catch(() => []),
-          fetchTransactionsFromCloud(sid, fetchOpts).catch(() => []),
-          fetchExpensesFromCloud(sid, fetchOpts).catch(() => []),
+          options?.startDateIso && options?.endDateIso
+            ? fetchTransactionsByDateRangeFromCloud(sid, options.startDateIso, options.endDateIso, fetchOpts).catch(() => [])
+            : fetchTransactionsFromCloud(sid, fetchOpts).catch(() => []),
+          options?.startDateIso && options?.endDateIso
+            ? fetchExpensesByDateRangeFromCloud(sid, options.startDateIso, options.endDateIso, fetchOpts).catch(() => [])
+            : fetchExpensesFromCloud(sid, fetchOpts).catch(() => []),
           fetchUsersFromCloud(sid, fetchOpts).catch(() => []),
         ]);
         if (cloudProds.length > 0) prods = cloudProds;
         if (cloudSales.length > 0) sales = cloudSales;
         if (cloudExps.length > 0) exps = cloudExps;
         if (cloudUsers.length > 0) usersList = cloudUsers;
+      }
+
+      if (options?.startDateIso || options?.endDateIso) {
+        const startMs = options.startDateIso ? Date.parse(options.startDateIso) : -Infinity;
+        const endMs = options.endDateIso ? Date.parse(options.endDateIso) : Infinity;
+        sales = sales.filter((tx) => {
+          const ms = Date.parse(tx.date);
+          return Number.isFinite(ms) && ms >= startMs && ms <= endMs;
+        });
+        exps = exps.filter((e) => {
+          const ms = Date.parse(e.date);
+          return Number.isFinite(ms) && ms >= startMs && ms <= endMs;
+        });
       }
 
       let salesTotal = 0;
@@ -4441,18 +4910,41 @@ export async function saveCustomerReturnToCloud(
 
 // ---------------- KRA ETIMS VSCU CONFIGURATION SYNC ----------------
 
+const ETIMS_CONFIG_CACHE_PREFIX = 'rofani_etims_config_cloud_';
+
+function readCachedEtimsConfig(storeId: string): EtimsComplianceConfig | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(`${ETIMS_CONFIG_CACHE_PREFIX}${storeId}`);
+    return raw ? (JSON.parse(raw) as EtimsComplianceConfig) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedEtimsConfig(storeId: string, config: EtimsComplianceConfig): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`${ETIMS_CONFIG_CACHE_PREFIX}${storeId}`, JSON.stringify(config));
+    }
+  } catch {}
+}
+
 export async function saveEtimsConfigToCloud(
   config: EtimsComplianceConfig,
   storeId?: string
 ): Promise<void> {
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('store_settings', sid)}/etims_config`;
+  const payload = { ...config, updatedAt: new Date().toISOString() };
+  writeCachedEtimsConfig(sid, payload);
   try {
     const docRef = getScopedDocRef('store_settings', 'etims_config', sid);
     await withFirestoreTimeout(
-      setDoc(docRef, cleanForFirestore({ ...config, updatedAt: new Date().toISOString() }), { merge: true }),
+      setDoc(docRef, cleanForFirestore(payload), { merge: true }),
       'saving KRA eTIMS configuration'
     );
+    markCollectionSynced(sid, 'etims_config');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
@@ -4460,17 +4952,138 @@ export async function saveEtimsConfigToCloud(
 }
 
 export async function fetchEtimsConfigFromCloud(
-  storeId?: string
+  storeId?: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
 ): Promise<EtimsComplianceConfig | null> {
   const sid = resolveCloudStoreId(storeId);
+  const cached = readCachedEtimsConfig(sid);
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+    return cached;
+  }
+  if (!options?.forceRefresh && cached && isCollectionCacheFresh(sid, 'etims_config', DEFAULT_SETTINGS_CACHE_TTL_MS)) {
+    return cached;
+  }
   const path = `${getScopedCollectionPath('store_settings', sid)}/etims_config`;
   try {
     const docRef = getScopedDocRef('store_settings', 'etims_config', sid);
     const snap = await withFirestoreTimeout(getDoc(docRef), 'fetching KRA eTIMS configuration');
-    return snap.exists() ? (snap.data() as EtimsComplianceConfig) : null;
+    markFirestoreConnectionVerified();
+    markCollectionSynced(sid, 'etims_config');
+    if (!snap.exists()) return cached;
+    const cfg = snap.data() as EtimsComplianceConfig;
+    writeCachedEtimsConfig(sid, cfg);
+    return cfg;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
-    return null;
+    return cached;
   }
+}
+
+// ---------------- LIGHTWEIGHT INCREMENTAL DELTA SYNC ----------------
+
+export interface IncrementalDeltaSyncResult {
+  products: Product[];
+  transactions: Transaction[];
+  expenses: Expense[];
+  users: User[];
+  settingsBundle: StoreSettingsBundle | null;
+  syncedDocsCount: number;
+  skipped: boolean;
+}
+
+async function fetchCollectionDeltaSince<T extends { id: string }>(
+  subCollectionName: string,
+  storeId: string,
+  cursor: string | null,
+  fallbackLimit?: number,
+  orderByField?: string
+): Promise<T[]> {
+  const colRef = getScopedCollectionRef(subCollectionName, storeId);
+  const path = getScopedCollectionPath(subCollectionName, storeId);
+  try {
+    let q: Query<DocumentData>;
+    if (cursor) {
+      q = query(colRef, where('updatedAt', '>', cursor), limit(250));
+    } else if (orderByField && fallbackLimit) {
+      q = query(colRef, orderBy(orderByField, 'desc'), limit(fallbackLimit));
+    } else if (fallbackLimit) {
+      q = query(colRef, limit(fallbackLimit));
+    } else {
+      q = colRef;
+    }
+    const snap = await withFirestoreTimeout(getDocs(q), `syncing ${subCollectionName} updates`, 8000);
+    const items: T[] = [];
+    snap.forEach((d) => items.push({ id: d.id, ...d.data() } as T));
+    markFirestoreConnectionVerified();
+    markCollectionSynced(storeId, subCollectionName);
+    recordDeltaCursor(
+      storeId,
+      subCollectionName,
+      items.length > 0 ? (items as any[]) : new Date().toISOString()
+    );
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    if (isQuotaExceededError(error)) {
+      throw error;
+    }
+    return [];
+  }
+}
+
+export async function syncStoreIncrementalDeltaFromCloud(
+  storeId?: string,
+  options?: { force?: boolean }
+): Promise<IncrementalDeltaSyncResult> {
+  const sid = resolveCloudStoreId(storeId);
+  if (!canAttemptCloudRead()) {
+    return {
+      products: [],
+      transactions: [],
+      expenses: [],
+      users: [],
+      settingsBundle: null,
+      syncedDocsCount: 0,
+      skipped: true,
+    };
+  }
+  if (!options?.force && isCollectionCacheFresh(sid, 'delta_interval', DEFAULT_COLLECTION_CACHE_TTL_MS)) {
+    return {
+      products: [],
+      transactions: [],
+      expenses: [],
+      users: [],
+      settingsBundle: null,
+      syncedDocsCount: 0,
+      skipped: true,
+    };
+  }
+
+  const prodCursor = readCachedLocalArray<Product>('retail_pos_products', sid).length > 0 ? getDeltaCursor(sid, 'products') : null;
+  const txCursor = readCachedLocalArray<Transaction>('retail_pos_transactions', sid).length > 0 ? getDeltaCursor(sid, 'transactions') : null;
+  const expCursor = readCachedLocalArray<Expense>('retail_pos_expenses', sid).length > 0 ? getDeltaCursor(sid, 'expenses') : null;
+  const usrCursor = readCachedLocalArray<User>('retail_pos_users', sid).length > 0 ? getDeltaCursor(sid, 'users') : null;
+
+  const [products, transactions, expenses, users, settingsBundle] = await Promise.all([
+    fetchCollectionDeltaSince<Product>('products', sid, prodCursor),
+    fetchCollectionDeltaSince<Transaction>('transactions', sid, txCursor, LIVE_TRANSACTIONS_QUERY_LIMIT, 'date'),
+    fetchCollectionDeltaSince<Expense>('expenses', sid, expCursor, DEFAULT_EXPENSES_FETCH_LIMIT, 'date'),
+    fetchCollectionDeltaSince<User>('users', sid, usrCursor),
+    isCollectionCacheFresh(sid, 'settings_bundle', DEFAULT_SETTINGS_CACHE_TTL_MS)
+      ? Promise.resolve(null)
+      : fetchStoreSettingsBundleFromCloud(sid, { forceRefresh: false }).catch(() => null),
+  ]);
+
+  markCollectionSynced(sid, 'delta_interval');
+  const syncedDocsCount = products.length + transactions.length + expenses.length + users.length;
+  return {
+    products,
+    transactions,
+    expenses,
+    users,
+    settingsBundle,
+    syncedDocsCount,
+    skipped: false,
+  };
 }
 

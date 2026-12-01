@@ -27,9 +27,9 @@ export const AccessRestrictedView: React.FC<AccessRestrictedViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Eligible supervisors who can unlock this section (Admin or Manager)
+  // Eligible supervisors who can unlock this section (Admin, Owner, or Manager)
   const supervisors = allUsers.filter(
-    (u) => (u.role === 'Admin' || u.role === 'Manager') && (u.status !== 'inactive')
+    (u) => (u.role === 'Admin' || u.role === 'Owner' || u.role === 'Manager') && (u.status !== 'inactive')
   );
 
   const roleStyle = getRoleBadgeStyle(currentUser.role);

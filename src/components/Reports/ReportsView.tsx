@@ -36,7 +36,14 @@ import { Transaction, Product, Customer, Supplier, Expense, PurchaseOrder, User,
 import { KraTotComplianceCenter } from './KraTotComplianceCenter';
 import { DailyOverviewCard } from './DailyOverviewCard';
 import { WorkersWagesCommissionsReport } from '../Attendance/WorkersWagesCommissionsReport';
-import { fetchMultiBranchCombinedAnalytics, MultiBranchCombinedReport } from '../../lib/cloudSync';
+import {
+  fetchMultiBranchCombinedAnalytics,
+  MultiBranchCombinedReport,
+  fetchTransactionsByDateRangeFromCloud,
+  fetchExpensesByDateRangeFromCloud,
+  canAttemptCloudRead,
+} from '../../lib/cloudSync';
+import { getIsQuotaExceeded } from '../../lib/firebase';
 import { getEffectiveBranchStatus } from '../../utils/branchLicensing';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -81,6 +88,7 @@ interface ReportsViewProps {
   inPhoneFrame?: boolean;
   groupBranches?: StoreSubscriptionProfile[];
   onOpenMultiBranch?: () => void;
+  onSyncDateRangeFromCloud?: (startIso: string, endIso: string) => Promise<{ salesCount: number; expensesCount: number }>;
 }
 
 interface ReportItem {
@@ -113,6 +121,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   inPhoneFrame = false,
   groupBranches = [],
   onOpenMultiBranch,
+  onSyncDateRangeFromCloud,
 }) => {
   const { dir, t } = useI18n();
   const { symbol, formatMoney } = useCurrency();
@@ -126,6 +135,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [multiBranchReport, setMultiBranchReport] = useState<MultiBranchCombinedReport | null>(null);
   const [isLoadingMultiBranch, setIsLoadingMultiBranch] = useState(false);
+  const [isSyncingRange, setIsSyncingRange] = useState(false);
 
   // Drill-down Interactive States (z-[60] to sit above z-50 parent modals)
   const [selectedProductAudit, setSelectedProductAudit] = useState<Product | null>(null);
@@ -146,6 +156,58 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
+  };
+
+  const getSelectedRangeIso = (): { startIso: string; endIso: string } => {
+    const now = new Date();
+    const toYmd = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (datePreset === 'custom' && customStartDate && customEndDate) {
+      return { startIso: customStartDate, endIso: customEndDate };
+    }
+    if (datePreset === 'yesterday') {
+      const y = new Date(now);
+      y.setDate(now.getDate() - 1);
+      const ymd = toYmd(y);
+      return { startIso: ymd, endIso: ymd };
+    }
+    if (datePreset === 'week') {
+      const w = new Date(now);
+      w.setDate(now.getDate() - 7);
+      return { startIso: toYmd(w), endIso: toYmd(now) };
+    }
+    if (datePreset === 'month') {
+      const mStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { startIso: toYmd(mStart), endIso: toYmd(now) };
+    }
+    const today = toYmd(now);
+    return { startIso: today, endIso: today };
+  };
+
+  const handleSyncSelectedRange = async () => {
+    if (isSyncingRange) return;
+    if (getIsQuotaExceeded() || !canAttemptCloudRead()) {
+      triggerToast('Serving from Local Cache Mode (cloud sync paused while offline or quota-capped).');
+      return;
+    }
+    const { startIso, endIso } = getSelectedRangeIso();
+    setIsSyncingRange(true);
+    try {
+      if (onSyncDateRangeFromCloud) {
+        const res = await onSyncDateRangeFromCloud(startIso, endIso);
+        triggerToast(`Synced ${res.salesCount} sale(s) & ${res.expensesCount} expense(s) for ${startIso} – ${endIso}.`);
+      } else {
+        const [s, e] = await Promise.all([
+          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso),
+          fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso),
+        ]);
+        triggerToast(`Loaded ${s.length} sale(s) & ${e.length} expense(s) for ${startIso} – ${endIso}.`);
+      }
+    } catch {
+      triggerToast('Using local cached records for this date range.');
+    } finally {
+      setIsSyncingRange(false);
+    }
   };
 
   const loadMultiBranchReport = async () => {
@@ -1130,7 +1192,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {selectedReport.id !== 'workers_wages_commissions' && selectedReport.id !== 'multi_branch_combined' && (
             <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <label className="block font-bold text-slate-700">Date Range Filter</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block font-bold text-slate-700">Date Range Filter</label>
+                  <button
+                    type="button"
+                    onClick={handleSyncSelectedRange}
+                    disabled={isSyncingRange}
+                    className="print:hidden px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
+                    title="Fetch only sales & expenses within this date range from Cloud Firestore (cached 5m)"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isSyncingRange ? 'animate-spin' : ''}`} />
+                    <span>{getIsQuotaExceeded() ? 'Local Cache' : isSyncingRange ? 'Syncing...' : 'Sync Range'}</span>
+                  </button>
+                </div>
                 <div className="grid grid-cols-5 gap-1 bg-slate-100 p-1 rounded-xl text-[11px]">
                   {(['today', 'yesterday', 'week', 'month', 'custom'] as const).map((preset) => (
                     <button

@@ -26,6 +26,7 @@ import {
   History,
   Clock,
   GitCompareArrows,
+  HardDrive,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
@@ -35,6 +36,8 @@ import {
   batchSaveSuppliersToCloud,
   batchSaveExpensesToCloud,
   bulkUploadUsersToCloud,
+  getStoreCacheSummary,
+  syncStoreIncrementalDeltaFromCloud,
 } from '../../lib/cloudSync';
 import {
   FIREBASE_UPGRADE_URL,
@@ -78,6 +81,7 @@ interface CloudSyncModalProps {
     expensesCount?: number;
     usersCount?: number;
   } | void>;
+  onSyncDelta?: () => Promise<{ syncedDocsCount?: number; skipped?: boolean } | void>;
   onEmergencyRestore?: (sourceKey?: string) => Promise<boolean> | boolean;
   masterPin?: string;
   requirePinOnStartup?: boolean;
@@ -107,6 +111,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   onSyncCatalogComplete,
   onSyncError,
   onPullFromCloud,
+  onSyncDelta,
   onEmergencyRestore,
   masterPin = '1234',
   requirePinOnStartup = true,
@@ -122,6 +127,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isPulling, setIsPulling] = useState(false);
+  const [isSyncingDelta, setIsSyncingDelta] = useState(false);
   const [isRetryingPending, setIsRetryingPending] = useState(false);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
@@ -527,16 +533,85 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         });
       }
     } catch (err: any) {
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
+      }
       if (onSyncError) onSyncError();
       setSyncFeedback({
-        type: 'error',
-        title: 'Failed to Pull from Cloud',
-        details: err?.message || 'Could not reach Cloud Firestore. Check your internet connection and try again.',
+        type: isQuotaExceededError(err) ? 'warning' : 'error',
+        title: isQuotaExceededError(err) ? 'Cloud Quota Reached — Using Local Cache' : 'Failed to Pull from Cloud',
+        details: isQuotaExceededError(err)
+          ? 'Daily free Cloud Firestore read limit reached. Keeping your existing store data safely in Local Cache Mode.'
+          : err?.message || 'Could not reach Cloud Firestore. Check your internet connection and try again.',
         timestamp: new Date().toLocaleTimeString(),
       });
     } finally {
       setUploadProgress(null);
       setIsPulling(false);
+    }
+  };
+
+  const handleSyncDelta = async () => {
+    if (isSyncingDelta || isPulling || isUploading) return;
+    if (!hasAuthorizedCloudUser) {
+      setSyncFeedback({
+        type: 'warning',
+        title: 'Google Sign-In Required',
+        details: 'Please sign in with your verified Google account to check for cloud updates.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      return;
+    }
+    if (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      setSyncFeedback({
+        type: 'warning',
+        title: 'Serving from Local Cache (Offline)',
+        details: 'Your device is offline. Reconnect to fetch only new cloud changes.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      return;
+    }
+    if (isQuotaExceeded || getIsQuotaExceeded()) {
+      setSyncFeedback({
+        type: 'warning',
+        title: 'Local Cache Mode Active (Daily Quota Reached)',
+        details: 'Cloud reads are paused until daily free quota resets so errors do not repeat. Local sales & inventory continue saving safely.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      return;
+    }
+
+    setIsSyncingDelta(true);
+    setSyncFeedback(null);
+    try {
+      const res = onSyncDelta
+        ? await onSyncDelta()
+        : await syncStoreIncrementalDeltaFromCloud(activeStoreId, { force: true });
+      const count = res && typeof res === 'object' ? res.syncedDocsCount || 0 : 0;
+      setSyncFeedback({
+        type: 'success',
+        title: count > 0 ? `Synced ${count} Updated Record${count === 1 ? '' : 's'}` : 'Store Already Up to Date',
+        details:
+          count > 0
+            ? `Fetched only ${count} new or modified document(s) using incremental delta cursors to save Firestore reads.`
+            : 'No new cloud changes since your last sync. Local cache is completely up to date.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      if (onSyncCatalogComplete) onSyncCatalogComplete();
+    } catch (err: any) {
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
+      }
+      setSyncFeedback({
+        type: isQuotaExceededError(err) ? 'warning' : 'error',
+        title: isQuotaExceededError(err) ? 'Cloud Quota Reached — Local Cache Safe' : 'Delta Sync Failed',
+        details: isQuotaExceededError(err)
+          ? 'Daily free quota reached. Operating smoothly in Local Cache Mode.'
+          : err?.message || 'Could not check for incremental updates right now.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+    } finally {
+      setIsSyncingDelta(false);
     }
   };
 
@@ -953,7 +1028,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <span>
                     {cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded || cloudSyncStatus === 'offline' || !isOnline
                       ? `Serving ${products.length} products from local cache.`
-                      : `${products.length} products ready (5m smart cache + live updates).`}
+                      : `${products.length} products ready (10m smart cache + delta updates).`}
                   </span>
                   {lastSyncedTime && (
                     <span className="inline-flex items-center gap-1 text-emerald-300 font-mono text-[10px]">
@@ -966,11 +1041,21 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+              <button
+                type="button"
+                onClick={handleSyncDelta}
+                disabled={isSyncingDelta || isPulling || isUploading || isQuotaExceeded || getIsQuotaExceeded()}
+                className="px-3 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 active:scale-95 text-emerald-300 font-bold text-xs rounded-xl border border-emerald-500/40 shadow-md transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                title="Fetch only changed products, sales, expenses, and staff since last sync"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingDelta ? 'animate-spin' : ''}`} />
+                <span>{isSyncingDelta ? 'Checking...' : 'Sync Changes'}</span>
+              </button>
               {onPullFromCloud && (
                 <button
                   type="button"
                   onClick={handlePullFromCloud}
-                  disabled={isPulling || isUploading}
+                  disabled={isPulling || isUploading || isSyncingDelta}
                   className="px-3 py-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 font-bold text-xs rounded-xl border border-slate-700 shadow-md transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
                 >
                   <Download className={`w-4 h-4 ${isPulling ? 'animate-spin' : ''}`} />
@@ -980,7 +1065,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               <button
                 type="button"
                 onClick={handleUploadAllToCloud}
-                disabled={isUploading || isPulling}
+                disabled={isUploading || isPulling || isSyncingDelta}
                 className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 active:scale-95 text-white font-bold text-xs rounded-xl shadow-md transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
               >
                 <UploadCloud className={`w-4 h-4 ${isUploading ? 'animate-spin' : ''}`} />
@@ -988,6 +1073,46 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Local Cache vs Cloud Sync Mode Card */}
+          {(() => {
+            const cacheSummary = getStoreCacheSummary(activeStoreId);
+            const servingLocalOnly =
+              cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded || getIsQuotaExceeded() || cloudSyncStatus === 'offline' || !isOnline;
+            return (
+              <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 font-bold text-slate-200">
+                    <HardDrive className={`w-4 h-4 ${servingLocalOnly ? 'text-amber-400' : 'text-sky-400'}`} />
+                    <span>
+                      {servingLocalOnly ? 'Serving Data from Local Cache' : 'Local Cache + Smart Delta Sync'}
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-300">
+                    {cacheSummary.hasDeltaCursors ? 'Delta Cursor Active' : '10m Read Cache'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                    <span className="text-slate-400 block text-[10px]">Cached Products</span>
+                    <strong className="font-mono text-slate-100 tabular-nums">{products.length}</strong>
+                  </div>
+                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                    <span className="text-slate-400 block text-[10px]">Cached Sales</span>
+                    <strong className="font-mono text-slate-100 tabular-nums">{transactions.length}</strong>
+                  </div>
+                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                    <span className="text-slate-400 block text-[10px]">Cached Expenses</span>
+                    <strong className="font-mono text-slate-100 tabular-nums">{expenses.length}</strong>
+                  </div>
+                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                    <span className="text-slate-400 block text-[10px]">Cached Staff</span>
+                    <strong className="font-mono text-slate-100 tabular-nums">{allUsers.length}</strong>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {uploadProgress && (
             <div className="bg-sky-950/80 border border-sky-500/60 text-sky-100 text-xs p-3.5 rounded-xl space-y-2">

@@ -13,6 +13,7 @@ import {
   Wrench,
   X,
   AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import {
   FeatureRequest,
@@ -30,7 +31,6 @@ import {
   fetchMyFeatureRequests,
   loadLocalFeatureRequests,
   submitFeatureRequest,
-  subscribeToMyFeatureRequests,
   syncPendingFeatureRequestsToCloud,
 } from '../../lib/featureRequestsService';
 import { getIsQuotaExceeded } from '../../lib/firebase';
@@ -88,7 +88,6 @@ export const SuggestFeatureModal: React.FC<SuggestFeatureModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    let settled = false;
     setMyRequests(loadLocalFeatureRequests());
 
     if (getIsQuotaExceeded()) {
@@ -98,44 +97,42 @@ export const SuggestFeatureModal: React.FC<SuggestFeatureModalProps> = ({
 
     setIsLoadingHistory(true);
 
-    if (isCloudSignedIn) {
-      syncPendingFeatureRequestsToCloud().catch(() => {});
-    }
-
-    const unsubscribe = subscribeToMyFeatureRequests(
-      (list) => {
-        settled = true;
-        if (!active) return;
-        setMyRequests(list);
-        setIsLoadingHistory(false);
-      },
-      () => {
-        settled = true;
-        if (!active) return;
-        setMyRequests(loadLocalFeatureRequests());
-        setIsLoadingHistory(false);
+    const loadCachedOrFresh = async () => {
+      try {
+        if (isCloudSignedIn) {
+          await syncPendingFeatureRequestsToCloud().catch(() => {});
+        }
+        const list = await fetchMyFeatureRequests();
+        if (active) setMyRequests(list);
+      } catch {
+        if (active) setMyRequests(loadLocalFeatureRequests());
+      } finally {
+        if (active) setIsLoadingHistory(false);
       }
-    );
+    };
 
-    const fallbackTimer = window.setTimeout(() => {
-      if (!active || settled || getIsQuotaExceeded()) return;
-      fetchMyFeatureRequests()
-        .then((list) => {
-          if (!active) return;
-          setMyRequests(list);
-          setIsLoadingHistory(false);
-        })
-        .catch(() => {
-          if (active) setIsLoadingHistory(false);
-        });
-    }, 2500);
+    loadCachedOrFresh();
 
     return () => {
       active = false;
-      window.clearTimeout(fallbackTimer);
-      unsubscribe();
     };
   }, [isOpen, isCloudSignedIn]);
+
+  const handleRefreshHistory = async () => {
+    if (isLoadingHistory || getIsQuotaExceeded()) return;
+    setIsLoadingHistory(true);
+    try {
+      if (isCloudSignedIn) {
+        await syncPendingFeatureRequestsToCloud().catch(() => {});
+      }
+      const list = await fetchMyFeatureRequests({ forceRefresh: true });
+      setMyRequests(list);
+    } catch {
+      setMyRequests(loadLocalFeatureRequests());
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -481,6 +478,21 @@ export const SuggestFeatureModal: React.FC<SuggestFeatureModalProps> = ({
             )
           ) : (
             <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-[11px] text-slate-400">
+                  {getIsQuotaExceeded() ? 'Showing cached local requests' : 'Cached for 5 min to save cloud reads'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRefreshHistory}
+                  disabled={isLoadingHistory || getIsQuotaExceeded()}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isLoadingHistory ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingHistory ? 'Refreshing...' : 'Refresh'}</span>
+                </button>
+              </div>
+
               {isLoadingHistory && myRequests.length === 0 ? (
                 <div className="bg-[#0f172a] border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-400">
                   Loading your submitted feature requests...

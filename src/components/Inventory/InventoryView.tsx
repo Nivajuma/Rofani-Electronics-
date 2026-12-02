@@ -3834,7 +3834,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             filteredProducts.every((p) => selectedProductIds.has(p.id));
 
           return (
-            <div className="sticky top-2 z-30 bg-slate-900/95 backdrop-blur-md border border-sky-500/50 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-xl text-xs">
+            <div className="sticky top-2 z-30 bg-slate-900 border border-sky-500/60 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 text-sky-300 font-black font-mono tabular-nums">
                   <CheckSquare className="w-3.5 h-3.5" />
@@ -4556,7 +4556,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 items-stretch min-w-0">
               {paginatedProducts.map((p, index) => {
                 const isLow = p.stockQuantity <= p.minStockAlert;
                 const isOut = p.stockQuantity <= 0;
@@ -4568,17 +4568,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 return (
                   <div
                     key={p.id}
-                    className={`bg-slate-900 border rounded-2xl overflow-hidden shadow-lg hover:shadow-xl transition flex flex-col justify-between group ${
+                    className={`relative bg-slate-800 border rounded-2xl overflow-hidden flex flex-col justify-between min-w-0 group ${
                       isCardSelected
-                        ? 'border-sky-400 ring-2 ring-sky-500/50 shadow-[0_0_20px_rgba(14,165,233,0.28)]'
+                        ? 'border-sky-400'
                         : isNewest
-                        ? 'border-sky-500/80 ring-2 ring-sky-500/30 shadow-[0_0_25px_rgba(14,165,233,0.25)]'
-                        : 'border-slate-800 hover:border-slate-700/80'
+                        ? 'border-sky-500'
+                        : 'border-slate-700 hover:border-slate-600'
                     } ${perf ? perf.accentBorderLeft : ''}`}
                   >
                     {/* Card Top: Image (when enabled) & Status Badges */}
                     {showImageUI ? (
-                      <div className="relative aspect-video sm:aspect-square bg-slate-950 flex items-center justify-center overflow-hidden border-b border-slate-800/80">
+                      <div className="relative w-full aspect-square bg-slate-900 flex items-center justify-center overflow-hidden border-b border-slate-700 shrink-0">
                         {canBulkEditInventory && (
                           <button
                             type="button"
@@ -4587,12 +4587,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               toggleProductSelection(p.id);
                             }}
                             aria-label={isCardSelected ? `Deselect ${p.name}` : `Select ${p.name}`}
-                            className={`absolute top-2.5 right-2.5 z-30 w-8 h-8 rounded-xl border flex items-center justify-center shadow-lg transition cursor-pointer ${
+                            className={`absolute top-2.5 right-2.5 z-30 w-8 h-8 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
                               isCardSelected
                                 ? 'bg-sky-500 border-sky-300 text-slate-950'
                                 : isBulkSelectMode
-                                ? 'bg-slate-900/90 border-slate-500 text-slate-300 hover:border-sky-400'
-                                : 'bg-slate-900/80 border-slate-600/80 text-slate-300 sm:opacity-0 sm:group-hover:opacity-100 hover:border-sky-400'
+                                ? 'bg-slate-900 border-slate-500 text-slate-300 hover:border-sky-400'
+                                : 'bg-slate-900 border-slate-600 text-slate-300 sm:opacity-0 sm:group-hover:opacity-100 hover:border-sky-400'
                             }`}
                             title="Select for Bulk Edit"
                           >
@@ -4605,7 +4605,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         )}
                         {isNewest && (
                           <div className={`absolute top-2.5 z-20 ${canBulkEditInventory ? 'right-12' : 'right-2.5'}`}>
-                            <span className="bg-sky-500 text-slate-950 font-black text-[10px] uppercase tracking-wider px-2.5 py-1 rounded-full shadow-lg border border-sky-300 flex items-center gap-1">
+                            <span className="bg-sky-500 text-slate-950 font-black text-[10px] uppercase tracking-wider px-2.5 py-1 rounded-md border border-sky-300 flex items-center gap-1">
                               <Sparkles className="w-3 h-3 fill-slate-950" /> New Arrival
                             </span>
                           </div>
@@ -4615,8 +4615,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             <img
                               src={p.imageUrl}
                               alt={p.name}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                              className="w-full h-full object-cover block"
                               onError={(e) => {
                                 e.currentTarget.style.display = 'none';
                               }}
@@ -4624,14 +4626,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setPreviewImage({ url: p.imageUrl!, title: p.name })}
-                              className="absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-900 text-white backdrop-blur-sm opacity-0 group-hover:opacity-100 transition shadow cursor-pointer"
+                              className="absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white border border-slate-700 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
                               title="Preview Full Image"
                             >
                               <Eye className="w-4 h-4" />
                             </button>
                           </>
                         ) : (
-                          <div className="flex flex-col items-center justify-center text-slate-600 group-hover:text-slate-400 transition">
+                          <div className="flex flex-col items-center justify-center text-slate-500">
                             <Package className="w-12 h-12 stroke-[1.5]" />
                             <button
                               type="button"
@@ -4646,16 +4648,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         {/* Stock Level Badge Overlay */}
                         <div className="absolute top-2.5 left-2.5 flex flex-col gap-1 items-start">
                           {isOut ? (
-                            <span className="bg-rose-950/90 text-rose-300 border border-rose-700 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider backdrop-blur-sm shadow">
+                            <span className="bg-rose-950 text-rose-300 border border-rose-700 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider">
                               Out of Stock
                             </span>
                           ) : isLow ? (
-                            <span className="bg-amber-950/90 text-amber-300 border border-amber-700 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider backdrop-blur-sm shadow flex items-center gap-1">
+                            <span className="bg-amber-950 text-amber-300 border border-amber-700 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
                               <AlertTriangle className="w-3 h-3 text-amber-400" />
                               Low Stock ({p.stockQuantity} {p.unit})
                             </span>
                           ) : (
-                            <span className="bg-emerald-950/90 text-emerald-300 border border-emerald-700 px-2.5 py-0.5 rounded-full text-[10px] font-bold backdrop-blur-sm shadow">
+                            <span className="bg-emerald-950 text-emerald-300 border border-emerald-700 px-2 py-0.5 rounded-md text-[10px] font-bold">
                               {p.stockQuantity} {p.unit} in stock
                             </span>
                           )}
@@ -4818,10 +4820,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setQrModalProduct(p)}
-                            className="w-full py-2 px-3 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 hover:text-white border border-sky-500/30 hover:border-sky-400 text-xs font-extrabold flex items-center justify-center gap-2 transition shadow-sm cursor-pointer active:scale-95 group/btn"
+                            className="w-full py-2 px-3 rounded-xl bg-sky-950 hover:bg-sky-900 text-sky-300 hover:text-white border border-sky-700 hover:border-sky-400 text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                             title="Generate Store Manager QR Code: Scan to view item history, stock level & recent restock batches"
                           >
-                            <QrCode className="w-4 h-4 text-sky-400 group-hover/btn:scale-110 transition" />
+                            <QrCode className="w-4 h-4 text-sky-400" />
                             <span>Generate QR Code</span>
                           </button>
                         )}

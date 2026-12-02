@@ -24,6 +24,12 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
   showBarcode = true,
 }) => {
   const { formatMoney } = useCurrency();
+  const [imgFailed, setImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [p.imageUrl]);
+
   const isLowStock = p.stockQuantity <= p.minStockAlert;
   const isOutOfStock = p.stockQuantity <= 0;
   const isInCart = inCartQty > 0;
@@ -31,37 +37,37 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
   return (
     <tr
       onClick={() => onAddToCart(p)}
-      className={`transition cursor-pointer group ${
+      className={`cursor-pointer group ${
         isSelected
-          ? 'bg-sky-950/70 ring-2 ring-inset ring-sky-400 border-l-4 border-l-sky-400 shadow-md'
+          ? 'bg-slate-800 border-l-4 border-l-sky-400'
           : isInCart
-          ? 'bg-emerald-950/25 border-l-4 border-l-emerald-500 hover:bg-emerald-950/40'
+          ? 'bg-slate-800 border-l-4 border-l-emerald-500'
           : 'hover:bg-slate-800/70'
-      } ${perf ? perf.accentBorderLeft : ''} ${perf && !isSelected && !isInCart ? perf.tableRowHighlight : ''}`}
+      } ${perf && !isSelected && !isInCart ? perf.accentBorderLeft : ''} ${perf && !isSelected && !isInCart ? perf.tableRowHighlight : ''}`}
     >
       <td className="p-3">
-        <div className="flex items-center gap-2.5">
-          {showImages && (p.imageUrl ? (
-            <img
-              src={p.imageUrl}
-              alt={p.name}
-              loading="lazy"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              className="w-10 h-10 rounded-xl object-cover border border-slate-700 shrink-0 shadow-sm"
-              onError={(e) => {
-                e.currentTarget.style.display = 'none';
-              }}
-            />
-          ) : (
-            <div className="w-10 h-10 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-center text-slate-600 shrink-0">
-              <Package className="w-5 h-5 text-slate-600" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          {showImages && (
+            <div className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+              {p.imageUrl && !imgFailed ? (
+                <img
+                  src={p.imageUrl}
+                  alt={p.name}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover block"
+                  onError={() => setImgFailed(true)}
+                />
+              ) : (
+                <Package className="w-5 h-5 text-slate-600" />
+              )}
             </div>
-          ))}
-          <div className="space-y-0.5">
+          )}
+          <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span
-                className={`font-bold transition text-xs ${
+                className={`font-bold text-xs ${
                   isSelected ? 'text-sky-300 font-black' : 'text-slate-100 group-hover:text-sky-300'
                 }`}
               >
@@ -69,19 +75,19 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
               </span>
 
               {isSelected && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black bg-sky-500 text-slate-950 shadow-sm animate-pulse shrink-0">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black bg-sky-500 text-slate-950 shrink-0">
                   ● Selected ({inCartQty})
                 </span>
               )}
               {!isSelected && isInCart && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-600 shrink-0">
                   ✓ In Cart ({inCartQty})
                 </span>
               )}
 
               {perf && perf.tier !== 'unranked_no_sales' && (
                 <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black border shadow-sm ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black border ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
                   title={perf.description}
                 >
                   {perf.tier === 'high_sales_high_profit' && (
@@ -93,18 +99,18 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
                   {perf.tier === 'high_sales_low_profit' && <Zap className="w-3 h-3 text-sky-400 shrink-0" />}
                   {perf.tier === 'low_sales_high_profit' && <Gem className="w-3 h-3 text-purple-400 shrink-0" />}
                   <span>{perf.tierLabel}</span>
-                  <span className="font-mono opacity-85">
+                  <span className="font-mono tabular-nums opacity-85">
                     ({perf.unitsSold} sold • {perf.marginPercent.toFixed(0)}% profit)
                   </span>
                 </span>
               )}
               {perf && perf.tier === 'unranked_no_sales' && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] bg-slate-800/80 text-slate-400 border border-slate-700">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] bg-slate-800 text-slate-400 border border-slate-700">
                   0 sold
                 </span>
               )}
             </div>
-            <div className="text-[10px] text-slate-400 font-mono">
+            <div className="text-[10px] text-slate-400 font-mono truncate">
               SKU: {p.sku}{showBarcode && p.barcode ? ` | Barcode: ${p.barcode}` : ''}
             </div>
           </div>
@@ -114,17 +120,17 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
       <td className="p-3">
         <div className="text-sky-400 font-semibold text-[11px]">{p.category}</div>
         {p.sizeCapacity && (
-          <span className="text-[10px] bg-slate-950 border border-slate-800 text-slate-300 px-1.5 py-0.2 rounded font-mono">
+          <span className="text-[10px] bg-slate-950 border border-slate-800 text-slate-300 px-1.5 py-0.5 rounded font-mono">
             {p.sizeCapacity}
           </span>
         )}
       </td>
 
-      <td className="p-3 text-right font-mono font-bold text-white text-sm">
+      <td className="p-3 text-right font-mono tabular-nums font-bold text-white text-sm">
         {formatMoney(p.sellingPrice, { showDecimals: true })}
       </td>
 
-      <td className="p-3 text-center font-mono">
+      <td className="p-3 text-center font-mono tabular-nums">
         <span
           className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
             isOutOfStock
@@ -146,7 +152,7 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
             onAddToCart(p);
           }}
           disabled={isOutOfStock}
-          className="bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-bold px-3 py-1.5 rounded-lg text-xs transition flex items-center gap-1 ml-auto"
+          className="bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-bold px-3 py-1.5 rounded-lg text-xs transition-colors flex items-center gap-1 ml-auto"
         >
           <Plus className="w-3.5 h-3.5" /> Add
         </button>
@@ -166,6 +172,12 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
   showImages = true,
 }) => {
   const { formatMoney } = useCurrency();
+  const [imgFailed, setImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [p.imageUrl]);
+
   const isLowStock = p.stockQuantity <= p.minStockAlert;
   const isOutOfStock = p.stockQuantity <= 0;
   const isInCart = inCartQty > 0;
@@ -173,45 +185,35 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
   return (
     <div
       onClick={() => onAddToCart(p)}
-      className={`group border rounded-2xl p-3 transition flex flex-col justify-between cursor-pointer relative overflow-hidden ${
+      className={`group relative flex flex-col justify-between min-w-0 overflow-hidden rounded-xl p-2.5 sm:p-3 border cursor-pointer transition-colors select-none ${
         isSelected
-          ? 'border-2 border-sky-400 ring-2 ring-sky-400/70 shadow-lg shadow-sky-500/25 bg-sky-950/45 scale-[1.01]'
+          ? 'bg-slate-800 border-sky-400'
           : isInCart
-          ? 'border-2 border-emerald-500 shadow-md shadow-emerald-500/20 bg-emerald-950/35 ring-1 ring-emerald-400/40'
-          : perf
-          ? perf.cardBorder
-          : 'border-slate-800'
-      } ${perf && !isInCart && !isSelected ? perf.cardGlow : ''} ${
-        isOutOfStock
-          ? 'opacity-60 bg-slate-950/40'
-          : isLowStock
-          ? 'bg-slate-900/90'
-          : isSelected
-          ? 'bg-sky-950/45'
-          : isInCart
-          ? 'bg-emerald-950/35'
-          : 'bg-slate-900 hover:bg-slate-800/80'
+          ? 'bg-slate-800 border-emerald-500'
+          : isOutOfStock
+          ? 'bg-slate-900 border-slate-800 opacity-60'
+          : `bg-slate-800 hover:bg-slate-800/90 ${perf ? perf.cardBorder : 'border-slate-700 hover:border-slate-600'}`
       }`}
     >
       {isSelected ? (
-        <div className="absolute top-2 right-2 z-10">
-          <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-sky-400 text-slate-950 shadow-md border border-sky-200 flex items-center gap-1 animate-pulse">
+        <div className="absolute top-2 right-2 z-10 pointer-events-none">
+          <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-md bg-sky-400 text-slate-950 border border-sky-200 flex items-center gap-1">
             ● Selected ({inCartQty})
           </span>
         </div>
       ) : isInCart ? (
-        <div className="absolute top-2 right-2 z-10">
-          <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 shadow-md border border-emerald-300 flex items-center gap-1">
+        <div className="absolute top-2 right-2 z-10 pointer-events-none">
+          <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-md bg-emerald-500 text-slate-950 border border-emerald-300 flex items-center gap-1">
             ✓ In Cart ({inCartQty})
           </span>
         </div>
       ) : null}
 
-      <div>
+      <div className="min-w-0">
         {perf && !isInCart && (
-          <div className="flex items-center justify-between gap-1 mb-2">
+          <div className="flex items-center justify-between gap-1 mb-2 min-w-0">
             <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black border tracking-wide shadow-sm ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-bold border truncate min-w-0 ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
               title={perf.description}
             >
               {perf.tier === 'high_sales_high_profit' && (
@@ -221,61 +223,61 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
               {perf.tier === 'high_sales_low_profit' && <Zap className="w-2.5 h-2.5 text-sky-400 shrink-0" />}
               {perf.tier === 'low_sales_high_profit' && <Gem className="w-2.5 h-2.5 text-purple-400 shrink-0" />}
               {perf.tier === 'unranked_no_sales' && <Package className="w-2.5 h-2.5 text-slate-400 shrink-0" />}
-              <span>{perf.tierShortLabel}</span>
+              <span className="truncate">{perf.tierShortLabel}</span>
             </span>
 
-            <span className="text-[9px] font-mono font-bold text-slate-400">
+            <span className="text-[9px] font-mono tabular-nums font-bold text-slate-400 shrink-0">
               {perf.unitsSold > 0 ? `${perf.unitsSold} sold` : '0 sold'}
             </span>
           </div>
         )}
 
         {showImages && (
-          <div className="w-full h-24 mb-2 rounded-xl overflow-hidden bg-slate-950 border border-slate-800 flex items-center justify-center">
-            {p.imageUrl ? (
+          <div className="w-full h-28 mb-2 rounded-lg overflow-hidden bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0">
+            {p.imageUrl && !imgFailed ? (
               <img
                 src={p.imageUrl}
                 alt={p.name}
                 loading="lazy"
                 decoding="async"
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none';
-                }}
+                className="w-full h-full object-cover block"
+                onError={() => setImgFailed(true)}
               />
             ) : (
-              <div className="flex flex-col items-center justify-center text-slate-600 gap-1">
-                <Package className="w-6 h-6 text-slate-600 group-hover:text-sky-400 transition" />
-                <span className="text-[9px] font-mono text-slate-500">{p.unit}</span>
+              <div className="flex flex-col items-center justify-center text-slate-500 gap-1">
+                <Package className="w-6 h-6 text-slate-500" />
+                <span className="text-[9px] font-mono text-slate-400">{p.unit}</span>
               </div>
             )}
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-1 mb-1">
-          <span className="text-[10px] text-sky-400 font-mono uppercase font-semibold truncate">{p.category}</span>
+        <div className="flex items-center justify-between gap-1 mb-1 min-w-0">
+          <span className="text-[10px] text-sky-400 font-mono uppercase font-semibold truncate min-w-0">
+            {p.category}
+          </span>
           {p.sizeCapacity && (
-            <span className="bg-slate-800 text-slate-300 text-[9px] px-1.5 py-0.5 rounded font-mono">
+            <span className="bg-slate-900 border border-slate-700 text-slate-300 text-[9px] px-1.5 py-0.5 rounded font-mono shrink-0">
               {p.sizeCapacity}
             </span>
           )}
         </div>
 
-        <h4 className="font-semibold text-xs text-slate-100 group-hover:text-sky-300 transition line-clamp-2">
+        <h4 className="font-semibold text-xs text-slate-100 group-hover:text-sky-300 line-clamp-2 break-words">
           {p.name}
         </h4>
 
-        <div className="text-[10px] text-slate-400 font-mono mt-1">SKU: {p.sku}</div>
+        <div className="text-[10px] text-slate-400 font-mono mt-1 truncate">SKU: {p.sku}</div>
       </div>
 
-      <div className="mt-3 pt-2 border-t border-slate-800/80 flex items-center justify-between">
-        <span className="text-sm font-extrabold text-white">
+      <div className="mt-3 pt-2 border-t border-slate-700/80 flex items-center justify-between gap-1.5 min-w-0">
+        <span className="text-sm font-extrabold text-white font-mono tabular-nums truncate">
           {formatMoney(p.sellingPrice, { showDecimals: true })}
         </span>
 
         <span
-          className={`text-[10px] px-2 py-0.5 rounded-full font-bold font-mono ${
+          className={`text-[10px] px-2 py-0.5 rounded-md font-bold font-mono tabular-nums shrink-0 ${
             isOutOfStock
               ? 'bg-red-950 text-red-400 border border-red-800'
               : isLowStock

@@ -4057,14 +4057,14 @@ export const POSView: React.FC<POSViewProps> = ({
         <div
           className={
             inPhoneFrame
-              ? 'space-y-3 flex flex-col'
-              : `lg:col-span-7 space-y-3 lg:space-y-4 ${mobileTab === 'catalog' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'}`
+              ? 'space-y-3 flex flex-col min-w-0'
+              : `lg:col-span-7 space-y-3 lg:space-y-4 min-w-0 ${mobileTab === 'catalog' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'}`
           }
         >
           {/* SEARCH BAR, STATUS BAR, & COMPACT ACTION ROW */}
           <div
             ref={searchBarContainerRef}
-            className={`order-1 relative shrink-0 overflow-visible z-30 bg-slate-900/95 backdrop-blur-md p-2.5 sm:p-3 rounded-2xl border border-slate-800 shadow-2xl space-y-2.5 ${
+            className={`order-1 relative shrink-0 overflow-visible z-30 bg-slate-900 p-2.5 sm:p-3 rounded-2xl border border-slate-800 space-y-2.5 ${
               inPhoneFrame ? '' : 'lg:sticky lg:top-2'
             }`}
           >
@@ -4643,7 +4643,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       </div>
 
                       {/* 10 Items Cards Grid */}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 items-stretch">
                         {favoriteProducts.map((p, index) => {
                           const isOutOfStock = p.stockQuantity <= 0;
                           const isLowStock = p.stockQuantity <= p.minStockAlert;
@@ -4657,30 +4657,30 @@ export const POSView: React.FC<POSViewProps> = ({
                               key={`fav-card-${p.id}`}
                               type="button"
                               onClick={() => handleAddToCart(p)}
-                              className={`text-left p-2.5 rounded-xl border transition flex flex-col justify-between group relative overflow-hidden active:scale-95 cursor-pointer shadow-sm select-none ${
+                              className={`text-left p-2.5 rounded-xl border transition-colors flex flex-col justify-between min-w-0 group relative overflow-hidden cursor-pointer select-none ${
                                 isOutOfStock
-                                  ? 'bg-slate-950/60 border-slate-800 opacity-60'
+                                  ? 'bg-slate-900 border-slate-800 opacity-60'
                                   : isSelected
-                                  ? 'bg-sky-950/70 border-2 border-sky-400 ring-2 ring-sky-400/60 shadow-md shadow-sky-500/20'
+                                  ? 'bg-slate-800 border-sky-400'
                                   : inCartQty > 0
-                                  ? 'bg-slate-950 border-amber-500/70 hover:border-amber-400 shadow-amber-500/5 ring-1 ring-amber-500/40'
-                                  : 'bg-slate-950 border-slate-800 hover:border-slate-700 hover:bg-slate-800/60'
+                                  ? 'bg-slate-800 border-amber-500'
+                                  : 'bg-slate-800 border-slate-700 hover:border-slate-600'
                               }`}
                               title={`Click to add 1x ${p.name} (${unitsSold} sold)`}
                             >
                               {/* Top Ribbon: Rank Badge (#1 - #10) & In-Cart Status */}
-                              <div className="flex items-center justify-between gap-1 w-full mb-1">
-                                <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-0.5">
+                              <div className="flex items-center justify-between gap-1 w-full mb-1 min-w-0">
+                                <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700 flex items-center gap-0.5 min-w-0">
                                   <span>#{index + 1}</span>
                                   {unitsSold > 0 && <span className="opacity-80 font-normal truncate max-w-[55px]">• {unitsSold} sold</span>}
                                 </span>
 
                                 {isSelected ? (
-                                  <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded-full bg-sky-400 text-slate-950 border border-sky-200 shrink-0 animate-pulse">
+                                  <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded-md bg-sky-400 text-slate-950 border border-sky-200 shrink-0">
                                     ● {inCartQty}
                                   </span>
                                 ) : inCartQty > 0 ? (
-                                  <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">
+                                  <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded-md bg-emerald-950 text-emerald-300 border border-emerald-600 shrink-0">
                                     ✓ {inCartQty}
                                   </span>
                                 ) : isOutOfStock ? (
@@ -4695,24 +4695,26 @@ export const POSView: React.FC<POSViewProps> = ({
                               </div>
 
                               {/* Middle: Thumbnail & Product Name */}
-                              <div className="flex items-center gap-2 my-1">
+                              <div className="flex items-center gap-2 my-1 min-w-0">
                                 {showProductImages && (
-                                  p.imageUrl ? (
-                                    <img
-                                      src={p.imageUrl}
-                                      alt={p.name}
-                                      referrerPolicy="no-referrer"
-                                      className="w-8 h-8 rounded-lg object-cover border border-slate-700/80 shrink-0"
-                                      onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                                    />
-                                  ) : (
-                                    <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500 shrink-0">
+                                  <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                                    {p.imageUrl ? (
+                                      <img
+                                        src={p.imageUrl}
+                                        alt={p.name}
+                                        loading="lazy"
+                                        decoding="async"
+                                        referrerPolicy="no-referrer"
+                                        className="w-full h-full object-cover block"
+                                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                      />
+                                    ) : (
                                       <Package className="w-4 h-4 text-slate-500" />
-                                    </div>
-                                  )
+                                    )}
+                                  </div>
                                 )}
                                 <div className="min-w-0 flex-1">
-                                  <p className="font-bold text-white text-[11px] truncate leading-tight group-hover:text-amber-300 transition">
+                                  <p className="font-bold text-white text-[11px] truncate leading-tight group-hover:text-amber-300">
                                     {p.name}
                                   </p>
                                   <p className="text-[9px] text-slate-400 font-mono truncate">
@@ -4722,12 +4724,12 @@ export const POSView: React.FC<POSViewProps> = ({
                               </div>
 
                               {/* Bottom: Price & One-Click Add Indicator */}
-                              <div className="flex items-center justify-between gap-1 mt-1 pt-1.5 border-t border-slate-800/80 w-full">
-                                <span className="font-mono font-extrabold text-emerald-400 text-xs">
+                              <div className="flex items-center justify-between gap-1 mt-1 pt-1.5 border-t border-slate-700/80 w-full min-w-0">
+                                <span className="font-mono tabular-nums font-extrabold text-emerald-400 text-xs truncate">
                                   {formatMoney(p.sellingPrice)}
                                 </span>
 
-                                <span className="text-[9px] font-bold text-slate-400 group-hover:text-white flex items-center gap-0.5 bg-slate-900 group-hover:bg-amber-500 group-hover:text-slate-950 px-1.5 py-0.5 rounded transition shadow-sm">
+                                <span className="text-[9px] font-bold text-slate-300 group-hover:text-slate-950 flex items-center gap-0.5 bg-slate-900 group-hover:bg-amber-500 px-1.5 py-0.5 rounded shrink-0">
                                   <Plus className="w-2.5 h-2.5" /> Add
                                 </span>
                               </div>
@@ -4753,7 +4755,7 @@ export const POSView: React.FC<POSViewProps> = ({
                             <span className="text-xs font-extrabold text-white">
                               Recently Added
                             </span>
-                            <span className="ml-2 text-[10px] font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30 px-1.5 py-0.2 rounded-full">
+                            <span className="ml-2 text-[10px] font-mono font-bold bg-sky-950 text-sky-300 border border-sky-700 px-1.5 py-0.5 rounded-md">
                               5 Newest Products
                             </span>
                           </div>
@@ -4764,10 +4766,9 @@ export const POSView: React.FC<POSViewProps> = ({
                       </div>
 
                       {/* 5 Recently Added Cards Grid: Responsive 2 on mobile, 3 on tablet, 5 on desktop */}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 items-stretch">
                         {recentlyAddedProducts.map((p, index) => {
                           const isOutOfStock = p.stockQuantity <= 0;
-                          const isLowStock = p.stockQuantity <= p.minStockAlert;
                           const cartItem = cart.find((item) => item.product.id === p.id);
                           const inCartQty = cartItem ? cartItem.quantity : 0;
                           const isSelected = selectedCartItemId === p.id;
@@ -4778,58 +4779,60 @@ export const POSView: React.FC<POSViewProps> = ({
                               key={`recent-card-${p.id}`}
                               type="button"
                               onClick={() => handleAddToCart(p)}
-                              className={`text-left p-2.5 rounded-xl border transition flex flex-col justify-between group relative overflow-hidden active:scale-95 cursor-pointer shadow-sm select-none ${
+                              className={`text-left p-2.5 rounded-xl border transition-colors flex flex-col justify-between min-w-0 group relative overflow-hidden cursor-pointer select-none ${
                                 isOutOfStock
-                                  ? 'bg-slate-950/60 border-slate-800 opacity-60'
+                                  ? 'bg-slate-900 border-slate-800 opacity-60'
                                   : isSelected
-                                  ? 'bg-sky-950/70 border-2 border-sky-400 ring-2 ring-sky-400/60 shadow-md shadow-sky-500/20'
+                                  ? 'bg-slate-800 border-sky-400'
                                   : inCartQty > 0
-                                  ? 'bg-slate-950 border-sky-500/70 hover:border-sky-400 shadow-sky-500/5 ring-1 ring-sky-500/40'
-                                  : 'bg-slate-950 border-slate-800 hover:border-sky-500/50 hover:bg-slate-800/60'
+                                  ? 'bg-slate-800 border-sky-500'
+                                  : 'bg-slate-800 border-slate-700 hover:border-sky-500'
                               }`}
                               title={`Click to add recently added item: ${p.name}`}
                             >
                               {/* Top Ribbon: NEW Badge with Date & In-Cart Status */}
-                              <div className="flex items-center justify-between gap-1 w-full mb-1">
-                                <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 flex items-center gap-1">
-                                  <Sparkles className="w-2.5 h-2.5 text-sky-400 animate-pulse" />
+                              <div className="flex items-center justify-between gap-1 w-full mb-1 min-w-0">
+                                <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-700 flex items-center gap-1 shrink-0">
+                                  <Sparkles className="w-2.5 h-2.5 text-sky-400" />
                                   <span>NEW #{index + 1}</span>
                                 </span>
 
                                 {isSelected ? (
-                                  <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded-full bg-sky-400 text-slate-950 border border-sky-200 shrink-0 animate-pulse">
+                                  <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded-md bg-sky-400 text-slate-950 border border-sky-200 shrink-0">
                                     ● {inCartQty}
                                   </span>
                                 ) : inCartQty > 0 ? (
-                                  <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">
+                                  <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded-md bg-emerald-950 text-emerald-300 border border-emerald-600 shrink-0">
                                     ✓ {inCartQty}
                                   </span>
                                 ) : (
-                                  <span className="text-[9px] font-mono text-slate-500 truncate max-w-[65px]">
+                                  <span className="text-[9px] font-mono text-slate-400 truncate max-w-[65px]">
                                     {formattedDate}
                                   </span>
                                 )}
                               </div>
 
                               {/* Middle: Thumbnail & Product Name */}
-                              <div className="flex items-center gap-2 my-1">
+                              <div className="flex items-center gap-2 my-1 min-w-0">
                                 {showProductImages && (
-                                  p.imageUrl ? (
-                                    <img
-                                      src={p.imageUrl}
-                                      alt={p.name}
-                                      referrerPolicy="no-referrer"
-                                      className="w-8 h-8 rounded-lg object-cover border border-slate-700/80 shrink-0"
-                                      onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                                    />
-                                  ) : (
-                                    <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500 shrink-0">
+                                  <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                                    {p.imageUrl ? (
+                                      <img
+                                        src={p.imageUrl}
+                                        alt={p.name}
+                                        loading="lazy"
+                                        decoding="async"
+                                        referrerPolicy="no-referrer"
+                                        className="w-full h-full object-cover block"
+                                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                      />
+                                    ) : (
                                       <Package className="w-4 h-4 text-slate-500" />
-                                    </div>
-                                  )
+                                    )}
+                                  </div>
                                 )}
                                 <div className="min-w-0 flex-1">
-                                  <p className="font-bold text-white text-[11px] truncate leading-tight group-hover:text-sky-300 transition">
+                                  <p className="font-bold text-white text-[11px] truncate leading-tight group-hover:text-sky-300">
                                     {p.name}
                                   </p>
                                   <div className="flex items-center gap-1 text-[9px] text-slate-400 font-mono truncate">
@@ -4841,12 +4844,12 @@ export const POSView: React.FC<POSViewProps> = ({
                               </div>
 
                               {/* Bottom: Price & One-Click Add Indicator */}
-                              <div className="flex items-center justify-between gap-1 mt-1 pt-1.5 border-t border-slate-800/80 w-full">
-                                <span className="font-mono font-extrabold text-emerald-400 text-xs">
+                              <div className="flex items-center justify-between gap-1 mt-1 pt-1.5 border-t border-slate-700/80 w-full min-w-0">
+                                <span className="font-mono tabular-nums font-extrabold text-emerald-400 text-xs truncate">
                                   {formatMoney(p.sellingPrice)}
                                 </span>
 
-                                <span className="text-[9px] font-bold text-slate-400 group-hover:text-white flex items-center gap-0.5 bg-slate-900 group-hover:bg-sky-500 group-hover:text-slate-950 px-1.5 py-0.5 rounded transition shadow-sm">
+                                <span className="text-[9px] font-bold text-slate-300 group-hover:text-slate-950 flex items-center gap-0.5 bg-slate-900 group-hover:bg-sky-500 px-1.5 py-0.5 rounded shrink-0">
                                   <Plus className="w-2.5 h-2.5" /> Add
                                 </span>
                               </div>
@@ -4864,7 +4867,7 @@ export const POSView: React.FC<POSViewProps> = ({
           </div>
 
           {/* Item List / Search Results Section (appears immediately below search bar when searching) */}
-          <div className={`${searchTerm.trim() ? 'order-2' : 'order-3'} space-y-3`}>
+          <div className={`${searchTerm.trim() ? 'order-2' : 'order-3'} space-y-3 min-w-0`}>
           {/* Item List Quick Downward-Arrow Navigation Bar */}
           <div className="bg-slate-900/90 border border-slate-800 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 text-slate-300 font-bold">
@@ -5004,7 +5007,7 @@ export const POSView: React.FC<POSViewProps> = ({
             </div>
           ) : (
             /* Product Cards Grid */
-            <div ref={posItemListRef} className="grid grid-cols-2 sm:grid-cols-3 gap-3 content-start lg:flex-1 lg:max-h-[calc(100vh-280px)] lg:overflow-y-auto lg:pr-1">
+            <div ref={posItemListRef} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 items-stretch content-start min-w-0 lg:flex-1 lg:max-h-[calc(100vh-280px)] lg:overflow-y-auto lg:pr-1">
               {visibleProducts.length === 0 ? (
                 <div className="col-span-full py-10 text-center text-slate-500 bg-slate-950/40 rounded-2xl border border-dashed border-slate-800 p-6 space-y-3">
                   <Search className="w-7 h-7 text-slate-600 mx-auto" />
@@ -5111,7 +5114,7 @@ export const POSView: React.FC<POSViewProps> = ({
               type="button"
               id="btn-mobile-floating-cart-pill"
               onClick={() => setMobileTab('cart')}
-              className="w-full bg-slate-800/95 hover:bg-slate-800 backdrop-blur-md border border-slate-700 hover:border-sky-500/70 rounded-2xl px-3.5 py-2.5 shadow-2xl shadow-black/80 flex items-center justify-between gap-2 transition active:scale-[0.99] cursor-pointer"
+              className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-sky-500 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer"
             >
               {/* Left: Cart icon + item count badge */}
               <div className="flex items-center gap-2 shrink-0">

@@ -117,6 +117,10 @@ const SEARCH_RESULT_PAGE_SIZE = 25;
 const ACTIVE_SALE_DRAFT_KEY = 'retail_pos_active_sale_draft';
 const getPosDraftStorageKey = (storeId?: string) =>
   `${ACTIVE_SALE_DRAFT_KEY}_${(storeId || 'default').trim() || 'default'}`;
+const getPosQuickAddDraftKey = (storeId?: string) =>
+  `retail_pos_quick_add_item_draft_${(storeId || 'default').trim() || 'default'}`;
+const getPosPrefsStorageKey = (storeId?: string) =>
+  `retail_pos_pos_prefs_${(storeId || 'default').trim() || 'default'}`;
 const LEGACY_POS_CACHE_KEYS = [
   ACTIVE_SALE_DRAFT_KEY,
   'retail_pos_active_cart',
@@ -135,11 +139,24 @@ const LEGACY_POS_CACHE_KEYS = [
   'retail_pos_pos_show_checkout',
 ];
 
+interface PosUiPrefs {
+  viewMode: 'list' | 'grid';
+  showFavoritesGrid: boolean;
+  favoritesSectionView: 'all' | 'top_selling' | 'recently_added';
+}
+
 interface ActiveSaleDraft {
   cart: CartItem[];
   selectedCustomer: Customer | null;
   selectedCartItemId: string | null;
   mobileTab: 'catalog' | 'cart';
+  searchTerm?: string;
+  selectedCategory?: string;
+  performanceFilter?: 'All' | 'high_sales_high_profit' | 'low_sales' | 'high_sales_low_profit' | 'low_sales_high_profit';
+  selectedSupplier?: string;
+  priceRange?: string;
+  productAge?: string;
+  showAdvancedFilters?: boolean;
   discountAmount: number;
   discountMode: 'fixed' | 'percentage';
   discountInputVal: string;
@@ -150,7 +167,30 @@ interface ActiveSaleDraft {
   saleDate: string;
   selectedSalesRepId: string;
   paymentEntries?: PaymentBreakdown[];
+  hasCustomPaymentSelection?: boolean;
+  applyDepositAmount?: number;
   showCheckoutModal?: boolean;
+  showQuickAddItemModal?: boolean;
+  quickAddInitialName?: string;
+  showAddCustomerModal?: boolean;
+  newCustName?: string;
+  newCustPhone?: string;
+  newCustEmail?: string;
+  isEtimsRequested?: boolean;
+  customerKraPin?: string;
+  billingPartyName?: string;
+  customerPoNumber?: string;
+  customerPoDate?: string;
+  paymentDiscountAmount?: number;
+  linkedInvoiceRef?: string;
+  dueDateInput?: string;
+  paymentTermsInput?: string;
+  transportMode?: string;
+  transportDriverName?: string;
+  transportVehicleRef?: string;
+  additionalChargeLabel?: string;
+  additionalChargeAmount?: number;
+  additionalFieldsValues?: Record<string, string>;
   updatedAt: number;
 }
 
@@ -243,6 +283,8 @@ export const POSView: React.FC<POSViewProps> = ({
   const [shopControls] = useShopProtectionSettings(activeStoreId);
   const [itemSettings] = useItemSettings(activeStoreId);
   const storeDraftKey = getPosDraftStorageKey(activeStoreId);
+  const quickAddDraftKey = getPosQuickAddDraftKey(activeStoreId);
+  const storePrefsKey = getPosPrefsStorageKey(activeStoreId);
   const showProductImages = itemSettings.enableProductImages;
   const enableBarcode = itemSettings.barcodeScanning && txSettings.enableBarcodeScanning;
   const canSellBelowBuyingPrice = itemSettings.canSellBelowBuyingPrice;
@@ -285,9 +327,80 @@ export const POSView: React.FC<POSViewProps> = ({
   // Network Connectivity Status
   const { isOnline } = useNetworkStatus();
 
-  // Search & Filter State (Immediate input text + 200ms debounced catalog query)
-  const [searchTerm, setSearchTerm] = useState(() =>
-    safeGetJSON<string>('retail_pos_pos_search', '', (val) => typeof val === 'string')
+  const initialSavedDraftRef = useRef<ActiveSaleDraft | null>(null);
+  const hasRestoredSavedDraftRef = useRef<boolean>(false);
+  if (initialSavedDraftRef.current === null) {
+    const initialCartCacheEnabled = loadItemSettings(activeStoreId).enableCacheOnCart;
+    const loadedDraft = initialCartCacheEnabled
+      ? safeGetJSON<ActiveSaleDraft | null>(
+          storeDraftKey,
+          null,
+          (val) => Boolean(val && typeof val === 'object' && Array.isArray(val.cart))
+        )
+      : null;
+    if (loadedDraft) {
+      hasRestoredSavedDraftRef.current = true;
+      initialSavedDraftRef.current = loadedDraft;
+    } else {
+      initialSavedDraftRef.current = {
+        cart: [],
+        selectedCustomer: null,
+        selectedCartItemId: null,
+        mobileTab: 'catalog',
+        searchTerm: '',
+        selectedCategory: 'All',
+        performanceFilter: 'All',
+        selectedSupplier: 'All',
+        priceRange: 'all',
+        productAge: 'all',
+        showAdvancedFilters: false,
+        discountAmount: 0,
+        discountMode: 'fixed',
+        discountInputVal: '',
+        saleMarkupAmount: 0,
+        saleMarkupInputVal: '',
+        taxRate: 0,
+        saleNotes: '',
+        saleDate: '',
+        selectedSalesRepId: currentUser.id,
+        paymentEntries: undefined,
+        hasCustomPaymentSelection: false,
+        applyDepositAmount: 0,
+        showCheckoutModal: false,
+        showQuickAddItemModal: false,
+        quickAddInitialName: '',
+        showAddCustomerModal: false,
+        newCustName: '',
+        newCustPhone: '',
+        newCustEmail: '',
+        updatedAt: Date.now(),
+      };
+    }
+  }
+
+  const initialPrefsRef = useRef<PosUiPrefs | null>(null);
+  if (initialPrefsRef.current === null) {
+    const storedPrefs = safeGetJSON<Partial<PosUiPrefs> | null>(storePrefsKey, null);
+    initialPrefsRef.current = {
+      viewMode: storedPrefs?.viewMode === 'grid' || storedPrefs?.viewMode === 'list'
+        ? storedPrefs.viewMode
+        : safeGetJSON<'list' | 'grid'>('retail_pos_pos_view_mode', 'list', (val) => val === 'list' || val === 'grid'),
+      showFavoritesGrid: typeof storedPrefs?.showFavoritesGrid === 'boolean'
+        ? storedPrefs.showFavoritesGrid
+        : safeGetJSON<boolean>('retail_pos_pos_show_favorites', true, (val) => typeof val === 'boolean'),
+      favoritesSectionView: storedPrefs?.favoritesSectionView && ['all', 'top_selling', 'recently_added'].includes(storedPrefs.favoritesSectionView)
+        ? storedPrefs.favoritesSectionView
+        : safeGetJSON<'all' | 'top_selling' | 'recently_added'>('retail_pos_pos_fav_view', 'all', (val) =>
+            ['all', 'top_selling', 'recently_added'].includes(val)
+          ),
+    };
+  }
+
+  // Search & Filter State (Immediate input text + 200ms debounced catalog query, persisted per store)
+  const [searchTerm, setSearchTerm] = useState<string>(() =>
+    typeof initialSavedDraftRef.current?.searchTerm === 'string'
+      ? initialSavedDraftRef.current.searchTerm
+      : ''
   );
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState<string>(searchTerm);
 
@@ -302,76 +415,19 @@ export const POSView: React.FC<POSViewProps> = ({
     return () => clearTimeout(timer);
   }, [searchTerm]);
 
-  useEffect(() => {
-    safeSetJSON('retail_pos_pos_search', debouncedSearchTerm);
-  }, [debouncedSearchTerm]);
-
   const [selectedCategory, setSelectedCategory] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_pos_category', 'All', (val) => typeof val === 'string')
+    typeof initialSavedDraftRef.current?.selectedCategory === 'string'
+      ? initialSavedDraftRef.current.selectedCategory
+      : 'All'
   );
-  useEffect(() => {
-    safeSetJSON('retail_pos_pos_category', selectedCategory);
-  }, [selectedCategory]);
 
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() =>
-    safeGetJSON<'list' | 'grid'>('retail_pos_pos_view_mode', 'list', (val) => val === 'list' || val === 'grid')
+    initialPrefsRef.current?.viewMode === 'grid' ? 'grid' : 'list'
   );
-  useEffect(() => {
-    safeSetJSON('retail_pos_pos_view_mode', viewMode);
-  }, [viewMode]);
 
   const [performanceFilter, setPerformanceFilter] = useState<'All' | 'high_sales_high_profit' | 'low_sales' | 'high_sales_low_profit' | 'low_sales_high_profit'>(() =>
-    safeGetJSON('retail_pos_pos_perf_filter', 'All')
+    initialSavedDraftRef.current?.performanceFilter || 'All'
   );
-  useEffect(() => {
-    safeSetJSON('retail_pos_pos_perf_filter', performanceFilter);
-  }, [performanceFilter]);
-
-  const initialSavedDraftRef = useRef<ActiveSaleDraft | null>(null);
-  if (initialSavedDraftRef.current === null) {
-    const initialCartCacheEnabled = loadItemSettings(activeStoreId).enableCacheOnCart;
-    initialSavedDraftRef.current = initialCartCacheEnabled
-      ? safeGetJSON<ActiveSaleDraft | null>(
-          storeDraftKey,
-          null,
-          (val) => Boolean(val && typeof val === 'object' && Array.isArray(val.cart))
-        ) || {
-          cart: [],
-          selectedCustomer: null,
-          selectedCartItemId: null,
-          mobileTab: 'catalog',
-          discountAmount: 0,
-          discountMode: 'fixed',
-          discountInputVal: '',
-          saleMarkupAmount: 0,
-          saleMarkupInputVal: '',
-          taxRate: 0,
-          saleNotes: '',
-          saleDate: '',
-          selectedSalesRepId: currentUser.id,
-          paymentEntries: undefined,
-          showCheckoutModal: false,
-          updatedAt: Date.now(),
-        }
-      : {
-          cart: [],
-          selectedCustomer: null,
-          selectedCartItemId: null,
-          mobileTab: 'catalog',
-          discountAmount: 0,
-          discountMode: 'fixed',
-          discountInputVal: '',
-          saleMarkupAmount: 0,
-          saleMarkupInputVal: '',
-          taxRate: 0,
-          saleNotes: '',
-          saleDate: '',
-          selectedSalesRepId: currentUser.id,
-          paymentEntries: undefined,
-          showCheckoutModal: false,
-          updatedAt: Date.now(),
-        };
-  }
 
   // Mobile responsive view mode ('catalog' or 'cart') for effortless mobile POS operation
   const [mobileTab, setMobileTab] = useState<'catalog' | 'cart'>(() =>
@@ -460,27 +516,26 @@ export const POSView: React.FC<POSViewProps> = ({
   };
 
   const [selectedSupplier, setSelectedSupplier] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_pos_supplier', 'All', (val) => typeof val === 'string')
+    typeof initialSavedDraftRef.current?.selectedSupplier === 'string'
+      ? initialSavedDraftRef.current.selectedSupplier
+      : 'All'
   );
-  useEffect(() => {
-    safeSetJSON('retail_pos_pos_supplier', selectedSupplier);
-  }, [selectedSupplier]);
 
   const [priceRange, setPriceRange] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_pos_price_range', 'all', (val) => typeof val === 'string')
+    typeof initialSavedDraftRef.current?.priceRange === 'string'
+      ? initialSavedDraftRef.current.priceRange
+      : 'all'
   );
-  useEffect(() => {
-    safeSetJSON('retail_pos_pos_price_range', priceRange);
-  }, [priceRange]);
 
   const [productAge, setProductAge] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_pos_product_age', 'all', (val) => typeof val === 'string')
+    typeof initialSavedDraftRef.current?.productAge === 'string'
+      ? initialSavedDraftRef.current.productAge
+      : 'all'
   );
-  useEffect(() => {
-    safeSetJSON('retail_pos_pos_product_age', productAge);
-  }, [productAge]);
 
-  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(() =>
+    Boolean(initialSavedDraftRef.current?.showAdvancedFilters)
+  );
   const posItemListRef = useRef<HTMLDivElement>(null);
 
   const handleScrollPosListDown = () => {
@@ -538,13 +593,10 @@ export const POSView: React.FC<POSViewProps> = ({
     return { highSalesHighProfit, lowSales, highVolume, highMargin };
   }, [performanceMap]);
 
-  // Favorites Grid Visibility State - Persisted to LocalStorage
+  // Favorites Grid Visibility State - Persisted per store to LocalStorage
   const [showFavoritesGrid, setShowFavoritesGrid] = useState<boolean>(() =>
-    safeGetJSON<boolean>('retail_pos_pos_show_favorites', true, (val) => typeof val === 'boolean')
+    initialPrefsRef.current?.showFavoritesGrid ?? true
   );
-  useEffect(() => {
-    safeSetJSON('retail_pos_pos_show_favorites', showFavoritesGrid);
-  }, [showFavoritesGrid]);
 
   // Aggregate item frequency and units sold from transactions
   const salesCountMap = React.useMemo(() => {
@@ -603,13 +655,17 @@ export const POSView: React.FC<POSViewProps> = ({
 
   // Favorites Grid Section Selector: 'all' (Both Top 10 & Recently Added) vs 'top_selling' vs 'recently_added'
   const [favoritesSectionView, setFavoritesSectionView] = useState<'all' | 'top_selling' | 'recently_added'>(() =>
-    safeGetJSON<'all' | 'top_selling' | 'recently_added'>('retail_pos_pos_fav_view', 'all', (val) =>
-      ['all', 'top_selling', 'recently_added'].includes(val)
-    )
+    initialPrefsRef.current?.favoritesSectionView || 'all'
   );
+
+  // Persist per-store lightweight UI preferences (grid/list, favorites strip) across reloads & completed sales
   useEffect(() => {
-    safeSetJSON('retail_pos_pos_fav_view', favoritesSectionView);
-  }, [favoritesSectionView]);
+    safeSetJSON(storePrefsKey, {
+      viewMode,
+      showFavoritesGrid,
+      favoritesSectionView,
+    } satisfies PosUiPrefs);
+  }, [storePrefsKey, viewMode, showFavoritesGrid, favoritesSectionView]);
 
   // Cart State - Restored from per-store active sale draft when Enable Cache On Cart is active
   const [cart, setCart] = useState<CartItem[]>(() =>
@@ -801,8 +857,14 @@ export const POSView: React.FC<POSViewProps> = ({
   // Modals State
   const [showScanner, setShowScanner] = useState(false);
   const [showAiReceiptScanner, setShowAiReceiptScanner] = useState(false);
-  const [showQuickAddItemModal, setShowQuickAddItemModal] = useState(false);
-  const [quickAddInitialName, setQuickAddInitialName] = useState('');
+  const [showQuickAddItemModal, setShowQuickAddItemModal] = useState<boolean>(() =>
+    Boolean(initialSavedDraftRef.current?.showQuickAddItemModal)
+  );
+  const [quickAddInitialName, setQuickAddInitialName] = useState<string>(() =>
+    typeof initialSavedDraftRef.current?.quickAddInitialName === 'string'
+      ? initialSavedDraftRef.current.quickAddInitialName
+      : ''
+  );
 
   const openQuickAddProductModal = (prefillName?: string) => {
     const cleanName = (prefillName !== undefined ? prefillName : searchTerm).trim();
@@ -814,7 +876,9 @@ export const POSView: React.FC<POSViewProps> = ({
   );
 
   const [completedTx, setCompletedTx] = useState<Transaction | null>(null);
-  const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
+  const [showAddCustomerModal, setShowAddCustomerModal] = useState<boolean>(() =>
+    Boolean(initialSavedDraftRef.current?.showAddCustomerModal)
+  );
   const [showNewSaleConfirmModal, setShowNewSaleConfirmModal] = useState(false);
   const [posNotice, setPosNotice] = useState<{ message: string; type: 'success' | 'warning' | 'info' } | null>(null);
 
@@ -829,51 +893,111 @@ export const POSView: React.FC<POSViewProps> = ({
   const [autoSmsSummary, setAutoSmsSummary] = useState(isAutoSmsEnabled());
 
   // KRA e-TIMS (Optional per Customer) & KRA TOT Compliance States
-  const [isEtimsRequested, setIsEtimsRequested] = useState<boolean>(() => {
+  const getDefaultEtimsPolicy = () => {
     try {
       const saved = safeGetJSON<any>('printAndTaxSettings', null);
       return saved?.defaultEtimsPolicy === 'always';
     } catch {
       return false;
     }
+  };
+  const [isEtimsRequested, setIsEtimsRequested] = useState<boolean>(() => {
+    if (typeof initialSavedDraftRef.current?.isEtimsRequested === 'boolean') {
+      return initialSavedDraftRef.current.isEtimsRequested;
+    }
+    return getDefaultEtimsPolicy();
   });
-  const [customerKraPin, setCustomerKraPin] = useState<string>('');
+  const [customerKraPin, setCustomerKraPin] = useState<string>(
+    () => initialSavedDraftRef.current?.customerKraPin ?? ''
+  );
   const [showKraTotModal, setShowKraTotModal] = useState(false);
 
-  // Extended Transaction Settings Checkout & Cart States
+  // Extended Transaction Settings Checkout & Cart States (Restored from draft when saved)
   const [last5RatesItemId, setLast5RatesItemId] = useState<string | null>(null);
-  const [billingPartyName, setBillingPartyName] = useState<string>('');
-  const [customerPoNumber, setCustomerPoNumber] = useState<string>('');
-  const [customerPoDate, setCustomerPoDate] = useState<string>('');
-  const [paymentDiscountAmount, setPaymentDiscountAmount] = useState<number>(0);
-  const [linkedInvoiceRef, setLinkedInvoiceRef] = useState<string>('');
-  const [dueDateInput, setDueDateInput] = useState<string>('');
+  const [billingPartyName, setBillingPartyName] = useState<string>(
+    () => initialSavedDraftRef.current?.billingPartyName ?? ''
+  );
+  const [customerPoNumber, setCustomerPoNumber] = useState<string>(
+    () => initialSavedDraftRef.current?.customerPoNumber ?? ''
+  );
+  const [customerPoDate, setCustomerPoDate] = useState<string>(
+    () => initialSavedDraftRef.current?.customerPoDate ?? ''
+  );
+  const [paymentDiscountAmount, setPaymentDiscountAmount] = useState<number>(
+    () => initialSavedDraftRef.current?.paymentDiscountAmount ?? 0
+  );
+  const [linkedInvoiceRef, setLinkedInvoiceRef] = useState<string>(
+    () => initialSavedDraftRef.current?.linkedInvoiceRef ?? ''
+  );
+  const [dueDateInput, setDueDateInput] = useState<string>(
+    () => initialSavedDraftRef.current?.dueDateInput ?? ''
+  );
   const [paymentTermsInput, setPaymentTermsInput] = useState<string>(
-    () => txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days'
+    () => initialSavedDraftRef.current?.paymentTermsInput ?? (txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days')
   );
   const [transportMode, setTransportMode] = useState<string>(
-    () => txSettings.transportationDetails.defaultMode || 'Boda Boda'
+    () => initialSavedDraftRef.current?.transportMode ?? (txSettings.transportationDetails.defaultMode || 'Boda Boda')
   );
-  const [transportDriverName, setTransportDriverName] = useState<string>('');
-  const [transportVehicleRef, setTransportVehicleRef] = useState<string>('');
+  const [transportDriverName, setTransportDriverName] = useState<string>(
+    () => initialSavedDraftRef.current?.transportDriverName ?? ''
+  );
+  const [transportVehicleRef, setTransportVehicleRef] = useState<string>(
+    () => initialSavedDraftRef.current?.transportVehicleRef ?? ''
+  );
   const [additionalChargeLabel, setAdditionalChargeLabel] = useState<string>(
-    () => txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee'
+    () => initialSavedDraftRef.current?.additionalChargeLabel ?? (txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee')
   );
-  const [additionalChargeAmount, setAdditionalChargeAmount] = useState<number>(
-    () => txSettings.additionalCharges.defaultAmount || 0
-  );
-  const [additionalFieldsValues, setAdditionalFieldsValues] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    setPaymentTermsInput(txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days');
-    if (txSettings.dueDatesPaymentTerms.enabled && txSettings.dueDatesPaymentTerms.defaultDueDays > 0 && !dueDateInput) {
-      const d = new Date();
-      d.setDate(d.getDate() + txSettings.dueDatesPaymentTerms.defaultDueDays);
-      setDueDateInput(d.toISOString().slice(0, 10));
+  const [additionalChargeAmount, setAdditionalChargeAmount] = useState<number>(() => {
+    if (typeof initialSavedDraftRef.current?.additionalChargeAmount === 'number') {
+      return initialSavedDraftRef.current.additionalChargeAmount;
     }
-    setTransportMode(txSettings.transportationDetails.defaultMode || 'Boda Boda');
-    setAdditionalChargeLabel(txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee');
-    setAdditionalChargeAmount(txSettings.additionalCharges.enabled ? (txSettings.additionalCharges.defaultAmount || 0) : 0);
+    return txSettings.additionalCharges.enabled ? (txSettings.additionalCharges.defaultAmount || 0) : 0;
+  });
+  const [additionalFieldsValues, setAdditionalFieldsValues] = useState<Record<string, string>>(
+    () => initialSavedDraftRef.current?.additionalFieldsValues ?? {}
+  );
+
+  const prevTxSyncKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const syncKey = JSON.stringify([
+      txSettings.dueDatesPaymentTerms.enabled,
+      txSettings.dueDatesPaymentTerms.defaultTerms,
+      txSettings.dueDatesPaymentTerms.defaultDueDays,
+      txSettings.transportationDetails.defaultMode,
+      txSettings.additionalCharges.enabled,
+      txSettings.additionalCharges.defaultLabel,
+      txSettings.additionalCharges.defaultAmount,
+    ]);
+    const isInitialRun = prevTxSyncKeyRef.current === null;
+    const txChanged = prevTxSyncKeyRef.current !== syncKey;
+    prevTxSyncKeyRef.current = syncKey;
+
+    if (isInitialRun && hasRestoredSavedDraftRef.current) {
+      return;
+    }
+    if (!isInitialRun && !txChanged) {
+      return;
+    }
+
+    if (isInitialRun || txChanged) {
+      setPaymentTermsInput((prev) =>
+        isInitialRun && prev ? prev : (txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days')
+      );
+      if (txSettings.dueDatesPaymentTerms.enabled && txSettings.dueDatesPaymentTerms.defaultDueDays > 0 && !dueDateInput) {
+        const d = new Date();
+        d.setDate(d.getDate() + txSettings.dueDatesPaymentTerms.defaultDueDays);
+        setDueDateInput(d.toISOString().slice(0, 10));
+      }
+      setTransportMode((prev) =>
+        isInitialRun && prev ? prev : (txSettings.transportationDetails.defaultMode || 'Boda Boda')
+      );
+      setAdditionalChargeLabel((prev) =>
+        isInitialRun && prev ? prev : (txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee')
+      );
+      setAdditionalChargeAmount(
+        txSettings.additionalCharges.enabled ? (txSettings.additionalCharges.defaultAmount || 0) : 0
+      );
+    }
   }, [
     txSettings.dueDatesPaymentTerms.enabled,
     txSettings.dueDatesPaymentTerms.defaultTerms,
@@ -1140,42 +1264,100 @@ export const POSView: React.FC<POSViewProps> = ({
     setTimeout(() => setPosNotice(null), 3500);
   };
 
-  // Core New Sale Action Execution
-  const executeNewSale = () => {
+  const getPreferredDefaultPaymentMethod = (): PaymentMethod =>
+    txSettings.cashSaleByDefault
+      ? 'cash'
+      : ((txSettings.defaultPaymentMethod as PaymentMethod) || 'mpesa');
+
+  const resetActiveSaleDraftState = (options?: { preserveReceiptPreview?: boolean }) => {
+    const defaultCustomer =
+      customers[0] || { id: 'cust-1', name: 'Walk-in Customer', phone: 'N/A', totalPurchases: 0, currentBalanceDue: 0 };
+    const preferredMethod = getPreferredDefaultPaymentMethod();
+    const todayLocal = getLocalDateString();
+    const defaultAddCharge = txSettings.additionalCharges.enabled
+      ? (txSettings.additionalCharges.defaultAmount || 0)
+      : 0;
+    const defaultAddLabel = txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee';
+    const defaultTerms = txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days';
+    const defaultTransport = txSettings.transportationDetails.defaultMode || 'Boda Boda';
+    let defaultDue = '';
+    if (txSettings.dueDatesPaymentTerms.enabled && txSettings.dueDatesPaymentTerms.defaultDueDays > 0) {
+      const d = new Date();
+      d.setDate(d.getDate() + txSettings.dueDatesPaymentTerms.defaultDueDays);
+      defaultDue = d.toISOString().slice(0, 10);
+    }
+
     setCart([]);
     setSelectedCartItemId(null);
-    setSelectedCustomer(customers[0] || { id: 'cust-1', name: 'Walk-in Customer', phone: 'N/A', totalPurchases: 0, currentBalanceDue: 0 });
+    setSelectedCustomer(defaultCustomer);
     setDiscountAmount(0);
     setDiscountInputVal('');
     setDiscountMode('fixed');
+    setSaleMarkupAmount(0);
+    setSaleMarkupInputVal('');
+    setTaxRate(0);
     setEditingItemDiscountId(null);
     setItemDiscountInputVal('');
     if (currentUser.role !== 'Admin') {
       setDiscountAuthorizedBy(null);
     }
+    setBelowCostOverrideAuthorizedBy(null);
     setSearchTerm('');
+    setDebouncedSearchTerm('');
     setIsSearchFocused(false);
     setSelectedCategory('All');
+    setPerformanceFilter('All');
+    setSelectedSupplier('All');
+    setPriceRange('all');
+    setProductAge('all');
+    setShowAdvancedFilters(false);
     setShowCheckoutModal(false);
     setShowMpesaPromptModal(false);
     setShowNewSaleConfirmModal(false);
+    setShowQuickAddItemModal(false);
+    setQuickAddInitialName('');
+    setShowAddCustomerModal(false);
+    setNewCustName('');
+    setNewCustPhone('');
+    setNewCustEmail('');
+    setCustPhonebookNotice('');
     setApplyDepositAmount(0);
-    setPaymentEntries([{ method: txSettings.cashSaleByDefault ? 'cash' : (txSettings.defaultPaymentMethod || 'mpesa'), amount: 0, reference: '' }]);
+    setHasCustomPaymentSelection(false);
+    setPaymentEntries([{ method: preferredMethod, amount: 0, reference: '' }]);
     setSaleNotes('');
+    setSelectedSalesRepId(currentUser.id);
     setBillingPartyName('');
     setCustomerPoNumber('');
     setCustomerPoDate('');
     setPaymentDiscountAmount(0);
     setLinkedInvoiceRef('');
+    setDueDateInput(defaultDue);
+    setPaymentTermsInput(defaultTerms);
+    setTransportMode(defaultTransport);
     setTransportDriverName('');
     setTransportVehicleRef('');
+    setAdditionalChargeLabel(defaultAddLabel);
+    setAdditionalChargeAmount(defaultAddCharge);
     setAdditionalFieldsValues({});
-    setAdditionalChargeAmount(txSettings.additionalCharges.enabled ? (txSettings.additionalCharges.defaultAmount || 0) : 0);
+    setIsEtimsRequested(getDefaultEtimsPolicy());
+    setCustomerKraPin('');
     setLast5RatesItemId(null);
-    setSaleDate(getLocalDateString());
+    setSaleDate(todayLocal);
     setMobileTab('catalog');
+    if (!options?.preserveReceiptPreview) {
+      setCompletedTx(null);
+    }
+    hasRestoredSavedDraftRef.current = false;
+    skipNextUnmountFlushRef.current = true;
     safeRemove(storeDraftKey);
+    safeRemove(quickAddDraftKey);
     safeRemove(ACTIVE_SALE_DRAFT_KEY);
+    safeRemove('retail_pos_pos_search');
+  };
+
+  // Core New Sale / Clear Cart Action Execution
+  const executeNewSale = () => {
+    resetActiveSaleDraftState();
     setPosNotice({ message: 'New sale initialized! Register is fresh and ready for items.', type: 'success' });
     setTimeout(() => {
       setPosNotice(null);
@@ -1185,7 +1367,7 @@ export const POSView: React.FC<POSViewProps> = ({
     }
   };
 
-  // Trigger New Sale with guard if cart already contains items
+  // Trigger New Sale / Clear Cart with guard if cart already contains items
   const handleTriggerNewSale = () => {
     if (cart.length > 0) {
       setShowNewSaleConfirmModal(true);
@@ -1194,11 +1376,16 @@ export const POSView: React.FC<POSViewProps> = ({
     }
   };
 
-  // Sync with external new sale trigger (from top header or sidebar)
+  // Sync with external new sale trigger (from top header or sidebar) — consume only once per trigger
+  const handledNewSaleTriggerRef = useRef<number>(0);
   useEffect(() => {
-    if (newSaleTrigger && newSaleTrigger > 0) {
-      if (cart.length > 0) {
+    if (newSaleTrigger && newSaleTrigger > 0 && newSaleTrigger !== handledNewSaleTriggerRef.current) {
+      handledNewSaleTriggerRef.current = newSaleTrigger;
+      if (cartRef.current.length > 0) {
         setShowNewSaleConfirmModal(true);
+        if (onNewSaleStarted) {
+          onNewSaleStarted();
+        }
       } else {
         executeNewSale();
       }
@@ -1206,9 +1393,15 @@ export const POSView: React.FC<POSViewProps> = ({
   }, [newSaleTrigger]);
 
   // New Customer Form State
-  const [newCustName, setNewCustName] = useState('');
-  const [newCustPhone, setNewCustPhone] = useState('');
-  const [newCustEmail, setNewCustEmail] = useState('');
+  const [newCustName, setNewCustName] = useState<string>(
+    () => initialSavedDraftRef.current?.newCustName ?? ''
+  );
+  const [newCustPhone, setNewCustPhone] = useState<string>(
+    () => initialSavedDraftRef.current?.newCustPhone ?? ''
+  );
+  const [newCustEmail, setNewCustEmail] = useState<string>(
+    () => initialSavedDraftRef.current?.newCustEmail ?? ''
+  );
   const [custPhonebookNotice, setCustPhonebookNotice] = useState('');
   const posCustVcfInputRef = React.useRef<HTMLInputElement>(null);
 
@@ -1257,18 +1450,19 @@ export const POSView: React.FC<POSViewProps> = ({
     if (posCustVcfInputRef.current) posCustVcfInputRef.current.value = '';
   };
 
-  // Payment Breakdown State for Partial Payments
+  // Payment Breakdown State for Partial Payments & Custom Selection Guard
+  const [hasCustomPaymentSelection, setHasCustomPaymentSelection] = useState<boolean>(() =>
+    Boolean(initialSavedDraftRef.current?.hasCustomPaymentSelection)
+  );
   const [paymentEntries, setPaymentEntries] = useState<PaymentBreakdown[]>(() =>
     Array.isArray(initialSavedDraftRef.current?.paymentEntries) && initialSavedDraftRef.current.paymentEntries.length > 0
       ? initialSavedDraftRef.current.paymentEntries
-      : [{ method: 'cash', amount: 0, reference: '' }]
+      : [{ method: getPreferredDefaultPaymentMethod(), amount: 0, reference: '' }]
   );
 
   useEffect(() => {
-    if (cart.length === 0 && !showCheckoutModal) {
-      const preferred: PaymentMethod = txSettings.cashSaleByDefault
-        ? 'cash'
-        : ((txSettings.defaultPaymentMethod as PaymentMethod) || 'mpesa');
+    if (!hasCustomPaymentSelection && cart.length === 0 && !showCheckoutModal) {
+      const preferred: PaymentMethod = getPreferredDefaultPaymentMethod();
       setPaymentEntries((prev) => {
         if (prev.length === 1 && prev[0].amount === 0 && prev[0].method !== preferred) {
           return [{ ...prev[0], method: preferred }];
@@ -1276,9 +1470,11 @@ export const POSView: React.FC<POSViewProps> = ({
         return prev;
       });
     }
-  }, [txSettings.cashSaleByDefault, txSettings.defaultPaymentMethod, cart.length, showCheckoutModal]);
+  }, [hasCustomPaymentSelection, txSettings.cashSaleByDefault, txSettings.defaultPaymentMethod, cart.length, showCheckoutModal]);
 
-  const [applyDepositAmount, setApplyDepositAmount] = useState<number>(0);
+  const [applyDepositAmount, setApplyDepositAmount] = useState<number>(
+    () => initialSavedDraftRef.current?.applyDepositAmount ?? 0
+  );
 
   const [saleNotes, setSaleNotes] = useState<string>(
     () => initialSavedDraftRef.current?.saleNotes ?? ''
@@ -1290,10 +1486,271 @@ export const POSView: React.FC<POSViewProps> = ({
     return getLocalDateString();
   });
 
-  // Restore / isolate active sale draft cleanly when switching stores
+  const buildCurrentDraftPayload = (): ActiveSaleDraft => ({
+    cart,
+    selectedCustomer,
+    selectedCartItemId,
+    mobileTab,
+    searchTerm,
+    selectedCategory,
+    performanceFilter,
+    selectedSupplier,
+    priceRange,
+    productAge,
+    showAdvancedFilters,
+    discountAmount,
+    discountMode,
+    discountInputVal,
+    saleMarkupAmount,
+    saleMarkupInputVal,
+    taxRate,
+    saleNotes,
+    saleDate,
+    selectedSalesRepId,
+    paymentEntries,
+    hasCustomPaymentSelection,
+    applyDepositAmount,
+    showCheckoutModal,
+    showQuickAddItemModal,
+    quickAddInitialName,
+    showAddCustomerModal,
+    newCustName,
+    newCustPhone,
+    newCustEmail,
+    isEtimsRequested,
+    customerKraPin,
+    billingPartyName,
+    customerPoNumber,
+    customerPoDate,
+    paymentDiscountAmount,
+    linkedInvoiceRef,
+    dueDateInput,
+    paymentTermsInput,
+    transportMode,
+    transportDriverName,
+    transportVehicleRef,
+    additionalChargeLabel,
+    additionalChargeAmount,
+    additionalFieldsValues,
+    updatedAt: Date.now(),
+  });
+
+  const hasActiveDraftData = (draft: ActiveSaleDraft): boolean => {
+    const todayLocal = getLocalDateString();
+    const defaultCustId = customers[0]?.id || 'cust-1';
+    const defaultAdditionalAmt = txSettings.additionalCharges.enabled
+      ? (txSettings.additionalCharges.defaultAmount || 0)
+      : 0;
+    const defaultAdditionalLbl = txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee';
+    const defaultTerms = txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days';
+    const defaultTransport = txSettings.transportationDetails.defaultMode || 'Boda Boda';
+    const hasCustomFields = Boolean(
+      draft.additionalFieldsValues &&
+        Object.values(draft.additionalFieldsValues).some((v) => typeof v === 'string' && v.trim().length > 0)
+    );
+    const hasPaymentRefOrSplit = Boolean(
+      draft.hasCustomPaymentSelection ||
+        (Array.isArray(draft.paymentEntries) &&
+          (draft.paymentEntries.length > 1 ||
+            draft.paymentEntries.some((p) => (Number(p.amount) || 0) > 0 || Boolean(p.reference?.trim()))))
+    );
+
+    return Boolean(
+      (draft.cart && draft.cart.length > 0) ||
+        (draft.searchTerm && draft.searchTerm.length > 0) ||
+        (draft.selectedCategory && draft.selectedCategory !== 'All') ||
+        (draft.performanceFilter && draft.performanceFilter !== 'All') ||
+        (draft.selectedSupplier && draft.selectedSupplier !== 'All') ||
+        (draft.priceRange && draft.priceRange !== 'all') ||
+        (draft.productAge && draft.productAge !== 'all') ||
+        draft.showAdvancedFilters ||
+        (draft.selectedCustomer && draft.selectedCustomer.id !== defaultCustId) ||
+        draft.mobileTab === 'cart' ||
+        draft.discountAmount > 0 ||
+        (draft.discountInputVal && draft.discountInputVal.length > 0) ||
+        draft.saleMarkupAmount > 0 ||
+        (draft.saleMarkupInputVal && draft.saleMarkupInputVal.length > 0) ||
+        draft.taxRate > 0 ||
+        (draft.saleNotes && draft.saleNotes.length > 0) ||
+        (draft.saleDate && draft.saleDate.length === 10 && draft.saleDate !== todayLocal) ||
+        (draft.selectedSalesRepId && draft.selectedSalesRepId !== currentUser.id) ||
+        hasPaymentRefOrSplit ||
+        (draft.applyDepositAmount || 0) > 0 ||
+        draft.showCheckoutModal ||
+        draft.showQuickAddItemModal ||
+        draft.showAddCustomerModal ||
+        Boolean(draft.newCustName?.trim() || draft.newCustPhone?.trim() || draft.newCustEmail?.trim()) ||
+        Boolean(draft.customerKraPin?.trim()) ||
+        (typeof draft.isEtimsRequested === 'boolean' && draft.isEtimsRequested !== getDefaultEtimsPolicy()) ||
+        Boolean(draft.billingPartyName?.trim()) ||
+        Boolean(draft.customerPoNumber?.trim()) ||
+        Boolean(draft.customerPoDate) ||
+        (draft.paymentDiscountAmount || 0) > 0 ||
+        Boolean(draft.linkedInvoiceRef?.trim()) ||
+        Boolean(draft.transportDriverName?.trim() || draft.transportVehicleRef?.trim()) ||
+        (typeof draft.transportMode === 'string' && draft.transportMode !== defaultTransport) ||
+        (typeof draft.paymentTermsInput === 'string' && draft.paymentTermsInput !== defaultTerms) ||
+        (typeof draft.additionalChargeLabel === 'string' && draft.additionalChargeLabel !== defaultAdditionalLbl) ||
+        (typeof draft.additionalChargeAmount === 'number' && draft.additionalChargeAmount !== defaultAdditionalAmt) ||
+        hasCustomFields
+    );
+  };
+
+  const applySavedDraftToState = (saved: ActiveSaleDraft | null, targetStoreId?: string) => {
+    const defaultCust =
+      customers[0] || { id: 'cust-1', name: 'Walk-in Customer', phone: 'N/A', totalPurchases: 0, currentBalanceDue: 0 };
+    const prefs = safeGetJSON<Partial<PosUiPrefs> | null>(getPosPrefsStorageKey(targetStoreId), null);
+    if (prefs?.viewMode === 'list' || prefs?.viewMode === 'grid') {
+      setViewMode(prefs.viewMode);
+    }
+    if (typeof prefs?.showFavoritesGrid === 'boolean') {
+      setShowFavoritesGrid(prefs.showFavoritesGrid);
+    }
+    if (prefs?.favoritesSectionView && ['all', 'top_selling', 'recently_added'].includes(prefs.favoritesSectionView)) {
+      setFavoritesSectionView(prefs.favoritesSectionView);
+    }
+
+    if (saved) {
+      hasRestoredSavedDraftRef.current = true;
+      setCart(saved.cart || []);
+      const matchedCustomer = saved.selectedCustomer?.id
+        ? customers.find((c) => c.id === saved.selectedCustomer?.id) || saved.selectedCustomer
+        : defaultCust;
+      setSelectedCustomer(matchedCustomer);
+      setSelectedCartItemId(saved.selectedCartItemId || null);
+      setMobileTab(saved.mobileTab === 'cart' ? 'cart' : 'catalog');
+      const restoredSearch = typeof saved.searchTerm === 'string' ? saved.searchTerm : '';
+      setSearchTerm(restoredSearch);
+      setDebouncedSearchTerm(restoredSearch);
+      setSelectedCategory(typeof saved.selectedCategory === 'string' ? saved.selectedCategory : 'All');
+      setPerformanceFilter(saved.performanceFilter || 'All');
+      setSelectedSupplier(typeof saved.selectedSupplier === 'string' ? saved.selectedSupplier : 'All');
+      setPriceRange(typeof saved.priceRange === 'string' ? saved.priceRange : 'all');
+      setProductAge(typeof saved.productAge === 'string' ? saved.productAge : 'all');
+      setShowAdvancedFilters(Boolean(saved.showAdvancedFilters));
+      setDiscountAmount(saved.discountAmount ?? 0);
+      setDiscountMode(saved.discountMode === 'percentage' ? 'percentage' : 'fixed');
+      setDiscountInputVal(saved.discountInputVal ?? '');
+      setSaleMarkupAmount(saved.saleMarkupAmount ?? 0);
+      setSaleMarkupInputVal(saved.saleMarkupInputVal ?? '');
+      setTaxRate(saved.taxRate ?? 0);
+      setSaleNotes(saved.saleNotes ?? '');
+      setSaleDate(typeof saved.saleDate === 'string' && saved.saleDate.length === 10 ? saved.saleDate : getLocalDateString());
+      setSelectedSalesRepId(saved.selectedSalesRepId || currentUser.id);
+      setHasCustomPaymentSelection(Boolean(saved.hasCustomPaymentSelection));
+      setPaymentEntries(
+        Array.isArray(saved.paymentEntries) && saved.paymentEntries.length > 0
+          ? saved.paymentEntries
+          : [{ method: getPreferredDefaultPaymentMethod(), amount: 0, reference: '' }]
+      );
+      setApplyDepositAmount(saved.applyDepositAmount ?? 0);
+      setShowCheckoutModal(Boolean(saved.showCheckoutModal));
+      setShowQuickAddItemModal(Boolean(saved.showQuickAddItemModal));
+      setQuickAddInitialName(typeof saved.quickAddInitialName === 'string' ? saved.quickAddInitialName : '');
+      setShowAddCustomerModal(Boolean(saved.showAddCustomerModal));
+      setNewCustName(saved.newCustName ?? '');
+      setNewCustPhone(saved.newCustPhone ?? '');
+      setNewCustEmail(saved.newCustEmail ?? '');
+      setIsEtimsRequested(
+        typeof saved.isEtimsRequested === 'boolean' ? saved.isEtimsRequested : getDefaultEtimsPolicy()
+      );
+      setCustomerKraPin(saved.customerKraPin ?? '');
+      setBillingPartyName(saved.billingPartyName ?? '');
+      setCustomerPoNumber(saved.customerPoNumber ?? '');
+      setCustomerPoDate(saved.customerPoDate ?? '');
+      setPaymentDiscountAmount(saved.paymentDiscountAmount ?? 0);
+      setLinkedInvoiceRef(saved.linkedInvoiceRef ?? '');
+      setDueDateInput(saved.dueDateInput ?? '');
+      setPaymentTermsInput(
+        saved.paymentTermsInput ?? (txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days')
+      );
+      setTransportMode(
+        saved.transportMode ?? (txSettings.transportationDetails.defaultMode || 'Boda Boda')
+      );
+      setTransportDriverName(saved.transportDriverName ?? '');
+      setTransportVehicleRef(saved.transportVehicleRef ?? '');
+      setAdditionalChargeLabel(
+        saved.additionalChargeLabel ?? (txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee')
+      );
+      setAdditionalChargeAmount(
+        typeof saved.additionalChargeAmount === 'number'
+          ? saved.additionalChargeAmount
+          : txSettings.additionalCharges.enabled
+          ? (txSettings.additionalCharges.defaultAmount || 0)
+          : 0
+      );
+      setAdditionalFieldsValues(saved.additionalFieldsValues ?? {});
+    } else {
+      hasRestoredSavedDraftRef.current = false;
+      setCart([]);
+      setSelectedCustomer(defaultCust);
+      setSelectedCartItemId(null);
+      setMobileTab('catalog');
+      setSearchTerm('');
+      setDebouncedSearchTerm('');
+      setSelectedCategory('All');
+      setPerformanceFilter('All');
+      setSelectedSupplier('All');
+      setPriceRange('all');
+      setProductAge('all');
+      setShowAdvancedFilters(false);
+      setDiscountAmount(0);
+      setDiscountMode('fixed');
+      setDiscountInputVal('');
+      setSaleMarkupAmount(0);
+      setSaleMarkupInputVal('');
+      setTaxRate(0);
+      setSaleNotes('');
+      setSaleDate(getLocalDateString());
+      setSelectedSalesRepId(currentUser.id);
+      setHasCustomPaymentSelection(false);
+      setPaymentEntries([{ method: getPreferredDefaultPaymentMethod(), amount: 0, reference: '' }]);
+      setApplyDepositAmount(0);
+      setShowCheckoutModal(false);
+      setShowQuickAddItemModal(false);
+      setQuickAddInitialName('');
+      setShowAddCustomerModal(false);
+      setNewCustName('');
+      setNewCustPhone('');
+      setNewCustEmail('');
+      setIsEtimsRequested(getDefaultEtimsPolicy());
+      setCustomerKraPin('');
+      setBillingPartyName('');
+      setCustomerPoNumber('');
+      setCustomerPoDate('');
+      setPaymentDiscountAmount(0);
+      setLinkedInvoiceRef('');
+      setDueDateInput('');
+      setPaymentTermsInput(txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days');
+      setTransportMode(txSettings.transportationDetails.defaultMode || 'Boda Boda');
+      setTransportDriverName('');
+      setTransportVehicleRef('');
+      setAdditionalChargeLabel(txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee');
+      setAdditionalChargeAmount(
+        txSettings.additionalCharges.enabled ? (txSettings.additionalCharges.defaultAmount || 0) : 0
+      );
+      setAdditionalFieldsValues({});
+    }
+  };
+
+  // Unified Sale Draft Refs for synchronous flush on store switch / tab unmount / browser reload
+  const cartRef = useRef<CartItem[]>(cart);
+  cartRef.current = cart;
+  const skipNextUnmountFlushRef = useRef<boolean>(false);
+
+  const latestDraftRef = useRef<ActiveSaleDraft>(buildCurrentDraftPayload());
+  latestDraftRef.current = buildCurrentDraftPayload();
+
+  // Restore / isolate active sale draft cleanly when switching stores (flush previous store first)
   const prevStoreIdRef = useRef<string | undefined>(activeStoreId);
   useEffect(() => {
     if (prevStoreIdRef.current === activeStoreId) return;
+    const prevKey = getPosDraftStorageKey(prevStoreIdRef.current);
+    const prevCacheEnabled = loadItemSettings(prevStoreIdRef.current).enableCacheOnCart;
+    if (prevCacheEnabled && hasActiveDraftData(latestDraftRef.current)) {
+      safeSetJSON(prevKey, { ...latestDraftRef.current, updatedAt: Date.now() });
+    }
+
     prevStoreIdRef.current = activeStoreId;
     const nextCacheEnabled = loadItemSettings(activeStoreId).enableCacheOnCart;
     const nextKey = getPosDraftStorageKey(activeStoreId);
@@ -1305,116 +1762,23 @@ export const POSView: React.FC<POSViewProps> = ({
         )
       : null;
 
-    if (saved) {
-      setCart(saved.cart || []);
-      setSelectedCustomer(
-        saved.selectedCustomer ||
-          customers[0] || { id: 'cust-1', name: 'Walk-in Customer', phone: 'N/A', totalPurchases: 0, currentBalanceDue: 0 }
-      );
-      setSelectedCartItemId(saved.selectedCartItemId || null);
-      setMobileTab(saved.mobileTab === 'cart' ? 'cart' : 'catalog');
-      setDiscountAmount(saved.discountAmount ?? 0);
-      setDiscountMode(saved.discountMode === 'percentage' ? 'percentage' : 'fixed');
-      setDiscountInputVal(saved.discountInputVal ?? '');
-      setSaleMarkupAmount(saved.saleMarkupAmount ?? 0);
-      setSaleMarkupInputVal(saved.saleMarkupInputVal ?? '');
-      setTaxRate(saved.taxRate ?? 0);
-      setSaleNotes(saved.saleNotes ?? '');
-      setSaleDate(typeof saved.saleDate === 'string' && saved.saleDate.length === 10 ? saved.saleDate : getLocalDateString());
-      setSelectedSalesRepId(saved.selectedSalesRepId || currentUser.id);
-      setPaymentEntries(
-        Array.isArray(saved.paymentEntries) && saved.paymentEntries.length > 0
-          ? saved.paymentEntries
-          : [{ method: 'cash', amount: 0, reference: '' }]
-      );
-      setShowCheckoutModal(Boolean(saved.showCheckoutModal));
-    } else {
-      setCart([]);
-      setSelectedCustomer(
-        customers[0] || { id: 'cust-1', name: 'Walk-in Customer', phone: 'N/A', totalPurchases: 0, currentBalanceDue: 0 }
-      );
-      setSelectedCartItemId(null);
-      setMobileTab('catalog');
-      setDiscountAmount(0);
-      setDiscountMode('fixed');
-      setDiscountInputVal('');
-      setSaleMarkupAmount(0);
-      setSaleMarkupInputVal('');
-      setTaxRate(0);
-      setSaleNotes('');
-      setSaleDate(getLocalDateString());
-      setSelectedSalesRepId(currentUser.id);
-      setPaymentEntries([{ method: 'cash', amount: 0, reference: '' }]);
-      setShowCheckoutModal(false);
-    }
+    applySavedDraftToState(saved, activeStoreId);
   }, [activeStoreId, customers, currentUser.id]);
 
-  // Unified Sale Draft Auto-Save & Visibility Change Recovery (prevents loss on mobile sleep/background)
-  const cartRef = useRef<CartItem[]>(cart);
-  cartRef.current = cart;
-
-  const latestDraftRef = useRef<ActiveSaleDraft>({
-    cart,
-    selectedCustomer,
-    selectedCartItemId,
-    mobileTab,
-    discountAmount,
-    discountMode,
-    discountInputVal,
-    saleMarkupAmount,
-    saleMarkupInputVal,
-    taxRate,
-    saleNotes,
-    saleDate,
-    selectedSalesRepId,
-    paymentEntries,
-    showCheckoutModal,
-    updatedAt: Date.now(),
-  });
-  latestDraftRef.current = {
-    cart,
-    selectedCustomer,
-    selectedCartItemId,
-    mobileTab,
-    discountAmount,
-    discountMode,
-    discountInputVal,
-    saleMarkupAmount,
-    saleMarkupInputVal,
-    taxRate,
-    saleNotes,
-    saleDate,
-    selectedSalesRepId,
-    paymentEntries,
-    showCheckoutModal,
-    updatedAt: Date.now(),
-  };
-
-  // Persist unified draft immediately per store when Cache on Cart is enabled; otherwise purge stale cache keys
+  // Persist unified draft immediately per store whenever any selling input changes
   useEffect(() => {
     if (!enableCacheOnCart) {
       safeRemove(storeDraftKey);
       LEGACY_POS_CACHE_KEYS.forEach((k) => safeRemove(k));
       return;
     }
-    safeSetJSON(storeDraftKey, {
-      cart,
-      selectedCustomer,
-      selectedCartItemId,
-      mobileTab,
-      discountAmount,
-      discountMode,
-      discountInputVal,
-      saleMarkupAmount,
-      saleMarkupInputVal,
-      taxRate,
-      saleNotes,
-      saleDate,
-      selectedSalesRepId,
-      paymentEntries,
-      showCheckoutModal,
-      updatedAt: Date.now(),
-    } satisfies ActiveSaleDraft);
+    const payload = buildCurrentDraftPayload();
+    if (!hasActiveDraftData(payload)) {
+      safeRemove(storeDraftKey);
+      return;
+    }
+    skipNextUnmountFlushRef.current = false;
+    safeSetJSON(storeDraftKey, payload);
   }, [
     enableCacheOnCart,
     storeDraftKey,
@@ -1422,6 +1786,13 @@ export const POSView: React.FC<POSViewProps> = ({
     selectedCustomer,
     selectedCartItemId,
     mobileTab,
+    searchTerm,
+    selectedCategory,
+    performanceFilter,
+    selectedSupplier,
+    priceRange,
+    productAge,
+    showAdvancedFilters,
     discountAmount,
     discountMode,
     discountInputVal,
@@ -1432,19 +1803,44 @@ export const POSView: React.FC<POSViewProps> = ({
     saleDate,
     selectedSalesRepId,
     paymentEntries,
+    hasCustomPaymentSelection,
+    applyDepositAmount,
     showCheckoutModal,
+    showQuickAddItemModal,
+    quickAddInitialName,
+    showAddCustomerModal,
+    newCustName,
+    newCustPhone,
+    newCustEmail,
+    isEtimsRequested,
+    customerKraPin,
+    billingPartyName,
+    customerPoNumber,
+    customerPoDate,
+    paymentDiscountAmount,
+    linkedInvoiceRef,
+    dueDateInput,
+    paymentTermsInput,
+    transportMode,
+    transportDriverName,
+    transportVehicleRef,
+    additionalChargeLabel,
+    additionalChargeAmount,
+    additionalFieldsValues,
   ]);
 
-  // Flush unsaved draft on sleep/background (`visibilityState === 'hidden'`) & refresh Firestore on wake (`visible`)
+  // Flush unsaved draft on sleep/background/pagehide/beforeunload/unmount & restore on wake (`visible`)
   useEffect(() => {
     const flushActiveDraftToStorage = () => {
-      if (!enableCacheOnCart) return;
+      if (!enableCacheOnCart || skipNextUnmountFlushRef.current) return;
       try {
         const snapshot = {
           ...latestDraftRef.current,
           updatedAt: Date.now(),
         };
-        safeSetJSON(storeDraftKey, snapshot);
+        if (hasActiveDraftData(snapshot)) {
+          safeSetJSON(storeDraftKey, snapshot);
+        }
       } catch {}
     };
 
@@ -1452,21 +1848,15 @@ export const POSView: React.FC<POSViewProps> = ({
       if (document.visibilityState === 'hidden') {
         flushActiveDraftToStorage();
       } else if (document.visibilityState === 'visible') {
-        // Guard: if browser somehow suspended and dropped in-memory cart while saved draft exists, restore without wiping
+        // Guard: if browser suspended and dropped in-memory draft while saved draft exists, restore without wiping
         if (enableCacheOnCart && cartRef.current.length === 0) {
           const savedDraft = safeGetJSON<ActiveSaleDraft | null>(
             storeDraftKey,
             null,
-            (val) => Boolean(val && Array.isArray(val.cart) && val.cart.length > 0)
+            (val) => Boolean(val && typeof val === 'object' && Array.isArray(val.cart))
           );
-          if (savedDraft && savedDraft.cart.length > 0) {
-            setCart(savedDraft.cart);
-            if (savedDraft.selectedCustomer) {
-              setSelectedCustomer(savedDraft.selectedCustomer);
-            }
-            if (savedDraft.mobileTab) {
-              setMobileTab(savedDraft.mobileTab);
-            }
+          if (savedDraft && hasActiveDraftData(savedDraft)) {
+            applySavedDraftToState(savedDraft, activeStoreId);
           }
         }
         // Silently wake Firestore network channel without touching local cart state
@@ -1476,11 +1866,14 @@ export const POSView: React.FC<POSViewProps> = ({
 
     document.addEventListener('visibilitychange', handlePosVisibilityChange);
     window.addEventListener('pagehide', flushActiveDraftToStorage);
+    window.addEventListener('beforeunload', flushActiveDraftToStorage);
     return () => {
+      flushActiveDraftToStorage();
       document.removeEventListener('visibilitychange', handlePosVisibilityChange);
       window.removeEventListener('pagehide', flushActiveDraftToStorage);
+      window.removeEventListener('beforeunload', flushActiveDraftToStorage);
     };
-  }, [shopControls.enableCacheOnCart]);
+  }, [enableCacheOnCart, storeDraftKey, activeStoreId]);
 
   const buildFinalTxDate = (dateVal: string): { isoDate: string; timestamp: number; saleDate: string } => {
     const now = new Date();
@@ -2087,14 +2480,29 @@ export const POSView: React.FC<POSViewProps> = ({
     };
   };
 
-  // Open Checkout Modal
+  // Open Checkout Modal (preserving any user-selected payment method, split rows, or backdated date)
   const handleOpenCheckout = () => {
     if (cart.length === 0) return;
-    const preferredMethod: PaymentMethod = txSettings.cashSaleByDefault
-      ? 'cash'
-      : ((txSettings.defaultPaymentMethod as PaymentMethod) || 'mpesa');
-    setApplyDepositAmount(0);
-    setPaymentEntries([{ method: preferredMethod, amount: grandTotal, reference: '' }]);
+    const preferredMethod: PaymentMethod = getPreferredDefaultPaymentMethod();
+    setPaymentEntries((prev) => {
+      if (hasCustomPaymentSelection && prev.length > 0) {
+        if (prev.length === 1) {
+          const existingAmt = Number(prev[0].amount) || 0;
+          const appliedDep = Math.min(availableCustomerDeposit, Math.max(0, Number(applyDepositAmount) || 0), grandTotal);
+          return [
+            {
+              ...prev[0],
+              amount: existingAmt > 0 ? existingAmt : Math.max(0, grandTotal - appliedDep),
+            },
+          ];
+        }
+        return prev;
+      }
+      return [{ method: preferredMethod, amount: grandTotal, reference: '' }];
+    });
+    if (!hasCustomPaymentSelection) {
+      setApplyDepositAmount(0);
+    }
     // IMPORTANT: Preserve existing backdated saleDate if selected; only default if empty
     if (!saleDate) {
       setSaleDate(getLocalDateString());
@@ -2106,14 +2514,17 @@ export const POSView: React.FC<POSViewProps> = ({
   const addPaymentRow = () => {
     const currentPaidSum = paymentEntries.reduce((sum, p) => sum + (p.amount || 0), 0);
     const remaining = Math.max(0, grandTotal - currentPaidSum);
+    setHasCustomPaymentSelection(true);
     setPaymentEntries((prev) => [...prev, { method: 'mpesa', amount: remaining, reference: '' }]);
   };
 
   const removePaymentRow = (index: number) => {
+    setHasCustomPaymentSelection(true);
     setPaymentEntries((prev) => prev.filter((_, i) => i !== index));
   };
 
   const updatePaymentRow = (index: number, field: keyof PaymentBreakdown, value: any) => {
+    setHasCustomPaymentSelection(true);
     setPaymentEntries((prev) => {
       const updated = [...prev];
       updated[index] = { ...updated[index], [field]: value };
@@ -2277,15 +2688,7 @@ export const POSView: React.FC<POSViewProps> = ({
         });
     }
 
-    setShowCheckoutModal(false);
-    setMobileTab('catalog');
-    setCart([]);
-    setDiscountAmount(0);
-    safeRemove(storeDraftKey);
-    safeRemove(ACTIVE_SALE_DRAFT_KEY);
-    if (!hasWorkerPermission(currentUser, 'canGiveDiscounts')) {
-      setDiscountAuthorizedBy(null);
-    }
+    resetActiveSaleDraftState({ preserveReceiptPreview: true });
     if (hasWorkerPermission(currentUser, 'canPreviewReceipt')) {
       setCompletedTx(newTx);
     } else {
@@ -2540,15 +2943,7 @@ export const POSView: React.FC<POSViewProps> = ({
         });
     }
 
-    setShowCheckoutModal(false);
-    setMobileTab('catalog');
-    setCart([]);
-    setDiscountAmount(0);
-    safeRemove(storeDraftKey);
-    safeRemove(ACTIVE_SALE_DRAFT_KEY);
-    if (!hasWorkerPermission(currentUser, 'canGiveDiscounts')) {
-      setDiscountAuthorizedBy(null);
-    }
+    resetActiveSaleDraftState({ preserveReceiptPreview: true });
     if (hasWorkerPermission(currentUser, 'canPreviewReceipt')) {
       setCompletedTx(newTx);
     } else {
@@ -2656,6 +3051,19 @@ export const POSView: React.FC<POSViewProps> = ({
           <h3 className="font-bold text-sm text-slate-100">Receipt Order Cart</h3>
         </div>
         <div className="flex items-center gap-1.5 relative">
+          {cart.length > 0 && (
+            <button
+              type="button"
+              id="btn-pos-clear-cart-header"
+              onClick={handleTriggerNewSale}
+              className={`${inPhoneFrame ? 'hidden' : 'hidden lg:inline-flex'} items-center gap-1 bg-rose-950/70 hover:bg-rose-900 border border-rose-800/80 text-rose-300 hover:text-white font-bold px-2 py-1 rounded-lg text-xs transition cursor-pointer`}
+              title="Clear Cart & Reset Sale Draft"
+            >
+              <Trash2 className="w-3 h-3 shrink-0" />
+              <span>Clear Cart</span>
+            </button>
+          )}
+
           <button
             id="btn-pos-ai-scan-cart"
             type="button"
@@ -3370,6 +3778,51 @@ export const POSView: React.FC<POSViewProps> = ({
             <span>{t('pos.offlineMode')}</span>
           </div>
         )}
+
+        {/* Payment Method & Order Note Draft Bar (Auto-Saved Per Store) */}
+        <div className="bg-slate-900 p-3 rounded-2xl border border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label className="text-[11px] text-slate-400 font-semibold block mb-1">
+              Payment Method
+            </label>
+            <select
+              aria-label="Payment Method"
+              value={paymentEntries[0]?.method || getPreferredDefaultPaymentMethod()}
+              onChange={(e) => {
+                const nextMethod = e.target.value as PaymentMethod;
+                setHasCustomPaymentSelection(true);
+                setPaymentEntries((prev) => {
+                  if (!prev || prev.length === 0) {
+                    return [{ method: nextMethod, amount: grandTotal > 0 ? grandTotal : 0, reference: '' }];
+                  }
+                  const updated = [...prev];
+                  updated[0] = { ...updated[0], method: nextMethod };
+                  return updated;
+                });
+              }}
+              className="w-full bg-slate-950 border border-slate-800 text-slate-100 px-2.5 py-2 rounded-xl text-xs font-semibold focus:outline-none focus:border-sky-500 cursor-pointer"
+            >
+              <option value="mpesa">📱 {t('pos.mpesa')}</option>
+              <option value="cash">💵 {t('pos.cash')}</option>
+              <option value="credit_card">💳 {t('pos.creditCard')}</option>
+              <option value="cheque">📜 {t('pos.cheque')}</option>
+              <option value="upi">📲 {t('pos.bankTransfer')}</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-[11px] text-slate-400 font-semibold block mb-1">
+              Sale / Customer Note
+            </label>
+            <input
+              type="text"
+              aria-label="Sale Note"
+              value={saleNotes}
+              onChange={(e) => setSaleNotes(e.target.value)}
+              placeholder="Optional note or remark..."
+              className="w-full bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-500 px-2.5 py-2 rounded-xl text-xs focus:outline-none focus:border-sky-500"
+            />
+          </div>
+        </div>
 
         {renderMobileDateSelector()}
 
@@ -5269,7 +5722,17 @@ export const POSView: React.FC<POSViewProps> = ({
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-slate-100">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <h3 className="font-bold text-sm text-slate-200">Add New Customer</h3>
-              <button onClick={() => setShowAddCustomerModal(false)} className="p-1 text-slate-400 hover:text-white">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddCustomerModal(false);
+                  setNewCustName('');
+                  setNewCustPhone('');
+                  setNewCustEmail('');
+                  setCustPhonebookNotice('');
+                }}
+                className="p-1 text-slate-400 hover:text-white"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -5371,6 +5834,9 @@ export const POSView: React.FC<POSViewProps> = ({
                   type="button"
                   onClick={() => {
                     setShowAddCustomerModal(false);
+                    setNewCustName('');
+                    setNewCustPhone('');
+                    setNewCustEmail('');
                     setCustPhonebookNotice('');
                   }}
                   className="bg-slate-800 text-slate-300 px-4 py-2 rounded-xl"
@@ -5419,7 +5885,11 @@ export const POSView: React.FC<POSViewProps> = ({
       {showQuickAddItemModal && (
         <AddEditProductModal
           isOpen={showQuickAddItemModal}
-          onClose={() => setShowQuickAddItemModal(false)}
+          onClose={() => {
+            setShowQuickAddItemModal(false);
+            setQuickAddInitialName('');
+          }}
+          draftStorageKey={quickAddDraftKey}
           products={products}
           categories={categories}
           suppliers={suppliers}
@@ -5434,6 +5904,7 @@ export const POSView: React.FC<POSViewProps> = ({
           onSaveProduct={handleQuickAddProductSaved}
           onSelectExistingProduct={(existingProduct) => {
             setShowQuickAddItemModal(false);
+            setQuickAddInitialName('');
             if (existingProduct.stockQuantity > 0) {
               handleClearSearch();
               handleAddMultipleToCart([{ product: existingProduct, quantity: 1 }]);

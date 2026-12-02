@@ -283,7 +283,8 @@ export function safeSetJSON(key: string, value: any): boolean {
     key === 'retail_pos_suppliers' ||
     key === 'retail_pos_expenses' ||
     key === 'retail_pos_users' ||
-    key === 'retail_pos_active_sale_draft' ||
+    key.startsWith('retail_pos_active_sale_draft') ||
+    key.startsWith('retail_pos_quick_add_item_draft') ||
     key === 'retail_pos_active_cart' ||
     key.startsWith('rofani_pos_')
   ) {
@@ -303,9 +304,19 @@ export function safeSetJSON(key: string, value: any): boolean {
     if (typeof value.imageUrl === 'string' && (value.imageUrl.startsWith('data:') || value.imageUrl.length > 200)) {
       toStore = { ...value, imageUrl: '' };
     }
+  } else if (key.startsWith('retail_pos_quick_add_item_draft') && value && typeof value === 'object') {
+    if (value.editingProduct && typeof value.editingProduct === 'object') {
+      const img = value.editingProduct.imageUrl;
+      if (typeof img === 'string' && (img.startsWith('data:') || img.length > 200)) {
+        toStore = {
+          ...value,
+          editingProduct: { ...value.editingProduct, imageUrl: '' },
+        };
+      }
+    }
   } else if (key === 'retail_pos_active_cart' && Array.isArray(value)) {
     toStore = stripLargeMediaFromCartItems(value);
-  } else if (key === 'retail_pos_active_sale_draft' && value && typeof value === 'object') {
+  } else if (key.startsWith('retail_pos_active_sale_draft') && value && typeof value === 'object') {
     if (Array.isArray(value.cart)) {
       toStore = { ...value, cart: stripLargeMediaFromCartItems(value.cart) };
     }
@@ -356,8 +367,12 @@ export function safeRemove(key: string): boolean {
   if (typeof window === 'undefined' || !window.localStorage) {
     return false;
   }
+  const resolvedKey = resolveTenantStorageKey(key);
   try {
-    localStorage.removeItem(resolveTenantStorageKey(key));
+    saveToIDB(resolvedKey, null);
+  } catch {}
+  try {
+    localStorage.removeItem(resolvedKey);
     return true;
   } catch {
     return false;

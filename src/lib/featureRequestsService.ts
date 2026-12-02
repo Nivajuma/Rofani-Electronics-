@@ -3,7 +3,6 @@ import {
   deleteDoc,
   doc,
   getDocs,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -21,7 +20,6 @@ import {
   getIsQuotaExceeded,
   markQuotaExceeded,
   markFirestoreConnectionVerified,
-  subscribeToQuotaExceeded,
   OperationType,
 } from './firebase';
 import { canAttemptCloudRead, withFirestoreTimeout } from './cloudSync';
@@ -351,40 +349,27 @@ export function subscribeToMyFeatureRequests(
   onUpdate: (requests: FeatureRequest[]) => void,
   onError?: (err: any) => void
 ): () => void {
+  let cancelled = false;
+  const cached = loadLocalFeatureRequests();
+  onUpdate(cached);
+
   const user = auth.currentUser;
   if (!canAttemptCloudRead() || !isAuthorizedCloudUser(user) || !user?.uid) {
-    onUpdate(loadLocalFeatureRequests());
-    return () => {};
+    return () => {
+      cancelled = true;
+    };
   }
 
-  const q = query(collection(db, COLLECTION_NAME), where('ownerUid', '==', user.uid));
-  const unsubSnapshot = onSnapshot(
-    q,
-    (snapshot) => {
-      const cloudItems: FeatureRequest[] = [];
-      snapshot.forEach((d) => {
-        cloudItems.push(normalizeDocSnapshot(d.id, d.data() as Record<string, any>));
-      });
-      onUpdate(mergeWithPendingLocal(cloudItems));
-    },
-    (error) => {
-      if (isQuotaExceededError(error)) markQuotaExceeded();
-      handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
-      if (onError) onError(error);
-    }
-  );
-  const unsubQuota = subscribeToQuotaExceeded((exceeded) => {
-    if (exceeded) {
-      try {
-        unsubSnapshot();
-      } catch {}
-    }
-  });
+  fetchMyFeatureRequests({ forceRefresh: false })
+    .then((list) => {
+      if (!cancelled) onUpdate(list);
+    })
+    .catch((err) => {
+      if (!cancelled && onError) onError(err);
+    });
+
   return () => {
-    unsubQuota();
-    try {
-      unsubSnapshot();
-    } catch {}
+    cancelled = true;
   };
 }
 
@@ -446,37 +431,23 @@ export function subscribeToAllFeatureRequestsForAdmin(
   onUpdate: (requests: FeatureRequest[]) => void,
   onError?: (err: any) => void
 ): () => void {
+  let cancelled = false;
   if (!canAttemptCloudRead() || !isOwnerCloudUser(auth.currentUser)) {
-    return () => {};
+    return () => {
+      cancelled = true;
+    };
   }
 
-  const unsubSnapshot = onSnapshot(
-    collection(db, COLLECTION_NAME),
-    (snapshot) => {
-      const list: FeatureRequest[] = [];
-      snapshot.forEach((d) => {
-        list.push(normalizeDocSnapshot(d.id, d.data() as Record<string, any>));
-      });
-      onUpdate(sortNewestFirst(list));
-    },
-    (error) => {
-      if (isQuotaExceededError(error)) markQuotaExceeded();
-      handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
-      if (onError) onError(error);
-    }
-  );
-  const unsubQuota = subscribeToQuotaExceeded((exceeded) => {
-    if (exceeded) {
-      try {
-        unsubSnapshot();
-      } catch {}
-    }
-  });
+  fetchAllFeatureRequestsForAdmin({ forceRefresh: false })
+    .then((list) => {
+      if (!cancelled) onUpdate(list);
+    })
+    .catch((err) => {
+      if (!cancelled && onError) onError(err);
+    });
+
   return () => {
-    unsubQuota();
-    try {
-      unsubSnapshot();
-    } catch {}
+    cancelled = true;
   };
 }
 

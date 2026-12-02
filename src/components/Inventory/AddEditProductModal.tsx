@@ -40,7 +40,7 @@ import {
 } from '../../utils/aiErrorHandling';
 import { useItemSettings } from '../../utils/itemSettings';
 import { findConflictingProductWithImage } from '../../utils/productImages';
-import { safeGetJSON } from '../../utils/safeStorage';
+import { safeGetJSON, safeSetJSON, safeRemove } from '../../utils/safeStorage';
 import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock } from '../../utils/useExportShareLock';
@@ -72,6 +72,19 @@ interface AddEditProductModalProps {
   onAddSupplier?: (supplier: Supplier) => void;
   onOpenCategoryManager?: () => void;
   onSelectExistingProduct?: (existingProduct: Product) => void;
+  draftStorageKey?: string;
+}
+
+interface QuickAddProductModalDraft {
+  editingProduct: Partial<Product>;
+  isCustomCategoryInput: boolean;
+  customCategoryName: string;
+  isCustomSubcategoryInput: boolean;
+  customSubcategoryName: string;
+  isCustomSupplierInput: boolean;
+  customSupplierName: string;
+  addToCartAfterSave: boolean;
+  updatedAt: number;
 }
 
 export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
@@ -95,6 +108,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   onAddSupplier,
   onOpenCategoryManager,
   onSelectExistingProduct,
+  draftStorageKey,
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
@@ -223,16 +237,21 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     return () => window.clearTimeout(timer);
   }, [aiCooldownSeconds]);
 
-  // Initialize form product whenever modal opens
+  const latestQuickAddDraftRef = useRef<QuickAddProductModalDraft | null>(null);
+  const skipDraftSyncOnOpenRef = useRef<boolean>(false);
+
+  const handleExplicitClose = () => {
+    if (draftStorageKey) {
+      safeRemove(draftStorageKey);
+    }
+    latestQuickAddDraftRef.current = null;
+    onClose();
+  };
+
+  // Initialize form product whenever modal opens (restoring unsaved quick-add draft if present)
   useEffect(() => {
     if (!isOpen) return;
 
-    setIsCustomCategoryInput(false);
-    setCustomCategoryName('');
-    setIsCustomSubcategoryInput(false);
-    setCustomSubcategoryName('');
-    setIsCustomSupplierInput(false);
-    setCustomSupplierName('');
     setShowAddSupplierModal(false);
     setShowLiveCameraModal(false);
     setShowImageStudioModal(false);
@@ -243,6 +262,37 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     setCategoryDupNotice(null);
     setSubcategoryDupNotice(null);
     setSupplierDupNotice(null);
+
+    const savedDraft =
+      draftStorageKey && !initialProduct
+        ? safeGetJSON<QuickAddProductModalDraft | null>(
+            draftStorageKey,
+            null,
+            (v) => Boolean(v && typeof v === 'object' && v.editingProduct && typeof v.editingProduct === 'object')
+          )
+        : null;
+
+    if (savedDraft) {
+      skipDraftSyncOnOpenRef.current = true;
+      setIsCustomCategoryInput(Boolean(savedDraft.isCustomCategoryInput));
+      setCustomCategoryName(savedDraft.customCategoryName || '');
+      setIsCustomSubcategoryInput(Boolean(savedDraft.isCustomSubcategoryInput));
+      setCustomSubcategoryName(savedDraft.customSubcategoryName || '');
+      setIsCustomSupplierInput(Boolean(savedDraft.isCustomSupplierInput));
+      setCustomSupplierName(savedDraft.customSupplierName || '');
+      setAddToCartAfterSave(
+        typeof savedDraft.addToCartAfterSave === 'boolean' ? savedDraft.addToCartAfterSave : defaultAddToCart
+      );
+      setEditingProduct(savedDraft.editingProduct);
+      return;
+    }
+
+    setIsCustomCategoryInput(false);
+    setCustomCategoryName('');
+    setIsCustomSubcategoryInput(false);
+    setCustomSubcategoryName('');
+    setIsCustomSupplierInput(false);
+    setCustomSupplierName('');
     setAddToCartAfterSave(defaultAddToCart);
 
     if (initialProduct) {
@@ -304,7 +354,66 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         updatedAt: new Date().toISOString(),
       });
     }
-  }, [isOpen, initialProduct, initialName, initialCategory, initialSubcategory, defaultSupplierId, defaultAddToCart]);
+  }, [isOpen, initialProduct, initialName, initialCategory, initialSubcategory, defaultSupplierId, defaultAddToCart, draftStorageKey]);
+
+  // Auto-save unsaved quick-add form draft per store across refreshes & view switches
+  useEffect(() => {
+    if (!isOpen || !draftStorageKey || initialProduct || !editingProduct) return;
+    if (skipDraftSyncOnOpenRef.current) {
+      skipDraftSyncOnOpenRef.current = false;
+    }
+    const payload: QuickAddProductModalDraft = {
+      editingProduct,
+      isCustomCategoryInput,
+      customCategoryName,
+      isCustomSubcategoryInput,
+      customSubcategoryName,
+      isCustomSupplierInput,
+      customSupplierName,
+      addToCartAfterSave,
+      updatedAt: Date.now(),
+    };
+    latestQuickAddDraftRef.current = payload;
+    safeSetJSON(draftStorageKey, payload);
+  }, [
+    isOpen,
+    draftStorageKey,
+    initialProduct,
+    editingProduct,
+    isCustomCategoryInput,
+    customCategoryName,
+    isCustomSubcategoryInput,
+    customSubcategoryName,
+    isCustomSupplierInput,
+    customSupplierName,
+    addToCartAfterSave,
+  ]);
+
+  // Flush quick-add draft on sleep/pagehide/beforeunload
+  useEffect(() => {
+    if (!isOpen || !draftStorageKey || initialProduct) return;
+    const flushQuickAddDraft = () => {
+      if (latestQuickAddDraftRef.current) {
+        try {
+          safeSetJSON(draftStorageKey, {
+            ...latestQuickAddDraftRef.current,
+            updatedAt: Date.now(),
+          });
+        } catch {}
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') flushQuickAddDraft();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', flushQuickAddDraft);
+    window.addEventListener('beforeunload', flushQuickAddDraft);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', flushQuickAddDraft);
+      window.removeEventListener('beforeunload', flushQuickAddDraft);
+    };
+  }, [isOpen, draftStorageKey, initialProduct]);
 
   // Stop live camera stream on unmount or close
   const stopLiveCamera = () => {
@@ -888,6 +997,10 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
   const handleSelectExistingItemFromAlert = (existingProd: Product) => {
     if (onSelectExistingProduct) {
+      if (draftStorageKey) {
+        safeRemove(draftStorageKey);
+      }
+      latestQuickAddDraftRef.current = null;
       onSelectExistingProduct(existingProd);
       onClose();
       return;
@@ -1143,6 +1256,10 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       updatedAt: nowIso,
     };
 
+    if (draftStorageKey) {
+      safeRemove(draftStorageKey);
+    }
+    latestQuickAddDraftRef.current = null;
     onSaveProduct(prodToSave, {
       addToCart: showAddToCartOption ? addToCartAfterSave : false,
     });
@@ -1157,7 +1274,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         className="fixed inset-0 z-[2000] bg-slate-950/90 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
         onClick={(e) => {
           if (e.target === e.currentTarget) {
-            onClose();
+            handleExplicitClose();
           }
         }}
       >
@@ -1183,7 +1300,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  onClose();
+                  handleExplicitClose();
                 }}
                 className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
                 title="Close Modal"
@@ -2787,7 +2904,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleExplicitClose}
                   className="bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-200 font-bold px-5 py-2.5 rounded-xl transition cursor-pointer"
                 >
                   Cancel

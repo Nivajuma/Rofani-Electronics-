@@ -195,18 +195,41 @@ export async function signOutFromCloud(): Promise<void> {
   await signOut(auth);
 }
 
-const CONNECTION_CHECK_TTL_MS = 15 * 60 * 1000;
+const CONNECTION_CHECK_TTL_MS = 30 * 60 * 1000;
+const SESSION_CONN_CHECK_KEY = 'rofani_firestore_conn_verified_v1';
 let lastConnectionVerifiedAt = 0;
 let lastConnectionVerifiedUid = '';
+
+function hydrateSessionConnectionCheck(): void {
+  if (lastConnectionVerifiedAt > 0 || typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_CONN_CHECK_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed?.uid && Number.isFinite(parsed?.ts)) {
+      lastConnectionVerifiedUid = String(parsed.uid);
+      lastConnectionVerifiedAt = Number(parsed.ts);
+    }
+  } catch {}
+}
 
 export function markFirestoreConnectionVerified(uid?: string | null): void {
   const targetUid = uid || auth.currentUser?.uid || '';
   if (!targetUid) return;
   lastConnectionVerifiedAt = Date.now();
   lastConnectionVerifiedUid = targetUid;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(
+        SESSION_CONN_CHECK_KEY,
+        JSON.stringify({ uid: targetUid, ts: lastConnectionVerifiedAt })
+      );
+    }
+  } catch {}
 }
 
 export function isFirestoreConnectionRecentlyVerified(uid?: string | null): boolean {
+  hydrateSessionConnectionCheck();
   const targetUid = uid || auth.currentUser?.uid || '';
   if (!targetUid) return false;
   return (

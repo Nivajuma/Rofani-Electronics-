@@ -48,6 +48,7 @@ interface PhoneDeviceFrameProps {
   hideBottomNav?: boolean;
   quickToolsBar?: React.ReactNode;
   topDemoBanner?: React.ReactNode;
+  topUpdateBanner?: React.ReactNode;
   groupBranches?: StoreSubscriptionProfile[];
   activeBranchStoreId?: string;
   onSwitchBranch?: (targetStoreId: string) => void;
@@ -77,6 +78,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   hideBottomNav = false,
   quickToolsBar,
   topDemoBanner,
+  topUpdateBanner,
   groupBranches = [],
   activeBranchStoreId,
   onSwitchBranch,
@@ -317,6 +319,13 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
               <span className="truncate">Local Cache Mode Active (Daily Cloud Quota)</span>
             </span>
             <span className="text-[10px] underline ml-1 shrink-0 font-black">Details</span>
+          </div>
+        )}
+
+        {/* Non-Intrusive App Update Banner */}
+        {topUpdateBanner && (
+          <div className="print:hidden bg-slate-950 px-3 pt-1.5 shrink-0 z-20">
+            {topUpdateBanner}
           </div>
         )}
 

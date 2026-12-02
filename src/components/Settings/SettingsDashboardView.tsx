@@ -50,6 +50,7 @@ import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { saveUserToCloud, deleteUserFromCloud, isLegacyRofaniStoreBrand } from '../../lib/cloudSync';
 import { getLastBackupMeta, formatLastBackupTimestamp, LastBackupMeta } from '../../utils/storeBackup';
 import { findDuplicateWorker } from '../../utils/deduplicate';
+import { APP_BUILD_ID, APP_VERSION_TAG } from '../../utils/appVersion';
 import { ItemSettingsView } from './ItemSettingsView';
 import { GeneralSettingsView } from './GeneralSettingsView';
 import { PrintAndTaxSettingsView } from './PrintAndTaxSettingsView';
@@ -894,6 +895,12 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                   </span>
                 );
               })()}
+              <span
+                className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-mono font-semibold text-slate-300"
+                title={APP_BUILD_ID ? `Rofani POS ${APP_VERSION_TAG} (${APP_BUILD_ID})` : APP_VERSION_TAG}
+              >
+                {APP_VERSION_TAG}
+              </span>
             </div>
             <p className="text-xs text-slate-400">
               {t('settings.subtitle')}

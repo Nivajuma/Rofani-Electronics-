@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rofani-pos-offline-v2';
+const CACHE_NAME = 'rofani-pos-offline-v3';
 const ASSETS_TO_CACHE = ['/', '/index.html', '/manifest.json'];
 
 const isDevHost = () => {
@@ -15,6 +15,7 @@ const shouldBypassRequest = (url) => {
   if (isDevHost()) return true;
   const p = url.pathname;
   if (
+    p === '/version.json' ||
     p.startsWith('/api/') ||
     p.startsWith('/src/') ||
     p.startsWith('/node_modules/') ||
@@ -36,8 +37,15 @@ self.addEventListener('install', (event) => {
     event.waitUntil(
       caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS_TO_CACHE)).catch(() => {})
     );
+  } else {
+    self.skipWaiting();
   }
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

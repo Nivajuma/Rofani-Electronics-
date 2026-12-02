@@ -149,6 +149,8 @@ import { ExpenseCategoryManagerModal } from './components/Expenses/ExpenseCatego
 import { CameraStartupPrompt } from './components/Common/CameraStartupPrompt';
 import { AppMenuView } from './components/Common/AppMenuView';
 import { AboutUsView } from './components/Common/AboutUsView';
+import { AppUpdateBanner } from './components/Common/AppUpdateBanner';
+import { useAppUpdate } from './utils/useAppUpdate';
 import { LiveClientDemoOverlay } from './components/Demo/LiveClientDemoOverlay';
 import { ShopQrShareModal } from './components/Common/ShopQrShareModal';
 import { DailyEndOfDaySummaryModal } from './components/Common/DailyEndOfDaySummaryModal';
@@ -279,6 +281,13 @@ import {
 } from './lib/cloudSync';
 import { registerNativeBiometricCredential } from './utils/biometricAuth';
 import { getLocalDateString, getTransactionLocalDateKey } from './utils/dateHelpers';
+import {
+  normalizeProductsList,
+  normalizeTransactionsList,
+  normalizeExpensesList,
+  normalizeUsersList,
+  normalizeUserRecord,
+} from './utils/recordNormalizers';
 import { loadMpesaConfig, saveMpesaConfig } from './utils/mpesa';
 import {
   saveTransactionSettingsLocal,
@@ -773,13 +782,7 @@ export default function App() {
       const secondary = readTenantStorageRaw('pos_store_staff_users');
       const saved = primary || secondary;
       const rawUsers = saved ? JSON.parse(saved) : fallbackUsers;
-      const migrated = rawUsers.map((u: any) => {
-        const userRoles = getUserRoles(u);
-        return {
-          ...u,
-          roles: u.roles && u.roles.length > 0 ? Array.from(new Set([...u.roles, ...userRoles])) : userRoles,
-        };
-      });
+      const migrated = normalizeUsersList(rawUsers);
 
       const hasAdmin = migrated.some((u: any) => hasRole(u, 'Admin'));
       if (!hasAdmin && migrated.length > 0) {
@@ -832,11 +835,7 @@ export default function App() {
       'retail_pos_active_user',
       isOwnerOrDemo ? INITIAL_USERS[0] : fallbackGuestUser
     );
-    const userRoles = getUserRoles(rawCurrent);
-    return {
-      ...rawCurrent,
-      roles: rawCurrent.roles && rawCurrent.roles.length > 0 ? Array.from(new Set([...rawCurrent.roles, ...userRoles])) : userRoles,
-    };
+    return normalizeUserRecord(rawCurrent) || fallbackGuestUser;
   });
 
   // Security Configuration (PIN / Password / Biometric Protection)
@@ -1193,7 +1192,7 @@ export default function App() {
         Boolean(profileOverride?.skipLegacySeed));
 
     const nextProducts = mergeProductListsByTimestamp(
-      loadArr<Product>('retail_pos_products', isBlankMode ? [] : INITIAL_PRODUCTS),
+      normalizeProductsList(loadArr<Product>('retail_pos_products', isBlankMode ? [] : INITIAL_PRODUCTS)),
       [],
       getDeletedProductIds(),
       getPendingProductMap()
@@ -1210,7 +1209,7 @@ export default function App() {
           if (Array.isArray(idbProds) && idbProds.length > 0 && getActiveTenantStoreId() === targetScope) {
             const merged = mergeProductListsByTimestamp(
               productsRef.current,
-              idbProds,
+              normalizeProductsList(idbProds),
               getDeletedProductIds(),
               getPendingProductMap()
             );
@@ -1225,9 +1224,11 @@ export default function App() {
         });
     }
 
-    const nextSales = loadArr<Transaction>(
-      'retail_pos_transactions',
-      isDemoScope ? buildFreshDemoTransactions() : INITIAL_TRANSACTIONS
+    const nextSales = normalizeTransactionsList(
+      loadArr<Transaction>(
+        'retail_pos_transactions',
+        isDemoScope ? buildFreshDemoTransactions() : INITIAL_TRANSACTIONS
+      )
     );
     transactionsRef.current = nextSales;
     setTransactionsState(nextSales);
@@ -1259,9 +1260,11 @@ export default function App() {
     suppliersRef.current = nextSuppliers;
     setSuppliers(nextSuppliers);
 
-    const nextExpenses = loadArr<Expense>(
-      'retail_pos_expenses',
-      isDemoScope ? buildFreshDemoExpenses() : INITIAL_EXPENSES
+    const nextExpenses = normalizeExpensesList(
+      loadArr<Expense>(
+        'retail_pos_expenses',
+        isDemoScope ? buildFreshDemoExpenses() : INITIAL_EXPENSES
+      )
     );
     expensesRef.current = nextExpenses;
     setExpensesState(nextExpenses);
@@ -1308,12 +1311,12 @@ export default function App() {
             },
           ];
 
-    const loadedUsers = loadArr<User>('retail_pos_users', fallbackUsers);
-    const nextUsers = loadedUsers.length > 0 ? loadedUsers : fallbackUsers;
+    const loadedUsers = normalizeUsersList(loadArr<User>('retail_pos_users', fallbackUsers));
+    const nextUsers = loadedUsers.length > 0 ? loadedUsers : normalizeUsersList(fallbackUsers);
     allUsersRef.current = nextUsers;
     setAllUsersState(nextUsers);
 
-    const savedActiveUser = safeGetJSON<User | null>('retail_pos_active_user', null);
+    const savedActiveUser = normalizeUserRecord(safeGetJSON<User | null>('retail_pos_active_user', null));
     const nextActiveUser =
       savedActiveUser && nextUsers.some((u) => u.id === savedActiveUser.id)
         ? savedActiveUser
@@ -1945,14 +1948,14 @@ export default function App() {
       const fallback = isOwnerOrDemo && !isBlankMode ? INITIAL_PRODUCTS : [];
       const saved = readTenantStorageRaw('retail_pos_products');
       const parsed = saved ? JSON.parse(saved) : fallback;
-      const baseList = Array.isArray(parsed) ? parsed : fallback;
+      const baseList = normalizeProductsList(Array.isArray(parsed) ? parsed : fallback);
       return mergeProductListsByTimestamp(baseList, [], deletedIds, pendingMap);
     } catch {
       const activeScope = getActiveTenantStoreId();
       const isOwnerOrDemo =
         activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID;
       const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
-      return isOwnerOrDemo && !isBlankMode ? INITIAL_PRODUCTS : [];
+      return isOwnerOrDemo && !isBlankMode ? normalizeProductsList(INITIAL_PRODUCTS) : [];
     }
   });
 
@@ -1989,8 +1992,9 @@ export default function App() {
         if (isMounted && Array.isArray(idbProducts) && idbProducts.length > 0 && getActiveTenantStoreId() === activeScope) {
           const deletedIds = getDeletedProductIds();
           const pendingMap = getPendingProductMap();
+          const normalizedIdb = normalizeProductsList(idbProducts);
           setProductsState((current) => {
-            const merged = mergeProductListsByTimestamp(current, idbProducts, deletedIds, pendingMap);
+            const merged = mergeProductListsByTimestamp(current, normalizedIdb, deletedIds, pendingMap);
             if (haveProductListsChanged(current, merged)) {
               productsRef.current = merged;
               safeSetJSON('retail_pos_products', merged);
@@ -2460,9 +2464,9 @@ export default function App() {
       scope === OWNER_PRIMARY_STORE_ID || scope === CLIENT_DEMO_STORE_ID ? INITIAL_EXPENSES : [];
     try {
       const saved = readTenantStorageRaw('retail_pos_expenses');
-      return saved ? JSON.parse(saved) : fallback;
+      return normalizeExpensesList(saved ? JSON.parse(saved) : fallback);
     } catch {
-      return fallback;
+      return normalizeExpensesList(fallback);
     }
   });
 
@@ -2495,19 +2499,22 @@ export default function App() {
       const secondary = readTenantStorageRaw('pos_store_sales');
       const primaryParsed = primary ? JSON.parse(primary) : [];
       const secondaryParsed = secondary ? JSON.parse(secondary) : [];
-      const combined = [...primaryParsed];
-      secondaryParsed.forEach((t: any) => {
-        if (!combined.some((item) => item.id === t.id)) {
-          combined.push(t);
-        }
-      });
-      if (combined.length === 0) {
-        return fallback;
+      const combined = [...(Array.isArray(primaryParsed) ? primaryParsed : [])];
+      if (Array.isArray(secondaryParsed)) {
+        secondaryParsed.forEach((t: any) => {
+          if (t && !combined.some((item) => item?.id === t.id)) {
+            combined.push(t);
+          }
+        });
       }
-      combined.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-      return checkAndRunRollingSalesArchive(combined);
+      if (combined.length === 0) {
+        return normalizeTransactionsList(fallback);
+      }
+      const normalized = normalizeTransactionsList(combined);
+      normalized.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      return checkAndRunRollingSalesArchive(normalized);
     } catch {
-      return fallback;
+      return normalizeTransactionsList(fallback);
     }
   });
 
@@ -2535,6 +2542,32 @@ export default function App() {
   const allUsersRef = useRef<User[]>(allUsers);
   allUsersRef.current = allUsers;
 
+  const flushPendingLocalStateToStorage = useCallback(() => {
+    try {
+      const scope = getActiveTenantStoreId();
+      if (!scope || scope === UNAUTHENTICATED_SCOPE_ID) return;
+      safeSetJSON('retail_pos_products', productsRef.current);
+      safeSetJSON('retail_pos_transactions', transactionsRef.current);
+      safeSetJSON('pos_store_sales', transactionsRef.current);
+      safeSetJSON('retail_pos_expenses', expensesRef.current);
+      safeSetJSON('retail_pos_customers', customersRef.current);
+      safeSetJSON('retail_pos_suppliers', suppliersRef.current);
+      safeSetJSON('retail_pos_users', allUsersRef.current);
+      safeSetJSON('pos_store_staff_users', allUsersRef.current);
+    } catch {
+      // Never block refresh if quota is tight
+    }
+  }, []);
+
+  const {
+    updateAvailable,
+    latestVersion,
+    dismissed: updateBannerDismissed,
+    isRefreshing: isAppRefreshing,
+    dismissUpdate,
+    triggerSafeRefresh,
+  } = useAppUpdate({ onBeforeReload: flushPendingLocalStateToStorage });
+
   // Post-Sleep / Focus Rehydration Effect (strictly scoped by active tenant store, throttled & diff-checked)
   useEffect(() => {
     let lastFocusRehydrateAt = 0;
@@ -2551,8 +2584,8 @@ export default function App() {
             readTenantStorageRaw('retail_pos_transactions', activeScope) ||
             readTenantStorageRaw('pos_store_sales', activeScope);
           if (freshSales) {
-            const parsed = JSON.parse(freshSales);
-            if (Array.isArray(parsed) && parsed.length > 0) {
+            const parsed = normalizeTransactionsList(JSON.parse(freshSales));
+            if (parsed.length > 0) {
               setTransactionsState((current) => {
                 if (parsed.length > current.length) return parsed;
                 const existingIds = new Set(current.map((t) => t.id));
@@ -2564,8 +2597,8 @@ export default function App() {
 
           const freshProducts = readTenantStorageRaw('retail_pos_products', activeScope);
           if (freshProducts) {
-            const parsed = JSON.parse(freshProducts);
-            if (Array.isArray(parsed) && parsed.length > 0) {
+            const parsed = normalizeProductsList(JSON.parse(freshProducts));
+            if (parsed.length > 0) {
               const deletedIds = getDeletedProductIds();
               const pendingMap = getPendingProductMap();
               setProductsState((current) => {
@@ -2579,16 +2612,16 @@ export default function App() {
             readTenantStorageRaw('retail_pos_users', activeScope) ||
             readTenantStorageRaw('pos_store_staff_users', activeScope);
           if (freshUsers) {
-            const parsed = JSON.parse(freshUsers);
-            if (Array.isArray(parsed) && parsed.length > 0) {
+            const parsed = normalizeUsersList(JSON.parse(freshUsers));
+            if (parsed.length > 0) {
               setAllUsersState((current) => (parsed.length > current.length ? parsed : current));
             }
           }
 
           const freshExpenses = readTenantStorageRaw('retail_pos_expenses', activeScope);
           if (freshExpenses) {
-            const parsed = JSON.parse(freshExpenses);
-            if (Array.isArray(parsed) && parsed.length > 0) {
+            const parsed = normalizeExpensesList(JSON.parse(freshExpenses));
+            if (parsed.length > 0) {
               setExpensesState((current) => (parsed.length > current.length ? parsed : current));
             }
           }
@@ -4765,12 +4798,16 @@ export default function App() {
         return false;
       }
 
-      const restoredProducts: Product[] = dataPayload.products || [];
-      const restoredSales: Transaction[] = dataPayload.transactions || dataPayload.sales || [];
+      const restoredProducts: Product[] = normalizeProductsList(dataPayload.products || []);
+      const restoredSales: Transaction[] = normalizeTransactionsList(
+        dataPayload.transactions || dataPayload.sales || []
+      );
       const restoredCustomers: Customer[] = dataPayload.customers || [];
       const restoredSuppliers: Supplier[] = dataPayload.suppliers || [];
-      const restoredExpenses: Expense[] = dataPayload.expenses || [];
-      const restoredUsers: User[] = dataPayload.allUsers || dataPayload.staff || [];
+      const restoredExpenses: Expense[] = normalizeExpensesList(dataPayload.expenses || []);
+      const restoredUsers: User[] = normalizeUsersList(
+        dataPayload.allUsers || dataPayload.staff || []
+      );
 
       if (restoredProducts.length > 0) {
         setProducts(restoredProducts);
@@ -8594,7 +8631,7 @@ export default function App() {
     let nextUsersForCloud: User[] = [];
 
     if (Array.isArray(imported.products) && (imported.products.length > 0 || mode === 'replace')) {
-      const merged = mergeById<Product>(imported.products, productsRef.current);
+      const merged = mergeById<Product>(normalizeProductsList(imported.products), productsRef.current);
       productsRef.current = merged;
       nextProductsForCloud = merged;
       setProducts(merged);
@@ -8619,7 +8656,7 @@ export default function App() {
     }
 
     if (Array.isArray(imported.transactions) && (imported.transactions.length > 0 || mode === 'replace')) {
-      const merged = mergeById<Transaction>(imported.transactions, transactionsRef.current);
+      const merged = mergeById<Transaction>(normalizeTransactionsList(imported.transactions), transactionsRef.current);
       merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
       transactionsRef.current = merged;
       nextSalesForCloud = merged;
@@ -8644,7 +8681,7 @@ export default function App() {
     }
 
     if (Array.isArray(imported.expenses) && (imported.expenses.length > 0 || mode === 'replace')) {
-      const merged = mergeById<Expense>(imported.expenses, expensesRef.current);
+      const merged = mergeById<Expense>(normalizeExpensesList(imported.expenses), expensesRef.current);
       expensesRef.current = merged;
       nextExpensesForCloud = merged;
       setExpenses(merged);
@@ -8658,7 +8695,7 @@ export default function App() {
     }
 
     if (Array.isArray(imported.allUsers) && imported.allUsers.length > 0) {
-      const merged = mergeById<User>(imported.allUsers, allUsersRef.current);
+      const merged = mergeById<User>(normalizeUsersList(imported.allUsers), allUsersRef.current);
       allUsersRef.current = merged;
       nextUsersForCloud = merged;
       setAllUsers(merged);
@@ -9710,6 +9747,17 @@ export default function App() {
                 onOpenBusinessCard={() => setShowBusinessCardModal(true)}
                 onResetDemo={handleResetClientDemo}
                 onExitDemo={handleExitClientDemo}
+              />
+            ) : undefined
+          }
+          topUpdateBanner={
+            updateAvailable && !updateBannerDismissed ? (
+              <AppUpdateBanner
+                compact
+                latestVersion={latestVersion}
+                isRefreshing={isAppRefreshing}
+                onRefreshNow={() => void triggerSafeRefresh()}
+                onDismiss={dismissUpdate}
               />
             ) : undefined
           }
@@ -10932,6 +10980,18 @@ export default function App() {
             onResetDemo={handleResetClientDemo}
             onExitDemo={handleExitClientDemo}
           />
+        )}
+
+        {/* Non-Intrusive App Update Banner */}
+        {updateAvailable && !updateBannerDismissed && (
+          <div className="print:hidden shrink-0 z-30">
+            <AppUpdateBanner
+              latestVersion={latestVersion}
+              isRefreshing={isAppRefreshing}
+              onRefreshNow={() => void triggerSafeRefresh()}
+              onDismiss={dismissUpdate}
+            />
+          </div>
         )}
 
         {/* Real-Time Offline and Pending Cloud Sync Notification Banner */}

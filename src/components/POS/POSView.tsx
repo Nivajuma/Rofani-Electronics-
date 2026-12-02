@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { ROFANI_FLUSH_DRAFTS_EVENT } from '../../utils/useAppUpdate';
 import {
   Search,
   Scan,
@@ -1876,11 +1877,13 @@ export const POSView: React.FC<POSViewProps> = ({
     document.addEventListener('visibilitychange', handlePosVisibilityChange);
     window.addEventListener('pagehide', flushActiveDraftToStorage);
     window.addEventListener('beforeunload', flushActiveDraftToStorage);
+    window.addEventListener(ROFANI_FLUSH_DRAFTS_EVENT, flushActiveDraftToStorage);
     return () => {
       flushActiveDraftToStorage();
       document.removeEventListener('visibilitychange', handlePosVisibilityChange);
       window.removeEventListener('pagehide', flushActiveDraftToStorage);
       window.removeEventListener('beforeunload', flushActiveDraftToStorage);
+      window.removeEventListener(ROFANI_FLUSH_DRAFTS_EVENT, flushActiveDraftToStorage);
     };
   }, [enableCacheOnCart, storeDraftKey, activeStoreId]);
 

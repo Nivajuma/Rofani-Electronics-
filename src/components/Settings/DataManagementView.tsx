@@ -52,6 +52,7 @@ import { CameraPermissionsCard } from './CameraPermissionsCard';
 import { SettingsDashboardView } from './SettingsDashboardView';
 import { safeGetJSON, safeSetJSON, getLocalStorageUsageStats } from '../../utils/safeStorage';
 import { findRecoverableBackups } from '../../utils/backupRecovery';
+import { APP_BUILD_ID, APP_VERSION_TAG } from '../../utils/appVersion';
 import {
   getIsOnline,
   useAggressiveAutoSync,
@@ -1017,6 +1018,12 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           </span>
           <span className="bg-slate-800 border border-slate-700 text-slate-200 text-xs px-3 py-1.5 rounded-xl font-mono flex items-center gap-1.5 font-semibold">
             <ShieldCheck className="w-4 h-4 text-emerald-400" /> {totalDbRecords} Records
+          </span>
+          <span
+            className="bg-slate-800 border border-slate-700 text-slate-300 text-xs px-2.5 py-1.5 rounded-xl font-mono font-semibold"
+            title={APP_BUILD_ID ? `Build ${APP_BUILD_ID}` : APP_VERSION_TAG}
+          >
+            {APP_VERSION_TAG}
           </span>
         </div>
       </div>

@@ -54,6 +54,13 @@ import { StoreCurrencyCode, normalizeCurrencyCode, formatMoney } from '../utils/
 import { normalizeExpenseCategories } from '../utils/expenseCategories';
 import { getTransactionLocalDateKey, parseLocalYmd } from '../utils/dateHelpers';
 import {
+  normalizeProductsList,
+  normalizeTransactionsList,
+  normalizeExpensesList,
+  normalizeUsersList,
+  normalizeStoreProfileRecord,
+} from '../utils/recordNormalizers';
+import {
   Product,
   Transaction,
   Customer,
@@ -1221,13 +1228,14 @@ export async function fetchProductsFromCloud(
   storeId?: string,
   options?: CloudFetchOptions
 ): Promise<Product[]> {
-  return fetchCachedStoreCollection<Product>(
+  const loaded = await fetchCachedStoreCollection<Product>(
     'products',
     'retail_pos_products',
     'fetching products from Cloud Firestore',
     storeId,
     options
   );
+  return normalizeProductsList(loaded);
 }
 
 // Bulk upload initial or custom products to cloud in safe batches
@@ -1700,10 +1708,10 @@ export async function fetchTransactionsFromCloud(
   // When scoped to recent cloud slice, retain older cached transactions so history/reports stay intact
   if (!options?.fullHistory && cachedLocal.length > 0 && loaded !== cachedLocal) {
     const map = new Map<string, Transaction>();
-    cachedLocal.forEach((tx) => {
+    normalizeTransactionsList(cachedLocal).forEach((tx) => {
       if (tx?.id) map.set(tx.id, tx);
     });
-    loaded.forEach((tx) => {
+    normalizeTransactionsList(loaded).forEach((tx) => {
       if (tx?.id) map.set(tx.id, tx);
     });
     const combined = Array.from(map.values());
@@ -1711,7 +1719,7 @@ export async function fetchTransactionsFromCloud(
     return combined;
   }
 
-  const sorted = [...loaded];
+  const sorted = normalizeTransactionsList(loaded);
   sorted.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   return sorted;
 }
@@ -1793,14 +1801,15 @@ export async function fetchTransactionsByDateRangeFromCloud(
     snap.forEach((d) => {
       fetched.push({ id: d.id, ...d.data() } as Transaction);
     });
-    fetched.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    const normalizedFetched = normalizeTransactionsList(fetched);
+    normalizedFetched.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     markFirestoreConnectionVerified();
     markCollectionSynced(sid, rangeChannel);
-    setMemoryCachedCollection(sid, rangeChannel, fetched);
-    return fetched;
+    setMemoryCachedCollection(sid, rangeChannel, normalizedFetched);
+    return normalizedFetched;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
-    return filterLocal(cachedLocal);
+    return normalizeTransactionsList(filterLocal(cachedLocal));
   }
 }
 
@@ -2042,7 +2051,7 @@ export async function fetchExpensesFromCloud(
       limitCount: options?.fullHistory ? undefined : (options?.limitCount ?? DEFAULT_EXPENSES_FETCH_LIMIT),
     }
   );
-  const sorted = [...loaded];
+  const sorted = normalizeExpensesList(loaded);
   sorted.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   return sorted;
 }
@@ -2092,14 +2101,15 @@ export async function fetchExpensesByDateRangeFromCloud(
     snap.forEach((d) => {
       fetched.push({ id: d.id, ...d.data() } as Expense);
     });
-    fetched.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    const normalizedFetched = normalizeExpensesList(fetched);
+    normalizedFetched.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     markFirestoreConnectionVerified();
     markCollectionSynced(sid, rangeChannel);
-    setMemoryCachedCollection(sid, rangeChannel, fetched);
-    return fetched;
+    setMemoryCachedCollection(sid, rangeChannel, normalizedFetched);
+    return normalizedFetched;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
-    return filterLocal(cachedLocal);
+    return normalizeExpensesList(filterLocal(cachedLocal));
   }
 }
 
@@ -2911,13 +2921,14 @@ export async function fetchUsersFromCloud(
   storeId?: string,
   options?: CloudFetchOptions
 ): Promise<User[]> {
-  return fetchCachedStoreCollection<User>(
+  const loaded = await fetchCachedStoreCollection<User>(
     'users',
     'retail_pos_users',
     'fetching staff users from Cloud Firestore',
     storeId,
     options
   );
+  return normalizeUsersList(loaded);
 }
 
 // ---------------- SENSITIVE ACTION & AUDIT LOGS SESSION-GATED SYNC ----------------
@@ -2965,7 +2976,7 @@ function readLocalCachedStoreProfile(storeId: string): StoreSubscriptionProfile 
       const raw = readTenantStorageRaw('rofani_pos_store_profile', storeId);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed?.id === storeId) return parsed as StoreSubscriptionProfile;
+        if (parsed?.id === storeId) return normalizeStoreProfileRecord(parsed);
       }
     }
   } catch {}
@@ -3091,11 +3102,11 @@ export async function fetchStoreProfile(
     }
     const raw = snap.data() as any;
     const resolvedBusinessType = raw?.businessType || raw?.profile?.businessType;
-    const resolved = {
+    const resolved = normalizeStoreProfileRecord({
       id: snap.id,
       ...raw,
       ...(resolvedBusinessType ? { businessType: resolvedBusinessType } : {}),
-    } as StoreSubscriptionProfile;
+    });
     storeProfileMemoryCache.set(storeId, { profile: resolved, fetchedAt: Date.now() });
     markLocalCachePresent(storeId, 'store_profile');
     markCollectionSynced(storeId, 'store_profile');

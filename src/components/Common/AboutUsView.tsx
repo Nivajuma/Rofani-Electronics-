@@ -29,6 +29,7 @@ import {
   SUPPORT_WHATSAPP_NUMBER,
   SUPPORT_WHATSAPP_URL,
 } from '../../utils/supportConfig';
+import { APP_BUILD_ID, APP_VERSION_TAG } from '../../utils/appVersion';
 
 export interface AboutUsViewProps {
   onBack: () => void;
@@ -213,9 +214,17 @@ export const AboutUsView: React.FC<AboutUsViewProps> = ({
             <span>Back</span>
           </button>
           <div className="min-w-0">
-            <h1 className="text-sm sm:text-base font-bold text-white truncate">
-              About Us &amp; Why Choose Rofani POS
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm sm:text-base font-bold text-white truncate">
+                About Us &amp; Why Choose Rofani POS
+              </h1>
+              <span
+                className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[10px] font-mono font-semibold text-slate-300 shrink-0"
+                title={APP_BUILD_ID ? `Build ${APP_BUILD_ID}` : APP_VERSION_TAG}
+              >
+                {APP_VERSION_TAG}
+              </span>
+            </div>
             <p className="text-[11px] text-slate-400 truncate">
               Shop management built for speed, accuracy &amp; growth
             </p>
@@ -476,6 +485,12 @@ export const AboutUsView: React.FC<AboutUsViewProps> = ({
             </a>
           </div>
         </section>
+
+        {/* Discreet App Version Footer */}
+        <div className="flex items-center justify-between gap-3 px-2 pt-1 text-[11px] font-mono text-slate-500">
+          <span>Rofani POS {APP_VERSION_TAG}</span>
+          {APP_BUILD_ID && <span>Build {APP_BUILD_ID}</span>}
+        </div>
       </div>
 
       {/* Floating Scroll-to-Top Button */}

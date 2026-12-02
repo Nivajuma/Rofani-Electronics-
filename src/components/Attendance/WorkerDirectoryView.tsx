@@ -49,6 +49,7 @@ import {
 } from '../../utils/permissions';
 import { AssignedRolesPermissionsSection } from '../Auth/AssignedRolesPermissionsSection';
 import { useCurrency } from '../../utils/currency';
+import { findDuplicateWorker } from '../../utils/deduplicate';
 
 interface WorkerDirectoryViewProps {
   allUsers: User[];
@@ -190,10 +191,34 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
     setShowAddModal(true);
   };
 
+  const duplicateAddWorkerMatch = useMemo(() => {
+    if (!showAddModal) return null;
+    if (!name.trim() && !phone.trim()) return null;
+    return findDuplicateWorker({ name, phone }, allUsers);
+  }, [showAddModal, name, phone, allUsers]);
+
+  const duplicateEditWorkerMatch = useMemo(() => {
+    if (!editingUser) return null;
+    if (!editingUser.name?.trim() && !editingUser.phone?.trim()) return null;
+    return findDuplicateWorker(
+      { id: editingUser.id, name: editingUser.name, phone: editingUser.phone },
+      allUsers,
+      editingUser.id
+    );
+  }, [editingUser, allUsers]);
+
   const handleCreateWorker = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       showToast('Please enter worker full name.', 'error');
+      return;
+    }
+
+    if (duplicateAddWorkerMatch) {
+      showToast(
+        `Blocked duplicate: "${duplicateAddWorkerMatch.existingRecord.name}" already exists (${duplicateAddWorkerMatch.matchReason}).`,
+        'error'
+      );
       return;
     }
 
@@ -230,6 +255,14 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
   const handleSaveEditWorker = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser || !editingUser.name.trim()) return;
+
+    if (duplicateEditWorkerMatch) {
+      showToast(
+        `Blocked duplicate: "${duplicateEditWorkerMatch.existingRecord.name}" already exists (${duplicateEditWorkerMatch.matchReason}).`,
+        'error'
+      );
+      return;
+    }
 
     if (onUpdateUser) {
       onUpdateUser(editingUser);
@@ -809,6 +842,34 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
             </div>
 
             <form onSubmit={handleCreateWorker} className="space-y-3.5 text-xs">
+              {duplicateAddWorkerMatch && (
+                <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
+                  <div className="flex items-start gap-2 text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-bold text-amber-200">
+                        Existing worker found ({duplicateAddWorkerMatch.matchReason})
+                      </p>
+                      <p className="text-[11px] text-amber-100/90">
+                        <span className="font-semibold text-white">{duplicateAddWorkerMatch.existingRecord.name}</span>
+                        {' • '}Role: {duplicateAddWorkerMatch.existingRecord.role}
+                        {duplicateAddWorkerMatch.existingRecord.phone ? ` • ${duplicateAddWorkerMatch.existingRecord.phone}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddModal(false);
+                      setEditingUser(duplicateAddWorkerMatch.existingRecord);
+                    }}
+                    className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                  >
+                    Open Existing Worker
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-300 font-semibold mb-1">Worker Full Name *</label>
@@ -972,7 +1033,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="bg-purple-600 hover:bg-purple-500 text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-purple-600/25 transition flex items-center gap-1.5"
+                  disabled={Boolean(duplicateAddWorkerMatch)}
+                  className="bg-purple-600 hover:bg-purple-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-purple-600/25 transition flex items-center gap-1.5"
                 >
                   <UserPlus className="w-4 h-4" />
                   <span>Save Worker</span>
@@ -1006,6 +1068,31 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveEditWorker} className="space-y-3.5 text-xs">
+              {duplicateEditWorkerMatch && (
+                <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
+                  <div className="flex items-start gap-2 text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-bold text-amber-200">
+                        Conflicts with existing worker ({duplicateEditWorkerMatch.matchReason})
+                      </p>
+                      <p className="text-[11px] text-amber-100/90">
+                        <span className="font-semibold text-white">{duplicateEditWorkerMatch.existingRecord.name}</span>
+                        {' • '}Role: {duplicateEditWorkerMatch.existingRecord.role}
+                        {duplicateEditWorkerMatch.existingRecord.phone ? ` • ${duplicateEditWorkerMatch.existingRecord.phone}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingUser(duplicateEditWorkerMatch.existingRecord)}
+                    className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                  >
+                    Open Existing Worker
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-300 font-semibold mb-1">Worker Full Name *</label>
@@ -1175,7 +1262,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="bg-purple-600 hover:bg-purple-500 text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-purple-600/25 transition"
+                  disabled={Boolean(duplicateEditWorkerMatch)}
+                  className="bg-purple-600 hover:bg-purple-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-purple-600/25 transition"
                 >
                   Save Changes
                 </button>

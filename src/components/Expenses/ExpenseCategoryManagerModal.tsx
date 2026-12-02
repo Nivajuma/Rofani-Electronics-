@@ -20,6 +20,7 @@ import {
   getExpenseCategoryComparisonKey,
   getExpenseCategoryStyle,
   isDefaultExpenseCategory,
+  mergeWithObservedExpenseCategories,
 } from '../../utils/expenseCategories';
 
 interface ExpenseCategoryManagerModalProps {
@@ -104,6 +105,11 @@ export const ExpenseCategoryManagerModal: React.FC<ExpenseCategoryManagerModalPr
     ).length;
   }, [categories]);
 
+  const knownCategories = useMemo(
+    () => mergeWithObservedExpenseCategories(categories, expenses),
+    [categories, expenses]
+  );
+
   if (!isOpen) return null;
 
   const handleAddSubmit = (e: React.FormEvent) => {
@@ -119,11 +125,15 @@ export const ExpenseCategoryManagerModal: React.FC<ExpenseCategoryManagerModalPr
       setFormError('"All" is a reserved filter name.');
       return;
     }
-    const duplicate = categories.find(
+    const duplicate = knownCategories.find(
       (c) => getExpenseCategoryComparisonKey(c) === compKey
     );
     if (duplicate) {
-      setFormError(`Category "${formatExpenseCategoryLabel(duplicate)}" already exists.`);
+      const displayDuplicate = formatExpenseCategoryLabel(duplicate);
+      onSelectCategory?.(duplicate);
+      setNewCategoryName('');
+      setFormError(`Category "${displayDuplicate}" already exists — selected existing category.`);
+      showNotice(`Category "${displayDuplicate}" already exists — selected existing category.`, 'error');
       return;
     }
 
@@ -159,7 +169,7 @@ export const ExpenseCategoryManagerModal: React.FC<ExpenseCategoryManagerModalPr
       return;
     }
 
-    const conflict = categories.find(
+    const conflict = knownCategories.find(
       (c) =>
         getExpenseCategoryComparisonKey(c) === newCompKey &&
         getExpenseCategoryComparisonKey(c) !== getExpenseCategoryComparisonKey(oldName)

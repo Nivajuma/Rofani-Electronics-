@@ -390,7 +390,14 @@ import { findRecoverableBackups, protectLargestBackup, getBackupDataByKey } from
 import { recordLastBackupMeta } from './utils/storeBackup';
 import { isSoundEnabled, setSoundEnabled, subscribeToSoundPref, playButtonSound, playLowStockAlertSound } from './utils/uiFeedback';
 import { saveToIDB, getFromIDB } from './utils/idbStorage';
-import { deduplicateProducts } from './utils/deduplicate';
+import {
+  deduplicateProducts,
+  findDuplicateProduct,
+  findDuplicateCustomer,
+  findDuplicateSupplier,
+  findDuplicateWorker,
+  normalizeMatchText,
+} from './utils/deduplicate';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
 function haveProductListsChanged(a: Product[], b: Product[]): boolean {
@@ -1934,20 +1941,21 @@ export default function App() {
 
   // Category & Subcategory Management Handlers
   const handleAddCategory = (name: string, initialSubs: string[] = ['General']) => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
+    const trimmed = name.trim().replace(/\s+/g, ' ');
+    const normNew = normalizeMatchText(trimmed);
+    if (!normNew) return;
 
     // Unmark from deleted categories if re-added
     const deletedCats: string[] = safeGetJSON('retail_pos_deleted_categories', []);
-    if (deletedCats.includes(trimmed.toLowerCase())) {
+    if (deletedCats.some((c) => normalizeMatchText(c) === normNew)) {
       safeSetJSON(
         'retail_pos_deleted_categories',
-        deletedCats.filter((c) => c !== trimmed.toLowerCase())
+        deletedCats.filter((c) => normalizeMatchText(c) !== normNew)
       );
     }
 
     setCategories((prev: any[]) => {
-      const exists = prev.some((c) => c.name.toLowerCase() === trimmed.toLowerCase());
+      const exists = prev.some((c) => normalizeMatchText(c.name) === normNew);
       if (exists) return prev;
       const newCat = {
         id: `cat-${Date.now()}`,
@@ -1961,14 +1969,23 @@ export default function App() {
   };
 
   const handleEditCategory = (oldName: string, newName: string) => {
-    const trimmedOld = oldName.trim();
-    const trimmedNew = newName.trim();
-    if (!trimmedNew || trimmedOld.toLowerCase() === trimmedNew.toLowerCase()) return;
+    const normOld = normalizeMatchText(oldName);
+    const trimmedNew = newName.trim().replace(/\s+/g, ' ');
+    const normNew = normalizeMatchText(trimmedNew);
+    if (!normNew || normOld === normNew) return;
+
+    // Block renaming into an already existing category
+    if (categories.some((c) => normalizeMatchText(c.name) === normNew && normalizeMatchText(c.name) !== normOld)) {
+      return;
+    }
 
     // Update categories state
     setCategories((prev: any[]) => {
+      if (prev.some((c) => normalizeMatchText(c.name) === normNew && normalizeMatchText(c.name) !== normOld)) {
+        return prev;
+      }
       const updated = prev.map((c) => {
-        if (c.name.toLowerCase() === trimmedOld.toLowerCase()) {
+        if (normalizeMatchText(c.name) === normOld) {
           return { ...c, name: trimmedNew };
         }
         return c;
@@ -1981,7 +1998,7 @@ export default function App() {
     const affected: Product[] = [];
     setProducts((prev) => {
       const updated = prev.map((p) => {
-        if (p.category && p.category.trim().toLowerCase() === trimmedOld.toLowerCase()) {
+        if (p.category && normalizeMatchText(p.category) === normOld) {
           const nextProd = { ...p, category: trimmedNew, updatedAt: new Date().toISOString() };
           affected.push(nextProd);
           return nextProd;
@@ -2055,11 +2072,12 @@ export default function App() {
   };
 
   const handleAddSubcategory = (categoryName: string, subName: string) => {
-    const trimmedCat = categoryName.trim();
-    const trimmedSub = subName.trim();
-    if (!trimmedSub) return;
+    const normCat = normalizeMatchText(categoryName);
+    const trimmedSub = subName.trim().replace(/\s+/g, ' ');
+    const normSub = normalizeMatchText(trimmedSub);
+    if (!normCat || !normSub) return;
 
-    const subKey = `${trimmedCat.toLowerCase()}:::${trimmedSub.toLowerCase()}`;
+    const subKey = `${normCat}:::${normSub}`;
     const deletedSubs: string[] = safeGetJSON('retail_pos_deleted_subcategories', []);
     if (deletedSubs.includes(subKey)) {
       safeSetJSON(
@@ -2070,9 +2088,9 @@ export default function App() {
 
     setCategories((prev: any[]) => {
       const updated = prev.map((c) => {
-        if (c.name.toLowerCase() === trimmedCat.toLowerCase()) {
+        if (normalizeMatchText(c.name) === normCat) {
           const subs = c.subcategories || ['General'];
-          if (subs.some((s: string) => s.toLowerCase() === trimmedSub.toLowerCase())) {
+          if (subs.some((s: string) => normalizeMatchText(s) === normSub)) {
             return c;
           }
           return { ...c, subcategories: [...subs, trimmedSub] };
@@ -2085,18 +2103,35 @@ export default function App() {
   };
 
   const handleEditSubcategory = (categoryName: string, oldSubName: string, newSubName: string) => {
-    const trimmedCat = categoryName.trim();
-    const trimmedOld = oldSubName.trim();
-    const trimmedNew = newSubName.trim();
-    if (!trimmedNew || trimmedOld.toLowerCase() === trimmedNew.toLowerCase()) return;
+    const normCat = normalizeMatchText(categoryName);
+    const normOld = normalizeMatchText(oldSubName);
+    const trimmedNew = newSubName.trim().replace(/\s+/g, ' ');
+    const normNew = normalizeMatchText(trimmedNew);
+    if (!normCat || !normNew || normOld === normNew) return;
+
+    const targetCatObj = categories.find((c) => normalizeMatchText(c.name) === normCat);
+    if (
+      targetCatObj &&
+      (targetCatObj.subcategories || []).some(
+        (s: string) => normalizeMatchText(s) === normNew && normalizeMatchText(s) !== normOld
+      )
+    ) {
+      return;
+    }
 
     setCategories((prev: any[]) => {
       const updated = prev.map((c) => {
-        if (c.name.toLowerCase() === trimmedCat.toLowerCase()) {
-          const subs = (c.subcategories || []).map((s: string) =>
-            s.toLowerCase() === trimmedOld.toLowerCase() ? trimmedNew : s
-          );
-          return { ...c, subcategories: subs };
+        if (normalizeMatchText(c.name) === normCat) {
+          const subs = c.subcategories || [];
+          if (subs.some((s: string) => normalizeMatchText(s) === normNew && normalizeMatchText(s) !== normOld)) {
+            return c;
+          }
+          return {
+            ...c,
+            subcategories: subs.map((s: string) =>
+              normalizeMatchText(s) === normOld ? trimmedNew : s
+            ),
+          };
         }
         return c;
       });
@@ -2110,9 +2145,9 @@ export default function App() {
       const updated = prev.map((p) => {
         if (
           p.category &&
-          p.category.trim().toLowerCase() === trimmedCat.toLowerCase() &&
+          normalizeMatchText(p.category) === normCat &&
           p.subcategory &&
-          p.subcategory.trim().toLowerCase() === trimmedOld.toLowerCase()
+          normalizeMatchText(p.subcategory) === normOld
         ) {
           const nextProd = { ...p, subcategory: trimmedNew, updatedAt: new Date().toISOString() };
           affected.push(nextProd);
@@ -4631,6 +4666,9 @@ export default function App() {
 
   // Worker & PIN Auth Handlers
   const handleAddUser = (newUser: User) => {
+    if (findDuplicateWorker(newUser, allUsers)) {
+      return;
+    }
     const roles = getUserRoles(newUser);
     const nowIso = new Date().toISOString();
     const sanitizedUser: User = {
@@ -4640,6 +4678,7 @@ export default function App() {
       updatedAt: newUser.updatedAt || nowIso,
     };
     setAllUsers((prev) => {
+      if (findDuplicateWorker(sanitizedUser, prev)) return prev;
       const updated = [...prev, sanitizedUser];
       safeSetJSON('retail_pos_users', updated);
       return updated;
@@ -5402,13 +5441,19 @@ export default function App() {
   };
 
   const handleAddCustomer = (newCust: Customer) => {
+    if (findDuplicateCustomer(newCust, customers)) {
+      return;
+    }
     const nowIso = new Date().toISOString();
     const stampedCust: Customer = {
       ...newCust,
       createdAt: newCust.createdAt || nowIso,
       updatedAt: newCust.updatedAt || nowIso,
     };
-    setCustomers((prev) => [...prev, stampedCust]);
+    setCustomers((prev) => {
+      if (findDuplicateCustomer(stampedCust, prev)) return prev;
+      return [...prev, stampedCust];
+    });
     if (!canAutoSyncCloud()) {
       addPendingSyncItem({
         type: 'customer',
@@ -5427,6 +5472,10 @@ export default function App() {
   };
 
   const handleSaveCustomer = (cust: Customer) => {
+    const existingCust = customers.find((c) => c.id === cust.id);
+    if (!existingCust && findDuplicateCustomer(cust, customers, cust.id)) {
+      return;
+    }
     const nowIso = new Date().toISOString();
     const stampedCust: Customer = {
       ...cust,
@@ -5440,6 +5489,7 @@ export default function App() {
         copy[idx] = stampedCust;
         return copy;
       }
+      if (findDuplicateCustomer(stampedCust, prev, stampedCust.id)) return prev;
       return [stampedCust, ...prev];
     });
     if (!canAutoSyncCloud()) {
@@ -5479,6 +5529,10 @@ export default function App() {
   };
 
   const handleSaveSupplier = (sup: Supplier) => {
+    const existingSup = suppliers.find((s) => s.id === sup.id);
+    if (!existingSup && findDuplicateSupplier(sup, suppliers, sup.id)) {
+      return;
+    }
     const nowIso = new Date().toISOString();
     const stampedSup: Supplier = {
       ...sup,
@@ -5500,6 +5554,7 @@ export default function App() {
         copy[idx] = stampedSup;
         return copy;
       }
+      if (findDuplicateSupplier(stampedSup, prev, stampedSup.id)) return prev;
       return [...prev, stampedSup];
     });
     if (!canAutoSyncCloud()) {
@@ -6108,14 +6163,22 @@ export default function App() {
   };
 
   const handleImportCustomers = (newCustomers: Customer[]) => {
+    const nowIso = new Date().toISOString();
     setCustomers((prev) => {
-      const existingPhones = new Set(prev.map((c) => c.phone.trim()).filter((p) => p !== 'N/A'));
-      const existingNames = new Set(prev.map((c) => c.name.toLowerCase().trim()));
-      const uniqueNew = newCustomers.filter(
-        (c) =>
-          (c.phone !== 'N/A' && !existingPhones.has(c.phone.trim())) ||
-          (c.phone === 'N/A' && !existingNames.has(c.name.toLowerCase().trim()))
-      );
+      const accepted: Customer[] = [...prev];
+      const uniqueNew: Customer[] = [];
+      newCustomers.forEach((c) => {
+        if (!findDuplicateCustomer(c, accepted)) {
+          const stamped: Customer = {
+            ...c,
+            createdAt: c.createdAt || nowIso,
+            updatedAt: c.updatedAt || nowIso,
+          };
+          accepted.push(stamped);
+          uniqueNew.push(stamped);
+        }
+      });
+      if (uniqueNew.length === 0) return prev;
       if (canAutoSyncCloud()) {
         uniqueNew.forEach((c) => saveCustomerToCloud(c).catch(() => {}));
       } else {
@@ -6126,9 +6189,22 @@ export default function App() {
   };
 
   const handleImportSuppliers = (newSuppliers: Supplier[]) => {
+    const nowIso = new Date().toISOString();
     setSuppliers((prev) => {
-      const existingNames = new Set(prev.map((s) => s.name.toLowerCase().trim()));
-      const uniqueNew = newSuppliers.filter((s) => !existingNames.has(s.name.toLowerCase().trim()));
+      const accepted: Supplier[] = [...prev];
+      const uniqueNew: Supplier[] = [];
+      newSuppliers.forEach((s) => {
+        if (!findDuplicateSupplier(s, accepted)) {
+          const stamped: Supplier = {
+            ...s,
+            createdAt: s.createdAt || nowIso,
+            updatedAt: s.updatedAt || nowIso,
+          };
+          accepted.push(stamped);
+          uniqueNew.push(stamped);
+        }
+      });
+      if (uniqueNew.length === 0) return prev;
       if (canAutoSyncCloud()) {
         uniqueNew.forEach((s) => saveSupplierToCloud(s).catch(() => {}));
       } else {
@@ -6139,13 +6215,30 @@ export default function App() {
   };
 
   const handleSaveProduct = (prod: Product) => {
-    const existing = products.find((p) => p.id === prod.id);
+    const currentCatalog = productsRef.current || products;
+    const existing = currentCatalog.find((p) => p.id === prod.id);
     const nowIso = new Date().toISOString();
     const stampedProd: Product = {
       ...prod,
       createdAt: prod.createdAt || existing?.createdAt || nowIso,
       updatedAt: nowIso,
     };
+
+    const identityChanged =
+      !existing ||
+      normalizeMatchText(stampedProd.name) !== normalizeMatchText(existing.name) ||
+      (stampedProd.sku || '').trim().toLowerCase() !== (existing.sku || '').trim().toLowerCase() ||
+      (stampedProd.barcode || '').trim().toLowerCase() !== (existing.barcode || '').trim().toLowerCase();
+
+    if (identityChanged) {
+      const dupMatch = findDuplicateProduct(stampedProd, currentCatalog, existing ? stampedProd.id : undefined);
+      if (dupMatch) {
+        console.warn(
+          `Blocked duplicate product save for "${stampedProd.name}" (matched "${dupMatch.existingProduct.name}" via ${dupMatch.matchReason}).`
+        );
+        return;
+      }
+    }
 
     const performSave = (authorizingRole?: Role, reason?: string) => {
       unmarkProductDeletedLocally(stampedProd.id);
@@ -6158,6 +6251,9 @@ export default function App() {
           const copy = [...prev];
           copy[idx] = stampedProd;
           return copy;
+        }
+        if (findDuplicateProduct(stampedProd, prev, stampedProd.id)) {
+          return prev;
         }
         return [stampedProd, ...prev];
       });
@@ -6263,6 +6359,7 @@ export default function App() {
     });
 
     let removedProductIds: string[] = [];
+    let productsToSync: Product[] = stampedImports;
 
     if (replaceExisting) {
       const keptIds = new Set(stampedImports.map((p) => p.id));
@@ -6279,22 +6376,26 @@ export default function App() {
       productsRef.current = stampedImports;
       setProducts(stampedImports);
     } else {
-      setProducts((prev) => {
-        const existingBarcodes = new Set(prev.map((p) => p.barcode.toLowerCase()));
-        const existingSkus = new Set(prev.map((p) => p.sku.toLowerCase()));
-
-        const newUnique = stampedImports.filter(
-          (p) => !existingBarcodes.has(p.barcode.toLowerCase()) && !existingSkus.has(p.sku.toLowerCase())
-        );
-        const nextList = [...newUnique, ...prev];
-        productsRef.current = nextList;
-        return nextList;
+      const baseCatalog = productsRef.current || products;
+      const acceptedCatalog: Product[] = [...baseCatalog];
+      const uniqueNew: Product[] = [];
+      stampedImports.forEach((p) => {
+        if (!findDuplicateProduct(p, acceptedCatalog)) {
+          acceptedCatalog.push(p);
+          uniqueNew.push(p);
+        }
       });
+      productsToSync = uniqueNew;
+      if (uniqueNew.length === 0) return;
+
+      const nextList = [...uniqueNew, ...baseCatalog];
+      productsRef.current = nextList;
+      setProducts(nextList);
     }
 
     // Sync imported products (and any removed IDs on replaceExisting) to Firestore cloud catalog
     if (!canAutoSyncCloud()) {
-      stampedImports.forEach((p) =>
+      productsToSync.forEach((p) =>
         addPendingSyncItem({
           type: 'product',
           description: `Imported Product: ${p.name}`,
@@ -6309,15 +6410,17 @@ export default function App() {
         })
       );
     } else {
-      bulkUploadProductsToCloud(stampedImports, undefined, effectiveCloudStoreId || undefined).catch(() => {
-        stampedImports.forEach((p) =>
-          addPendingSyncItem({
-            type: 'product',
-            description: `Imported Product: ${p.name}`,
-            data: p,
-          })
-        );
-      });
+      if (productsToSync.length > 0) {
+        bulkUploadProductsToCloud(productsToSync, undefined, effectiveCloudStoreId || undefined).catch(() => {
+          productsToSync.forEach((p) =>
+            addPendingSyncItem({
+              type: 'product',
+              description: `Imported Product: ${p.name}`,
+              data: p,
+            })
+          );
+        });
+      }
       if (removedProductIds.length > 0) {
         batchDeleteProductsFromCloud(removedProductIds, effectiveCloudStoreId || undefined).catch(() => {
           removedProductIds.forEach((pid) =>

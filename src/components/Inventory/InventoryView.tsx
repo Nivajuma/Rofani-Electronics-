@@ -100,6 +100,7 @@ import { calculateReplenishmentPlan } from '../../utils/replenishment';
 import { AiReceiptScannerModal } from '../POS/AiReceiptScannerModal';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { batchSaveProductsToCloud } from '../../lib/cloudSync';
+import { findDuplicateProduct, findDuplicateSupplier } from '../../utils/deduplicate';
 import { LowStockTrendsCard } from './LowStockTrendsCard';
 import { BulkEditProductsModal } from './BulkEditProductsModal';
 import { InventoryAuditorModal } from './InventoryAuditorModal';
@@ -807,7 +808,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     if (draftItems.length === 0) return;
     setIsCommittingDrafts(true);
     try {
-      const itemsToCommit = draftItems.map((item) => {
+      const preparedItems = draftItems.map((item) => {
         let cleanName = (item.name || '').trim();
         if (!cleanName || /^scanned item$/i.test(cleanName)) {
           cleanName = `New ${item.category || 'Retail'} Product #${(item.sku || '').slice(-4) || Math.floor(1000 + Math.random() * 9000)}`;
@@ -826,6 +827,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         };
       });
 
+      const itemsToCommit: Product[] = [];
+      const blockedDuplicates: string[] = [];
+      for (const candidate of preparedItems) {
+        const dup = findDuplicateProduct(candidate, [...products, ...itemsToCommit]);
+        if (dup) {
+          blockedDuplicates.push(`"${candidate.name}" (${dup.matchReason})`);
+        } else {
+          itemsToCommit.push(candidate);
+        }
+      }
+
+      if (itemsToCommit.length === 0) {
+        setAutoAddSuccessToast(
+          `Blocked ${blockedDuplicates.length} duplicate draft item(s) matching existing store inventory.`
+        );
+        setTimeout(() => setAutoAddSuccessToast(null), 7000);
+        setIsCommittingDrafts(false);
+        return;
+      }
+
       if (onBatchImportProducts) {
         onBatchImportProducts(itemsToCommit, false);
       } else {
@@ -835,7 +856,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       setDraftItems([]);
       setScannedReviewItem(null);
       setAutoAddSuccessToast(
-        `⚡ Successfully saved & synced ${itemsToCommit.length} staged draft item(s) to inventory via single atomic writeBatch! 0 quota wasted.`
+        blockedDuplicates.length > 0
+          ? `⚡ Saved ${itemsToCommit.length} unique item(s). Blocked ${blockedDuplicates.length} duplicate(s) already in store.`
+          : `⚡ Successfully saved & synced ${itemsToCommit.length} staged draft item(s) to inventory via single atomic writeBatch! 0 quota wasted.`
       );
       setTimeout(() => setAutoAddSuccessToast(null), 8000);
     } catch (err) {
@@ -2037,10 +2060,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [newSupPhone, setNewSupPhone] = useState('');
   const [newSupEmail, setNewSupEmail] = useState('');
   const [newSupAddress, setNewSupAddress] = useState('');
+  const [supplierModalDupError, setSupplierModalDupError] = useState<string | null>(null);
+
+  const duplicateInlineSupplierMatch = React.useMemo(() => {
+    if (!showAddSupplierModal) return null;
+    return findDuplicateSupplier({ name: newSupName, phone: newSupPhone }, suppliers);
+  }, [showAddSupplierModal, newSupName, newSupPhone, suppliers]);
 
   const handleSaveNewSupplier = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newSupName.trim()) return;
+
+    const dupSup = findDuplicateSupplier({ name: newSupName, phone: newSupPhone }, suppliers);
+    if (dupSup) {
+      setSupplierModalDupError(
+        `Duplicate supplier blocked (${dupSup.matchReason}): "${dupSup.existingRecord.name}" already exists.`
+      );
+      return;
+    }
+    setSupplierModalDupError(null);
 
     const createdSupplier: Supplier = {
       id: `sup-${Date.now()}`,
@@ -5463,6 +5501,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           setSelectedScanSupplierId(sup.id);
         }}
         onOpenCategoryManager={onOpenCategoryManager}
+        onSelectExistingProduct={(existingProd) => {
+          setSearchTerm(existingProd.name);
+          handleOpenEditModal(existingProd);
+          setAutoAddSuccessToast(
+            `Opened existing item "${existingProd.name}" (Stock: ${existingProd.stockQuantity} ${existingProd.unit || 'pcs'}, Price: ${formatMoney(existingProd.sellingPrice)}).`
+          );
+          setTimeout(() => setAutoAddSuccessToast(null), 5000);
+        }}
       />
       {/* MODAL: SPREADSHEET / BULK 300+ ITEMS IMPORTER */}
       <SpreadsheetImportModal
@@ -5470,6 +5516,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         onClose={() => setShowSheetImportModal(false)}
         suppliers={suppliers}
         categories={categories}
+        existingProducts={products}
         onImportProducts={(newProds, replace) => {
           if (onBatchImportProducts) {
             onBatchImportProducts(newProds, replace);
@@ -5532,6 +5579,46 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveNewSupplier} className="space-y-3 text-xs">
+              {(supplierModalDupError || duplicateInlineSupplierMatch) && (
+                <div className="bg-amber-950/90 border border-amber-500/70 rounded-xl p-3 text-xs text-amber-100 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-bold text-amber-200">
+                        {duplicateInlineSupplierMatch
+                          ? `Existing Supplier Found (${duplicateInlineSupplierMatch.matchReason})`
+                          : 'Duplicate Supplier Blocked'}
+                      </div>
+                      <p className="text-[11px] text-slate-200">
+                        {duplicateInlineSupplierMatch
+                          ? `${duplicateInlineSupplierMatch.existingRecord.name} • Phone: ${duplicateInlineSupplierMatch.existingRecord.phone || 'N/A'}`
+                          : supplierModalDupError}
+                      </p>
+                    </div>
+                    {duplicateInlineSupplierMatch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const existing = duplicateInlineSupplierMatch.existingRecord;
+                          setSelectedScanSupplierId(existing.id);
+                          if (editingProduct) {
+                            setEditingProduct((prev) =>
+                              prev ? { ...prev, supplierId: existing.id, supplierName: existing.name } : prev
+                            );
+                          }
+                          setShowAddSupplierModal(false);
+                          setSupplierModalDupError(null);
+                          setNewSupName('');
+                          setNewSupPhone('');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px] shrink-0 cursor-pointer"
+                      >
+                        Select Existing
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-slate-300 font-semibold mb-1">Supplier / Vendor Name *</label>
                 <input
@@ -5539,7 +5626,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   required
                   placeholder="e.g. Kenya Wholesale Distributors Ltd"
                   value={newSupName}
-                  onChange={(e) => setNewSupName(e.target.value)}
+                  onChange={(e) => {
+                    setNewSupName(e.target.value);
+                    setSupplierModalDupError(null);
+                  }}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500 font-medium"
                 />
               </div>
@@ -6550,6 +6640,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               description: finalDesc,
                               imageUrl: scannedReviewItem.imageUrl || '',
                             };
+                            const dupMatch = findDuplicateProduct(productToSave, products);
+                            if (dupMatch) {
+                              const existing = dupMatch.existingProduct;
+                              setAiIdentifyError(
+                                `Duplicate Item Blocked (${dupMatch.matchReason}): "${existing.name}" already exists in inventory (Stock: ${existing.stockQuantity} ${existing.unit || 'pcs'}, Price: ${formatMoney(existing.sellingPrice)}).`
+                              );
+                              return;
+                            }
                             onSaveProduct(productToSave);
                             setDraftItems((prev) => prev.filter((d) => d.id !== scannedReviewItem.id));
                             setScannedReviewItem(null);
@@ -6894,13 +6992,39 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             items.forEach(({ product }) => onSaveProduct(product));
           }}
           onAddNewProduct={(prod) => {
+            const dup = findDuplicateProduct(prod, products);
+            if (dup) {
+              setAutoAddSuccessToast(
+                `Blocked duplicate scanned item "${prod.name}" (${dup.matchReason}) — existing item "${dup.existingProduct.name}" preserved.`
+              );
+              setTimeout(() => setAutoAddSuccessToast(null), 5000);
+              return;
+            }
             onSaveProduct(prod);
           }}
           onBatchAddNewProducts={(newProducts) => {
-            if (onBatchImportProducts) {
-              onBatchImportProducts(newProducts.map((p) => p.product), false);
-            } else {
-              newProducts.forEach(({ product }) => onSaveProduct(product));
+            const uniqueProducts: Product[] = [];
+            let blockedCount = 0;
+            newProducts.forEach(({ product }) => {
+              const dup = findDuplicateProduct(product, [...products, ...uniqueProducts]);
+              if (dup) {
+                blockedCount++;
+              } else {
+                uniqueProducts.push(product);
+              }
+            });
+            if (uniqueProducts.length > 0) {
+              if (onBatchImportProducts) {
+                onBatchImportProducts(uniqueProducts, false);
+              } else {
+                uniqueProducts.forEach((p) => onSaveProduct(p));
+              }
+            }
+            if (blockedCount > 0) {
+              setAutoAddSuccessToast(
+                `Added ${uniqueProducts.length} unique item(s). Blocked ${blockedCount} duplicate(s) already in store.`
+              );
+              setTimeout(() => setAutoAddSuccessToast(null), 6000);
             }
           }}
           onClose={() => setShowReceiptScanModal(false)}

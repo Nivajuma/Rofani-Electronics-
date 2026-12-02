@@ -3,6 +3,7 @@ import { X, Upload, Download, FileSpreadsheet, CheckCircle2, AlertCircle, Users,
 import { Customer, Supplier } from '../../types';
 import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { findDuplicateCustomer, findDuplicateSupplier } from '../../utils/deduplicate';
 
 interface ContactsImportExportModalProps {
   isOpen: boolean;
@@ -139,8 +140,33 @@ export const ContactsImportExportModal: React.FC<ContactsImportExportModalProps>
         return;
       }
 
-      onImportCustomers(parsedCustomers);
-      alert(`Successfully imported ${parsedCustomers.length} customers!`);
+      const acceptedCustomers: Customer[] = [...customers];
+      const uniqueCustomers: Customer[] = [];
+      let skippedDuplicates = 0;
+      parsedCustomers.forEach((cust) => {
+        if (findDuplicateCustomer(cust, acceptedCustomers)) {
+          skippedDuplicates += 1;
+        } else {
+          acceptedCustomers.push(cust);
+          uniqueCustomers.push(cust);
+        }
+      });
+
+      if (uniqueCustomers.length === 0) {
+        setError(`All ${parsedCustomers.length} row(s) already exist in store customers (${skippedDuplicates} duplicate(s) blocked).`);
+        return;
+      }
+
+      onImportCustomers(uniqueCustomers);
+      setImportSummary({
+        count: uniqueCustomers.length,
+        sample: uniqueCustomers.slice(0, 3).map((c) => c.name),
+      });
+      setError(
+        skippedDuplicates > 0
+          ? `Imported ${uniqueCustomers.length} new customer(s); skipped ${skippedDuplicates} duplicate(s).`
+          : ''
+      );
       onClose();
     } else {
       const parsedSuppliers: Supplier[] = [];
@@ -171,8 +197,33 @@ export const ContactsImportExportModal: React.FC<ContactsImportExportModalProps>
         return;
       }
 
-      onImportSuppliers(parsedSuppliers);
-      alert(`Successfully imported ${parsedSuppliers.length} suppliers!`);
+      const acceptedSuppliers: Supplier[] = [...suppliers];
+      const uniqueSuppliers: Supplier[] = [];
+      let skippedDuplicates = 0;
+      parsedSuppliers.forEach((sup) => {
+        if (findDuplicateSupplier(sup, acceptedSuppliers)) {
+          skippedDuplicates += 1;
+        } else {
+          acceptedSuppliers.push(sup);
+          uniqueSuppliers.push(sup);
+        }
+      });
+
+      if (uniqueSuppliers.length === 0) {
+        setError(`All ${parsedSuppliers.length} row(s) already exist in store suppliers (${skippedDuplicates} duplicate(s) blocked).`);
+        return;
+      }
+
+      onImportSuppliers(uniqueSuppliers);
+      setImportSummary({
+        count: uniqueSuppliers.length,
+        sample: uniqueSuppliers.slice(0, 3).map((s) => s.name),
+      });
+      setError(
+        skippedDuplicates > 0
+          ? `Imported ${uniqueSuppliers.length} new supplier(s); skipped ${skippedDuplicates} duplicate(s).`
+          : ''
+      );
       onClose();
     }
   };

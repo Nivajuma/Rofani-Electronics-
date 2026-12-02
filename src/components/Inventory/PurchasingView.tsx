@@ -25,6 +25,7 @@ import {
 import { PurchaseOrder, PurchaseOrderItem, Supplier, Product, User } from '../../types';
 import { formatKSh, useCurrency } from '../../utils/currency';
 import { useItemSettings } from '../../utils/itemSettings';
+import { findDuplicateSupplier } from '../../utils/deduplicate';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -301,11 +302,19 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     }
   };
 
+  const duplicateQuickSupplierMatch = useMemo(() => {
+    if (!showQuickSupplierModal) return null;
+    if (!quickSupName.trim() && !quickSupPhone.trim()) return null;
+    return findDuplicateSupplier({ name: quickSupName, phone: quickSupPhone }, suppliers);
+  }, [showQuickSupplierModal, quickSupName, quickSupPhone, suppliers]);
+
   // Add Supplier on the fly
   const handleSaveQuickSupplier = (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickSupName.trim() || !quickSupPhone.trim()) {
-      alert('Please provide supplier name and phone number.');
+      return;
+    }
+    if (duplicateQuickSupplierMatch) {
       return;
     }
 
@@ -1045,6 +1054,38 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               </button>
             </div>
             <form onSubmit={handleSaveQuickSupplier} className="space-y-4">
+              {duplicateQuickSupplierMatch && (
+                <div className="bg-amber-950/75 border border-amber-500/60 rounded-xl p-3 space-y-2 text-xs">
+                  <div className="flex items-start gap-2 text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-bold text-amber-200">
+                        Existing supplier found ({duplicateQuickSupplierMatch.matchReason})
+                      </p>
+                      <p className="text-[11px] text-amber-100/90">
+                        <span className="font-semibold text-white">{duplicateQuickSupplierMatch.existingRecord.name}</span>
+                        {' • '}Phone: <span className="font-mono">{duplicateQuickSupplierMatch.existingRecord.phone}</span>
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewPoSupplierId(duplicateQuickSupplierMatch.existingRecord.id);
+                      setShowQuickSupplierModal(false);
+                      setQuickSupName('');
+                      setQuickSupContact('');
+                      setQuickSupPhone('');
+                      setQuickSupEmail('');
+                      setQuickSupAddress('');
+                    }}
+                    className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                  >
+                    Select Existing Supplier
+                  </button>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">Supplier/Company Name *</label>
                 <input
@@ -1107,7 +1148,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-semibold"
+                  disabled={Boolean(duplicateQuickSupplierMatch)}
+                  className="px-4 py-2 bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold"
                 >
                   Save Supplier
                 </button>

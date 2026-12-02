@@ -17,6 +17,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { Product } from '../../types';
+import { normalizeMatchText } from '../../utils/deduplicate';
 
 export interface CategoryItem {
   id: string;
@@ -129,19 +130,29 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
   // Handler: Add new category
   const handleCreateCategory = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = newCatName.trim();
+    const trimmed = newCatName.trim().replace(/\s+/g, ' ');
     if (!trimmed) return;
 
-    const exists = categories.some((c) => c.name.toLowerCase() === trimmed.toLowerCase());
-    if (exists) {
-      showToast(`Category "${trimmed}" already exists.`, 'error');
+    const existing = categories.find(
+      (c) => normalizeMatchText(c.name) === normalizeMatchText(trimmed)
+    );
+    if (existing) {
+      showToast(`Category "${existing.name}" already exists.`, 'error');
+      setExpandedCats((prev) => ({ ...prev, [existing.name]: true }));
+      setSearchQuery(existing.name);
       return;
     }
 
+    const seenSubKeys = new Set<string>();
     const subs = newCatSubs
       .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+      .map((s) => s.trim().replace(/\s+/g, ' '))
+      .filter((s) => {
+        const key = normalizeMatchText(s);
+        if (!key || seenSubKeys.has(key)) return false;
+        seenSubKeys.add(key);
+        return true;
+      });
 
     onAddCategory(trimmed, subs.length > 0 ? subs : ['General']);
     setNewCatName('');
@@ -152,17 +163,19 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
 
   // Handler: Save category rename
   const handleSaveCategoryRename = (oldName: string) => {
-    const trimmed = tempCatName.trim();
-    if (!trimmed || trimmed.toLowerCase() === oldName.toLowerCase()) {
+    const trimmed = tempCatName.trim().replace(/\s+/g, ' ');
+    if (!trimmed || normalizeMatchText(trimmed) === normalizeMatchText(oldName)) {
       setEditingCatName(null);
       return;
     }
 
-    const exists = categories.some(
-      (c) => c.name.toLowerCase() === trimmed.toLowerCase() && c.name.toLowerCase() !== oldName.toLowerCase()
+    const conflict = categories.find(
+      (c) =>
+        normalizeMatchText(c.name) === normalizeMatchText(trimmed) &&
+        normalizeMatchText(c.name) !== normalizeMatchText(oldName)
     );
-    if (exists) {
-      showToast(`Category "${trimmed}" already exists.`, 'error');
+    if (conflict) {
+      showToast(`Category "${conflict.name}" already exists.`, 'error');
       return;
     }
 
@@ -181,12 +194,15 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
 
   // Handler: Create subcategory
   const handleCreateSubcategory = (catName: string) => {
-    const trimmed = newSubName.trim();
+    const trimmed = newSubName.trim().replace(/\s+/g, ' ');
     if (!trimmed) return;
 
-    const cat = categories.find((c) => c.name.toLowerCase() === catName.toLowerCase());
-    if (cat && cat.subcategories.some((s) => s.toLowerCase() === trimmed.toLowerCase())) {
-      showToast(`Subcategory "${trimmed}" already exists in this category.`, 'error');
+    const cat = categories.find((c) => normalizeMatchText(c.name) === normalizeMatchText(catName));
+    const existingSub = cat?.subcategories.find(
+      (s) => normalizeMatchText(s) === normalizeMatchText(trimmed)
+    );
+    if (existingSub) {
+      showToast(`Subcategory "${existingSub}" already exists in this category.`, 'error');
       return;
     }
 
@@ -198,9 +214,20 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
 
   // Handler: Save subcategory rename
   const handleSaveSubcategoryRename = (catName: string, oldSubName: string) => {
-    const trimmed = tempSubName.trim();
-    if (!trimmed || trimmed.toLowerCase() === oldSubName.toLowerCase()) {
+    const trimmed = tempSubName.trim().replace(/\s+/g, ' ');
+    if (!trimmed || normalizeMatchText(trimmed) === normalizeMatchText(oldSubName)) {
       setEditingSub(null);
+      return;
+    }
+
+    const cat = categories.find((c) => normalizeMatchText(c.name) === normalizeMatchText(catName));
+    const conflict = cat?.subcategories.find(
+      (s) =>
+        normalizeMatchText(s) === normalizeMatchText(trimmed) &&
+        normalizeMatchText(s) !== normalizeMatchText(oldSubName)
+    );
+    if (conflict) {
+      showToast(`Subcategory "${conflict}" already exists in "${catName}".`, 'error');
       return;
     }
 

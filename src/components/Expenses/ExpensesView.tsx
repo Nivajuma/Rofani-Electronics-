@@ -64,6 +64,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   const [isAddingCategoryInline, setIsAddingCategoryInline] = useState(false);
   const [inlineNewCatName, setInlineNewCatName] = useState('');
   const [inlineCatError, setInlineCatError] = useState<string | null>(null);
+  const [duplicateCatNotice, setDuplicateCatNotice] = useState<string | null>(null);
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const [showModal, setShowModal] = useState<boolean>(() =>
@@ -243,6 +244,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     setIsAddingCategoryInline(false);
     setInlineNewCatName('');
     setInlineCatError(null);
+    setDuplicateCatNotice(null);
     setDescription('');
     setAmount('');
     setReceiptNo('');
@@ -262,9 +264,13 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     if (!cleaned) return;
     const compKey = getExpenseCategoryComparisonKey(cleaned);
     if (compKey === 'all') return;
-    if (managedExpenseCategories.some((c) => getExpenseCategoryComparisonKey(c) === compKey)) {
+    const existing = allFilterCategories.find((c) => getExpenseCategoryComparisonKey(c) === compKey);
+    if (existing) {
+      setCategory(existing);
+      setDuplicateCatNotice(`Category "${formatExpenseCategoryLabel(existing)}" already exists — selected existing category.`);
       return;
     }
+    setDuplicateCatNotice(null);
     persistCategories([...managedExpenseCategories, cleaned]);
   };
 
@@ -338,6 +344,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
   const handleInlineAddCategory = () => {
     setInlineCatError(null);
+    setDuplicateCatNotice(null);
     const cleaned = cleanExpenseCategoryName(inlineNewCatName);
     if (!cleaned) {
       setInlineCatError('Enter a category name.');
@@ -348,11 +355,16 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       setInlineCatError('"All" cannot be used as a category name.');
       return;
     }
-    const existing = managedExpenseCategories.find(
+    const existing = allFilterCategories.find(
       (c) => getExpenseCategoryComparisonKey(c) === compKey
     );
     if (existing) {
-      setInlineCatError(`"${formatExpenseCategoryLabel(existing)}" already exists.`);
+      const displayExisting = formatExpenseCategoryLabel(existing);
+      setCategory(existing);
+      setInlineNewCatName('');
+      setIsAddingCategoryInline(false);
+      setDuplicateCatNotice(`Category "${displayExisting}" already exists — selected existing category.`);
+      setActionToast(`Category "${displayExisting}" already exists — selected existing category.`);
       return;
     }
     persistCategories([...managedExpenseCategories, cleaned]);
@@ -949,6 +961,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                     value={category}
                     onChange={(e) => {
                       const val = e.target.value;
+                      setDuplicateCatNotice(null);
                       if (val === '__add_new__') {
                         setIsAddingCategoryInline(true);
                         setInlineCatError(null);
@@ -965,6 +978,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                     ))}
                     <option value="__add_new__">+ Add New Category...</option>
                   </select>
+                  {duplicateCatNotice && (
+                    <p className="mt-1.5 text-[11px] font-semibold text-amber-300 bg-amber-950/60 border border-amber-500/40 rounded-lg px-2.5 py-1.5">
+                      {duplicateCatNotice}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1271,7 +1289,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         onRenameCategory={handleRenameExpenseCategoryLocalOrRemote}
         onDeleteCategory={handleDeleteExpenseCategoryLocalOrRemote}
         onRestoreDefaults={handleRestoreDefaultCategories}
-        onSelectCategory={showModal ? (catName) => setCategory(catName) : undefined}
+        onSelectCategory={(catName) => setCategory(catName)}
       />
 
       <DownloadAsModal

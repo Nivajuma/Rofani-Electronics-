@@ -31,11 +31,14 @@ import {
   convertToSuppliers,
   PickedContact
 } from '../../utils/phoneContacts';
+import { findDuplicateCustomer, findDuplicateSupplier } from '../../utils/deduplicate';
 
 interface PhonebookImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   defaultTarget?: 'customers' | 'suppliers';
+  customers?: Customer[];
+  suppliers?: Supplier[];
   onImportCustomers: (customers: Customer[]) => void;
   onImportSuppliers: (suppliers: Supplier[]) => void;
 }
@@ -44,6 +47,8 @@ export const PhonebookImportModal: React.FC<PhonebookImportModalProps> = ({
   isOpen,
   onClose,
   defaultTarget = 'customers',
+  customers = [],
+  suppliers = [],
   onImportCustomers,
   onImportSuppliers,
 }) => {
@@ -220,6 +225,7 @@ export const PhonebookImportModal: React.FC<PhonebookImportModalProps> = ({
 
   // Execute Import
   const handleConfirmImport = () => {
+    setErrorMessage('');
     const selectedContacts = contacts.filter((c) => selectedIds.has(c.id));
     if (selectedContacts.length === 0) {
       setErrorMessage('Please select at least one contact to import.');
@@ -227,13 +233,57 @@ export const PhonebookImportModal: React.FC<PhonebookImportModalProps> = ({
     }
 
     if (targetType === 'customers') {
-      const newCustomers = convertToCustomers(selectedContacts, customerType);
-      onImportCustomers(newCustomers);
-      setSuccessNotice(`Successfully imported ${newCustomers.length} customer(s) to store!`);
+      const candidateCustomers = convertToCustomers(selectedContacts, customerType);
+      const accepted: Customer[] = [...customers];
+      const uniqueCustomers: Customer[] = [];
+      let skipped = 0;
+
+      candidateCustomers.forEach((cust) => {
+        if (findDuplicateCustomer(cust, accepted)) {
+          skipped += 1;
+        } else {
+          accepted.push(cust);
+          uniqueCustomers.push(cust);
+        }
+      });
+
+      if (uniqueCustomers.length === 0) {
+        setErrorMessage(`All ${candidateCustomers.length} selected contact(s) already exist in store customers.`);
+        return;
+      }
+
+      onImportCustomers(uniqueCustomers);
+      setSuccessNotice(
+        skipped > 0
+          ? `Imported ${uniqueCustomers.length} new customer(s); skipped ${skipped} duplicate(s).`
+          : `Successfully imported ${uniqueCustomers.length} customer(s) to store!`
+      );
     } else {
-      const newSuppliers = convertToSuppliers(selectedContacts, supplierCategory);
-      onImportSuppliers(newSuppliers);
-      setSuccessNotice(`Successfully imported ${newSuppliers.length} supplier(s) to store!`);
+      const candidateSuppliers = convertToSuppliers(selectedContacts, supplierCategory);
+      const accepted: Supplier[] = [...suppliers];
+      const uniqueSuppliers: Supplier[] = [];
+      let skipped = 0;
+
+      candidateSuppliers.forEach((sup) => {
+        if (findDuplicateSupplier(sup, accepted)) {
+          skipped += 1;
+        } else {
+          accepted.push(sup);
+          uniqueSuppliers.push(sup);
+        }
+      });
+
+      if (uniqueSuppliers.length === 0) {
+        setErrorMessage(`All ${candidateSuppliers.length} selected contact(s) already exist in store suppliers.`);
+        return;
+      }
+
+      onImportSuppliers(uniqueSuppliers);
+      setSuccessNotice(
+        skipped > 0
+          ? `Imported ${uniqueSuppliers.length} new supplier(s); skipped ${skipped} duplicate(s).`
+          : `Successfully imported ${uniqueSuppliers.length} supplier(s) to store!`
+      );
     }
 
     setTimeout(() => {

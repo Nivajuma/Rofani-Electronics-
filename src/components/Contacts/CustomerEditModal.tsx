@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   X,
   User,
@@ -16,7 +16,8 @@ import {
   Users,
   Star,
   Check,
-  Edit2
+  Edit2,
+  AlertTriangle
 } from 'lucide-react';
 import { Customer, CustomerContactItem } from '../../types';
 import {
@@ -26,21 +27,26 @@ import {
   parseRawTextContacts,
 } from '../../utils/phoneContacts';
 import { useCurrency } from '../../utils/currency';
+import { findDuplicateCustomer } from '../../utils/deduplicate';
 
 interface CustomerEditModalProps {
   isOpen: boolean;
   onClose: () => void;
   customer: Customer | null;
+  customers?: Customer[];
   onSave: (customer: Customer) => void;
+  onSelectExistingCustomer?: (customer: Customer) => void;
 }
 
 export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
   isOpen,
   onClose,
   customer,
+  customers = [],
   onSave,
+  onSelectExistingCustomer,
 }) => {
-  const { symbol } = useCurrency();
+  const { symbol, formatMoney } = useCurrency();
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -242,6 +248,18 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
     if (updated[idx].email) setEmail(updated[idx].email);
   };
 
+  const primaryListPhone = contactsList.find((c) => c.isPrimary)?.phone;
+  const duplicateCustomerMatch = useMemo(() => {
+    if (!isOpen || !customers || customers.length === 0) return null;
+    const effectivePhone = phone.trim() || primaryListPhone || '';
+    if (!name.trim() && !effectivePhone) return null;
+    return findDuplicateCustomer(
+      { id: customer?.id, name, phone: effectivePhone },
+      customers,
+      customer?.id
+    );
+  }, [isOpen, customers, customer?.id, name, phone, primaryListPhone]);
+
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -250,6 +268,10 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
 
     if (!name.trim()) {
       newErrors.name = 'Customer name is required';
+    }
+
+    if (duplicateCustomerMatch) {
+      newErrors.name = `Customer "${duplicateCustomerMatch.existingRecord.name}" (${duplicateCustomerMatch.existingRecord.phone}) already exists — ${duplicateCustomerMatch.matchReason}.`;
     }
 
     if (Object.keys(newErrors).length > 0) {
@@ -399,6 +421,36 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
         )}
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4 text-xs">
+          {duplicateCustomerMatch && (
+            <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3.5 space-y-2.5 text-xs">
+              <div className="flex items-start gap-2.5 text-amber-200">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="font-extrabold text-amber-200">
+                    Duplicate Customer Blocked ({duplicateCustomerMatch.matchReason})
+                  </p>
+                  <p className="text-[11px] text-amber-100/90">
+                    Existing Record: <span className="font-bold text-white">{duplicateCustomerMatch.existingRecord.name}</span>
+                    {' • '}Phone: <span className="font-mono">{duplicateCustomerMatch.existingRecord.phone}</span>
+                    {' • '}Balance Due: <span className="font-mono">{formatMoney(duplicateCustomerMatch.existingRecord.currentBalanceDue)}</span>
+                  </p>
+                </div>
+              </div>
+              {onSelectExistingCustomer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectExistingCustomer(duplicateCustomerMatch.existingRecord);
+                    onClose();
+                  }}
+                  className="w-full sm:w-auto px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                >
+                  Open Existing Customer
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Full Name & Type */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">
@@ -709,7 +761,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl transition font-bold shadow-lg shadow-sky-600/20"
+              disabled={Boolean(duplicateCustomerMatch)}
+              className="px-5 py-2.5 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl transition font-bold shadow-lg shadow-sky-600/20"
             >
               {customer ? 'Save Changes' : 'Create Customer'}
             </button>

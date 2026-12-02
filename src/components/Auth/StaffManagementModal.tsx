@@ -69,6 +69,7 @@ import {
 import { FlexibleWorkerPermissionsModal } from './FlexibleWorkerPermissionsModal';
 import { FlexibleRolesMatrixView } from './FlexibleRolesMatrixView';
 import { AssignedRolesPermissionsSection } from './AssignedRolesPermissionsSection';
+import { findDuplicateWorker } from '../../utils/deduplicate';
 
 interface StaffManagementModalProps {
   isOpen: boolean;
@@ -165,6 +166,22 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
     ...DEFAULT_ROLE_WORKER_PERMISSIONS['Cashier'],
   }));
   const [showAddPermissionsSection, setShowAddPermissionsSection] = useState(false);
+
+  const duplicateAddWorkerMatch = useMemo(() => {
+    if (!showAddModal) return null;
+    if (!name.trim() && !phone.trim()) return null;
+    return findDuplicateWorker({ name, phone }, users);
+  }, [showAddModal, name, phone, users]);
+
+  const duplicateEditWorkerMatch = useMemo(() => {
+    if (!editingUser) return null;
+    if (!editingUser.name?.trim() && !editingUser.phone?.trim()) return null;
+    return findDuplicateWorker(
+      { id: editingUser.id, name: editingUser.name, phone: editingUser.phone },
+      users,
+      editingUser.id
+    );
+  }, [editingUser, users]);
 
   if (!isOpen) return null;
 
@@ -283,6 +300,14 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
       return;
     }
 
+    if (duplicateAddWorkerMatch) {
+      showNotification(
+        `Blocked duplicate: "${duplicateAddWorkerMatch.existingRecord.name}" already exists (${duplicateAddWorkerMatch.matchReason}).`,
+        'error'
+      );
+      return;
+    }
+
     if (role === 'Admin' && effectiveRole !== 'Admin') {
       showNotification('Security Notice: Only an Administrator can create new Administrator accounts.', 'error');
       return;
@@ -336,6 +361,14 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
   const handleSaveEditWorker = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser || !editingUser.name.trim()) return;
+
+    if (duplicateEditWorkerMatch) {
+      showNotification(
+        `Blocked duplicate: "${duplicateEditWorkerMatch.existingRecord.name}" already exists (${duplicateEditWorkerMatch.matchReason}).`,
+        'error'
+      );
+      return;
+    }
 
     if (hasRole(editingUser, 'Admin') && effectiveRole !== 'Admin') {
       showNotification('Security Notice: Only an Administrator can assign the Administrator role.', 'error');
@@ -1230,6 +1263,34 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
               </div>
 
               <form onSubmit={handleCreateWorker} className="space-y-3.5 text-xs">
+                {duplicateAddWorkerMatch && (
+                  <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
+                    <div className="flex items-start gap-2 text-amber-200">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="font-bold text-amber-200">
+                          Existing worker found ({duplicateAddWorkerMatch.matchReason})
+                        </p>
+                        <p className="text-[11px] text-amber-100/90">
+                          <span className="font-semibold text-white">{duplicateAddWorkerMatch.existingRecord.name}</span>
+                          {' • '}Role: {duplicateAddWorkerMatch.existingRecord.role}
+                          {duplicateAddWorkerMatch.existingRecord.phone ? ` • ${duplicateAddWorkerMatch.existingRecord.phone}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddModal(false);
+                        setEditingUser(duplicateAddWorkerMatch.existingRecord);
+                      }}
+                      className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                    >
+                      Open Existing Worker
+                    </button>
+                  </div>
+                )}
+
                 {/* Full Name & Role */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -1444,7 +1505,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-sky-600/25 transition flex items-center gap-1.5"
+                    disabled={Boolean(duplicateAddWorkerMatch)}
+                    className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-sky-600/25 transition flex items-center gap-1.5"
                   >
                     <UserPlus className="w-4 h-4" />
                     <span>Save & Add Worker</span>
@@ -1478,6 +1540,31 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
               </div>
 
               <form onSubmit={handleSaveEditWorker} className="space-y-3.5 text-xs">
+                {duplicateEditWorkerMatch && (
+                  <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
+                    <div className="flex items-start gap-2 text-amber-200">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="font-bold text-amber-200">
+                          Conflicts with existing worker ({duplicateEditWorkerMatch.matchReason})
+                        </p>
+                        <p className="text-[11px] text-amber-100/90">
+                          <span className="font-semibold text-white">{duplicateEditWorkerMatch.existingRecord.name}</span>
+                          {' • '}Role: {duplicateEditWorkerMatch.existingRecord.role}
+                          {duplicateEditWorkerMatch.existingRecord.phone ? ` • ${duplicateEditWorkerMatch.existingRecord.phone}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingUser(duplicateEditWorkerMatch.existingRecord)}
+                      className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                    >
+                      Open Existing Worker
+                    </button>
+                  </div>
+                )}
+
                 {/* Full Name & Role */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -1693,7 +1780,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-sky-600/25 transition"
+                    disabled={Boolean(duplicateEditWorkerMatch)}
+                    className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-sky-600/25 transition"
                   >
                     Save Changes
                   </button>

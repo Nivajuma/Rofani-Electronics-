@@ -18,12 +18,14 @@ import { generateAutoBarcode } from '../../utils/barcode';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { findDuplicateProduct } from '../../utils/deduplicate';
 
 interface SpreadsheetImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   suppliers: Supplier[];
   categories: any[];
+  existingProducts?: Product[];
   onImportProducts: (newProducts: Product[], replaceExisting: boolean) => void;
 }
 
@@ -32,6 +34,7 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
   onClose,
   suppliers,
   categories,
+  existingProducts = [],
   onImportProducts,
 }) => {
   const { formatMoney } = useCurrency();
@@ -224,15 +227,45 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
       downloadBlobFile(sampleHeader + sampleRows, 'sample_300_products_sheet.csv');
     });
 
+  const duplicateAnnotatedRows = React.useMemo(() => {
+    const seenInSheet: Product[] = [];
+    const baseExisting = replaceExisting ? [] : existingProducts;
+    return parsedProducts.map((item) => {
+      const storeDup = findDuplicateProduct(item, baseExisting);
+      if (storeDup) {
+        return {
+          product: item,
+          duplicateReason: `Already in store (${storeDup.matchReason}: "${storeDup.existingProduct.name}")`,
+        };
+      }
+      const sheetDup = findDuplicateProduct(item, seenInSheet);
+      if (sheetDup) {
+        return {
+          product: item,
+          duplicateReason: `Repeated in sheet (${sheetDup.matchReason}: "${sheetDup.existingProduct.name}")`,
+        };
+      }
+      seenInSheet.push(item);
+      return { product: item, duplicateReason: null as string | null };
+    });
+  }, [parsedProducts, existingProducts, replaceExisting]);
+
+  const uniqueProductsToImport = React.useMemo(
+    () => duplicateAnnotatedRows.filter((r) => !r.duplicateReason).map((r) => r.product),
+    [duplicateAnnotatedRows]
+  );
+
+  const duplicateRowsCount = duplicateAnnotatedRows.length - uniqueProductsToImport.length;
+
   // Final Import Confirmation
   const handleConfirmImport = () => {
-    if (parsedProducts.length === 0) return;
-    onImportProducts(parsedProducts, replaceExisting);
+    if (uniqueProductsToImport.length === 0) return;
+    onImportProducts(uniqueProductsToImport, replaceExisting);
     onClose();
   };
 
-  const filteredPreview = parsedProducts.filter(
-    (p) =>
+  const filteredPreview = duplicateAnnotatedRows.filter(
+    ({ product: p }) =>
       p.name.toLowerCase().includes(previewSearch.toLowerCase()) ||
       p.category.toLowerCase().includes(previewSearch.toLowerCase()) ||
       p.sku.toLowerCase().includes(previewSearch.toLowerCase()) ||
@@ -393,7 +426,12 @@ HP Laptop Core i5\tComputers\tLaptops\t15 Inch\tSKU-HP15\t78910002\t52000\t64000
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-5 h-5 text-emerald-400" />
                   <span className="font-bold text-sm text-slate-100">
-                    {parsedProducts.length} Items Parsed & Ready to Import
+                    {uniqueProductsToImport.length} Unique Item{uniqueProductsToImport.length === 1 ? '' : 's'} Ready to Import
+                    {duplicateRowsCount > 0 && (
+                      <span className="ml-2 text-xs font-semibold text-amber-300">
+                        ({duplicateRowsCount} duplicate{duplicateRowsCount === 1 ? '' : 's'} blocked)
+                      </span>
+                    )}
                   </span>
                 </div>
 
@@ -405,6 +443,15 @@ HP Laptop Core i5\tComputers\tLaptops\t15 Inch\tSKU-HP15\t78910002\t52000\t64000
                   className="w-full sm:w-64 bg-slate-900 border border-slate-800 text-slate-200 text-xs px-3 py-1.5 rounded-xl focus:outline-none focus:border-blue-500"
                 />
               </div>
+
+              {duplicateRowsCount > 0 && (
+                <div className="bg-amber-950/70 border border-amber-500/50 text-amber-200 px-3.5 py-2.5 rounded-2xl text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Blocked {duplicateRowsCount} duplicate row(s) matching existing store items or repeated within the sheet so duplicates are not created.
+                  </span>
+                </div>
+              )}
 
               {/* Table Preview List */}
               <div className="border border-slate-800 rounded-2xl overflow-hidden max-h-64 overflow-y-auto">
@@ -421,10 +468,17 @@ HP Laptop Core i5\tComputers\tLaptops\t15 Inch\tSKU-HP15\t78910002\t52000\t64000
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 bg-slate-900/50 font-mono">
-                    {filteredPreview.map((p, i) => (
-                      <tr key={p.id} className="hover:bg-slate-800/50">
+                    {filteredPreview.map(({ product: p, duplicateReason }, i) => (
+                      <tr key={p.id} className={duplicateReason ? 'bg-amber-950/25 opacity-75' : 'hover:bg-slate-800/50'}>
                         <td className="p-2.5 text-slate-500 text-[11px]">{i + 1}</td>
-                        <td className="p-2.5 font-sans font-semibold text-slate-100">{p.name}</td>
+                        <td className="p-2.5 font-sans font-semibold text-slate-100">
+                          <div>{p.name}</div>
+                          {duplicateReason && (
+                            <span className="inline-block mt-0.5 text-[10px] font-bold text-amber-300 bg-amber-950/80 border border-amber-500/40 px-1.5 py-0.5 rounded">
+                              Blocked: {duplicateReason}
+                            </span>
+                          )}
+                        </td>
                         <td className="p-2.5 font-sans text-sky-400 text-[11px]">
                           {p.category} {p.sizeCapacity ? `(${p.sizeCapacity})` : ''}
                         </td>
@@ -455,11 +509,11 @@ HP Laptop Core i5\tComputers\tLaptops\t15 Inch\tSKU-HP15\t78910002\t52000\t64000
                     onChange={(e) => setReplaceExisting(e.target.checked)}
                     className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 bg-slate-900 border-slate-700"
                   />
-                  <span>Replace current catalog entirely with these {parsedProducts.length} items</span>
+                  <span>Replace current catalog entirely with these {uniqueProductsToImport.length} unique items</span>
                 </label>
 
                 <span className="text-[11px] text-slate-500">
-                  {replaceExisting ? 'Will replace existing products' : 'Will append to existing products'}
+                  {replaceExisting ? 'Will replace existing products' : 'Will append unique items only'}
                 </span>
               </div>
             </div>
@@ -478,11 +532,11 @@ HP Laptop Core i5\tComputers\tLaptops\t15 Inch\tSKU-HP15\t78910002\t52000\t64000
 
           <button
             type="button"
-            disabled={parsedProducts.length === 0}
+            disabled={uniqueProductsToImport.length === 0}
             onClick={handleConfirmImport}
             className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:hover:bg-emerald-600 text-white font-extrabold px-6 py-2.5 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/20"
           >
-            <span>Import All {parsedProducts.length} Products Now</span>
+            <span>Import {uniqueProductsToImport.length} Unique Product{uniqueProductsToImport.length === 1 ? '' : 's'} Now</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>

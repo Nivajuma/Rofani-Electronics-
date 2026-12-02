@@ -32,6 +32,7 @@ import {
   RATE_LIMIT_SCANNER_MESSAGE,
 } from '../../utils/aiErrorHandling';
 import { getSharedAudioContext } from '../../utils/uiFeedback';
+import { findDuplicateProduct } from '../../utils/deduplicate';
 import { useCurrency } from '../../utils/currency';
 
 export interface ScannedNewItem {
@@ -490,6 +491,23 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
 
     triggerAudioFeedback();
     const newProduct = buildProductFromScanned(targetItem);
+    const existingMatch = findDuplicateProduct(newProduct, products);
+
+    if (existingMatch) {
+      const existing = existingMatch.existingProduct;
+      if (andAddToCart && existing.stockQuantity > 0) {
+        onAddItemsToReceipt([{ product: existing, quantity: targetItem.quantity }]);
+      }
+      setScannedNewItems((prev) =>
+        prev.map((i) => (i.id === itemId ? { ...i, isAdded: true, isEditing: false } : i))
+      );
+      setAddedSuccessMessage(
+        existing.stockQuantity > 0 && andAddToCart
+          ? `Matched existing item "${existing.name}" (${existingMatch.matchReason}) — added to sales receipt instead of creating a duplicate!`
+          : `Blocked duplicate: "${existing.name}" already exists in store inventory (${existingMatch.matchReason}).`
+      );
+      return;
+    }
 
     if (onAddNewProduct) {
       onAddNewProduct(newProduct, andAddToCart, targetItem.quantity);
@@ -517,14 +535,40 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
       quantity: item.quantity,
     }));
 
-    if (onBatchAddNewProducts) {
-      onBatchAddNewProducts(preparedProducts, andAddToCart);
-    } else if (onAddNewProduct) {
-      preparedProducts.forEach(({ product, quantity }) => {
-        onAddNewProduct(product, andAddToCart, quantity);
-      });
-    } else if (andAddToCart) {
-      onAddItemsToReceipt(preparedProducts);
+    const uniqueNewProducts: { product: Product; quantity: number }[] = [];
+    const matchedExistingForCart: { product: Product; quantity: number }[] = [];
+    let skippedDupCount = 0;
+    const acceptedCatalog: Product[] = [...products];
+
+    preparedProducts.forEach((entry) => {
+      const dup = findDuplicateProduct(entry.product, acceptedCatalog);
+      if (dup) {
+        skippedDupCount += 1;
+        if (andAddToCart && dup.existingProduct.stockQuantity > 0) {
+          matchedExistingForCart.push({ product: dup.existingProduct, quantity: entry.quantity });
+        }
+      } else {
+        acceptedCatalog.push(entry.product);
+        uniqueNewProducts.push(entry);
+      }
+    });
+
+    if (uniqueNewProducts.length > 0) {
+      if (onBatchAddNewProducts) {
+        onBatchAddNewProducts(uniqueNewProducts, andAddToCart);
+      } else if (onAddNewProduct) {
+        uniqueNewProducts.forEach(({ product, quantity }) => {
+          onAddNewProduct(product, andAddToCart, quantity);
+        });
+      } else if (andAddToCart) {
+        onAddItemsToReceipt(uniqueNewProducts);
+      }
+    }
+
+    if (andAddToCart && matchedExistingForCart.length > 0 && !onBatchAddNewProducts) {
+      onAddItemsToReceipt(matchedExistingForCart);
+    } else if (andAddToCart && matchedExistingForCart.length > 0 && uniqueNewProducts.length === 0) {
+      onAddItemsToReceipt(matchedExistingForCart);
     }
 
     const addedIds = new Set(pendingNewItems.map((i) => i.id));
@@ -532,9 +576,19 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
       prev.map((i) => (addedIds.has(i.id) ? { ...i, isAdded: true, isEditing: false } : i))
     );
 
-    setAddedSuccessMessage(
-      `✨ Added ${preparedProducts.length} new product(s) to store catalog${andAddToCart ? ' & sales receipt' : ''}!`
-    );
+    if (skippedDupCount > 0 && uniqueNewProducts.length === 0) {
+      setAddedSuccessMessage(
+        `Blocked ${skippedDupCount} duplicate item(s) already in store catalog.${andAddToCart && matchedExistingForCart.length > 0 ? ` Added ${matchedExistingForCart.length} existing item(s) to receipt.` : ''}`
+      );
+    } else if (skippedDupCount > 0) {
+      setAddedSuccessMessage(
+        `✨ Added ${uniqueNewProducts.length} new product(s); skipped ${skippedDupCount} duplicate(s) already in store.`
+      );
+    } else {
+      setAddedSuccessMessage(
+        `✨ Added ${uniqueNewProducts.length} new product(s) to store catalog${andAddToCart ? ' & sales receipt' : ''}!`
+      );
+    }
   };
 
   // Toggle selection of a detected matched catalog item

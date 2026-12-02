@@ -2359,7 +2359,14 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
           setEditingCustomer(null);
         }}
         customer={editingCustomer}
+        customers={customers}
         onSave={onSaveCustomer}
+        onSelectExistingCustomer={(existingCust) => {
+          setIsCustomerEditOpen(false);
+          setEditingCustomer(null);
+          setViewingCustomer(existingCust);
+          setIsCustomerDetailsOpen(true);
+        }}
       />
 
       <CustomerDebtPaymentModal
@@ -2489,8 +2496,15 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
           setEditingSupplier(null);
         }}
         supplier={editingSupplier}
+        suppliers={suppliers}
         onSave={onSaveSupplier}
         onDeleteSupplier={handleDeleteSupplierPrompt}
+        onSelectExistingSupplier={(existingSup) => {
+          setIsSupplierEditOpen(false);
+          setEditingSupplier(null);
+          setViewingSupplier(existingSup);
+          setIsSupplierDetailsOpen(true);
+        }}
       />
 
       <SupplierPaymentModal
@@ -2554,6 +2568,8 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
         isOpen={isPhonebookModalOpen}
         onClose={() => setIsPhonebookModalOpen(false)}
         defaultTarget={activeTab === 'suppliers' ? 'suppliers' : 'customers'}
+        customers={customers}
+        suppliers={suppliers}
         onImportCustomers={onImportCustomers}
         onImportSuppliers={onImportSuppliers}
       />

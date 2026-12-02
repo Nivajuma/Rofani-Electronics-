@@ -39,7 +39,8 @@ import {
   Briefcase,
   Layers,
   Globe,
-  Tag
+  Tag,
+  AlertTriangle
 } from 'lucide-react';
 import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, Role, WorkerPermissions, BusinessTypeId } from '../../types';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
@@ -48,6 +49,7 @@ import { StoreCurrencyCode, STORE_CURRENCIES, useCurrency } from '../../utils/cu
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { saveUserToCloud, deleteUserFromCloud, isLegacyRofaniStoreBrand } from '../../lib/cloudSync';
 import { getLastBackupMeta, formatLastBackupTimestamp, LastBackupMeta } from '../../utils/storeBackup';
+import { findDuplicateWorker } from '../../utils/deduplicate';
 import { ItemSettingsView } from './ItemSettingsView';
 import { GeneralSettingsView } from './GeneralSettingsView';
 import { PrintAndTaxSettingsView } from './PrintAndTaxSettingsView';
@@ -517,10 +519,27 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     }
   };
 
+  const duplicateWorkerMatch = useMemo(() => {
+    if (!workerModalOpen) return null;
+    if (!workerName.trim() && !workerPhone.trim()) return null;
+    return findDuplicateWorker(
+      { id: editingWorkerId || undefined, name: workerName, phone: workerPhone },
+      localStaffUsers,
+      editingWorkerId || undefined
+    );
+  }, [workerModalOpen, editingWorkerId, workerName, workerPhone, localStaffUsers]);
+
   const handleSaveWorker = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = workerName.trim();
     if (!trimmedName) return;
+
+    if (duplicateWorkerMatch) {
+      triggerNotify(
+        `Blocked duplicate: "${duplicateWorkerMatch.existingRecord.name}" already exists (${duplicateWorkerMatch.matchReason}).`
+      );
+      return;
+    }
 
     const trimmedPhone = workerPhone.trim();
     const trimmedPin = workerPin.trim() || '1234';
@@ -1927,6 +1946,31 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveWorker} className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
+              {duplicateWorkerMatch && (
+                <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
+                  <div className="flex items-start gap-2 text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-bold text-amber-200">
+                        Existing worker found ({duplicateWorkerMatch.matchReason})
+                      </p>
+                      <p className="text-[11px] text-amber-100/90">
+                        <span className="font-semibold text-white">{duplicateWorkerMatch.existingRecord.name}</span>
+                        {' • '}Role: {duplicateWorkerMatch.existingRecord.role}
+                        {duplicateWorkerMatch.existingRecord.phone ? ` • ${duplicateWorkerMatch.existingRecord.phone}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditWorker(duplicateWorkerMatch.existingRecord)}
+                    className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                  >
+                    Open Existing Worker
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-300 mb-1">Worker Full Name *</label>
@@ -2047,7 +2091,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-extrabold rounded-xl shadow-md transition cursor-pointer"
+                  disabled={Boolean(duplicateWorkerMatch)}
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold rounded-xl shadow-md transition cursor-pointer"
                 >
                   {editingWorkerId ? 'Save Changes' : 'Create Worker'}
                 </button>

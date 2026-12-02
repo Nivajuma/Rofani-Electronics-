@@ -87,6 +87,7 @@ import { isContactPickerSupported, pickFromDevicePhonebook, parseContactFile } f
 import { useNetworkStatus } from '../../utils/offlineSync';
 import { safeGetJSON, safeSetJSON, safeRemove } from '../../utils/safeStorage';
 import { getSharedAudioContext } from '../../utils/uiFeedback';
+import { findDuplicateProduct, findDuplicateCustomer } from '../../utils/deduplicate';
 import { refreshFirestoreConnection } from '../../lib/firebase';
 import { POSProductListRow, POSProductGridCard } from './POSProductItem';
 import {
@@ -953,6 +954,32 @@ export const POSView: React.FC<POSViewProps> = ({
       imageUrl: newProduct.imageUrl || '',
     };
 
+    const existingMatch = findDuplicateProduct(sanitizedProduct, products);
+    if (existingMatch) {
+      const existing = existingMatch.existingProduct;
+      if (andAddToCart) {
+        if (existing.stockQuantity > 0) {
+          handleAddMultipleToCart([{ product: existing, quantity }]);
+          setPosNotice({
+            type: 'warning',
+            message: `Blocked duplicate item ("${existing.name}" already exists by ${existingMatch.matchReason} • Stock: ${existing.stockQuantity}). Added existing item to receipt instead.`,
+          });
+        } else {
+          setPosNotice({
+            type: 'warning',
+            message: `Blocked duplicate item: "${existing.name}" already exists (${existingMatch.matchReason}) and is currently out of stock.`,
+          });
+        }
+      } else {
+        setPosNotice({
+          type: 'warning',
+          message: `Blocked duplicate item: "${existing.name}" already exists in store inventory (${existingMatch.matchReason}).`,
+        });
+      }
+      setTimeout(() => setPosNotice(null), 4500);
+      return;
+    }
+
     // 1. Save new product to store catalog & cloud sync
     if (onSaveProduct) {
       onSaveProduct(sanitizedProduct);
@@ -980,7 +1007,7 @@ export const POSView: React.FC<POSViewProps> = ({
     const sanitizedItems = newItems.map((item, idx) => {
       const p = item.product;
       const rawName = (p.name || '').trim();
-      const cleanName = (!rawName || /^scanned\s*item$/i.test(rawName) || /^unknown\s*product$/i.test(rawName))
+      const cleanName = (!rawName || /^scanned\s*item$/i.test(rawName) || /^unknown\s*product/i.test(rawName))
         ? `${p.category || 'General'} Item #${idx + 1}`
         : rawName;
 
@@ -1000,22 +1027,57 @@ export const POSView: React.FC<POSViewProps> = ({
       };
     });
 
-    const productsToSave = sanitizedItems.map((item) => item.product);
-    if (onBatchImportProducts) {
-      onBatchImportProducts(productsToSave, false);
-    } else if (onSaveProduct) {
-      productsToSave.forEach((p) => onSaveProduct(p));
+    const uniqueNewItems: { product: Product; quantity: number }[] = [];
+    const matchedExistingForCart: { product: Product; quantity: number }[] = [];
+    let skippedDupCount = 0;
+    const acceptedProducts: Product[] = [...products];
+
+    sanitizedItems.forEach((item) => {
+      const dup = findDuplicateProduct(item.product, acceptedProducts);
+      if (dup) {
+        skippedDupCount += 1;
+        if (andAddToCart && dup.existingProduct.stockQuantity > 0) {
+          matchedExistingForCart.push({ product: dup.existingProduct, quantity: item.quantity });
+        }
+      } else {
+        acceptedProducts.push(item.product);
+        uniqueNewItems.push(item);
+      }
+    });
+
+    const productsToSave = uniqueNewItems.map((item) => item.product);
+    if (productsToSave.length > 0) {
+      if (onBatchImportProducts) {
+        onBatchImportProducts(productsToSave, false);
+      } else if (onSaveProduct) {
+        productsToSave.forEach((p) => onSaveProduct(p));
+      }
     }
 
     if (andAddToCart) {
-      handleAddMultipleToCart(sanitizedItems);
+      const cartItems = [...uniqueNewItems, ...matchedExistingForCart];
+      if (cartItems.length > 0) {
+        handleAddMultipleToCart(cartItems);
+      }
     }
 
-    setPosNotice({
-      type: 'success',
-      message: `✨ Added ${sanitizedItems.length} new product(s) to store catalog${andAddToCart ? ' & sales receipt' : ''}!`,
-    });
-    setTimeout(() => setPosNotice(null), 3500);
+    if (skippedDupCount > 0 && productsToSave.length === 0) {
+      setPosNotice({
+        type: 'warning',
+        message: `Blocked ${skippedDupCount} duplicate item(s) already in store inventory.${andAddToCart && matchedExistingForCart.length > 0 ? ` Added ${matchedExistingForCart.length} existing item(s) to receipt instead.` : ''}`,
+      });
+    } else if (skippedDupCount > 0) {
+      setPosNotice({
+        type: 'info',
+        message: `✨ Added ${productsToSave.length} new product(s); skipped ${skippedDupCount} duplicate(s) already in store.`,
+      });
+    } else {
+      setPosNotice({
+        type: 'success',
+        message: `✨ Added ${productsToSave.length} new product(s) to store catalog${andAddToCart ? ' & sales receipt' : ''}!`,
+      });
+    }
+    setTimeout(() => setPosNotice(null), 4000);
   };
 
   // Handle saving a quick-added item from POS Checkout mode and optionally adding to current cart
@@ -2498,10 +2560,44 @@ export const POSView: React.FC<POSViewProps> = ({
     }
   };
 
+  // Live duplicate customer detection in POS modal
+  const duplicatePosCustomerMatch = React.useMemo(() => {
+    if (!showAddCustomerModal) return null;
+    if (!newCustName.trim() && !newCustPhone.trim()) return null;
+    return findDuplicateCustomer(
+      { name: newCustName, phone: newCustPhone },
+      customers
+    );
+  }, [showAddCustomerModal, newCustName, newCustPhone, customers]);
+
+  const handleSelectExistingPosCustomer = (existing: Customer) => {
+    setSelectedCustomer(existing);
+    setShowAddCustomerModal(false);
+    setNewCustName('');
+    setNewCustPhone('');
+    setNewCustEmail('');
+    setCustPhonebookNotice('');
+    setPosNotice({
+      type: 'info',
+      message: `Selected existing customer "${existing.name}" (${existing.phone}).`,
+    });
+    setTimeout(() => setPosNotice(null), 3500);
+  };
+
   // Create new customer submit
   const handleCreateCustomerSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCustName.trim()) return;
+    const dup = findDuplicateCustomer(
+      { name: newCustName, phone: newCustPhone },
+      customers
+    );
+    if (dup) {
+      setCustPhonebookNotice(
+        `Blocked duplicate: "${dup.existingRecord.name}" (${dup.existingRecord.phone}) already exists (${dup.matchReason}).`
+      );
+      return;
+    }
     const created: Customer = {
       id: `cust-${Date.now()}`,
       name: newCustName.trim(),
@@ -2516,6 +2612,7 @@ export const POSView: React.FC<POSViewProps> = ({
     setNewCustName('');
     setNewCustPhone('');
     setNewCustEmail('');
+    setCustPhonebookNotice('');
   };
 
   const renderCartPanel = () => (
@@ -5210,6 +5307,31 @@ export const POSView: React.FC<POSViewProps> = ({
             )}
 
             <form onSubmit={handleCreateCustomerSubmit} className="space-y-3 text-xs">
+              {duplicatePosCustomerMatch && (
+                <div className="bg-amber-950/75 border border-amber-500/60 rounded-xl p-3 space-y-2 text-xs">
+                  <div className="flex items-start gap-2 text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-bold text-amber-200">
+                        Existing customer found ({duplicatePosCustomerMatch.matchReason})
+                      </p>
+                      <p className="text-[11px] text-amber-100/90">
+                        <span className="font-semibold text-white">{duplicatePosCustomerMatch.existingRecord.name}</span>
+                        {' • '}Phone: <span className="font-mono">{duplicatePosCustomerMatch.existingRecord.phone}</span>
+                        {' • '}Balance Due: <span className="font-mono">{formatMoney(duplicatePosCustomerMatch.existingRecord.currentBalanceDue)}</span>
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectExistingPosCustomer(duplicatePosCustomerMatch.existingRecord)}
+                    className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                  >
+                    Select Existing Customer
+                  </button>
+                </div>
+              )}
+
               <div>
                 <label className="block text-slate-400 mb-1">Full Name *</label>
                 <input
@@ -5247,12 +5369,19 @@ export const POSView: React.FC<POSViewProps> = ({
               <div className="pt-3 border-t border-slate-800 flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddCustomerModal(false)}
+                  onClick={() => {
+                    setShowAddCustomerModal(false);
+                    setCustPhonebookNotice('');
+                  }}
                   className="bg-slate-800 text-slate-300 px-4 py-2 rounded-xl"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-4 py-2 rounded-xl">
+                <button
+                  type="submit"
+                  disabled={Boolean(duplicatePosCustomerMatch)}
+                  className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold px-4 py-2 rounded-xl"
+                >
                   Save Customer
                 </button>
               </div>
@@ -5303,6 +5432,25 @@ export const POSView: React.FC<POSViewProps> = ({
           defaultAddToCart={true}
           allowStockEntryForNewItem={true}
           onSaveProduct={handleQuickAddProductSaved}
+          onSelectExistingProduct={(existingProduct) => {
+            setShowQuickAddItemModal(false);
+            if (existingProduct.stockQuantity > 0) {
+              handleClearSearch();
+              handleAddMultipleToCart([{ product: existingProduct, quantity: 1 }]);
+              setPosNotice({
+                type: 'success',
+                message: `Selected existing item "${existingProduct.name}" and added 1 unit to receipt cart!`,
+              });
+            } else {
+              setSearchTerm(existingProduct.name);
+              setDebouncedSearchTerm(existingProduct.name);
+              setPosNotice({
+                type: 'warning',
+                message: `Selected existing item "${existingProduct.name}" (Stock: 0 — out of stock). Restock to sell.`,
+              });
+            }
+            setTimeout(() => setPosNotice(null), 4000);
+          }}
           onAddSupplier={onAddSupplier}
           onOpenCategoryManager={onOpenCategoryManager}
         />

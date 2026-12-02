@@ -45,6 +45,11 @@ import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import {
+  findDuplicateProduct,
+  findDuplicateSupplier,
+  normalizeMatchText,
+} from '../../utils/deduplicate';
 
 interface AddEditProductModalProps {
   isOpen: boolean;
@@ -66,6 +71,7 @@ interface AddEditProductModalProps {
   onSaveProduct: (product: Product, options?: { addToCart: boolean }) => void;
   onAddSupplier?: (supplier: Supplier) => void;
   onOpenCategoryManager?: () => void;
+  onSelectExistingProduct?: (existingProduct: Product) => void;
 }
 
 export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
@@ -88,6 +94,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   onSaveProduct,
   onAddSupplier,
   onOpenCategoryManager,
+  onSelectExistingProduct,
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
@@ -143,6 +150,10 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
   const [addToCartAfterSave, setAddToCartAfterSave] = useState<boolean>(defaultAddToCart);
   const [productFormError, setProductFormError] = useState<string | null>(null);
+  const [categoryDupNotice, setCategoryDupNotice] = useState<string | null>(null);
+  const [subcategoryDupNotice, setSubcategoryDupNotice] = useState<string | null>(null);
+  const [supplierDupNotice, setSupplierDupNotice] = useState<string | null>(null);
+  const formScrollRef = useRef<HTMLDivElement>(null);
 
   const [isCustomCategoryInput, setIsCustomCategoryInput] = useState(false);
   const [customCategoryName, setCustomCategoryName] = useState('');
@@ -229,6 +240,9 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     setAiIdentifyError(null);
     setAiIdentifyResult(null);
     setProductFormError(null);
+    setCategoryDupNotice(null);
+    setSubcategoryDupNotice(null);
+    setSupplierDupNotice(null);
     setAddToCartAfterSave(defaultAddToCart);
 
     if (initialProduct) {
@@ -769,6 +783,18 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     e.preventDefault();
     if (!newSupName.trim()) return;
 
+    const dupSup = findDuplicateSupplier(
+      { name: newSupName, phone: newSupPhone },
+      suppliers
+    );
+    if (dupSup) {
+      setSupplierDupNotice(
+        `Duplicate supplier blocked: "${dupSup.existingRecord.name}" (${dupSup.matchReason}). Select the existing supplier instead.`
+      );
+      return;
+    }
+    setSupplierDupNotice(null);
+
     const createdSupplier: Supplier = {
       id: `sup-${Date.now()}`,
       name: newSupName.trim(),
@@ -820,6 +846,142 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     return !products.some((p) => p.id === editingProduct.id);
   }, [editingProduct, products]);
 
+  const duplicateProductMatch = React.useMemo(() => {
+    if (!editingProduct) return null;
+    return findDuplicateProduct(
+      {
+        id: editingProduct.id,
+        name: editingProduct.name,
+        sku: editingProduct.sku,
+        barcode: editingProduct.barcode,
+      },
+      products,
+      isNewItem ? undefined : editingProduct.id
+    );
+  }, [editingProduct?.id, editingProduct?.name, editingProduct?.sku, editingProduct?.barcode, products, isNewItem]);
+
+  const duplicateSupplierModalMatch = React.useMemo(() => {
+    if (!showAddSupplierModal) return null;
+    return findDuplicateSupplier(
+      { name: newSupName, phone: newSupPhone },
+      suppliers
+    );
+  }, [showAddSupplierModal, newSupName, newSupPhone, suppliers]);
+
+  const liveCustomCategoryMatch = React.useMemo(() => {
+    if (!isCustomCategoryInput) return null;
+    const norm = normalizeMatchText(customCategoryName);
+    if (!norm) return null;
+    return consolidatedCategories.find((c) => normalizeMatchText(c.name) === norm) || null;
+  }, [isCustomCategoryInput, customCategoryName, consolidatedCategories]);
+
+  const liveCustomSubcategoryMatch = React.useMemo(() => {
+    if (!isCustomSubcategoryInput) return null;
+    const norm = normalizeMatchText(customSubcategoryName);
+    if (!norm) return null;
+    const activeCatObj = consolidatedCategories.find(
+      (c) => normalizeMatchText(c.name) === normalizeMatchText(editingProduct?.category)
+    );
+    const subs = activeCatObj?.subcategories || ['General'];
+    return subs.find((s) => normalizeMatchText(s) === norm) || null;
+  }, [isCustomSubcategoryInput, customSubcategoryName, editingProduct?.category, consolidatedCategories]);
+
+  const handleSelectExistingItemFromAlert = (existingProd: Product) => {
+    if (onSelectExistingProduct) {
+      onSelectExistingProduct(existingProd);
+      onClose();
+      return;
+    }
+    setProductFormError(null);
+    setCategoryDupNotice(null);
+    setSubcategoryDupNotice(null);
+    setIsCustomCategoryInput(false);
+    setCustomCategoryName('');
+    setIsCustomSubcategoryInput(false);
+    setCustomSubcategoryName('');
+    setEditingProduct({
+      ...existingProd,
+      costPrice:
+        existingProd.costPrice === 0 || (existingProd.costPrice as any) === '0'
+          ? ('' as any)
+          : existingProd.costPrice,
+      sellingPrice:
+        existingProd.sellingPrice === 0 || (existingProd.sellingPrice as any) === '0'
+          ? ('' as any)
+          : existingProd.sellingPrice,
+      profitMargin:
+        existingProd.profitMargin !== undefined
+          ? existingProd.profitMargin
+          : existingProd.costPrice && existingProd.costPrice > 0 && existingProd.sellingPrice
+          ? Math.round(((existingProd.sellingPrice - existingProd.costPrice) / existingProd.costPrice) * 100)
+          : autoZeroMargin
+          ? 0
+          : 30,
+      stockQuantity:
+        existingProd.stockQuantity === 0 || (existingProd.stockQuantity as any) === '0'
+          ? ('' as any)
+          : existingProd.stockQuantity,
+      minStockAlert:
+        existingProd.minStockAlert === 0 || (existingProd.minStockAlert as any) === '0'
+          ? ('' as any)
+          : existingProd.minStockAlert,
+    });
+  };
+
+  const resolveDuplicateCategoryInput = (silentIfUnique = false): boolean => {
+    const trimmed = customCategoryName.trim().replace(/\s+/g, ' ');
+    if (!trimmed) return false;
+    const matched = consolidatedCategories.find(
+      (c) => normalizeMatchText(c.name) === normalizeMatchText(trimmed)
+    );
+    if (matched) {
+      setIsCustomCategoryInput(false);
+      setCustomCategoryName('');
+      setEditingProduct((prev) =>
+        prev
+          ? {
+              ...prev,
+              category: matched.name,
+              subcategory: matched.subcategories[0] || 'General',
+            }
+          : prev
+      );
+      setCategoryDupNotice(`Category already exists — selected "${matched.name}".`);
+      return true;
+    }
+    if (!silentIfUnique) {
+      setCategoryDupNotice(null);
+      setIsCustomCategoryInput(false);
+      setCustomCategoryName('');
+      setEditingProduct((prev) => (prev ? { ...prev, category: trimmed } : prev));
+    }
+    return false;
+  };
+
+  const resolveDuplicateSubcategoryInput = (silentIfUnique = false): boolean => {
+    const trimmed = customSubcategoryName.trim().replace(/\s+/g, ' ');
+    if (!trimmed) return false;
+    const activeCatObj = consolidatedCategories.find(
+      (c) => normalizeMatchText(c.name) === normalizeMatchText(editingProduct?.category)
+    );
+    const subs = activeCatObj?.subcategories || ['General'];
+    const matchedSub = subs.find((s) => normalizeMatchText(s) === normalizeMatchText(trimmed));
+    if (matchedSub) {
+      setIsCustomSubcategoryInput(false);
+      setCustomSubcategoryName('');
+      setEditingProduct((prev) => (prev ? { ...prev, subcategory: matchedSub } : prev));
+      setSubcategoryDupNotice(`Subcategory already exists — selected "${matchedSub}".`);
+      return true;
+    }
+    if (!silentIfUnique) {
+      setSubcategoryDupNotice(null);
+      setIsCustomSubcategoryInput(false);
+      setCustomSubcategoryName('');
+      setEditingProduct((prev) => (prev ? { ...prev, subcategory: trimmed } : prev));
+    }
+    return false;
+  };
+
   const handleSubmitProduct = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct || !editingProduct.name?.trim()) {
@@ -827,14 +989,53 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       return;
     }
 
+    // Strict duplicate check on custom Category / Subcategory before saving
+    if (isCustomCategoryInput && customCategoryName.trim()) {
+      const wasDuplicateCat = resolveDuplicateCategoryInput(true);
+      if (wasDuplicateCat) {
+        setProductFormError('Category already exists — selected the existing category for you. Review and tap Save Item.');
+        formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    }
+
+    if (isCustomSubcategoryInput && customSubcategoryName.trim()) {
+      const wasDuplicateSub = resolveDuplicateSubcategoryInput(true);
+      if (wasDuplicateSub) {
+        setProductFormError('Subcategory already exists — selected the existing subcategory for you. Review and tap Save Item.');
+        formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    }
+
+    // Strict duplicate item guard (checks normalized Item Name, SKU, and Barcode per store)
+    const dupCheck = findDuplicateProduct(
+      {
+        id: editingProduct.id,
+        name: editingProduct.name,
+        sku: editingProduct.sku,
+        barcode: editingProduct.barcode,
+      },
+      products,
+      isNewItem ? undefined : editingProduct.id
+    );
+    if (dupCheck) {
+      const existing = dupCheck.existingProduct;
+      setProductFormError(
+        `Duplicate Item Blocked (${dupCheck.matchReason}): "${existing.name}" already exists in this store (Stock: ${existing.stockQuantity} ${existing.unit || 'pcs'}, Price: ${formatMoney(existing.sellingPrice)}).`
+      );
+      formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
     const finalCat =
       isCustomCategoryInput && customCategoryName.trim()
-        ? customCategoryName.trim()
+        ? customCategoryName.trim().replace(/\s+/g, ' ')
         : editingProduct.category || 'General';
 
     const finalSub =
       isCustomSubcategoryInput && customSubcategoryName.trim()
-        ? customSubcategoryName.trim()
+        ? customSubcategoryName.trim().replace(/\s+/g, ' ')
         : editingProduct.subcategory || 'General';
 
     const parseNum = (val: any, defaultVal = 0) => {
@@ -993,7 +1194,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
           </div>
 
           <form onSubmit={handleSubmitProduct} className="flex flex-col flex-1 overflow-hidden min-h-0">
-            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+            <div ref={formScrollRef} className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
               {productFormError && (
                 <div className="bg-rose-950/90 border border-rose-500/70 rounded-xl px-3.5 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -1007,6 +1208,46 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
+                </div>
+              )}
+
+              {duplicateProductMatch && (
+                <div className="bg-amber-950/90 border border-amber-500/70 rounded-xl p-3.5 text-xs text-amber-100 space-y-2 shadow-lg">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-bold text-amber-200">
+                          Existing Item Found ({duplicateProductMatch.matchReason}) — Duplicate Save Blocked
+                        </div>
+                        <div className="text-[11px] text-slate-200 flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span>
+                            Name: <strong className="text-white">{duplicateProductMatch.existingProduct.name}</strong>
+                          </span>
+                          <span>
+                            Stock:{' '}
+                            <strong className="text-emerald-300 font-mono">
+                              {duplicateProductMatch.existingProduct.stockQuantity}{' '}
+                              {duplicateProductMatch.existingProduct.unit || 'pcs'}
+                            </strong>
+                          </span>
+                          <span>
+                            Price:{' '}
+                            <strong className="text-sky-300 font-mono">
+                              {formatMoney(duplicateProductMatch.existingProduct.sellingPrice)}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectExistingItemFromAlert(duplicateProductMatch.existingProduct)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px] shrink-0 transition cursor-pointer shadow-sm"
+                    >
+                      Select / View Existing Item
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1366,6 +1607,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                         type="button"
                         onClick={() => {
                           setIsCustomCategoryInput(!isCustomCategoryInput);
+                          setCategoryDupNotice(null);
                           if (!isCustomCategoryInput) {
                             setCustomCategoryName('');
                           }
@@ -1384,24 +1626,62 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   </div>
 
                   {isCustomCategoryInput ? (
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. Groceries, Dairy, Beverages, Stationery..."
-                      value={customCategoryName}
-                      onChange={(e) => {
-                        setCustomCategoryName(e.target.value);
-                        setEditingProduct({
-                          ...editingProduct,
-                          category: e.target.value,
-                        });
-                      }}
-                      className="w-full bg-slate-950 border-2 border-sky-500 rounded-xl px-3 py-2 text-slate-100 font-bold text-xs focus:outline-none"
-                    />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. Groceries, Dairy, Beverages, Stationery..."
+                          value={customCategoryName}
+                          onChange={(e) => {
+                            setCustomCategoryName(e.target.value);
+                            setCategoryDupNotice(null);
+                            setEditingProduct({
+                              ...editingProduct,
+                              category: e.target.value,
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              resolveDuplicateCategoryInput(false);
+                            }
+                          }}
+                          onBlur={() => {
+                            if (liveCustomCategoryMatch) {
+                              resolveDuplicateCategoryInput(true);
+                            }
+                          }}
+                          className={`flex-1 bg-slate-950 border-2 rounded-xl px-3 py-2 text-slate-100 font-bold text-xs focus:outline-none ${
+                            liveCustomCategoryMatch ? 'border-amber-500' : 'border-sky-500'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => resolveDuplicateCategoryInput(false)}
+                          className="px-2.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] shrink-0 cursor-pointer transition"
+                        >
+                          Use
+                        </button>
+                      </div>
+                      {liveCustomCategoryMatch && (
+                        <div className="text-[11px] text-amber-300 bg-amber-950/60 border border-amber-500/40 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
+                          <span>Category already exists (&ldquo;{liveCustomCategoryMatch.name}&rdquo;)</span>
+                          <button
+                            type="button"
+                            onClick={() => resolveDuplicateCategoryInput(true)}
+                            className="text-amber-200 underline font-bold cursor-pointer shrink-0"
+                          >
+                            Select Existing
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <select
                       value={editingProduct.category || ''}
                       onChange={(e) => {
+                        setCategoryDupNotice(null);
                         const catName = e.target.value;
                         if (catName === '__NEW__') {
                           setIsCustomCategoryInput(true);
@@ -1427,6 +1707,9 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                       </option>
                     </select>
                   )}
+                  {categoryDupNotice && (
+                    <p className="text-[11px] text-amber-300 font-semibold mt-1">{categoryDupNotice}</p>
+                  )}
                 </div>
 
                 {/* Subcategory */}
@@ -1437,6 +1720,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                       type="button"
                       onClick={() => {
                         setIsCustomSubcategoryInput(!isCustomSubcategoryInput);
+                        setSubcategoryDupNotice(null);
                         if (!isCustomSubcategoryInput) {
                           setCustomSubcategoryName('');
                         }
@@ -1454,23 +1738,61 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   </div>
 
                   {isCustomSubcategoryInput ? (
-                    <input
-                      type="text"
-                      placeholder={businessTypeConfig.itemHints.subcategoryPlaceholder}
-                      value={customSubcategoryName}
-                      onChange={(e) => {
-                        setCustomSubcategoryName(e.target.value);
-                        setEditingProduct({
-                          ...editingProduct,
-                          subcategory: e.target.value,
-                        });
-                      }}
-                      className="w-full bg-slate-950 border-2 border-sky-500 rounded-xl px-3 py-2 text-slate-100 font-bold text-xs focus:outline-none"
-                    />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          placeholder={businessTypeConfig.itemHints.subcategoryPlaceholder}
+                          value={customSubcategoryName}
+                          onChange={(e) => {
+                            setCustomSubcategoryName(e.target.value);
+                            setSubcategoryDupNotice(null);
+                            setEditingProduct({
+                              ...editingProduct,
+                              subcategory: e.target.value,
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              resolveDuplicateSubcategoryInput(false);
+                            }
+                          }}
+                          onBlur={() => {
+                            if (liveCustomSubcategoryMatch) {
+                              resolveDuplicateSubcategoryInput(true);
+                            }
+                          }}
+                          className={`flex-1 bg-slate-950 border-2 rounded-xl px-3 py-2 text-slate-100 font-bold text-xs focus:outline-none ${
+                            liveCustomSubcategoryMatch ? 'border-amber-500' : 'border-sky-500'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => resolveDuplicateSubcategoryInput(false)}
+                          className="px-2.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] shrink-0 cursor-pointer transition"
+                        >
+                          Use
+                        </button>
+                      </div>
+                      {liveCustomSubcategoryMatch && (
+                        <div className="text-[11px] text-amber-300 bg-amber-950/60 border border-amber-500/40 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
+                          <span>Subcategory already exists (&ldquo;{liveCustomSubcategoryMatch}&rdquo;)</span>
+                          <button
+                            type="button"
+                            onClick={() => resolveDuplicateSubcategoryInput(true)}
+                            className="text-amber-200 underline font-bold cursor-pointer shrink-0"
+                          >
+                            Select Existing
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <select
                       value={editingProduct.subcategory || ''}
                       onChange={(e) => {
+                        setSubcategoryDupNotice(null);
                         const subName = e.target.value;
                         if (subName === '__NEW__') {
                           setIsCustomSubcategoryInput(true);
@@ -1492,6 +1814,9 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                         + Add Custom New Subcategory...
                       </option>
                     </select>
+                  )}
+                  {subcategoryDupNotice && (
+                    <p className="text-[11px] text-amber-300 font-semibold mt-1">{subcategoryDupNotice}</p>
                   )}
                 </div>
 
@@ -2535,6 +2860,43 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
             </div>
 
             <form onSubmit={handleSaveNewSupplier} className="space-y-3 text-xs">
+              {(supplierDupNotice || duplicateSupplierModalMatch) && (
+                <div className="bg-amber-950/90 border border-amber-500/70 rounded-xl p-3 text-xs text-amber-100 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-bold text-amber-200">
+                        {duplicateSupplierModalMatch
+                          ? `Existing Supplier Found (${duplicateSupplierModalMatch.matchReason})`
+                          : 'Duplicate Supplier'}
+                      </div>
+                      <p className="text-[11px] text-slate-200">
+                        {duplicateSupplierModalMatch
+                          ? `${duplicateSupplierModalMatch.existingRecord.name} • Phone: ${duplicateSupplierModalMatch.existingRecord.phone || 'N/A'}`
+                          : supplierDupNotice}
+                      </p>
+                    </div>
+                    {duplicateSupplierModalMatch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const existing = duplicateSupplierModalMatch.existingRecord;
+                          setEditingProduct((prev) =>
+                            prev ? { ...prev, supplierId: existing.id, supplierName: existing.name } : prev
+                          );
+                          setShowAddSupplierModal(false);
+                          setSupplierDupNotice(null);
+                          setNewSupName('');
+                          setNewSupPhone('');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px] shrink-0 cursor-pointer"
+                      >
+                        Select Existing
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-slate-300 font-semibold mb-1">Supplier / Vendor Name *</label>
                 <input
@@ -2542,7 +2904,10 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   required
                   placeholder="e.g. Kenya Wholesale Distributors Ltd"
                   value={newSupName}
-                  onChange={(e) => setNewSupName(e.target.value)}
+                  onChange={(e) => {
+                    setNewSupName(e.target.value);
+                    setSupplierDupNotice(null);
+                  }}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500 font-medium"
                 />
               </div>

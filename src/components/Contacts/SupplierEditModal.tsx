@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { X, Building2, Phone, Mail, MapPin, FileText, CreditCard, Layers, Smartphone, ShieldCheck, Clipboard, Trash2 } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { X, Building2, Phone, Mail, MapPin, FileText, CreditCard, Layers, Smartphone, ShieldCheck, Clipboard, Trash2, AlertTriangle } from 'lucide-react';
 import { Supplier } from '../../types';
 import {
   isContactPickerSupported,
@@ -7,22 +7,29 @@ import {
   parseContactFile,
   parseRawTextContacts,
 } from '../../utils/phoneContacts';
+import { useCurrency } from '../../utils/currency';
+import { findDuplicateSupplier } from '../../utils/deduplicate';
 
 interface SupplierEditModalProps {
   isOpen: boolean;
   onClose: () => void;
   supplier: Supplier | null;
+  suppliers?: Supplier[];
   onSave: (supplier: Supplier) => void;
   onDeleteSupplier?: (supplier: Supplier) => void;
+  onSelectExistingSupplier?: (supplier: Supplier) => void;
 }
 
 export const SupplierEditModal: React.FC<SupplierEditModalProps> = ({
   isOpen,
   onClose,
   supplier,
+  suppliers = [],
   onSave,
   onDeleteSupplier,
+  onSelectExistingSupplier,
 }) => {
+  const { formatMoney } = useCurrency();
   const [name, setName] = useState('');
   const [contactPerson, setContactPerson] = useState('');
   const [phone, setPhone] = useState('');
@@ -135,6 +142,16 @@ export const SupplierEditModal: React.FC<SupplierEditModalProps> = ({
     setErrors({});
   }, [supplier, isOpen]);
 
+  const duplicateSupplierMatch = useMemo(() => {
+    if (!isOpen || !suppliers || suppliers.length === 0) return null;
+    if (!name.trim() && !phone.trim()) return null;
+    return findDuplicateSupplier(
+      { id: supplier?.id, name, phone },
+      suppliers,
+      supplier?.id
+    );
+  }, [isOpen, suppliers, supplier?.id, name, phone]);
+
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -143,6 +160,10 @@ export const SupplierEditModal: React.FC<SupplierEditModalProps> = ({
 
     if (!name.trim()) {
       newErrors.name = 'Supplier company name is required';
+    }
+
+    if (duplicateSupplierMatch) {
+      newErrors.name = `Supplier "${duplicateSupplierMatch.existingRecord.name}" (${duplicateSupplierMatch.existingRecord.phone}) already exists — ${duplicateSupplierMatch.matchReason}.`;
     }
 
     if (Object.keys(newErrors).length > 0) {
@@ -290,6 +311,36 @@ export const SupplierEditModal: React.FC<SupplierEditModalProps> = ({
         )}
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4 text-xs">
+          {duplicateSupplierMatch && (
+            <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3.5 space-y-2.5 text-xs">
+              <div className="flex items-start gap-2.5 text-amber-200">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="font-extrabold text-amber-200">
+                    Duplicate Supplier Blocked ({duplicateSupplierMatch.matchReason})
+                  </p>
+                  <p className="text-[11px] text-amber-100/90">
+                    Existing Vendor: <span className="font-bold text-white">{duplicateSupplierMatch.existingRecord.name}</span>
+                    {' • '}Phone: <span className="font-mono">{duplicateSupplierMatch.existingRecord.phone}</span>
+                    {' • '}Balance: <span className="font-mono">{formatMoney(duplicateSupplierMatch.existingRecord.currentBalanceDue || 0)}</span>
+                  </p>
+                </div>
+              </div>
+              {onSelectExistingSupplier && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectExistingSupplier(duplicateSupplierMatch.existingRecord);
+                    onClose();
+                  }}
+                  className="w-full sm:w-auto px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                >
+                  Open Existing Supplier
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Company Name & Contact Person */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -473,7 +524,8 @@ export const SupplierEditModal: React.FC<SupplierEditModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl transition font-bold shadow-lg shadow-indigo-600/20 cursor-pointer"
+                disabled={Boolean(duplicateSupplierMatch)}
+                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl transition font-bold shadow-lg shadow-indigo-600/20 cursor-pointer"
               >
                 {supplier ? 'Save Supplier' : 'Register Supplier'}
               </button>

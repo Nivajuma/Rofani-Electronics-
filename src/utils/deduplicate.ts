@@ -1,4 +1,4 @@
-import { Product, Expense, RecurringFrequency } from '../types';
+import { Product, Expense, RecurringFrequency, Customer, Supplier, User } from '../types';
 
 export interface DuplicateGroup {
   id: string;
@@ -489,3 +489,216 @@ export function deduplicateProducts(
     groups,
   };
 }
+
+// ============================================================================
+// STRICT PRE-SAVE DUPLICATE GUARDS (per-store normalization & matching)
+// ============================================================================
+
+export function normalizeMatchText(value?: string | null): string {
+  return String(value || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+const SENTINEL_CODES = new Set(['', 'n/a', 'na', 'auto', 'none', 'nil', 'null', '-']);
+
+export function normalizeCodeForMatch(value?: string | null): string {
+  const cleaned = String(value || '').trim().toLowerCase();
+  if (SENTINEL_CODES.has(cleaned)) return '';
+  return cleaned;
+}
+
+/**
+ * Normalizes phone numbers across common spacing/punctuation and Kenya/E.164 formats
+ * (+254712345678, 254712345678, 0712345678, 0112345678) while ignoring empty stubs like '+254' or 'N/A'.
+ */
+export function normalizePhoneForMatch(phone?: string | null): string {
+  const raw = String(phone || '').trim();
+  if (!raw || /^(n\/a|na|none|nil|-)$/i.test(raw)) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 6) return '';
+  // Ignore bare country code stub like '+254'
+  if (digits === '254') return '';
+  // Canonicalize 07xxxxxxxx / 01xxxxxxxx / 2547xxxxxxxx / 2541xxxxxxxx -> 9-digit subscriber number
+  if (digits.startsWith('254') && digits.length === 12) {
+    return digits.slice(3);
+  }
+  if (digits.startsWith('0') && digits.length === 10) {
+    return digits.slice(1);
+  }
+  return digits;
+}
+
+export interface ProductDuplicateMatch {
+  existingProduct: Product;
+  matchedFields: ('name' | 'sku' | 'barcode')[];
+  matchReason: string;
+}
+
+export function findDuplicateProduct(
+  candidate: { id?: string; name?: string; sku?: string; barcode?: string },
+  existingProducts: Product[],
+  excludeId?: string
+): ProductDuplicateMatch | null {
+  if (!existingProducts || existingProducts.length === 0) return null;
+
+  const candName = normalizeMatchText(candidate.name);
+  const candSku = normalizeCodeForMatch(candidate.sku);
+  const candBarcode = normalizeCodeForMatch(candidate.barcode);
+  const skipId = excludeId || candidate.id;
+
+  if (!candName && !candSku && !candBarcode) return null;
+
+  for (const existing of existingProducts) {
+    if (!existing || (skipId && existing.id === skipId)) continue;
+
+    const matchedFields: ('name' | 'sku' | 'barcode')[] = [];
+    if (candName && normalizeMatchText(existing.name) === candName) {
+      matchedFields.push('name');
+    }
+    if (candSku && normalizeCodeForMatch(existing.sku) === candSku) {
+      matchedFields.push('sku');
+    }
+    if (candBarcode && normalizeCodeForMatch(existing.barcode) === candBarcode) {
+      matchedFields.push('barcode');
+    }
+
+    if (matchedFields.length > 0) {
+      const labels = matchedFields.map((f) => (f === 'name' ? 'Item Name' : f === 'sku' ? 'SKU' : 'Barcode'));
+      return {
+        existingProduct: existing,
+        matchedFields,
+        matchReason: `${labels.join(' & ')} match`,
+      };
+    }
+  }
+
+  return null;
+}
+
+export interface EntityDuplicateMatch<T> {
+  existingRecord: T;
+  matchedFields: ('name' | 'phone')[];
+  matchReason: string;
+}
+
+export function findDuplicateCustomer(
+  candidate: { id?: string; name?: string; phone?: string },
+  existingCustomers: Customer[],
+  excludeId?: string
+): EntityDuplicateMatch<Customer> | null {
+  if (!existingCustomers || existingCustomers.length === 0) return null;
+
+  const candName = normalizeMatchText(candidate.name);
+  const candPhone = normalizePhoneForMatch(candidate.phone);
+  const skipId = excludeId || candidate.id;
+
+  if (!candName && !candPhone) return null;
+
+  for (const existing of existingCustomers) {
+    if (!existing || (skipId && existing.id === skipId)) continue;
+
+    const matchedFields: ('name' | 'phone')[] = [];
+    if (candName && normalizeMatchText(existing.name) === candName) {
+      matchedFields.push('name');
+    }
+    if (candPhone) {
+      const existingPhones = [
+        existing.phone,
+        ...(existing.contactsList || []).map((c) => c.phone),
+      ]
+        .map((p) => normalizePhoneForMatch(p))
+        .filter(Boolean);
+      if (existingPhones.includes(candPhone)) {
+        matchedFields.push('phone');
+      }
+    }
+
+    if (matchedFields.length > 0) {
+      const labels = matchedFields.map((f) => (f === 'name' ? 'Name' : 'Phone Number'));
+      return {
+        existingRecord: existing,
+        matchedFields,
+        matchReason: `${labels.join(' & ')} already exists`,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function findDuplicateSupplier(
+  candidate: { id?: string; name?: string; phone?: string },
+  existingSuppliers: Supplier[],
+  excludeId?: string
+): EntityDuplicateMatch<Supplier> | null {
+  if (!existingSuppliers || existingSuppliers.length === 0) return null;
+
+  const candName = normalizeMatchText(candidate.name);
+  const candPhone = normalizePhoneForMatch(candidate.phone);
+  const skipId = excludeId || candidate.id;
+
+  if (!candName && !candPhone) return null;
+
+  for (const existing of existingSuppliers) {
+    if (!existing || (skipId && existing.id === skipId)) continue;
+
+    const matchedFields: ('name' | 'phone')[] = [];
+    if (candName && normalizeMatchText(existing.name) === candName) {
+      matchedFields.push('name');
+    }
+    if (candPhone && normalizePhoneForMatch(existing.phone) === candPhone) {
+      matchedFields.push('phone');
+    }
+
+    if (matchedFields.length > 0) {
+      const labels = matchedFields.map((f) => (f === 'name' ? 'Supplier Name' : 'Phone Number'));
+      return {
+        existingRecord: existing,
+        matchedFields,
+        matchReason: `${labels.join(' & ')} already exists`,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function findDuplicateWorker(
+  candidate: { id?: string; name?: string; phone?: string },
+  existingUsers: User[],
+  excludeId?: string
+): EntityDuplicateMatch<User> | null {
+  if (!existingUsers || existingUsers.length === 0) return null;
+
+  const candName = normalizeMatchText(candidate.name);
+  const candPhone = normalizePhoneForMatch(candidate.phone);
+  const skipId = excludeId || candidate.id;
+
+  if (!candName && !candPhone) return null;
+
+  for (const existing of existingUsers) {
+    if (!existing || (skipId && existing.id === skipId)) continue;
+
+    const matchedFields: ('name' | 'phone')[] = [];
+    if (candName && normalizeMatchText(existing.name) === candName) {
+      matchedFields.push('name');
+    }
+    if (candPhone && normalizePhoneForMatch(existing.phone) === candPhone) {
+      matchedFields.push('phone');
+    }
+
+    if (matchedFields.length > 0) {
+      const labels = matchedFields.map((f) => (f === 'name' ? 'Worker Name' : 'Phone Number'));
+      return {
+        existingRecord: existing,
+        matchedFields,
+        matchReason: `${labels.join(' & ')} already exists`,
+      };
+    }
+  }
+
+  return null;
+}
+

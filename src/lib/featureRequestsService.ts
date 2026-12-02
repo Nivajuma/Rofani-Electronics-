@@ -13,6 +13,7 @@ import {
 import {
   auth,
   db,
+  getStoreIdForUser,
   handleFirestoreError,
   isAuthorizedCloudUser,
   isOwnerCloudUser,
@@ -22,6 +23,7 @@ import {
   markFirestoreConnectionVerified,
   OperationType,
 } from './firebase';
+import { getActiveTenantStoreId, isClientDemoScope, isUnauthenticatedScope } from '../utils/tenantScope';
 import { canAttemptCloudRead, withFirestoreTimeout } from './cloudSync';
 import { safeGetJSON, safeSetJSON } from '../utils/safeStorage';
 import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_TEL } from '../utils/supportConfig';
@@ -149,6 +151,7 @@ export interface SubmitFeatureRequestInput {
   category: FeatureRequestCategory;
   priority: FeatureRequestPriority;
   description: string;
+  storeId?: string;
   storeName?: string;
   contactPhone?: string;
   contactName?: string;
@@ -201,8 +204,17 @@ export async function submitFeatureRequest(input: SubmitFeatureRequestInput): Pr
     .toLowerCase()
     .slice(0, FEATURE_REQUEST_BOUNDS.ownerEmailMax);
 
-  // Use authenticated user's UID as canonical storeId (matches /stores/{uid} and firestore.rules)
-  const storeId = ownerUid;
+  const activeScope = getActiveTenantStoreId();
+  const candidateStoreId = (
+    input.storeId?.trim() ||
+    getStoreIdForUser(user) ||
+    (!isUnauthenticatedScope(activeScope) && !isClientDemoScope(activeScope) ? activeScope : '') ||
+    ownerUid
+  ).slice(0, FEATURE_REQUEST_BOUNDS.idMax);
+  const storeId =
+    !isUnauthenticatedScope(candidateStoreId) && !isClientDemoScope(candidateStoreId)
+      ? candidateStoreId
+      : ownerUid;
   const storeName = (input.storeName?.trim() || 'Rofani Shop').slice(0, FEATURE_REQUEST_BOUNDS.storeNameMax);
   const subject = input.subject.trim().slice(0, FEATURE_REQUEST_BOUNDS.subjectMax);
   const description = input.description.trim().slice(0, FEATURE_REQUEST_BOUNDS.descriptionMax);
@@ -313,7 +325,10 @@ export async function syncPendingFeatureRequestsToCloud(): Promise<number> {
       id: item.id,
       ownerUid: user.uid,
       ownerEmail: user.email.trim().toLowerCase().slice(0, FEATURE_REQUEST_BOUNDS.ownerEmailMax),
-      storeId: user.uid,
+      storeId:
+        item.storeId && !isUnauthenticatedScope(item.storeId) && !isClientDemoScope(item.storeId)
+          ? item.storeId
+          : (getStoreIdForUser(user) || user.uid),
       storeName: (item.storeName || 'Rofani Shop').slice(0, FEATURE_REQUEST_BOUNDS.storeNameMax),
       subject: item.subject.slice(0, FEATURE_REQUEST_BOUNDS.subjectMax),
       category: item.category,

@@ -1,7 +1,13 @@
 import { Product, Transaction, Customer, Supplier, Expense, User } from '../types';
 import { safeGetJSON, safeSetJSON } from './safeStorage';
 import { saveToIDB, getFromIDB } from './idbStorage';
-import { getActiveTenantStoreId, OWNER_PRIMARY_STORE_ID, resolveTenantStorageKey } from './tenantScope';
+import {
+  getActiveTenantStoreId,
+  resolveTenantStorageKey,
+  readTenantStorageRaw,
+  doesStorageKeyBelongToScope,
+  isUnauthenticatedScope,
+} from './tenantScope';
 
 export interface RecoverableBackup {
   key: string;
@@ -41,8 +47,7 @@ export function findRecoverableBackups(): RecoverableBackup[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
 
   const activeScope = getActiveTenantStoreId();
-  const isOwnerScope = activeScope === OWNER_PRIMARY_STORE_ID;
-  const tenantPrefix = `tenant__${activeScope}__`;
+  if (isUnauthenticatedScope(activeScope)) return [];
 
   const found: RecoverableBackup[] = [];
   const checkedKeys = new Set<string>();
@@ -52,7 +57,7 @@ export function findRecoverableBackups(): RecoverableBackup[] {
     const scopedKey = resolveTenantStorageKey(item.key);
     checkedKeys.add(scopedKey);
     try {
-      const raw = localStorage.getItem(scopedKey);
+      const raw = readTenantStorageRaw(item.key);
       if (!raw) continue;
       const parsed = JSON.parse(raw);
       if (!parsed) continue;
@@ -129,8 +134,7 @@ export function findRecoverableBackups(): RecoverableBackup[] {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (!k || checkedKeys.has(k)) continue;
-      if (isOwnerScope && k.startsWith('tenant__')) continue;
-      if (!isOwnerScope && !k.startsWith(tenantPrefix)) continue;
+      if (!doesStorageKeyBelongToScope(k, activeScope)) continue;
 
       if (k.includes('backup') || k.includes('snapshot') || k.includes('products_archive')) {
         try {
@@ -235,7 +239,7 @@ export async function getBackupDataByKey(key: string): Promise<any> {
   } catch {}
 
   try {
-    const raw = localStorage.getItem(scopedKey);
+    const raw = readTenantStorageRaw(key) || localStorage.getItem(key);
     if (raw) {
       return JSON.parse(raw);
     }

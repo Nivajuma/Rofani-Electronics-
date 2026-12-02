@@ -6,7 +6,7 @@ import {
   User,
 } from 'firebase/auth';
 import { auth, getFirebaseAuthConsoleUrl } from './firebase';
-import { resolveTenantStorageKey } from '../utils/tenantScope';
+import { resolveTenantStorageKey, readTenantStorageRaw } from '../utils/tenantScope';
 import { formatMoney } from '../utils/currency';
 
 export const GMAIL_SCOPES = [
@@ -254,10 +254,7 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const readStoredBackupEmail = (): string => {
   try {
-    const emailKey = resolveTenantStorageKey(BACKUP_EMAIL_KEY);
-    const raw =
-      localStorage.getItem(emailKey) ||
-      (emailKey === BACKUP_EMAIL_KEY ? null : localStorage.getItem(BACKUP_EMAIL_KEY));
+    const raw = readTenantStorageRaw(BACKUP_EMAIL_KEY);
     if (!raw) return '';
     try {
       const parsed = JSON.parse(raw);
@@ -272,10 +269,7 @@ const readStoredBackupEmail = (): string => {
 
 const readStoredDismissedBannerDate = (): string | null => {
   try {
-    const dateKey = resolveTenantStorageKey(DISMISSED_BANNER_DATE_KEY);
-    const raw =
-      localStorage.getItem(dateKey) ||
-      (dateKey === DISMISSED_BANNER_DATE_KEY ? null : localStorage.getItem(DISMISSED_BANNER_DATE_KEY));
+    const raw = readTenantStorageRaw(DISMISSED_BANNER_DATE_KEY);
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw);
@@ -363,10 +357,7 @@ export const getBackupSettings = (): BackupSettings => {
   const storedEmail = readStoredBackupEmail();
   const storedDismissedDate = readStoredDismissedBannerDate();
   try {
-    const resolvedKey = resolveTenantStorageKey(STORAGE_KEY);
-    const raw =
-      localStorage.getItem(resolvedKey) ||
-      (resolvedKey === STORAGE_KEY ? null : localStorage.getItem(STORAGE_KEY));
+    const raw = readTenantStorageRaw(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       return normalizeBackupSettings(parsed, fallbackEmail, storedEmail, storedDismissedDate);

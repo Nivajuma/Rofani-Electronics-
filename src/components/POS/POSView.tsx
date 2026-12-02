@@ -115,12 +115,16 @@ import {
 
 const SEARCH_RESULT_PAGE_SIZE = 25;
 const ACTIVE_SALE_DRAFT_KEY = 'retail_pos_active_sale_draft';
+const isPersistablePosStore = (storeId?: string) => {
+  const clean = (storeId || '').trim();
+  return Boolean(clean && clean !== 'default' && clean !== '__unauthenticated__');
+};
 const getPosDraftStorageKey = (storeId?: string) =>
-  `${ACTIVE_SALE_DRAFT_KEY}_${(storeId || 'default').trim() || 'default'}`;
+  `${ACTIVE_SALE_DRAFT_KEY}_${(storeId || '__unauthenticated__').trim() || '__unauthenticated__'}`;
 const getPosQuickAddDraftKey = (storeId?: string) =>
-  `retail_pos_quick_add_item_draft_${(storeId || 'default').trim() || 'default'}`;
+  `retail_pos_quick_add_item_draft_${(storeId || '__unauthenticated__').trim() || '__unauthenticated__'}`;
 const getPosPrefsStorageKey = (storeId?: string) =>
-  `retail_pos_pos_prefs_${(storeId || 'default').trim() || 'default'}`;
+  `retail_pos_pos_prefs_${(storeId || '__unauthenticated__').trim() || '__unauthenticated__'}`;
 const LEGACY_POS_CACHE_KEYS = [
   ACTIVE_SALE_DRAFT_KEY,
   'retail_pos_active_cart',
@@ -330,7 +334,8 @@ export const POSView: React.FC<POSViewProps> = ({
   const initialSavedDraftRef = useRef<ActiveSaleDraft | null>(null);
   const hasRestoredSavedDraftRef = useRef<boolean>(false);
   if (initialSavedDraftRef.current === null) {
-    const initialCartCacheEnabled = loadItemSettings(activeStoreId).enableCacheOnCart;
+    const initialCartCacheEnabled =
+      isPersistablePosStore(activeStoreId) && loadItemSettings(activeStoreId).enableCacheOnCart;
     const loadedDraft = initialCartCacheEnabled
       ? safeGetJSON<ActiveSaleDraft | null>(
           storeDraftKey,
@@ -1746,13 +1751,16 @@ export const POSView: React.FC<POSViewProps> = ({
   useEffect(() => {
     if (prevStoreIdRef.current === activeStoreId) return;
     const prevKey = getPosDraftStorageKey(prevStoreIdRef.current);
-    const prevCacheEnabled = loadItemSettings(prevStoreIdRef.current).enableCacheOnCart;
+    const prevCacheEnabled =
+      isPersistablePosStore(prevStoreIdRef.current) &&
+      loadItemSettings(prevStoreIdRef.current).enableCacheOnCart;
     if (prevCacheEnabled && hasActiveDraftData(latestDraftRef.current)) {
       safeSetJSON(prevKey, { ...latestDraftRef.current, updatedAt: Date.now() });
     }
 
     prevStoreIdRef.current = activeStoreId;
-    const nextCacheEnabled = loadItemSettings(activeStoreId).enableCacheOnCart;
+    const nextCacheEnabled =
+      isPersistablePosStore(activeStoreId) && loadItemSettings(activeStoreId).enableCacheOnCart;
     const nextKey = getPosDraftStorageKey(activeStoreId);
     const saved = nextCacheEnabled
       ? safeGetJSON<ActiveSaleDraft | null>(
@@ -1767,6 +1775,7 @@ export const POSView: React.FC<POSViewProps> = ({
 
   // Persist unified draft immediately per store whenever any selling input changes
   useEffect(() => {
+    if (!isPersistablePosStore(activeStoreId)) return;
     if (!enableCacheOnCart) {
       safeRemove(storeDraftKey);
       LEGACY_POS_CACHE_KEYS.forEach((k) => safeRemove(k));
@@ -1832,7 +1841,7 @@ export const POSView: React.FC<POSViewProps> = ({
   // Flush unsaved draft on sleep/background/pagehide/beforeunload/unmount & restore on wake (`visible`)
   useEffect(() => {
     const flushActiveDraftToStorage = () => {
-      if (!enableCacheOnCart || skipNextUnmountFlushRef.current) return;
+      if (!isPersistablePosStore(activeStoreId) || !enableCacheOnCart || skipNextUnmountFlushRef.current) return;
       try {
         const snapshot = {
           ...latestDraftRef.current,

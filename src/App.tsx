@@ -237,6 +237,7 @@ import {
   fetchExpensesFromCloud,
   fetchUsersFromCloud,
   fetchStoreProfile,
+  fetchOwnedPrimaryStoreProfile,
   ensureOwnerPrimaryStoreProfile,
   createMerchantStoreProfile,
   migrateLegacyRootCollectionsToOwnerStoreIfNeeded,
@@ -342,12 +343,17 @@ import {
   VERIFIED_OWNER_CACHE_KEY,
   CLIENT_DEMO_STORE_ID,
   CLIENT_DEMO_MODE_KEY,
+  UNAUTHENTICATED_SCOPE_ID,
   clearClientDemoStorage,
   setActiveTenantStoreId,
   getActiveTenantStoreId,
   getActiveBranchCloudStoreId,
   setActiveBranchCloudStoreId,
   resolveTenantStorageKey,
+  readTenantStorageRaw,
+  doesStorageKeyBelongToScope,
+  getMappedStoreIdForUid,
+  setMappedStoreIdForUid,
 } from './utils/tenantScope';
 import {
   createClientDemoProfiles,
@@ -759,9 +765,12 @@ export default function App() {
   const [allUsers, setAllUsersState] = useState<User[]>(() => {
     try {
       const activeScope = getActiveTenantStoreId();
-      const fallbackUsers = activeScope === OWNER_PRIMARY_STORE_ID ? INITIAL_USERS : [];
-      const primary = localStorage.getItem(resolveTenantStorageKey('retail_pos_users'));
-      const secondary = localStorage.getItem(resolveTenantStorageKey('pos_store_staff_users'));
+      const fallbackUsers =
+        activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID
+          ? INITIAL_USERS
+          : [];
+      const primary = readTenantStorageRaw('retail_pos_users');
+      const secondary = readTenantStorageRaw('pos_store_staff_users');
       const saved = primary || secondary;
       const rawUsers = saved ? JSON.parse(saved) : fallbackUsers;
       const migrated = rawUsers.map((u: any) => {
@@ -790,7 +799,10 @@ export default function App() {
       }
       return migrated;
     } catch {
-      return getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_USERS : [];
+      const activeScope = getActiveTenantStoreId();
+      return activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID
+        ? INITIAL_USERS
+        : [];
     }
   });
 
@@ -804,7 +816,22 @@ export default function App() {
   };
 
   const [currentUser, setCurrentUser] = useState<User>(() => {
-    const rawCurrent = safeGetJSON<User>('retail_pos_active_user', INITIAL_USERS[0]);
+    const activeScope = getActiveTenantStoreId();
+    const isOwnerOrDemo =
+      activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID;
+    const fallbackGuestUser: User = {
+      id: 'usr-guest',
+      name: 'Store Account',
+      role: 'Admin',
+      roles: ['Admin'],
+      email: '',
+      pin: '1234',
+      status: 'active',
+    };
+    const rawCurrent = safeGetJSON<User>(
+      'retail_pos_active_user',
+      isOwnerOrDemo ? INITIAL_USERS[0] : fallbackGuestUser
+    );
     const userRoles = getUserRoles(rawCurrent);
     return {
       ...rawCurrent,
@@ -823,7 +850,10 @@ export default function App() {
     safeGetJSON('retail_pos_master_pin', '1234')
   );
   const [ownerRecoveryEmail, setOwnerRecoveryEmail] = useState<string>(() =>
-    safeGetJSON('retail_pos_recovery_email', 'NivaJuma@gmail.com')
+    safeGetJSON(
+      'retail_pos_recovery_email',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? 'NivaJuma@gmail.com' : ''
+    )
   );
   const [emergencyRecoveryKey, setEmergencyRecoveryKey] = useState<string>(() =>
     safeGetJSON('retail_pos_emergency_key', 'ROFANI-RESET-2026')
@@ -919,8 +949,10 @@ export default function App() {
     getActiveBranchCloudStoreId()
   );
   const [groupBranches, setGroupBranches] = useState<StoreSubscriptionProfile[]>(() => {
-    const cachedSess = safeGetJSON<{ uid?: string } | null>('rofani_pos_cached_cloud_session', null);
-    return cachedSess?.uid ? getCachedGroupBranches(cachedSess.uid) : [];
+    const cachedSess = safeGetJSON<{ uid?: string; isOwner?: boolean } | null>('rofani_pos_cached_cloud_session', null);
+    if (!cachedSess?.uid) return [];
+    const mappedPrimary = cachedSess.isOwner ? cachedSess.uid : getMappedStoreIdForUid(cachedSess.uid);
+    return mappedPrimary ? getCachedGroupBranches(mappedPrimary) : [];
   });
   const [showMultiBranchModal, setShowMultiBranchModal] = useState<boolean>(false);
   const [plansTargetBranch, setPlansTargetBranch] = useState<StoreSubscriptionProfile | null>(null);
@@ -1006,7 +1038,17 @@ export default function App() {
   const canManageBranches = isShopOwner || hasRole(currentUser, 'Manager');
   const primaryCloudStoreId = isClientDemoMode
     ? CLIENT_DEMO_STORE_ID
-    : getStoreIdForUser(firebaseUser) || cachedCloudSession?.uid || null;
+    : getStoreIdForUser(firebaseUser) ||
+      (firebaseUser &&
+      storeProfile?.id &&
+      storeProfile.ownerUid === firebaseUser.uid &&
+      !storeProfile.isBranchStore
+        ? storeProfile.id
+        : null) ||
+      (cachedCloudSession?.isOwner
+        ? cachedCloudSession.uid
+        : getMappedStoreIdForUid(cachedCloudSession?.uid)) ||
+      null;
   const activeCloudStoreId = primaryCloudStoreId;
   const effectiveCloudStoreId = activeBranchStoreId || primaryCloudStoreId;
   const activeBranchProfile = useMemo(() => {
@@ -1077,7 +1119,7 @@ export default function App() {
       targetScope === CLIENT_DEMO_STORE_ID ||
       targetScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
     const isOwnerScope = targetScope === OWNER_PRIMARY_STORE_ID || ownerMode;
-    const isUnauthScope = targetScope === '__unauthenticated__';
+    const isUnauthScope = targetScope === UNAUTHENTICATED_SCOPE_ID || !targetScope;
 
     setActiveTenantStoreId(targetScope);
     setSyncConflicts([]);
@@ -1087,14 +1129,56 @@ export default function App() {
     setIsIdbProductsHydrated(false);
 
     if (isUnauthScope) {
+      productsRef.current = [];
+      setProductsState([]);
+      transactionsRef.current = [];
+      setTransactionsState([]);
+      customersRef.current = [];
+      setCustomers([]);
+      setCustomerDeposits([]);
+      setCustomerComplaints([]);
+      setCustomerReturns([]);
+      suppliersRef.current = [];
+      setSuppliers([]);
+      expensesRef.current = [];
+      setExpensesState([]);
+      setAttendanceRecords([]);
+      setCashTransactions([]);
+      setRestockRecords([]);
+      setPurchaseOrdersState([]);
+      setCommissionPayouts([]);
+      setSalaryPayouts([]);
+      setWorkerLoans([]);
+      setFinancingFacilities([]);
+      setOffers([]);
+      setOnlineOrders([]);
+      setStockTransfers([]);
+      setScanLogs([]);
+      setAuditLogs([]);
+      allUsersRef.current = [];
+      setAllUsersState([]);
+      setCurrentUser({
+        id: 'usr-guest',
+        name: 'Store Account',
+        role: 'Admin',
+        roles: ['Admin'],
+        email: '',
+        pin: '1234',
+        status: 'active',
+      });
+      setCategories([]);
+      setStores([]);
+      setActiveStoreId('store-main');
+      setGroupBranches([]);
       setStoreProfile(null);
+      setOwnerRecoveryEmail('');
       setIsIdbProductsHydrated(true);
       return;
     }
 
     const loadArr = <T,>(key: string, ownerFallback: T[]): T[] => {
       try {
-        const raw = localStorage.getItem(resolveTenantStorageKey(key, targetScope));
+        const raw = readTenantStorageRaw(key, targetScope);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) return parsed as T[];
@@ -1200,6 +1284,10 @@ export default function App() {
     setStockTransfers(loadArr<StockTransferRecord>('retail_pos_stock_transfers', INITIAL_STOCK_TRANSFERS));
     setScanLogs(loadArr<BarcodeScanLog>('retail_pos_barcode_scan_logs', INITIAL_BARCODE_SCAN_LOGS));
     setAuditLogs(loadAuditLogsFromStorage());
+    setCategories(loadArr<any>('retail_pos_categories_v2', INITIAL_CATEGORIES));
+    setOwnerRecoveryEmail(
+      safeGetJSON('retail_pos_recovery_email', isOwnerScope ? 'NivaJuma@gmail.com' : '')
+    );
 
     const fallbackUsers: User[] =
       isOwnerScope || isDemoScope
@@ -1266,11 +1354,11 @@ export default function App() {
     setActiveStoreId(safeGetJSON<string>('retail_pos_active_store_id', 'store-main') || 'store-main');
   };
 
-  // Synchronize active tenant scope, reload isolated state, and bind Firestore stores/{userId}
+  // Synchronize active tenant scope, reload isolated state, and bind Firestore stores/{storeId}
   useEffect(() => {
     if (isClientDemoMode) {
       const hasSeededDemo = Boolean(
-        localStorage.getItem(resolveTenantStorageKey('retail_pos_products', CLIENT_DEMO_STORE_ID))
+        readTenantStorageRaw('retail_pos_products', CLIENT_DEMO_STORE_ID)
       );
       let demoBranches = getCachedGroupBranches(CLIENT_DEMO_STORE_ID);
       let defaultMainProfile: StoreSubscriptionProfile;
@@ -1309,43 +1397,85 @@ export default function App() {
 
     if (!isFirebaseAuthReady) return;
 
-    let nextLocalScope = '__unauthenticated__';
-    const nextCloudStoreId =
-      firebaseUser && isAuthorizedCloudUser(firebaseUser) ? getStoreIdForUser(firebaseUser) : null;
+    const isAuthorized = Boolean(firebaseUser && isAuthorizedCloudUser(firebaseUser));
+    const isOwnerFirebaseUser = Boolean(isAuthorized && isOwnerCloudUser(firebaseUser));
+    if (
+      isAuthorized &&
+      firebaseUser &&
+      storeProfile?.ownerUid &&
+      storeProfile.ownerUid !== firebaseUser.uid
+    ) {
+      setStoreProfile(null);
+      safeSetJSON('rofani_pos_store_profile', undefined);
+    }
 
-    if (firebaseUser && isAuthorizedCloudUser(firebaseUser)) {
-      const validBranchScope =
+    const mappedClientStoreId =
+      isAuthorized && !isOwnerFirebaseUser
+        ? getStoreIdForUser(firebaseUser) ||
+          (storeProfile?.id &&
+          storeProfile.ownerUid === firebaseUser?.uid &&
+          !storeProfile.isBranchStore
+            ? storeProfile.id
+            : null)
+        : null;
+    const nextCloudStoreId = isOwnerFirebaseUser
+      ? firebaseUser!.uid
+      : mappedClientStoreId;
+
+    let nextLocalScope = UNAUTHENTICATED_SCOPE_ID;
+
+    if (isOwnerFirebaseUser && firebaseUser) {
+      const validOwnerBranch =
         activeBranchStoreId &&
-        nextCloudStoreId &&
-        (activeBranchStoreId === nextCloudStoreId ||
-          activeBranchStoreId.startsWith(`${nextCloudStoreId}_br_`))
+        activeBranchStoreId.startsWith(`${firebaseUser.uid}_br_`)
           ? activeBranchStoreId
           : null;
-      if (activeBranchStoreId && !validBranchScope) {
+      if (activeBranchStoreId && !validOwnerBranch && activeBranchStoreId !== firebaseUser.uid) {
         setActiveBranchCloudStoreId(null);
         setActiveBranchStoreIdState(null);
       }
-      nextLocalScope =
-        validBranchScope ||
-        (isOwnerCloudUser(firebaseUser)
-          ? OWNER_PRIMARY_STORE_ID
-          : (nextCloudStoreId || firebaseUser.uid));
-      if (isOwnerCloudUser(firebaseUser)) {
-        try {
-          localStorage.setItem(VERIFIED_OWNER_CACHE_KEY, '1');
-        } catch {}
+      nextLocalScope = validOwnerBranch || OWNER_PRIMARY_STORE_ID;
+      try {
+        localStorage.setItem(VERIFIED_OWNER_CACHE_KEY, '1');
+      } catch {}
+    } else if (isAuthorized) {
+      if (nextCloudStoreId) {
+        const validBranchScope =
+          activeBranchStoreId &&
+          (activeBranchStoreId === nextCloudStoreId ||
+            activeBranchStoreId.startsWith(`${nextCloudStoreId}_br_`))
+            ? activeBranchStoreId
+            : null;
+        if (activeBranchStoreId && !validBranchScope) {
+          setActiveBranchCloudStoreId(null);
+          setActiveBranchStoreIdState(null);
+        }
+        nextLocalScope = validBranchScope || nextCloudStoreId;
+      } else {
+        // Non-owner user without a mapped storeId stays isolated on __unauthenticated__ until cloud profile resolves or onboarding completes
+        nextLocalScope = UNAUTHENTICATED_SCOPE_ID;
       }
     } else if (!hasAuthSettledFromFirebase && cachedCloudSession?.uid) {
       // Firebase Auth is still hydrating on a slow mobile/cold start — preserve cached session scope
-      const validCachedBranch =
-        activeBranchStoreId &&
-        (activeBranchStoreId === cachedCloudSession.uid ||
-          activeBranchStoreId.startsWith(`${cachedCloudSession.uid}_br_`))
-          ? activeBranchStoreId
-          : null;
-      nextLocalScope =
-        validCachedBranch ||
-        (cachedCloudSession.isOwner ? OWNER_PRIMARY_STORE_ID : cachedCloudSession.uid);
+      if (cachedCloudSession.isOwner) {
+        const validCachedOwnerBranch =
+          activeBranchStoreId &&
+          activeBranchStoreId.startsWith(`${cachedCloudSession.uid}_br_`)
+            ? activeBranchStoreId
+            : null;
+        nextLocalScope = validCachedOwnerBranch || OWNER_PRIMARY_STORE_ID;
+      } else {
+        const cachedClientPrimary = getMappedStoreIdForUid(cachedCloudSession.uid);
+        if (cachedClientPrimary) {
+          const validCachedBranch =
+            activeBranchStoreId &&
+            (activeBranchStoreId === cachedClientPrimary ||
+              activeBranchStoreId.startsWith(`${cachedClientPrimary}_br_`))
+              ? activeBranchStoreId
+              : null;
+          nextLocalScope = validCachedBranch || cachedClientPrimary;
+        }
+      }
     } else if (
       allowOfflineOwnerMode &&
       typeof window !== 'undefined' &&
@@ -1366,7 +1496,7 @@ export default function App() {
       setActiveTenantStoreId(nextLocalScope);
     }
 
-    if (!firebaseUser || !isAuthorizedCloudUser(firebaseUser) || !nextCloudStoreId || nextLocalScope === '__unauthenticated__') {
+    if (!isAuthorized) {
       setIsCheckingStoreProfile(false);
       // Only wipe cached store profile once Firebase Auth has genuinely confirmed user === null
       if (hasAuthSettledFromFirebase && !allowOfflineOwnerMode) {
@@ -1377,7 +1507,6 @@ export default function App() {
     }
 
     let cancelled = false;
-    let unsubscribeProfile: (() => void) | undefined;
 
     const applyStoreProfileToWorkspace = (prof: StoreSubscriptionProfile | null) => {
       if (cancelled) return;
@@ -1480,15 +1609,15 @@ export default function App() {
       }
     };
 
-    const runReferralReconciliation = () => {
-      if (!canAttemptCloudRead()) return;
-      const refCheckKey = `rofani_ref_check_ts_${nextCloudStoreId}`;
+    const runReferralReconciliation = (targetStoreId: string) => {
+      if (!targetStoreId || !canAttemptCloudRead()) return;
+      const refCheckKey = `rofani_ref_check_ts_${targetStoreId}`;
       try {
         const lastCheck = Number(localStorage.getItem(refCheckKey) || 0);
         if (lastCheck > 0 && Date.now() - lastCheck < 30 * 60 * 1000) return;
         localStorage.setItem(refCheckKey, String(Date.now()));
       } catch {}
-      reconcileIncomingReferralRewards(nextCloudStoreId)
+      reconcileIncomingReferralRewards(targetStoreId)
         .then((res) => {
           if (cancelled || res.newlyAppliedCount <= 0) return;
           if (res.updatedProfile) {
@@ -1506,20 +1635,75 @@ export default function App() {
         .catch(() => {});
     };
 
-    // Only block UI for profile check when there is no cached profile and user is not the owner
-    const cachedProfile = safeGetJSON<StoreSubscriptionProfile | null>('rofani_pos_store_profile', null);
-    if (!isOwnerCloudUser(firebaseUser) && !cachedProfile) {
-      setIsCheckingStoreProfile(true);
-    }
-
     // Strict 3-second maximum timeout on startup profile check
     const profileTimeoutId = setTimeout(() => {
       if (!cancelled) setIsCheckingStoreProfile(false);
     }, 3000);
 
+    // Client user with no locally mapped storeId yet: query Firestore strictly by ownerUid (or legacy uid) before deciding onboarding
+    if (!isOwnerFirebaseUser && !nextCloudStoreId && firebaseUser) {
+      if (!canAttemptCloudRead()) {
+        setIsCheckingStoreProfile(false);
+        return () => {
+          cancelled = true;
+          clearTimeout(profileTimeoutId);
+        };
+      }
+      setIsCheckingStoreProfile(true);
+      fetchOwnedPrimaryStoreProfile(firebaseUser.uid)
+        .then((ownedProf) => {
+          if (cancelled) return;
+          if (ownedProf?.id) {
+            setMappedStoreIdForUid(firebaseUser.uid, ownedProf.id);
+            prevTenantScopeRef.current = ownedProf.id;
+            reloadAppStateForTenantScope(ownedProf.id, false, ownedProf);
+            if (!ownedProf.referralCode) {
+              ensureReferralCodeForStore(ownedProf)
+                .then((ensured) => applyStoreProfileToWorkspace(ensured))
+                .catch(() => applyStoreProfileToWorkspace(ownedProf));
+            } else {
+              applyStoreProfileToWorkspace(ownedProf);
+            }
+            setIsCheckingStoreProfile(false);
+            runReferralReconciliation(ownedProf.id);
+          } else {
+            setStoreProfile(null);
+            safeSetJSON('rofani_pos_store_profile', undefined);
+            setIsCheckingStoreProfile(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setIsCheckingStoreProfile(false);
+        });
+
+      return () => {
+        cancelled = true;
+        clearTimeout(profileTimeoutId);
+      };
+    }
+
+    if (!nextCloudStoreId || nextLocalScope === UNAUTHENTICATED_SCOPE_ID) {
+      setIsCheckingStoreProfile(false);
+      return () => {
+        cancelled = true;
+        clearTimeout(profileTimeoutId);
+      };
+    }
+
+    // Only block UI for profile check when there is no cached profile and user is not the owner
+    const cachedProfile = safeGetJSON<StoreSubscriptionProfile | null>('rofani_pos_store_profile', null);
+    const hasMatchingCachedProfile = Boolean(
+      cachedProfile &&
+        cachedProfile.id === nextCloudStoreId &&
+        (!cachedProfile.ownerUid || !firebaseUser?.uid || cachedProfile.ownerUid === firebaseUser.uid)
+    );
+    if (!isOwnerFirebaseUser && !hasMatchingCachedProfile) {
+      setIsCheckingStoreProfile(true);
+    }
+
     // Quota / offline mode: serve cached profile immediately with 0 Firestore reads
     if (!canAttemptCloudRead()) {
-      if (cachedProfile) {
+      if (hasMatchingCachedProfile && cachedProfile) {
         applyStoreProfileToWorkspace(cachedProfile);
       }
       setIsCheckingStoreProfile(false);
@@ -1529,15 +1713,13 @@ export default function App() {
       };
     }
 
-    const hasMatchingCachedProfile = Boolean(cachedProfile && cachedProfile.id === nextCloudStoreId);
-
     if (hasMatchingCachedProfile && cachedProfile) {
       applyStoreProfileToWorkspace(cachedProfile);
       markLocalCachePresent(nextCloudStoreId, 'store_profile');
       setIsCheckingStoreProfile(false);
     }
 
-    if (isOwnerCloudUser(firebaseUser)) {
+    if (isOwnerFirebaseUser && firebaseUser) {
       if (!hasMatchingCachedProfile || (!hasFetchedThisSession(nextCloudStoreId, 'store_profile') && !hasLocalCacheMarker(nextCloudStoreId, 'store_profile'))) {
         ensureOwnerPrimaryStoreProfile(firebaseUser)
           .then((prof) => {
@@ -1545,7 +1727,7 @@ export default function App() {
             markFetchedThisSession(nextCloudStoreId, 'store_profile');
             markLocalCachePresent(nextCloudStoreId, 'store_profile');
             if (!cancelled) setIsCheckingStoreProfile(false);
-            runReferralReconciliation();
+            runReferralReconciliation(nextCloudStoreId);
             // Automatic One-Time Data Bridge: checks stores/{userId} first and copies root/legacy data if empty
             migrateLegacyRootCollectionsToOwnerStoreIfNeeded(firebaseUser.uid)
               .then((migrated) => {
@@ -1596,6 +1778,9 @@ export default function App() {
       fetchStoreProfile(nextCloudStoreId)
         .then((prof) => {
           if (cancelled) return;
+          if (!prof && firebaseUser?.uid) {
+            setMappedStoreIdForUid(firebaseUser.uid, null);
+          }
           if (prof && !prof.referralCode) {
             ensureReferralCodeForStore(prof)
               .then((ensured) => applyStoreProfileToWorkspace(ensured))
@@ -1605,7 +1790,7 @@ export default function App() {
           }
           setIsCheckingStoreProfile(false);
           if (prof) {
-            runReferralReconciliation();
+            runReferralReconciliation(nextCloudStoreId);
           }
         })
         .catch(() => {
@@ -1623,7 +1808,7 @@ export default function App() {
 
   // Hydrate Multi-Branch Business Group branches whenever primary store or multi-branch status updates
   useEffect(() => {
-    const primaryId = primaryCloudStoreId || firebaseUser?.uid;
+    const primaryId = primaryCloudStoreId;
     if (!primaryId) return;
     let cancelled = false;
 
@@ -1753,16 +1938,21 @@ export default function App() {
     try {
       const deletedIds = getDeletedProductIds();
       const pendingMap = getPendingProductMap();
-      const isOwnerScope = getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID;
+      const activeScope = getActiveTenantStoreId();
+      const isOwnerOrDemo =
+        activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID;
       const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
-      const fallback = isOwnerScope && !isBlankMode ? INITIAL_PRODUCTS : [];
-      const saved = localStorage.getItem(resolveTenantStorageKey('retail_pos_products'));
+      const fallback = isOwnerOrDemo && !isBlankMode ? INITIAL_PRODUCTS : [];
+      const saved = readTenantStorageRaw('retail_pos_products');
       const parsed = saved ? JSON.parse(saved) : fallback;
       const baseList = Array.isArray(parsed) ? parsed : fallback;
       return mergeProductListsByTimestamp(baseList, [], deletedIds, pendingMap);
     } catch {
+      const activeScope = getActiveTenantStoreId();
+      const isOwnerOrDemo =
+        activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID;
       const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
-      return getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID && !isBlankMode ? INITIAL_PRODUCTS : [];
+      return isOwnerOrDemo && !isBlankMode ? INITIAL_PRODUCTS : [];
     }
   });
 
@@ -1871,7 +2061,15 @@ export default function App() {
     };
   }, []);
 
-  const [categories, setCategories] = useState(() => safeGetJSON('retail_pos_categories_v2', INITIAL_CATEGORIES));
+  const [categories, setCategories] = useState(() =>
+    safeGetJSON(
+      'retail_pos_categories_v2',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_CATEGORIES
+        : []
+    )
+  );
 
   useEffect(() => {
     safeSetJSON('retail_pos_categories_v2', categories);
@@ -2227,7 +2425,13 @@ export default function App() {
   };
 
   const [customers, setCustomers] = useState<Customer[]>(() =>
-    safeGetJSON('retail_pos_customers', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_CUSTOMERS : [])
+    safeGetJSON(
+      'retail_pos_customers',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_CUSTOMERS
+        : []
+    )
   );
 
   const [customerDeposits, setCustomerDeposits] = useState<CustomerDepositRecord[]>(() =>
@@ -2241,13 +2445,21 @@ export default function App() {
   );
 
   const [suppliers, setSuppliers] = useState<Supplier[]>(() =>
-    safeGetJSON('retail_pos_suppliers', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_SUPPLIERS : [])
+    safeGetJSON(
+      'retail_pos_suppliers',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_SUPPLIERS
+        : []
+    )
   );
 
   const [expenses, setExpensesState] = useState<Expense[]>(() => {
-    const fallback = getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_EXPENSES : [];
+    const scope = getActiveTenantStoreId();
+    const fallback =
+      scope === OWNER_PRIMARY_STORE_ID || scope === CLIENT_DEMO_STORE_ID ? INITIAL_EXPENSES : [];
     try {
-      const saved = localStorage.getItem(resolveTenantStorageKey('retail_pos_expenses'));
+      const saved = readTenantStorageRaw('retail_pos_expenses');
       return saved ? JSON.parse(saved) : fallback;
     } catch {
       return fallback;
@@ -2263,14 +2475,24 @@ export default function App() {
   };
 
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() =>
-    safeGetJSON('retail_pos_attendance', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_ATTENDANCE : [])
+    safeGetJSON(
+      'retail_pos_attendance',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_ATTENDANCE
+        : []
+    )
   );
 
   const [transactions, setTransactionsState] = useState<Transaction[]>(() => {
-    const fallback = getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_TRANSACTIONS : [];
+    const scope = getActiveTenantStoreId();
+    const fallback =
+      scope === OWNER_PRIMARY_STORE_ID || scope === CLIENT_DEMO_STORE_ID
+        ? INITIAL_TRANSACTIONS
+        : [];
     try {
-      const primary = localStorage.getItem(resolveTenantStorageKey('retail_pos_transactions'));
-      const secondary = localStorage.getItem(resolveTenantStorageKey('pos_store_sales'));
+      const primary = readTenantStorageRaw('retail_pos_transactions');
+      const secondary = readTenantStorageRaw('pos_store_sales');
       const primaryParsed = primary ? JSON.parse(primary) : [];
       const secondaryParsed = secondary ? JSON.parse(secondary) : [];
       const combined = [...primaryParsed];
@@ -2326,8 +2548,8 @@ export default function App() {
       if (document.visibilityState === 'visible') {
         try {
           const freshSales =
-            localStorage.getItem(resolveTenantStorageKey('retail_pos_transactions', activeScope)) ||
-            localStorage.getItem(resolveTenantStorageKey('pos_store_sales', activeScope));
+            readTenantStorageRaw('retail_pos_transactions', activeScope) ||
+            readTenantStorageRaw('pos_store_sales', activeScope);
           if (freshSales) {
             const parsed = JSON.parse(freshSales);
             if (Array.isArray(parsed) && parsed.length > 0) {
@@ -2340,7 +2562,7 @@ export default function App() {
             }
           }
 
-          const freshProducts = localStorage.getItem(resolveTenantStorageKey('retail_pos_products', activeScope));
+          const freshProducts = readTenantStorageRaw('retail_pos_products', activeScope);
           if (freshProducts) {
             const parsed = JSON.parse(freshProducts);
             if (Array.isArray(parsed) && parsed.length > 0) {
@@ -2354,8 +2576,8 @@ export default function App() {
           }
 
           const freshUsers =
-            localStorage.getItem(resolveTenantStorageKey('retail_pos_users', activeScope)) ||
-            localStorage.getItem(resolveTenantStorageKey('pos_store_staff_users', activeScope));
+            readTenantStorageRaw('retail_pos_users', activeScope) ||
+            readTenantStorageRaw('pos_store_staff_users', activeScope);
           if (freshUsers) {
             const parsed = JSON.parse(freshUsers);
             if (Array.isArray(parsed) && parsed.length > 0) {
@@ -2363,7 +2585,7 @@ export default function App() {
             }
           }
 
-          const freshExpenses = localStorage.getItem(resolveTenantStorageKey('retail_pos_expenses', activeScope));
+          const freshExpenses = readTenantStorageRaw('retail_pos_expenses', activeScope);
           if (freshExpenses) {
             const parsed = JSON.parse(freshExpenses);
             if (Array.isArray(parsed) && parsed.length > 0) {
@@ -2371,7 +2593,7 @@ export default function App() {
             }
           }
 
-          const freshPurchases = localStorage.getItem(resolveTenantStorageKey('retail_pos_purchase_orders', activeScope));
+          const freshPurchases = readTenantStorageRaw('retail_pos_purchase_orders', activeScope);
           if (freshPurchases) {
             const parsed = JSON.parse(freshPurchases);
             if (Array.isArray(parsed) && parsed.length > 0) {
@@ -2393,17 +2615,33 @@ export default function App() {
   }, []);
 
   const [cashTransactions, setCashTransactions] = useState<CashTransaction[]>(() =>
-    safeGetJSON('retail_pos_cash_transactions', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_CASH_TRANSACTIONS : [])
+    safeGetJSON(
+      'retail_pos_cash_transactions',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_CASH_TRANSACTIONS
+        : []
+    )
   );
 
   const [restockRecords, setRestockRecords] = useState<RestockRecord[]>(() =>
-    safeGetJSON('retail_pos_restock_records', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_RESTOCK_RECORDS : [])
+    safeGetJSON(
+      'retail_pos_restock_records',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_RESTOCK_RECORDS
+        : []
+    )
   );
 
   const [purchaseOrders, setPurchaseOrdersState] = useState<PurchaseOrder[]>(() => {
-    const fallback = getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_PURCHASE_ORDERS : [];
+    const scope = getActiveTenantStoreId();
+    const fallback =
+      scope === OWNER_PRIMARY_STORE_ID || scope === CLIENT_DEMO_STORE_ID
+        ? INITIAL_PURCHASE_ORDERS
+        : [];
     try {
-      const saved = localStorage.getItem(resolveTenantStorageKey('retail_pos_purchase_orders'));
+      const saved = readTenantStorageRaw('retail_pos_purchase_orders');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -2423,7 +2661,13 @@ export default function App() {
   };
 
   const [commissionPayouts, setCommissionPayouts] = useState<StaffCommissionPayout[]>(() =>
-    safeGetJSON('retail_pos_commission_payouts', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_COMMISSION_PAYOUTS : [])
+    safeGetJSON(
+      'retail_pos_commission_payouts',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_COMMISSION_PAYOUTS
+        : []
+    )
   );
 
   const [salaryPayouts, setSalaryPayouts] = useState<WorkerSalaryPayout[]>(() =>
@@ -2431,7 +2675,13 @@ export default function App() {
   );
 
   const [workerLoans, setWorkerLoans] = useState<WorkerLoan[]>(() =>
-    safeGetJSON('retail_pos_worker_loans', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_WORKER_LOANS : [])
+    safeGetJSON(
+      'retail_pos_worker_loans',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_WORKER_LOANS
+        : []
+    )
   );
 
   useEffect(() => {
@@ -2439,7 +2689,13 @@ export default function App() {
   }, [workerLoans]);
 
   const [financingFacilities, setFinancingFacilities] = useState<FinancingFacility[]>(() =>
-    safeGetJSON('retail_pos_financing_facilities', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_FINANCING_FACILITIES : [])
+    safeGetJSON(
+      'retail_pos_financing_facilities',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_FINANCING_FACILITIES
+        : []
+    )
   );
 
   useEffect(() => {
@@ -2448,9 +2704,11 @@ export default function App() {
 
   // Store Location scoped to active tenant
   const [stores, setStores] = useState<StoreLocation[]>(() => {
-    const isOwnerScope = getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID;
+    const scope = getActiveTenantStoreId();
+    const isOwnerScope = scope === OWNER_PRIMARY_STORE_ID;
     const saved = safeGetJSON<StoreLocation[] | null>('retail_pos_stores', null);
     if (!saved || !Array.isArray(saved) || saved.length === 0) {
+      if (scope === UNAUTHENTICATED_SCOPE_ID) return [];
       return isOwnerScope
         ? INITIAL_STORES
         : [{ id: 'store-main', name: 'My Store', code: 'MAIN-01', city: 'Nairobi', address: 'Main Branch', phone: '', isMainBranch: true, active: true }];
@@ -2502,15 +2760,33 @@ export default function App() {
     'Rofani POS';
 
   const [offers, setOffers] = useState<OfferDeal[]>(() =>
-    safeGetJSON('retail_pos_offers', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_OFFERS : [])
+    safeGetJSON(
+      'retail_pos_offers',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_OFFERS
+        : []
+    )
   );
 
   const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>(() =>
-    safeGetJSON('retail_pos_online_orders', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_ONLINE_ORDERS : [])
+    safeGetJSON(
+      'retail_pos_online_orders',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_ONLINE_ORDERS
+        : []
+    )
   );
 
   const [stockTransfers, setStockTransfers] = useState<StockTransferRecord[]>(() =>
-    safeGetJSON('retail_pos_stock_transfers', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_STOCK_TRANSFERS : [])
+    safeGetJSON(
+      'retail_pos_stock_transfers',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_STOCK_TRANSFERS
+        : []
+    )
   );
 
   const [showStoreManagerModal, setShowStoreManagerModal] = useState<boolean>(() =>
@@ -2886,7 +3162,7 @@ export default function App() {
 
   // Session-gated & local-cache-first transactions hydration (0 reads when local cache exists)
   useEffect(() => {
-    const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
     if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
 
     const hasLocalSales =
@@ -2948,7 +3224,7 @@ export default function App() {
 
   // Session-gated & local/IDB-cache-first products hydration (0 reads on startup/navigation when 621+ items are cached)
   useEffect(() => {
-    const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
     if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
 
     const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
@@ -3018,7 +3294,7 @@ export default function App() {
 
   // Session-gated & local-cache-first expenses hydration (0 reads when cached locally)
   useEffect(() => {
-    const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
     if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
 
     const hasLocalExpenses =
@@ -3193,7 +3469,7 @@ export default function App() {
 
   // One-shot session/cache-gated loader for store settings, security, M-Pesa, language & currency
   useEffect(() => {
-    const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
     if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
     let cancelled = false;
 
@@ -3342,7 +3618,7 @@ export default function App() {
 
   // Session-gated & local-cache-first loader for users & staff accounts (0 reads when cached locally)
   useEffect(() => {
-    const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
     if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
 
     const hasLocalUsers =
@@ -3425,7 +3701,7 @@ export default function App() {
 
   // Session-gated loader for Customer Deposits, Complaints & Goods Returns (0 reads once cached or fetched this session)
   useEffect(() => {
-    const activeUid = effectiveCloudStoreId || firebaseUser?.uid;
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
     if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
     if (
       hasLocalCacheMarker(activeUid, 'secondary_customer_ledgers') ||
@@ -4600,7 +4876,7 @@ export default function App() {
       setCloudSyncStatus('offline');
       return;
     }
-    const activeSid = effectiveCloudStoreId || firebaseUser?.uid;
+    const activeSid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
     const hasLocalStoreCache = Boolean(
       productsRef.current.length > 0 ||
         (activeSid && hasLocalCacheMarker(activeSid, 'products'))
@@ -4670,7 +4946,13 @@ export default function App() {
 
   // Barcode Scanner Activity & Staff Scans Audit Log State
   const [scanLogs, setScanLogs] = useState<BarcodeScanLog[]>(() =>
-    safeGetJSON('retail_pos_barcode_scan_logs', getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ? INITIAL_BARCODE_SCAN_LOGS : [])
+    safeGetJSON(
+      'retail_pos_barcode_scan_logs',
+      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
+        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+        ? INITIAL_BARCODE_SCAN_LOGS
+        : []
+    )
   );
 
   useEffect(() => {
@@ -7439,7 +7721,12 @@ export default function App() {
       });
       return;
     }
-    const primaryId = primaryCloudStoreId || firebaseUser?.uid || OWNER_PRIMARY_STORE_ID;
+    const primaryId =
+      primaryCloudStoreId ||
+      (isOwnerAccount ? firebaseUser?.uid || OWNER_PRIMARY_STORE_ID : '');
+    if (!primaryId) {
+      throw new Error('Complete store setup before upgrading to multi-branch mode.');
+    }
     const updated = await upgradeStoreToMultiBranchGroup({
       primaryStoreId: primaryId,
       businessGroupName,
@@ -7526,7 +7813,12 @@ export default function App() {
       return newDemoBranch;
     }
 
-    const primaryId = primaryCloudStoreId || firebaseUser?.uid || OWNER_PRIMARY_STORE_ID;
+    const primaryId =
+      primaryCloudStoreId ||
+      (isOwnerAccount ? firebaseUser?.uid || OWNER_PRIMARY_STORE_ID : '');
+    if (!primaryId) {
+      throw new Error('Complete store setup before creating additional branches.');
+    }
     const ownerUid = firebaseUser?.uid || storeProfile?.ownerUid || primaryId;
     const ownerEmail = (firebaseUser?.email || storeProfile?.ownerEmail || 'owner@rofanipos.app').toLowerCase();
     const adminStaff = allUsers.filter((u) => hasRole(u, 'Admin'));
@@ -7556,7 +7848,10 @@ export default function App() {
   };
 
   const handleSwitchBranchStore = (targetStoreId: string) => {
-    const primaryId = primaryCloudStoreId || firebaseUser?.uid || OWNER_PRIMARY_STORE_ID;
+    const primaryId =
+      primaryCloudStoreId ||
+      (isOwnerAccount ? firebaseUser?.uid || OWNER_PRIMARY_STORE_ID : '');
+    if (!primaryId) return;
     const isMainBranch = targetStoreId === primaryId;
     const targetBranch = groupBranches.find((b) => b.id === targetStoreId) || storeProfile;
     const nextScope = isMainBranch
@@ -7599,10 +7894,15 @@ export default function App() {
       return;
     }
 
+    const fallbackPrimaryBranch =
+      primaryCloudStoreId || (isOwnerAccount ? firebaseUser?.uid || OWNER_PRIMARY_STORE_ID : '');
     const allBranchIds =
       groupBranches.length > 0
         ? groupBranches.map((b) => b.id)
-        : [primaryCloudStoreId || firebaseUser?.uid || OWNER_PRIMARY_STORE_ID];
+        : fallbackPrimaryBranch
+        ? [fallbackPrimaryBranch]
+        : [];
+    if (allBranchIds.length === 0) return;
     const updatedUser = await syncCrossBranchStaffAssignment({
       user,
       targetBranchIds,
@@ -7667,7 +7967,7 @@ export default function App() {
     if (firebaseUser && isAuthorizedCloudUser(firebaseUser)) {
       const nextScope = isOwnerCloudUser(firebaseUser)
         ? OWNER_PRIMARY_STORE_ID
-        : getStoreIdForUser(firebaseUser) || firebaseUser.uid;
+        : getStoreIdForUser(firebaseUser) || UNAUTHENTICATED_SCOPE_ID;
       prevTenantScopeRef.current = nextScope;
       reloadAppStateForTenantScope(nextScope, isOwnerCloudUser(firebaseUser));
     } else if (
@@ -7678,9 +7978,8 @@ export default function App() {
       prevTenantScopeRef.current = OWNER_PRIMARY_STORE_ID;
       reloadAppStateForTenantScope(OWNER_PRIMARY_STORE_ID, true);
     } else {
-      prevTenantScopeRef.current = '__unauthenticated__';
-      setStoreProfile(null);
-      setGroupBranches([]);
+      prevTenantScopeRef.current = UNAUTHENTICATED_SCOPE_ID;
+      reloadAppStateForTenantScope(UNAUTHENTICATED_SCOPE_ID, false);
     }
   };
 
@@ -8082,7 +8381,10 @@ export default function App() {
     alsoClearSalesAndExpenses?: boolean;
   }) => {
     const scope = getActiveTenantStoreId();
-    const targetCloudStoreId = activeCloudStoreId || (firebaseUser?.uid ? firebaseUser.uid : '');
+    const targetCloudStoreId =
+      effectiveCloudStoreId ||
+      primaryCloudStoreId ||
+      (isOwnerAccount ? firebaseUser?.uid || '' : '');
 
     // 1. Persist blank-mode guards so Rofani Electronics sample/legacy catalog never re-seeds
     safeSetJSON('rofani_pos_blank_mode', true);
@@ -8202,8 +8504,11 @@ export default function App() {
     const scope = getActiveTenantStoreId();
     const isOwnerScope = scope === OWNER_PRIMARY_STORE_ID;
     safeSetJSON('rofani_pos_blank_mode', false);
-    const targetCloudStoreId = activeCloudStoreId || (firebaseUser?.uid ? firebaseUser.uid : '');
-    if (targetCloudStoreId && targetCloudStoreId !== '__unauthenticated__' && isAuthorizedCloudUser(firebaseUser)) {
+    const targetCloudStoreId =
+      effectiveCloudStoreId ||
+      primaryCloudStoreId ||
+      (isOwnerAccount ? firebaseUser?.uid || '' : '');
+    if (targetCloudStoreId && targetCloudStoreId !== UNAUTHENTICATED_SCOPE_ID && isAuthorizedCloudUser(firebaseUser)) {
       updateStoreProfileDetails(targetCloudStoreId, { skipLegacySeed: false }).catch(() => {});
     }
     try {
@@ -8225,10 +8530,14 @@ export default function App() {
           'retail_pos_financing_facilities',
         ];
         ownerKeys.forEach((k) => localStorage.removeItem(k));
-      } else {
-        const prefix = `tenant__${scope}__`;
         Object.keys(localStorage).forEach((k) => {
-          if (k.startsWith(prefix)) {
+          if (doesStorageKeyBelongToScope(k, scope)) {
+            localStorage.removeItem(k);
+          }
+        });
+      } else {
+        Object.keys(localStorage).forEach((k) => {
+          if (doesStorageKeyBelongToScope(k, scope)) {
             localStorage.removeItem(k);
           }
         });
@@ -8423,9 +8732,17 @@ export default function App() {
       }
     }
 
-    // Sync restored collections into active Cloud Firestore store (stores/{userId}) when online & verified
-    const activeUid = auth.currentUser?.uid;
-    if (getIsOnline() && isAuthorizedCloudUser(auth.currentUser) && activeUid) {
+    // Sync restored collections into active Cloud Firestore store (stores/{storeId}) when online & verified
+    const activeUid =
+      effectiveCloudStoreId ||
+      primaryCloudStoreId ||
+      (isOwnerAccount ? auth.currentUser?.uid : undefined);
+    if (
+      getIsOnline() &&
+      isAuthorizedCloudUser(auth.currentUser) &&
+      activeUid &&
+      activeUid !== UNAUTHENTICATED_SCOPE_ID
+    ) {
       Promise.all([
         nextProductsForCloud.length > 0
           ? batchSaveProductsToCloud(nextProductsForCloud, undefined, activeUid).catch(() => 0)
@@ -8461,7 +8778,7 @@ export default function App() {
       return next;
     });
     setProducts(updatedProducts);
-    if (isCloudAuthReady && (effectiveCloudStoreId || firebaseUser?.uid)) {
+    if (isCloudAuthReady && (effectiveCloudStoreId || (isOwnerAccount && firebaseUser?.uid))) {
       saveTransactionToCloud(persistedTx).catch(() =>
         addPendingSyncItem({
           type: 'sale',
@@ -8495,8 +8812,9 @@ export default function App() {
         `Receipt ${targetTx?.receiptNumber || txId}${targetTx ? ` (${formatMoney(targetTx.grandTotal || 0, { currency: activeCurrency })})` : ''} was deleted by ${currentUser.name}.`
       );
     }
-    if (isCloudAuthReady && (effectiveCloudStoreId || firebaseUser?.uid)) {
-      deleteTransactionFromCloud(txId, effectiveCloudStoreId || firebaseUser!.uid).catch((err) =>
+    const targetStoreForDelete = effectiveCloudStoreId || (isOwnerAccount ? firebaseUser?.uid : '');
+    if (isCloudAuthReady && targetStoreForDelete) {
+      deleteTransactionFromCloud(txId, targetStoreForDelete).catch((err) =>
         console.warn('Cloud delete transaction notice:', err)
       );
     }
@@ -9073,7 +9391,10 @@ export default function App() {
             setAllowOfflineOwnerMode(false);
             setActiveBranchCloudStoreId(null);
             setActiveBranchStoreIdState(null);
-            setGroupBranches([]);
+            setCachedCloudSession(null);
+            safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
+            prevTenantScopeRef.current = UNAUTHENTICATED_SCOPE_ID;
+            reloadAppStateForTenantScope(UNAUTHENTICATED_SCOPE_ID, false);
             await signOutFromCloud();
           }}
           cloudUserEmail={firebaseUser?.email}
@@ -9155,15 +9476,16 @@ export default function App() {
   }
 
   if (isAuthorizedCloudUser(firebaseUser) && !isOwnerAccount && !isCheckingStoreProfile && !storeProfile) {
+    const onboardingScopeId = firebaseUser?.uid ? `onboarding_${firebaseUser.uid}` : 'onboarding';
     return (
       <LanguageProvider
-        storeId="default"
+        storeId={onboardingScopeId}
         onPersistLanguage={(nextLang) => {
           setActiveLanguage(nextLang);
         }}
       >
         <CurrencyProvider
-          storeId="default"
+          storeId={onboardingScopeId}
           currency={activeCurrency || DEFAULT_STORE_CURRENCY}
           onPersistCurrency={(nextCurrency) => {
             setActiveCurrency(nextCurrency);
@@ -9193,6 +9515,8 @@ export default function App() {
               mpesaShortcodeType: formData.mpesaShortcodeType,
               referralCode: formData.referralCode || pendingReferralCode,
             });
+            prevTenantScopeRef.current = created.id;
+            reloadAppStateForTenantScope(created.id, false, created);
             saveStoreLanguageLocal(chosenLang, created.id);
             setActiveLanguage(chosenLang);
             saveStoreCurrencyLocal(chosenCurrency, created.id);
@@ -9234,18 +9558,20 @@ export default function App() {
 
   const handleSubscriptionProfileUpdated = (updated: StoreSubscriptionProfile) => {
     const primaryId =
-      primaryCloudStoreId || firebaseUser?.uid || OWNER_PRIMARY_STORE_ID;
+      primaryCloudStoreId || (isOwnerAccount ? firebaseUser?.uid || OWNER_PRIMARY_STORE_ID : '');
     if (updated.id === primaryId || !updated.isBranchStore) {
       setStoreProfile(updated);
       safeSetJSON('rofani_pos_store_profile', updated);
     }
-    setGroupBranches((prev) => {
-      const next = prev.some((b) => b.id === updated.id)
-        ? prev.map((b) => (b.id === updated.id ? updated : b))
-        : [...prev, updated];
-      saveCachedGroupBranches(primaryId, next);
-      return next;
-    });
+    if (primaryId) {
+      setGroupBranches((prev) => {
+        const next = prev.some((b) => b.id === updated.id)
+          ? prev.map((b) => (b.id === updated.id ? updated : b))
+          : [...prev, updated];
+        saveCachedGroupBranches(primaryId, next);
+        return next;
+      });
+    }
     if (plansTargetBranch?.id === updated.id) {
       setPlansTargetBranch(updated);
     }
@@ -9364,7 +9690,7 @@ export default function App() {
           onOpenConflictAssistant={() => setIsConflictModalOpen(true)}
           hideBottomNav={activeTab === 'pos' && isMobileSearchActive}
           groupBranches={groupBranches}
-          activeBranchStoreId={effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID}
+          activeBranchStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
           onSwitchBranch={handleSwitchBranchStore}
           onOpenMultiBranch={() => setShowMultiBranchModal(true)}
           topDemoBanner={
@@ -9451,7 +9777,7 @@ export default function App() {
           recoveryEmail={ownerRecoveryEmail}
           emergencyKey={emergencyRecoveryKey}
           firebaseUser={firebaseUser}
-          activeStoreId={effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID}
+          activeStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
           activeStoreName={displayedStoreName}
         />
 
@@ -9463,7 +9789,7 @@ export default function App() {
           }}
           isExpiredLock={false}
           isOwnerAccount={isOwnerAccount}
-          storeId={resolvedPlanBranchProfile?.id || effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID}
+          storeId={resolvedPlanBranchProfile?.id || effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
           storeProfile={resolvedPlanBranchProfile}
           primaryProfile={storeProfile}
           groupBranches={groupBranches}
@@ -9486,6 +9812,7 @@ export default function App() {
           defaultPhone={storeProfile?.phone || currentUser?.phone || ''}
           defaultContactName={currentUser?.name || ''}
           isCloudSignedIn={isAuthorizedCloudUser(firebaseUser)}
+          activeStoreId={effectiveCloudStoreId || primaryCloudStoreId || undefined}
         />
 
         <ConflictResolutionModal
@@ -9702,8 +10029,8 @@ export default function App() {
         <MultiBranchUpgradeModal
           isOpen={showMultiBranchModal}
           onClose={() => setShowMultiBranchModal(false)}
-          primaryStoreId={primaryCloudStoreId || firebaseUser?.uid || OWNER_PRIMARY_STORE_ID}
-          activeBranchStoreId={effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID}
+          primaryStoreId={primaryCloudStoreId || (isOwnerAccount ? firebaseUser?.uid || OWNER_PRIMARY_STORE_ID : '')}
+          activeBranchStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
           primaryProfile={storeProfile}
           groupBranches={groupBranches}
           activeStoreName={displayedStoreName}
@@ -10470,7 +10797,10 @@ export default function App() {
                     setAllowOfflineOwnerMode(false);
                     setActiveBranchCloudStoreId(null);
                     setActiveBranchStoreIdState(null);
-                    setGroupBranches([]);
+                    setCachedCloudSession(null);
+                    safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
+                    prevTenantScopeRef.current = UNAUTHENTICATED_SCOPE_ID;
+                    reloadAppStateForTenantScope(UNAUTHENTICATED_SCOPE_ID, false);
                     await signOutFromCloud();
                   }}
                   title={firebaseUser.email ? `Sign Out (${firebaseUser.email})` : 'Sign Out'}
@@ -10694,11 +11024,11 @@ export default function App() {
           storeProfile.planType === 'trial' &&
           welcomeBannerDismissedForStore !== storeProfile.id &&
           (() => {
-            try {
-              if (localStorage.getItem(`rofani_welcome_ref_dismissed_${storeProfile.id}`) === '1') {
-                return null;
-              }
-            } catch {}
+            if (
+              safeGetJSON<string>(`rofani_welcome_ref_dismissed_${storeProfile.id}`, '') === '1'
+            ) {
+              return null;
+            }
             return (
               <div className="bg-gradient-to-r from-amber-500/20 via-emerald-500/15 to-sky-500/20 border-b border-amber-400/40 bg-slate-900 text-slate-100 px-4 py-2.5 text-xs flex items-center justify-between gap-3 shrink-0 z-30">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -10716,9 +11046,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    try {
-                      localStorage.setItem(`rofani_welcome_ref_dismissed_${storeProfile.id}`, '1');
-                    } catch {}
+                    safeSetJSON(`rofani_welcome_ref_dismissed_${storeProfile.id}`, '1');
                     setWelcomeBannerDismissedForStore(storeProfile.id);
                   }}
                   className="p-1 rounded hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
@@ -10800,7 +11128,7 @@ export default function App() {
                           </div>
                           <div className="max-h-48 overflow-y-auto space-y-1">
                             {groupBranches.map((br) => {
-                              const isCurrent = br.id === (effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID);
+                              const isCurrent = br.id === (effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : ''));
                               const eff = getEffectiveBranchStatus(br, isOwnerAccount);
                               return (
                                 <button
@@ -11253,7 +11581,7 @@ export default function App() {
                     </div>
                     <div className="max-h-60 overflow-y-auto space-y-1">
                       {groupBranches.map((br) => {
-                        const isCurrent = br.id === (effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID);
+                        const isCurrent = br.id === (effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : ''));
                         const eff = getEffectiveBranchStatus(br, isOwnerAccount);
                         return (
                           <button
@@ -11654,7 +11982,7 @@ export default function App() {
         recoveryEmail={ownerRecoveryEmail}
         emergencyKey={emergencyRecoveryKey}
         firebaseUser={firebaseUser}
-        activeStoreId={effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID}
+        activeStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
         activeStoreName={displayedStoreName}
       />
 
@@ -11667,7 +11995,7 @@ export default function App() {
         }}
         isExpiredLock={false}
         isOwnerAccount={isOwnerAccount}
-        storeId={resolvedPlanBranchProfile?.id || effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID}
+        storeId={resolvedPlanBranchProfile?.id || effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
         storeProfile={resolvedPlanBranchProfile}
         primaryProfile={storeProfile}
         groupBranches={groupBranches}
@@ -11692,6 +12020,7 @@ export default function App() {
         defaultPhone={storeProfile?.phone || currentUser?.phone || ''}
         defaultContactName={currentUser?.name || ''}
         isCloudSignedIn={isAuthorizedCloudUser(firebaseUser)}
+        activeStoreId={effectiveCloudStoreId || primaryCloudStoreId || undefined}
       />
 
       {/* Conflict Resolution Assistant Modal */}
@@ -11949,8 +12278,8 @@ export default function App() {
       <MultiBranchUpgradeModal
         isOpen={showMultiBranchModal}
         onClose={() => setShowMultiBranchModal(false)}
-        primaryStoreId={primaryCloudStoreId || firebaseUser?.uid || OWNER_PRIMARY_STORE_ID}
-        activeBranchStoreId={effectiveCloudStoreId || OWNER_PRIMARY_STORE_ID}
+        primaryStoreId={primaryCloudStoreId || (isOwnerAccount ? firebaseUser?.uid || OWNER_PRIMARY_STORE_ID : '')}
+        activeBranchStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
         primaryProfile={storeProfile}
         groupBranches={groupBranches}
         activeStoreName={displayedStoreName}

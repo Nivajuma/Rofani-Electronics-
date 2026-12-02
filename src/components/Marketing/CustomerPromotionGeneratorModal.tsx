@@ -110,17 +110,12 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
     }
   }, [initialCustomer, isOpen]);
 
-  // Load saved campaigns from localStorage on mount
+  // Load saved campaigns strictly scoped to the active store
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('rofani_ai_promotions_history');
-      if (saved) {
-        setSavedCampaigns(JSON.parse(saved));
-      }
-    } catch (e) {
-      console.warn('Could not load promo history:', e);
-    }
-  }, []);
+    if (!isOpen) return;
+    const saved = safeGetJSON<GeneratedPromotion[]>('rofani_ai_promotions_history', []);
+    setSavedCampaigns(Array.isArray(saved) ? saved : []);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

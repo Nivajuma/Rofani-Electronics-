@@ -29,12 +29,21 @@ service cloud.firestore {
         && storeId.split('_br_')[0] == request.auth.uid;
     }
 
+    function isOwnedGeneratedStorePath(storeId) {
+      return isSignedIn()
+        && storeId is string
+        && storeId.matches('^store_[a-zA-Z0-9-]+_[a-zA-Z0-9_-]+$')
+        && storeId.split('_').size() >= 3
+        && storeId.split('_')[1] == request.auth.uid;
+    }
+
     function canListStoreSubcollection(storeId) {
       return isSignedIn()
         && (
           request.auth.uid == storeId
           || isSuperAdmin()
           || isOwnBranchStorePath(storeId)
+          || isOwnedGeneratedStorePath(storeId)
         );
     }
 
@@ -50,6 +59,7 @@ service cloud.firestore {
           request.auth.uid == storeId
           || isSuperAdmin()
           || isOwnBranchStorePath(storeId)
+          || isOwnedGeneratedStorePath(storeId)
           || isBranchStoreOwner(storeId)
         );
     }
@@ -187,7 +197,11 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && request.auth.token.email != null
         && incoming().ownerEmail.lower() == request.auth.token.email.lower()
-        && (incoming().storeId == request.auth.uid || (isSuperAdmin() && incoming().storeId == 'rofani-pos'))
+        && (
+          incoming().storeId == request.auth.uid
+          || isOwnedGeneratedStorePath(incoming().storeId)
+          || (isSuperAdmin() && incoming().storeId == 'rofani-pos')
+        )
         && incoming().status == 'Pending'
         && !('adminNotes' in incoming())
         && incoming().createdAt == request.time
@@ -235,7 +249,10 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidDocId(code)
         && request.resource.data.ownerUid == request.auth.uid
-        && request.resource.data.storeId == request.auth.uid
+        && (
+          request.resource.data.storeId == request.auth.uid
+          || isOwnedGeneratedStorePath(request.resource.data.storeId)
+        )
         && request.resource.data.code == code
         && request.resource.data.storeName is string
         && request.resource.data.storeName.size() > 0
@@ -263,6 +280,25 @@ service cloud.firestore {
           || isSuperAdmin()
           || (
             incoming().ownerUid == request.auth.uid
+            && isOwnedGeneratedStorePath(storeId)
+            && (
+              !('isBranchStore' in incoming())
+              || incoming().isBranchStore == false
+              || (
+                incoming().isBranchStore == true
+                && 'parentStoreId' in incoming()
+                && (
+                  incoming().parentStoreId == request.auth.uid
+                  || isOwnedGeneratedStorePath(incoming().parentStoreId)
+                )
+              )
+            )
+            && incoming().storeName is string
+            && incoming().storeName.size() >= 1
+            && incoming().storeName.size() <= 200
+          )
+          || (
+            incoming().ownerUid == request.auth.uid
             && incoming().parentStoreId == request.auth.uid
             && incoming().isBranchStore == true
             && incoming().storeName is string
@@ -280,12 +316,13 @@ service cloud.firestore {
         allow list: if canListStoreSubcollection(storeId);
         allow create: if isSignedIn()
           && isValidDocId(claimId)
-          && claimId == request.auth.uid
+          && (claimId == request.auth.uid || isOwnedGeneratedStorePath(claimId))
+          && storeId != claimId
           && storeId != request.auth.uid
           && !exists(/databases/$(database)/documents/stores/$(storeId)/referral_rewards/$(claimId))
-          && existsAfter(/databases/$(database)/documents/stores/$(request.auth.uid))
+          && existsAfter(/databases/$(database)/documents/stores/$(claimId))
           && request.resource.data.id == claimId
-          && request.resource.data.referredStoreId == request.auth.uid
+          && request.resource.data.referredStoreId == claimId
           && request.resource.data.referrerStoreId == storeId
           && request.resource.data.bonusDays == 30
           && request.resource.data.applied == false;

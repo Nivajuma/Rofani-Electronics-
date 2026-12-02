@@ -18,6 +18,8 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { Product } from '../../types';
+import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { getActiveTenantStoreId, isClientDemoScope } from '../../utils/tenantScope';
 
 interface StockAlertNotificationModalProps {
   isOpen: boolean;
@@ -44,74 +46,53 @@ export const StockAlertNotificationModal: React.FC<StockAlertNotificationModalPr
   onViewInventoryProduct
 }) => {
   const [activeTab, setActiveTab] = useState<'alerts' | 'digest' | 'settings'>('alerts');
-  const [dismissedIds, setDismissedIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('rofani_dismissed_alert_ids');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
+  const getDefaultEmailSettings = () => ({
+    enabled: true,
+    recipientEmail: '',
+    scheduleTime: '08:00',
+    includeOnlyOutOfStock: false,
+    frequency: 'daily',
   });
+
+  const [dismissedIds, setDismissedIds] = useState<string[]>(() =>
+    safeGetJSON<string[]>('rofani_dismissed_alert_ids', [])
+  );
 
   // Email Settings state
-  const [emailSettings, setEmailSettings] = useState(() => {
-    try {
-      const saved = localStorage.getItem('rofani_email_alert_settings');
-      return saved ? JSON.parse(saved) : {
-        enabled: true,
-        recipientEmail: 'owner@rofani.co.ke',
-        scheduleTime: '08:00',
-        includeOnlyOutOfStock: false,
-        frequency: 'daily'
-      };
-    } catch {
-      return {
-        enabled: true,
-        recipientEmail: 'owner@rofani.co.ke',
-        scheduleTime: '08:00',
-        includeOnlyOutOfStock: false,
-        frequency: 'daily'
-      };
-    }
-  });
+  const [emailSettings, setEmailSettings] = useState(() =>
+    safeGetJSON('rofani_email_alert_settings', getDefaultEmailSettings())
+  );
 
-  const [emailLogs, setEmailLogs] = useState<EmailLog[]>(() => {
-    try {
-      const saved = localStorage.getItem('rofani_email_dispatch_logs');
-      return saved ? JSON.parse(saved) : [
-        {
-          id: 'log-1',
-          timestamp: new Date(Date.now() - 86400000).toLocaleString(),
-          recipient: 'owner@rofani.co.ke',
-          itemCount: 4,
-          status: 'Delivered',
-          summary: 'Daily Stock Alert Digest: 4 items below threshold (2 Out of Stock, 2 Low Stock).'
-        }
-      ];
-    } catch {
-      return [];
-    }
-  });
+  const [emailLogs, setEmailLogs] = useState<EmailLog[]>(() =>
+    safeGetJSON<EmailLog[]>('rofani_email_dispatch_logs', [])
+  );
 
   const [isSendingTest, setIsSendingTest] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const loadedScopeRef = React.useRef<string>(getActiveTenantStoreId());
+
+  // Rehydrate alert preferences when switching store/demo scopes
+  useEffect(() => {
+    if (!isOpen) return;
+    const currentScope = getActiveTenantStoreId();
+    if (loadedScopeRef.current !== currentScope) {
+      loadedScopeRef.current = currentScope;
+      setDismissedIds(safeGetJSON<string[]>('rofani_dismissed_alert_ids', []));
+      setEmailSettings(safeGetJSON('rofani_email_alert_settings', getDefaultEmailSettings()));
+      setEmailLogs(safeGetJSON<EmailLog[]>('rofani_email_dispatch_logs', []));
+    }
+  }, [isOpen]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('rofani_dismissed_alert_ids', JSON.stringify(dismissedIds));
-    } catch {}
+    safeSetJSON('rofani_dismissed_alert_ids', dismissedIds);
   }, [dismissedIds]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('rofani_email_alert_settings', JSON.stringify(emailSettings));
-    } catch {}
+    safeSetJSON('rofani_email_alert_settings', emailSettings);
   }, [emailSettings]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('rofani_email_dispatch_logs', JSON.stringify(emailLogs));
-    } catch {}
+    safeSetJSON('rofani_email_dispatch_logs', emailLogs);
   }, [emailLogs]);
 
   // Filter products needing attention (stockQuantity <= minStockAlert)
@@ -144,7 +125,7 @@ export const StockAlertNotificationModal: React.FC<StockAlertNotificationModalPr
       const newLog: EmailLog = {
         id: `log-${Date.now()}`,
         timestamp: new Date().toLocaleString(),
-        recipient: emailSettings.recipientEmail || 'owner@rofani.co.ke',
+        recipient: emailSettings.recipientEmail || (isClientDemoScope() ? 'demo@rofani.co.ke' : 'store-owner'),
         itemCount: alertProducts.length,
         status: 'Delivered',
         summary: `Automated Stock Digest: ${alertProducts.length} items require reordering (${outOfStockCount} Out of Stock, ${lowStockCount} Low Stock).`
@@ -516,7 +497,7 @@ export const StockAlertNotificationModal: React.FC<StockAlertNotificationModalPr
                       value={emailSettings.recipientEmail}
                       onChange={(e) => setEmailSettings({ ...emailSettings, recipientEmail: e.target.value })}
                       className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white font-mono focus:outline-none focus:border-sky-500"
-                      placeholder="owner@rofani.co.ke"
+                      placeholder="owner@yourstore.com"
                     />
                     <p className="text-[11px] text-slate-400 mt-1">Daily automated digests and critical stock alerts will be sent to this email.</p>
                   </div>

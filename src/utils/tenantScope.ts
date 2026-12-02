@@ -1,13 +1,17 @@
 // Multi-tenant local storage & IndexedDB scope helper
-// Preserves legacy unprefixed keys for primary owner store ('rofani-pos')
-// while isolating every other merchant under 'tenant__<storeId>__<key>'.
+// Isolates every tenant store and demo sandbox strictly under:
+//   rofani_${mode}_${storeId}_${baseKey}
+// where mode is 'demo' for demo-sandbox* or 'live' for real stores.
+import { getAllKeysFromIDB, removeFromIDB } from './idbStorage';
 
 export const OWNER_PRIMARY_STORE_ID = 'rofani-pos';
 export const CLIENT_DEMO_STORE_ID = 'demo-sandbox';
+export const UNAUTHENTICATED_SCOPE_ID = '__unauthenticated__';
 export const ACTIVE_SCOPE_STORAGE_KEY = 'rofani_saas_active_store_scope';
 export const ACTIVE_BRANCH_CLOUD_STORE_KEY = 'rofani_saas_active_branch_cloud_store_id';
 export const VERIFIED_OWNER_CACHE_KEY = 'rofani_pos_verified_owner_email';
 export const CLIENT_DEMO_MODE_KEY = 'rofani_client_demo_active';
+export const UID_PRIMARY_STORE_PREFIX = 'rofani_uid_primary_store_';
 
 const GLOBAL_UI_KEYS = new Set<string>([
   'retail_pos_device_format',
@@ -23,15 +27,50 @@ const GLOBAL_UI_KEYS = new Set<string>([
   CLIENT_DEMO_MODE_KEY,
 ]);
 
+export function isClientDemoScope(storeId?: string | null): boolean {
+  const id = (storeId !== undefined ? storeId : getActiveTenantStoreId() || '').trim();
+  return id === CLIENT_DEMO_STORE_ID || id.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+}
+
+export function isUnauthenticatedScope(storeId?: string | null): boolean {
+  const id = (storeId !== undefined ? storeId : getActiveTenantStoreId() || '').trim();
+  return !id || id === UNAUTHENTICATED_SCOPE_ID || id === 'default';
+}
+
+export function getStorageModePrefix(storeId?: string | null): 'demo' | 'live' {
+  return isClientDemoScope(storeId) ? 'demo' : 'live';
+}
+
+export function getTenantStoragePrefix(storeId?: string | null): string {
+  const sid = storeId && storeId.trim() ? storeId.trim() : getActiveTenantStoreId();
+  const mode = getStorageModePrefix(sid);
+  return `rofani_${mode}_${sid}_`;
+}
+
 let _activeTenantStoreId: string = (() => {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem(ACTIVE_SCOPE_STORAGE_KEY) || OWNER_PRIMARY_STORE_ID;
+      const isDemoActive = window.localStorage.getItem(CLIENT_DEMO_MODE_KEY) === '1';
+      const savedScope = (window.localStorage.getItem(ACTIVE_SCOPE_STORAGE_KEY) || '').trim();
+      if (isDemoActive) {
+        return savedScope && (savedScope === CLIENT_DEMO_STORE_ID || savedScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`))
+          ? savedScope
+          : CLIENT_DEMO_STORE_ID;
+      }
+      if (!savedScope || savedScope === UNAUTHENTICATED_SCOPE_ID || savedScope === 'default') {
+        return UNAUTHENTICATED_SCOPE_ID;
+      }
+      // Never auto-boot into OWNER_PRIMARY_STORE_ID unless this browser was verified as the Super Admin owner
+      if (savedScope === OWNER_PRIMARY_STORE_ID) {
+        const isVerifiedOwner = window.localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1';
+        return isVerifiedOwner ? OWNER_PRIMARY_STORE_ID : UNAUTHENTICATED_SCOPE_ID;
+      }
+      return savedScope;
     }
   } catch {
     // Ignore storage read failures
   }
-  return OWNER_PRIMARY_STORE_ID;
+  return UNAUTHENTICATED_SCOPE_ID;
 })();
 
 let _activeBranchCloudStoreId: string | null = (() => {
@@ -47,15 +86,20 @@ let _activeBranchCloudStoreId: string | null = (() => {
 })();
 
 export function getActiveTenantStoreId(): string {
-  return _activeTenantStoreId || OWNER_PRIMARY_STORE_ID;
+  return _activeTenantStoreId || UNAUTHENTICATED_SCOPE_ID;
 }
 
 export function setActiveTenantStoreId(storeId: string | null | undefined): string {
-  const next = storeId && storeId.trim() ? storeId.trim() : OWNER_PRIMARY_STORE_ID;
+  const raw = storeId && storeId.trim() ? storeId.trim() : '';
+  const next = !raw || raw === 'default' ? UNAUTHENTICATED_SCOPE_ID : raw;
   _activeTenantStoreId = next;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(ACTIVE_SCOPE_STORAGE_KEY, next);
+      if (next === UNAUTHENTICATED_SCOPE_ID) {
+        window.localStorage.removeItem(ACTIVE_SCOPE_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(ACTIVE_SCOPE_STORAGE_KEY, next);
+      }
     }
   } catch {
     // Ignore storage write failures
@@ -86,44 +130,160 @@ export function setActiveBranchCloudStoreId(branchStoreId: string | null | undef
   return next;
 }
 
+export function getMappedStoreIdForUid(uid?: string | null): string | null {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return null;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const val = (window.localStorage.getItem(`${UID_PRIMARY_STORE_PREFIX}${cleanUid}`) || '').trim();
+    if (!val || val === UNAUTHENTICATED_SCOPE_ID || val === 'default' || val === CLIENT_DEMO_STORE_ID) {
+      return null;
+    }
+    return val;
+  } catch {
+    return null;
+  }
+}
+
+export function setMappedStoreIdForUid(uid: string | null | undefined, storeId: string | null | undefined): void {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const cleanStore = (storeId || '').trim();
+    if (
+      !cleanStore ||
+      cleanStore === UNAUTHENTICATED_SCOPE_ID ||
+      cleanStore === 'default' ||
+      isClientDemoScope(cleanStore)
+    ) {
+      window.localStorage.removeItem(`${UID_PRIMARY_STORE_PREFIX}${cleanUid}`);
+      return;
+    }
+    window.localStorage.setItem(`${UID_PRIMARY_STORE_PREFIX}${cleanUid}`, cleanStore);
+  } catch {
+    // Ignore storage write failures
+  }
+}
+
 export function resolveTenantStorageKey(baseKey: string, explicitStoreId?: string | null): string {
   if (!baseKey) return baseKey;
   if (GLOBAL_UI_KEYS.has(baseKey)) return baseKey;
-  if (baseKey.startsWith('tenant__')) return baseKey;
-
-  const storeId = explicitStoreId && explicitStoreId.trim()
-    ? explicitStoreId.trim()
-    : getActiveTenantStoreId();
-
-  if (!storeId || storeId === OWNER_PRIMARY_STORE_ID) {
+  if (
+    baseKey.startsWith('rofani_live_') ||
+    baseKey.startsWith('rofani_demo_') ||
+    baseKey.startsWith('tenant__')
+  ) {
     return baseKey;
   }
 
+  const storeId =
+    explicitStoreId && explicitStoreId.trim()
+      ? explicitStoreId.trim()
+      : getActiveTenantStoreId();
+
+  const normalizedStoreId =
+    !storeId || storeId === 'default' ? UNAUTHENTICATED_SCOPE_ID : storeId;
+  const mode = getStorageModePrefix(normalizedStoreId);
+  return `rofani_${mode}_${normalizedStoreId}_${baseKey}`;
+}
+
+export function resolveLegacyTenantStorageKey(baseKey: string, explicitStoreId?: string | null): string | null {
+  if (!baseKey || GLOBAL_UI_KEYS.has(baseKey)) return null;
+  const storeId =
+    explicitStoreId && explicitStoreId.trim()
+      ? explicitStoreId.trim()
+      : getActiveTenantStoreId();
+
+  if (!storeId || storeId === UNAUTHENTICATED_SCOPE_ID || storeId === 'default' || isClientDemoScope(storeId)) {
+    return null;
+  }
+  if (storeId === OWNER_PRIMARY_STORE_ID) {
+    return baseKey;
+  }
   return `tenant__${storeId}__${baseKey}`;
 }
 
-export function isClientDemoScope(storeId?: string | null): boolean {
-  const id = (storeId || getActiveTenantStoreId() || '').trim();
-  return id === CLIENT_DEMO_STORE_ID || id.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+/**
+ * Reads a tenant-scoped key from localStorage, falling back ONLY to that specific tenant's
+ * legacy pre-migration key (never reading owner unprefixed keys for client or demo stores).
+ */
+export function readTenantStorageRaw(baseKey: string, explicitStoreId?: string | null): string | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  const storeId =
+    explicitStoreId && explicitStoreId.trim()
+      ? explicitStoreId.trim()
+      : getActiveTenantStoreId();
+
+  if (!GLOBAL_UI_KEYS.has(baseKey) && isUnauthenticatedScope(storeId)) {
+    return null;
+  }
+
+  const primaryKey = resolveTenantStorageKey(baseKey, storeId);
+  const direct = window.localStorage.getItem(primaryKey);
+  if (direct !== null) {
+    return direct;
+  }
+
+  const legacyKey = resolveLegacyTenantStorageKey(baseKey, storeId);
+  if (legacyKey && legacyKey !== primaryKey) {
+    return window.localStorage.getItem(legacyKey);
+  }
+  return null;
+}
+
+export function doesStorageKeyBelongToScope(storageKey: string, scopeId: string): boolean {
+  if (!storageKey || !scopeId) return false;
+  const mode = getStorageModePrefix(scopeId);
+  const newPrefix = `rofani_${mode}_${scopeId}_`;
+  const legacyPrefix = `tenant__${scopeId}__`;
+  return storageKey.startsWith(newPrefix) || storageKey.startsWith(legacyPrefix);
 }
 
 export function clearClientDemoStorage(): void {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    const keysToRemove: string[] = [];
-    const demoPrefix = `tenant__${CLIENT_DEMO_STORE_ID}`;
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (k && (k.startsWith(demoPrefix) || k.includes(`_${CLIENT_DEMO_STORE_ID}`))) {
-        keysToRemove.push(k);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const keysToRemove: string[] = [];
+      const legacyDemoPrefix = `tenant__${CLIENT_DEMO_STORE_ID}`;
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (
+          k &&
+          (k.startsWith('rofani_demo_') ||
+            k.startsWith(legacyDemoPrefix) ||
+            k.includes(`_${CLIENT_DEMO_STORE_ID}`) ||
+            k.includes(CLIENT_DEMO_STORE_ID))
+        ) {
+          keysToRemove.push(k);
+        }
       }
+      keysToRemove.forEach((k) => {
+        try {
+          window.localStorage.removeItem(k);
+        } catch {}
+      });
     }
-    keysToRemove.forEach((k) => {
-      try {
-        window.localStorage.removeItem(k);
-      } catch {}
-    });
   } catch {
     // Ignore storage cleanup errors
+  }
+
+  // Also purge any IndexedDB entries created during Client Demo sessions
+  try {
+    getAllKeysFromIDB()
+      .then((keys) => {
+        keys.forEach((k) => {
+          if (
+            k &&
+            (k.startsWith('rofani_demo_') ||
+              k.startsWith(`tenant__${CLIENT_DEMO_STORE_ID}`) ||
+              k.includes(CLIENT_DEMO_STORE_ID))
+          ) {
+            removeFromIDB(k).catch(() => {});
+          }
+        });
+      })
+      .catch(() => {});
+  } catch {
+    // Ignore IDB cleanup errors
   }
 }

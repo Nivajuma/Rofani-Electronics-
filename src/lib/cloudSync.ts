@@ -31,7 +31,18 @@ import {
   isSuperAdminEmail,
   markFirestoreConnectionVerified,
 } from './firebase';
-import { getActiveTenantStoreId, getActiveBranchCloudStoreId, resolveTenantStorageKey } from '../utils/tenantScope';
+import {
+  getActiveTenantStoreId,
+  getActiveBranchCloudStoreId,
+  resolveTenantStorageKey,
+  readTenantStorageRaw,
+  isClientDemoScope,
+  isUnauthenticatedScope,
+  UNAUTHENTICATED_SCOPE_ID,
+  getMappedStoreIdForUid,
+  setMappedStoreIdForUid,
+  setActiveTenantStoreId,
+} from '../utils/tenantScope';
 import { getIsOnline } from '../utils/offlineSync';
 import { TRANSACTION_SETTINGS_DEFAULT } from '../utils/transactionSettings';
 import {
@@ -88,6 +99,26 @@ const SYNC_META_STORAGE_PREFIX = 'rofani_cloud_sync_meta_';
 const DELTA_CURSOR_STORAGE_PREFIX = 'rofani_cloud_delta_cursors_';
 const SESSION_FETCH_STORAGE_PREFIX = 'rofani_session_fetched_v1_';
 const LOCAL_CACHE_PRESENT_PREFIX = 'rofani_local_cache_ready_v1_';
+
+function getModePrefixedCloudKey(prefix: string, storeId: string): string {
+  const mode = isClientDemoScope(storeId) ? 'demo' : 'live';
+  return `rofani_${mode}_${storeId}_${prefix}`;
+}
+
+function readModePrefixedCloudItem(
+  storage: Storage | undefined,
+  prefix: string,
+  storeId: string
+): string | null {
+  if (!storage || !storeId || isUnauthenticatedScope(storeId)) return null;
+  const scoped = storage.getItem(getModePrefixedCloudKey(prefix, storeId));
+  if (scoped !== null) return scoped;
+  if (!isClientDemoScope(storeId)) {
+    return storage.getItem(`${prefix}${storeId}`);
+  }
+  return null;
+}
+
 const memorySyncMeta = new Map<string, Record<string, number>>();
 const memoryDeltaCursors = new Map<string, Record<string, { cursor: string; recordedAt: number }>>();
 const storeCollectionMemoryCache = new Map<string, { data: any[]; fetchedAt: number }>();
@@ -98,7 +129,7 @@ function getSyncMetaMap(storeId: string): Record<string, number> {
   if (mem) return mem;
   if (typeof window === 'undefined' || !window.localStorage) return {};
   try {
-    const raw = window.localStorage.getItem(`${SYNC_META_STORAGE_PREFIX}${storeId}`);
+    const raw = readModePrefixedCloudItem(window.localStorage, SYNC_META_STORAGE_PREFIX, storeId);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
@@ -115,7 +146,7 @@ function getDeltaCursorMap(storeId: string): Record<string, { cursor: string; re
   if (mem) return mem;
   if (typeof window === 'undefined' || !window.localStorage) return {};
   try {
-    const raw = window.localStorage.getItem(`${DELTA_CURSOR_STORAGE_PREFIX}${storeId}`);
+    const raw = readModePrefixedCloudItem(window.localStorage, DELTA_CURSOR_STORAGE_PREFIX, storeId);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
@@ -172,8 +203,8 @@ export function recordDeltaCursor(
   };
   memoryDeltaCursors.set(storeId, map);
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(`${DELTA_CURSOR_STORAGE_PREFIX}${storeId}`, JSON.stringify(map));
+    if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
+      window.localStorage.setItem(getModePrefixedCloudKey(DELTA_CURSOR_STORAGE_PREFIX, storeId), JSON.stringify(map));
     }
   } catch {}
 }
@@ -184,6 +215,7 @@ export function clearDeltaCursors(storeId?: string, channel?: string): void {
     memoryDeltaCursors.delete(sid);
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(getModePrefixedCloudKey(DELTA_CURSOR_STORAGE_PREFIX, sid));
         window.localStorage.removeItem(`${DELTA_CURSOR_STORAGE_PREFIX}${sid}`);
       }
     } catch {}
@@ -194,7 +226,7 @@ export function clearDeltaCursors(storeId?: string, channel?: string): void {
   memoryDeltaCursors.set(sid, map);
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(`${DELTA_CURSOR_STORAGE_PREFIX}${sid}`, JSON.stringify(map));
+      window.localStorage.setItem(getModePrefixedCloudKey(DELTA_CURSOR_STORAGE_PREFIX, sid), JSON.stringify(map));
     }
   } catch {}
 }
@@ -259,8 +291,8 @@ export function markCollectionSynced(storeId: string, channel: string): void {
   const map = { ...getSyncMetaMap(storeId), [channel]: Date.now() };
   memorySyncMeta.set(storeId, map);
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(`${SYNC_META_STORAGE_PREFIX}${storeId}`, JSON.stringify(map));
+    if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
+      window.localStorage.setItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, storeId), JSON.stringify(map));
     }
   } catch {}
 }
@@ -268,7 +300,7 @@ export function markCollectionSynced(storeId: string, channel: string): void {
 function getSessionFetchedMap(storeId: string): Record<string, number> {
   if (typeof window === 'undefined' || !window.sessionStorage) return {};
   try {
-    const raw = window.sessionStorage.getItem(`${SESSION_FETCH_STORAGE_PREFIX}${storeId}`);
+    const raw = readModePrefixedCloudItem(window.sessionStorage, SESSION_FETCH_STORAGE_PREFIX, storeId);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -296,7 +328,7 @@ export function markFetchedThisSession(storeId: string, channel: string): void {
   try {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       const next = { ...getSessionFetchedMap(sid), [channel]: Date.now() };
-      window.sessionStorage.setItem(`${SESSION_FETCH_STORAGE_PREFIX}${sid}`, JSON.stringify(next));
+      window.sessionStorage.setItem(getModePrefixedCloudKey(SESSION_FETCH_STORAGE_PREFIX, sid), JSON.stringify(next));
     }
   } catch {}
 }
@@ -311,6 +343,7 @@ export function clearSessionFetchGuards(storeId?: string, channel?: string): voi
     }
     try {
       if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.removeItem(getModePrefixedCloudKey(SESSION_FETCH_STORAGE_PREFIX, sid));
         window.sessionStorage.removeItem(`${SESSION_FETCH_STORAGE_PREFIX}${sid}`);
       }
     } catch {}
@@ -321,7 +354,7 @@ export function clearSessionFetchGuards(storeId?: string, channel?: string): voi
     if (typeof window !== 'undefined' && window.sessionStorage) {
       const map = { ...getSessionFetchedMap(sid) };
       delete map[channel];
-      window.sessionStorage.setItem(`${SESSION_FETCH_STORAGE_PREFIX}${sid}`, JSON.stringify(map));
+      window.sessionStorage.setItem(getModePrefixedCloudKey(SESSION_FETCH_STORAGE_PREFIX, sid), JSON.stringify(map));
     }
   } catch {}
 }
@@ -330,7 +363,7 @@ export function hasLocalCacheMarker(storeId: string, channel: string): boolean {
   const sid = resolveCloudStoreId(storeId);
   if (typeof window === 'undefined' || !window.localStorage) return false;
   try {
-    const raw = window.localStorage.getItem(`${LOCAL_CACHE_PRESENT_PREFIX}${sid}`);
+    const raw = readModePrefixedCloudItem(window.localStorage, LOCAL_CACHE_PRESENT_PREFIX, sid);
     if (!raw) return false;
     const parsed = JSON.parse(raw);
     return Boolean(parsed && typeof parsed === 'object' && parsed[channel]);
@@ -343,10 +376,10 @@ export function markLocalCachePresent(storeId: string, channel: string): void {
   const sid = resolveCloudStoreId(storeId);
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    const raw = window.localStorage.getItem(`${LOCAL_CACHE_PRESENT_PREFIX}${sid}`);
+    const raw = readModePrefixedCloudItem(window.localStorage, LOCAL_CACHE_PRESENT_PREFIX, sid);
     const parsed = raw ? JSON.parse(raw) : {};
     const next = { ...(parsed && typeof parsed === 'object' ? parsed : {}), [channel]: Date.now() };
-    window.localStorage.setItem(`${LOCAL_CACHE_PRESENT_PREFIX}${sid}`, JSON.stringify(next));
+    window.localStorage.setItem(getModePrefixedCloudKey(LOCAL_CACHE_PRESENT_PREFIX, sid), JSON.stringify(next));
   } catch {}
 }
 
@@ -355,15 +388,16 @@ export function clearLocalCacheMarker(storeId?: string, channel?: string): void 
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     if (!channel) {
+      window.localStorage.removeItem(getModePrefixedCloudKey(LOCAL_CACHE_PRESENT_PREFIX, sid));
       window.localStorage.removeItem(`${LOCAL_CACHE_PRESENT_PREFIX}${sid}`);
       return;
     }
-    const raw = window.localStorage.getItem(`${LOCAL_CACHE_PRESENT_PREFIX}${sid}`);
+    const raw = readModePrefixedCloudItem(window.localStorage, LOCAL_CACHE_PRESENT_PREFIX, sid);
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') {
       delete parsed[channel];
-      window.localStorage.setItem(`${LOCAL_CACHE_PRESENT_PREFIX}${sid}`, JSON.stringify(parsed));
+      window.localStorage.setItem(getModePrefixedCloudKey(LOCAL_CACHE_PRESENT_PREFIX, sid), JSON.stringify(parsed));
     }
   } catch {}
 }
@@ -433,6 +467,7 @@ export function invalidateStoreSyncCache(storeId?: string, channel?: string): vo
     clearLocalCacheMarker(sid);
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, sid));
         window.localStorage.removeItem(`${SYNC_META_STORAGE_PREFIX}${sid}`);
       }
     } catch {}
@@ -447,7 +482,7 @@ export function invalidateStoreSyncCache(storeId?: string, channel?: string): vo
   clearLocalCacheMarker(sid, channel);
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(`${SYNC_META_STORAGE_PREFIX}${sid}`, JSON.stringify(map));
+      window.localStorage.setItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, sid), JSON.stringify(map));
     }
   } catch {}
 }
@@ -464,7 +499,7 @@ export function isCollectionCacheFresh(
 export function readCachedLocalArray<T>(storageKey: string, storeId: string): T[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
-    const raw = window.localStorage.getItem(resolveTenantStorageKey(storageKey, storeId));
+    const raw = readTenantStorageRaw(storageKey, storeId);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as T[]) : [];
@@ -639,21 +674,41 @@ function subscribeOneShotDoc<T>(params: {
 }
 
 /**
- * Resolves the active Firestore store scope (`rofani-pos` for owner, `user.uid` for merchants).
+ * Resolves the active Firestore store scope strictly under the authenticated store.
+ * Fails closed (throws) if unauthenticated, in demo mode, or missing a valid storeId.
  */
 export function resolveCloudStoreId(explicitStoreId?: string): string {
   if (explicitStoreId && explicitStoreId.trim()) {
-    return explicitStoreId.trim();
+    const clean = explicitStoreId.trim();
+    if (isUnauthenticatedScope(clean) || isClientDemoScope(clean)) {
+      throw new Error('Demo or unauthenticated workspace cannot sync to cloud storage.');
+    }
+    if (clean === OWNER_PRIMARY_STORE_ID && auth.currentUser && !isOwnerCloudUser(auth.currentUser)) {
+      throw new Error('Unauthorized store workspace scope.');
+    }
+    return clean;
   }
   const activeBranch = getActiveBranchCloudStoreId();
-  if (activeBranch) {
+  if (activeBranch && !isUnauthenticatedScope(activeBranch) && !isClientDemoScope(activeBranch)) {
+    if (activeBranch === OWNER_PRIMARY_STORE_ID && auth.currentUser && !isOwnerCloudUser(auth.currentUser)) {
+      throw new Error('Unauthorized store workspace scope.');
+    }
     return activeBranch;
   }
-  const authStoreId = getStoreIdForUser(auth.currentUser);
-  if (authStoreId) {
-    return authStoreId;
+  const mappedAuthStoreId = getStoreIdForUser(auth.currentUser);
+  if (mappedAuthStoreId && !isUnauthenticatedScope(mappedAuthStoreId) && !isClientDemoScope(mappedAuthStoreId)) {
+    return mappedAuthStoreId;
   }
-  return getActiveTenantStoreId() || OWNER_PRIMARY_STORE_ID;
+  const activeScope = getActiveTenantStoreId();
+  if (
+    activeScope &&
+    !isUnauthenticatedScope(activeScope) &&
+    !isClientDemoScope(activeScope) &&
+    (activeScope !== OWNER_PRIMARY_STORE_ID || isOwnerCloudUser(auth.currentUser))
+  ) {
+    return activeScope;
+  }
+  throw new Error('Active store workspace ID is missing. Please complete store setup or sign in again.');
 }
 
 function getScopedCollectionPath(subCollectionName: string, storeId?: string): string {
@@ -2115,7 +2170,7 @@ const SETTINGS_BUNDLE_CACHE_PREFIX = 'rofani_settings_bundle_';
 function readCachedSettingsBundle(storeId: string): StoreSettingsBundle | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
-    const raw = window.localStorage.getItem(`${SETTINGS_BUNDLE_CACHE_PREFIX}${storeId}`);
+    const raw = readModePrefixedCloudItem(window.localStorage, SETTINGS_BUNDLE_CACHE_PREFIX, storeId);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as StoreSettingsBundle) : null;
@@ -2126,8 +2181,8 @@ function readCachedSettingsBundle(storeId: string): StoreSettingsBundle | null {
 
 function saveCachedSettingsBundle(storeId: string, bundle: StoreSettingsBundle): void {
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(`${SETTINGS_BUNDLE_CACHE_PREFIX}${storeId}`, JSON.stringify(bundle));
+    if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
+      window.localStorage.setItem(getModePrefixedCloudKey(SETTINGS_BUNDLE_CACHE_PREFIX, storeId), JSON.stringify(bundle));
     }
   } catch {}
 }
@@ -2906,14 +2961,91 @@ const storeProfileMemoryCache = new Map<string, { profile: StoreSubscriptionProf
 
 function readLocalCachedStoreProfile(storeId: string): StoreSubscriptionProfile | null {
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const raw = window.localStorage.getItem('rofani_pos_store_profile');
+    if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
+      const raw = readTenantStorageRaw('rofani_pos_store_profile', storeId);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed?.id === storeId) return parsed as StoreSubscriptionProfile;
       }
     }
   } catch {}
+  return null;
+}
+
+export function generateUniqueClientStoreId(uid: string): string {
+  const safeUid = (uid || '').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64) || 'user';
+  const ts = Date.now().toString(36);
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `store_${safeUid}_${ts}${rand}`.slice(0, 128);
+}
+
+/**
+ * Resolves a signed-in client's primary store profile strictly belonging to `uid`.
+ * Checks mapped primary storeId -> Firestore query (`where ownerUid == uid`) -> legacy `stores/{uid}` fallback.
+ * Never loads another user's store or OWNER_PRIMARY_STORE_ID.
+ */
+export async function fetchOwnedPrimaryStoreProfile(
+  uid: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<StoreSubscriptionProfile | null> {
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) return null;
+
+  const mappedId = getMappedStoreIdForUid(cleanUid);
+  if (mappedId) {
+    const mappedProfile = await fetchStoreProfile(mappedId, options).catch(() => null);
+    if (mappedProfile && (!mappedProfile.ownerUid || mappedProfile.ownerUid === cleanUid)) {
+      return mappedProfile;
+    }
+  }
+
+  if (canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+    try {
+      const q = query(
+        collection(db, 'stores'),
+        where('ownerUid', '==', cleanUid),
+        limit(10)
+      );
+      const snap = await withFirestoreTimeout(
+        getDocs(q),
+        `locating store profile for ${cleanUid}`,
+        4000
+      );
+      markFirestoreConnectionVerified();
+      if (!snap.empty) {
+        const profiles: StoreSubscriptionProfile[] = snap.docs.map((d) => {
+          const raw = d.data() as any;
+          const resolvedBusinessType = raw?.businessType || raw?.profile?.businessType;
+          return {
+            id: d.id,
+            ...raw,
+            ...(resolvedBusinessType ? { businessType: resolvedBusinessType } : {}),
+          } as StoreSubscriptionProfile;
+        });
+        const primary =
+          profiles.find((p) => !p.isBranchStore) ||
+          profiles.sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''))[0];
+        if (primary?.id) {
+          setMappedStoreIdForUid(cleanUid, primary.id);
+          storeProfileMemoryCache.set(primary.id, { profile: primary, fetchedAt: Date.now() });
+          markFetchedThisSession(primary.id, 'store_profile');
+          markLocalCachePresent(primary.id, 'store_profile');
+          markCollectionSynced(primary.id, 'store_profile');
+          return primary;
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'stores');
+    }
+  }
+
+  // Legacy compatibility: check if pre-migration merchant store exists at stores/{uid}
+  const legacyProfile = await fetchStoreProfile(cleanUid, options).catch(() => null);
+  if (legacyProfile && (!legacyProfile.ownerUid || legacyProfile.ownerUid === cleanUid)) {
+    setMappedStoreIdForUid(cleanUid, legacyProfile.id);
+    return legacyProfile;
+  }
+
   return null;
 }
 
@@ -3257,7 +3389,7 @@ export async function createMerchantStoreProfile(params: {
 }): Promise<StoreSubscriptionProfile> {
   const now = new Date();
   const nowIso = now.toISOString();
-  const storeId = params.uid;
+  const storeId = generateUniqueClientStoreId(params.uid);
 
   const matchedReferrer = params.referralCode
     ? await lookupReferralCode(params.referralCode).catch(() => null)
@@ -3405,6 +3537,19 @@ export async function createMerchantStoreProfile(params: {
       ),
       'initializing store transaction defaults'
     );
+
+    // Bind this user UID -> unique generated storeId & cache profile under isolated scope
+    setMappedStoreIdForUid(params.uid, storeId);
+    setActiveTenantStoreId(storeId);
+    storeProfileMemoryCache.set(storeId, { profile, fetchedAt: Date.now() });
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(
+          resolveTenantStorageKey('rofani_pos_store_profile', storeId),
+          JSON.stringify(profile)
+        );
+      }
+    } catch {}
 
     return profile;
   } catch (error) {
@@ -4108,9 +4253,9 @@ export async function migrateLegacyRootCollectionsToRofaniStoreIfNeeded(): Promi
 const MULTI_BRANCH_CACHE_PREFIX = 'rofani_multi_branch_group_';
 
 export function getCachedGroupBranches(primaryStoreId: string): StoreSubscriptionProfile[] {
-  if (typeof window === 'undefined' || !primaryStoreId) return [];
+  if (typeof window === 'undefined' || !primaryStoreId || isUnauthenticatedScope(primaryStoreId)) return [];
   try {
-    const raw = window.localStorage.getItem(`${MULTI_BRANCH_CACHE_PREFIX}${primaryStoreId}`);
+    const raw = readModePrefixedCloudItem(window.localStorage, MULTI_BRANCH_CACHE_PREFIX, primaryStoreId);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -4120,9 +4265,12 @@ export function getCachedGroupBranches(primaryStoreId: string): StoreSubscriptio
 }
 
 export function saveCachedGroupBranches(primaryStoreId: string, branches: StoreSubscriptionProfile[]): void {
-  if (typeof window === 'undefined' || !primaryStoreId) return;
+  if (typeof window === 'undefined' || !primaryStoreId || isUnauthenticatedScope(primaryStoreId)) return;
   try {
-    window.localStorage.setItem(`${MULTI_BRANCH_CACHE_PREFIX}${primaryStoreId}`, JSON.stringify(branches));
+    window.localStorage.setItem(
+      getModePrefixedCloudKey(MULTI_BRANCH_CACHE_PREFIX, primaryStoreId),
+      JSON.stringify(branches)
+    );
   } catch {}
 }
 
@@ -5002,7 +5150,7 @@ const ETIMS_CONFIG_CACHE_PREFIX = 'rofani_etims_config_cloud_';
 function readCachedEtimsConfig(storeId: string): EtimsComplianceConfig | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
-    const raw = window.localStorage.getItem(`${ETIMS_CONFIG_CACHE_PREFIX}${storeId}`);
+    const raw = readModePrefixedCloudItem(window.localStorage, ETIMS_CONFIG_CACHE_PREFIX, storeId);
     return raw ? (JSON.parse(raw) as EtimsComplianceConfig) : null;
   } catch {
     return null;
@@ -5011,8 +5159,8 @@ function readCachedEtimsConfig(storeId: string): EtimsComplianceConfig | null {
 
 function writeCachedEtimsConfig(storeId: string, config: EtimsComplianceConfig): void {
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(`${ETIMS_CONFIG_CACHE_PREFIX}${storeId}`, JSON.stringify(config));
+    if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
+      window.localStorage.setItem(getModePrefixedCloudKey(ETIMS_CONFIG_CACHE_PREFIX, storeId), JSON.stringify(config));
     }
   } catch {}
 }

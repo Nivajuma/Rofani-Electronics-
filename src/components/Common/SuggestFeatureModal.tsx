@@ -38,6 +38,7 @@ import { getIsQuotaExceeded } from '../../lib/firebase';
 export interface SuggestFeatureModalProps {
   isOpen: boolean;
   onClose: () => void;
+  activeStoreId?: string;
   storeName?: string;
   defaultPhone?: string;
   defaultContactName?: string;
@@ -55,6 +56,7 @@ const STATUS_BADGE_STYLES: Record<FeatureRequestStatus, string> = {
 export const SuggestFeatureModal: React.FC<SuggestFeatureModalProps> = ({
   isOpen,
   onClose,
+  activeStoreId,
   storeName = 'Rofani POS',
   defaultPhone = '',
   defaultContactName = '',
@@ -146,6 +148,7 @@ export const SuggestFeatureModal: React.FC<SuggestFeatureModalProps> = ({
         category,
         priority,
         description,
+        storeId: activeStoreId,
         storeName,
         contactPhone,
         contactName,

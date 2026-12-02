@@ -4,8 +4,18 @@
  */
 import React, { useState, useEffect } from 'react';
 import { saveAllProductImagesToIndexedDB } from './imageStorage';
-import { saveToIDB, getFromIDB } from './idbStorage';
-import { resolveTenantStorageKey } from './tenantScope';
+import { saveToIDB } from './idbStorage';
+import {
+  resolveTenantStorageKey,
+  resolveLegacyTenantStorageKey,
+  readTenantStorageRaw,
+  getActiveTenantStoreId,
+  isUnauthenticatedScope,
+  CLIENT_DEMO_MODE_KEY,
+  ACTIVE_SCOPE_STORAGE_KEY,
+  ACTIVE_BRANCH_CLOUD_STORE_KEY,
+  VERIFIED_OWNER_CACHE_KEY,
+} from './tenantScope';
 
 /**
  * Strips heavy data URLs (e.g. base64 camera or AI photos) from products before localStorage.
@@ -46,7 +56,9 @@ const BULKY_BACKUP_KEY_BASES = [
 ];
 
 function isBulkyBackupKey(key: string): boolean {
-  return BULKY_BACKUP_KEY_BASES.some((base) => key === base || key.endsWith(`__${base}`));
+  return BULKY_BACKUP_KEY_BASES.some(
+    (base) => key === base || key.endsWith(`__${base}`) || key.endsWith(`_${base}`)
+  );
 }
 
 function buildCompactBackupMetadata(value: any) {
@@ -135,35 +147,50 @@ export function cleanupLocalStorageQuota(aggressive = false): void {
       }
     });
 
-    // 2. Strip embedded base64 images from retail_pos_products if previously saved
-    const rawProducts = localStorage.getItem('retail_pos_products');
-    if (rawProducts && rawProducts.includes('data:')) {
-      try {
-        const parsed = JSON.parse(rawProducts);
-        if (Array.isArray(parsed)) {
-          try {
-            saveAllProductImagesToIndexedDB(parsed);
-          } catch {}
-
-          const trimmed = stripLargeMediaFromProducts(parsed);
-          localStorage.setItem('retail_pos_products', JSON.stringify(trimmed));
-        }
-      } catch {}
+    // 2. Strip embedded base64 images from any retail_pos_products or editing draft key across stores
+    const productKeys: string[] = [];
+    const editingKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k === 'retail_pos_products' || k.endsWith('_retail_pos_products')) {
+        productKeys.push(k);
+      } else if (k === 'retail_pos_inv_editing_product' || k.endsWith('_retail_pos_inv_editing_product')) {
+        editingKeys.push(k);
+      }
     }
+
+    productKeys.forEach((pk) => {
+      const rawProducts = localStorage.getItem(pk);
+      if (rawProducts && rawProducts.includes('data:')) {
+        try {
+          const parsed = JSON.parse(rawProducts);
+          if (Array.isArray(parsed)) {
+            try {
+              saveAllProductImagesToIndexedDB(parsed);
+            } catch {}
+            const trimmed = stripLargeMediaFromProducts(parsed);
+            localStorage.setItem(pk, JSON.stringify(trimmed));
+          }
+        } catch {}
+      }
+    });
 
     // 3. Strip data URL from draft editing product if present
-    const rawEditing = localStorage.getItem('retail_pos_inv_editing_product');
-    if (rawEditing && rawEditing.includes('data:')) {
-      try {
-        const parsed = JSON.parse(rawEditing);
-        if (parsed && typeof parsed === 'object') {
-          if (typeof parsed.imageUrl === 'string' && parsed.imageUrl.startsWith('data:')) {
-            parsed.imageUrl = '';
-            localStorage.setItem('retail_pos_inv_editing_product', JSON.stringify(parsed));
+    editingKeys.forEach((ek) => {
+      const rawEditing = localStorage.getItem(ek);
+      if (rawEditing && rawEditing.includes('data:')) {
+        try {
+          const parsed = JSON.parse(rawEditing);
+          if (parsed && typeof parsed === 'object') {
+            if (typeof parsed.imageUrl === 'string' && parsed.imageUrl.startsWith('data:')) {
+              parsed.imageUrl = '';
+              localStorage.setItem(ek, JSON.stringify(parsed));
+            }
           }
-        }
-      } catch {}
-    }
+        } catch {}
+      }
+    });
 
     // 4. Cap growing transient event and log arrays to prevent storage bloat
     // CRITICAL: NEVER truncate business records (transactions, products, customers, expenses, attendance)
@@ -176,20 +203,31 @@ export function cleanupLocalStorageQuota(aggressive = false): void {
       retail_pos_pending_sync_queue: aggressive ? 20 : 100,
     };
 
-    Object.entries(logLimits).forEach(([key, maxItems]) => {
-      const raw = localStorage.getItem(key);
-      if (!raw) return;
-      try {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > maxItems) {
-          localStorage.setItem(key, JSON.stringify(parsed.slice(0, maxItems)));
+    const allStorageKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k) allStorageKeys.push(k);
+    }
+
+    allStorageKeys.forEach((fullKey) => {
+      for (const [suffix, maxItems] of Object.entries(logLimits)) {
+        if (fullKey === suffix || fullKey.endsWith(`_${suffix}`)) {
+          const raw = localStorage.getItem(fullKey);
+          if (!raw) break;
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length > maxItems) {
+              localStorage.setItem(fullKey, JSON.stringify(parsed.slice(0, maxItems)));
+            }
+          } catch {}
+          break;
         }
-      } catch {}
+      }
     });
 
     // 5. In aggressive mode, purge non-essential transient cache items
     if (aggressive) {
-      const transientKeys = [
+      const transientSuffixes = [
         'retail_pos_ai_messages',
         'retail_pos_barcode_scan_logs',
         'retail_pos_sensitive_action_logs',
@@ -199,10 +237,12 @@ export function cleanupLocalStorageQuota(aggressive = false): void {
         'retail_pos_online_search',
         'retail_pos_unlocked_tabs',
       ];
-      transientKeys.forEach((k) => {
-        try {
-          localStorage.removeItem(k);
-        } catch {}
+      allStorageKeys.forEach((fullKey) => {
+        if (transientSuffixes.some((s) => fullKey === s || fullKey.endsWith(`_${s}`))) {
+          try {
+            localStorage.removeItem(fullKey);
+          } catch {}
+        }
       });
     }
   } catch (err) {
@@ -217,6 +257,20 @@ if (typeof window !== 'undefined' && window.localStorage) {
   } catch {}
 }
 
+const GLOBAL_UI_SAFE_SET = new Set<string>([
+  'retail_pos_device_format',
+  'retail_pos_phone_orientation',
+  'retail_pos_phone_model',
+  'retail_pos_display_theme',
+  'retail_pos_font_scale',
+  'retail_pos_sidebar_collapsed',
+  'retail_pos_sound_effects',
+  ACTIVE_SCOPE_STORAGE_KEY,
+  ACTIVE_BRANCH_CLOUD_STORE_KEY,
+  VERIFIED_OWNER_CACHE_KEY,
+  CLIENT_DEMO_MODE_KEY,
+]);
+
 /**
  * Safely retrieve and parse a JSON value from localStorage with fallback and optional validation.
  */
@@ -226,8 +280,15 @@ export function safeGetJSON<T>(key: string, defaultValue: T, validator?: (val: a
   }
 
   try {
-    const resolvedKey = resolveTenantStorageKey(key);
-    const raw = localStorage.getItem(resolvedKey);
+    const activeScope = getActiveTenantStoreId();
+    if (!GLOBAL_UI_SAFE_SET.has(key) && isUnauthenticatedScope(activeScope) && !key.startsWith('rofani_live_') && !key.startsWith('rofani_demo_')) {
+      return defaultValue;
+    }
+
+    const raw =
+      key.startsWith('rofani_live_') || key.startsWith('rofani_demo_') || key.startsWith('tenant__')
+        ? localStorage.getItem(key)
+        : readTenantStorageRaw(key);
     if (raw === null || raw === undefined || raw.trim() === '') {
       return defaultValue;
     }
@@ -258,6 +319,16 @@ export function safeGetJSON<T>(key: string, defaultValue: T, validator?: (val: a
  */
 export function safeSetJSON(key: string, value: any): boolean {
   if (typeof window === 'undefined' || !window.localStorage) {
+    return false;
+  }
+
+  const activeScope = getActiveTenantStoreId();
+  if (
+    !GLOBAL_UI_SAFE_SET.has(key) &&
+    isUnauthenticatedScope(activeScope) &&
+    !key.startsWith('rofani_live_') &&
+    !key.startsWith('rofani_demo_')
+  ) {
     return false;
   }
 
@@ -368,11 +439,15 @@ export function safeRemove(key: string): boolean {
     return false;
   }
   const resolvedKey = resolveTenantStorageKey(key);
+  const legacyKey = resolveLegacyTenantStorageKey(key);
   try {
     saveToIDB(resolvedKey, null);
   } catch {}
   try {
     localStorage.removeItem(resolvedKey);
+    if (legacyKey && legacyKey !== resolvedKey) {
+      localStorage.removeItem(legacyKey);
+    }
     return true;
   } catch {
     return false;
@@ -428,7 +503,7 @@ export function checkAndRunRollingSalesArchive(transactions: any[]): any[] {
     try {
       const existingArchive = safeGetJSON<any[]>('pos_store_sales_archive', []);
       const combinedArchive = [...archiveTransactions, ...existingArchive];
-      localStorage.setItem('pos_store_sales_archive', JSON.stringify(combinedArchive));
+      safeSetJSON('pos_store_sales_archive', combinedArchive);
     } catch (err) {
       console.warn('[SafeStorage] Could not write sales archive:', err);
     }

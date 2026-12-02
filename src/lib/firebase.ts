@@ -21,6 +21,7 @@ import {
   User as FirebaseUser,
 } from 'firebase/auth';
 import rawConfig from '../../firebase-applet-config.json';
+import { getMappedStoreIdForUid } from '../utils/tenantScope';
 
 // Always use the provisioned Firebase project from firebase-applet-config.json
 // (ignoring stale legacy VITE_FIREBASE_* env overrides if they target a different project).
@@ -131,7 +132,10 @@ export function isAuthorizedCloudUser(user: FirebaseUser | null | undefined): bo
 
 export function getStoreIdForUser(user: FirebaseUser | null | undefined): string | null {
   if (!user || !user.emailVerified) return null;
-  return user.uid;
+  if (isOwnerCloudUser(user)) {
+    return user.uid;
+  }
+  return getMappedStoreIdForUid(user.uid);
 }
 
 export function getFirebaseAuthConsoleUrl(): string {

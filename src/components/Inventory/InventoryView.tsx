@@ -80,8 +80,9 @@ import {
   mergeProductGroup,
   DuplicateGroup,
 } from '../../utils/deduplicate';
-import { optimizeImageFile, optimizeImageDataUrl } from '../../utils/imageOptimizer';
+import { optimizeImageFile, captureResizedVideoFrame } from '../../utils/imageOptimizer';
 import {
+  formatFriendlyAiError,
   isRateLimitTextOrStatus,
   parseAiHttpResponse,
   RATE_LIMIT_SCANNER_MESSAGE,
@@ -1287,50 +1288,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const captureLiveCameraSnap = () => {
     if (!videoRef.current) return;
-    const video = videoRef.current;
-
-    let width = video.videoWidth || video.clientWidth || 640;
-    let height = video.videoHeight || video.clientHeight || 480;
-
-    if (width <= 10 || height <= 10) {
-      alert('Camera is still focusing/loading. Please wait a second and tap snap again.');
+    const dataUrl = captureResizedVideoFrame(videoRef.current, 1024, 0.75);
+    if (!dataUrl) {
+      setAiIdentifyError('Camera is still focusing/loading. Please wait a second and tap snap again.');
       return;
     }
 
-    // Downscale directly on capture for sharp packaging OCR while keeping payload compact
-    const MAX_DIM = 800;
-    if (width > MAX_DIM || height > MAX_DIM) {
-      if (width > height) {
-        height = Math.round((height * MAX_DIM) / width);
-        width = MAX_DIM;
-      } else {
-        width = Math.round((width * MAX_DIM) / height);
-        height = MAX_DIM;
-      }
-    }
+    stopLiveCamera();
 
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d', { alpha: false });
-
-    if (ctx) {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, width, height);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'medium';
-      ctx.drawImage(video, 0, 0, width, height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-
-      // Clean up canvas and immediately release phone camera hardware sensor
-      canvas.width = 0;
-      canvas.height = 0;
-      stopLiveCamera();
-
-      if (dataUrl && dataUrl.length > 100) {
-        const snapLabel = `Camera_Product_${Date.now()}`;
-        if (showModal) {
-          runModalAiScanFromDataUrl(dataUrl, dataUrl, snapLabel);
+    if (dataUrl.length > 100) {
+      const snapLabel = `Camera_Product_${Date.now()}`;
+      if (showModal) {
+        runModalAiScanFromDataUrl(dataUrl, dataUrl, snapLabel);
         } else {
           const activeSupplier = suppliers.find((s) => s.id === selectedScanSupplierId) || suppliers[0];
           setEditingProduct((prev) => {
@@ -1357,7 +1326,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           });
 
           handleAiIdentifyProduct(dataUrl, null, false, snapLabel);
-        }
       }
     }
   };
@@ -1411,7 +1379,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       );
 
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 22000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 30000);
       let response: Response;
       try {
         response = await fetch('/api/ai/identify-product', {
@@ -1503,7 +1471,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           ? RATE_LIMIT_SCANNER_MESSAGE
           : err?.name === 'AbortError'
           ? 'AI image scan timed out. Tap Retry or enter item details manually.'
-          : msg || 'Unable to scan photo right now. Check your connection or enter item details manually.'
+          : formatFriendlyAiError(
+              err,
+              'Unable to scan photo right now. Check your connection or enter item details manually.',
+              undefined,
+              RATE_LIMIT_SCANNER_MESSAGE
+            )
       );
     } finally {
       aiScanInFlightRef.current = false;
@@ -1527,7 +1500,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
     try {
       const [visionDataUrl, thumbnailDataUrl] = await Promise.all([
-        optimizeImageFile(file, 720, 0.8),
+        optimizeImageFile(file, 1024, 0.75),
         optimizeImageFile(file, 320, 0.62),
       ]);
 
@@ -1644,7 +1617,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
       // Send existing product catalog from local React state/IndexedDB as context (ZERO Firestore reads)
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 22000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 30000);
       let response: Response;
       try {
         response = await fetch('/api/ai/identify-product', {
@@ -1801,7 +1774,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           ? RATE_LIMIT_SCANNER_MESSAGE
           : err?.name === 'AbortError'
           ? 'AI image scan timed out. Tap Retry or enter item details manually.'
-          : msg || 'Unable to reach AI Vision service. Check your connection or enter details manually.'
+          : formatFriendlyAiError(
+              err,
+              'Unable to reach AI Vision service. Check your connection or enter details manually.',
+              undefined,
+              RATE_LIMIT_SCANNER_MESSAGE
+            )
       );
     } finally {
       aiScanInFlightRef.current = false;
@@ -1848,7 +1826,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
     try {
       // 1. Optimize directly for crisp OCR/packaging recognition within compact payload size
-      const compressedDataUrl = await optimizeImageFile(file, 720, 0.8);
+      const compressedDataUrl = await optimizeImageFile(file, 1024, 0.75);
       const thumbnailDataUrl = await optimizeImageFile(file, 320, 0.62);
 
       if (!compressedDataUrl || compressedDataUrl.length < 50) {
@@ -1936,30 +1914,38 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       });
 
       try {
-        const compressedDataUrl = await optimizeImageFile(file, 800, 0.8);
+        const compressedDataUrl = await optimizeImageFile(file, 1024, 0.75);
         if (!compressedDataUrl) continue;
 
-        const response = await fetch('/api/ai/identify-product', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageBase64: compressedDataUrl,
-            fileName: file.name,
-            hintCategory: storeCategories[0] || 'Electronics',
-            storeCategories,
-            existingProducts: products.map((p) => ({
-              id: p.id,
-              name: p.name,
-              sku: p.sku,
-              barcode: p.barcode,
-              sellingPrice: p.sellingPrice,
-              costPrice: p.costPrice,
-              category: p.category,
-              stockQuantity: p.stockQuantity,
-              unit: p.unit,
-            })),
-          }),
-        });
+        const batchController = new AbortController();
+        const batchTimeoutId = window.setTimeout(() => batchController.abort(), 30000);
+        let response: Response;
+        try {
+          response = await fetch('/api/ai/identify-product', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: batchController.signal,
+            body: JSON.stringify({
+              imageBase64: compressedDataUrl,
+              fileName: file.name,
+              hintCategory: storeCategories[0] || 'Electronics',
+              storeCategories,
+              existingProducts: products.map((p) => ({
+                id: p.id,
+                name: p.name,
+                sku: p.sku,
+                barcode: p.barcode,
+                sellingPrice: p.sellingPrice,
+                costPrice: p.costPrice,
+                category: p.category,
+                stockQuantity: p.stockQuantity,
+                unit: p.unit,
+              })),
+            }),
+          });
+        } finally {
+          window.clearTimeout(batchTimeoutId);
+        }
 
         const parsed = await parseAiHttpResponse<any>(
           response,
@@ -2019,7 +2005,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       } catch (err: any) {
         failedCount++;
         if (!firstErrorMessage) {
-          firstErrorMessage = err?.message || 'Network or AI service error.';
+          firstErrorMessage = formatFriendlyAiError(
+            err,
+            'AI service took too long or could not read this photo.',
+            undefined,
+            RATE_LIMIT_SCANNER_MESSAGE
+          );
         }
         console.error('Error processing batch gallery file:', file.name, err);
       }

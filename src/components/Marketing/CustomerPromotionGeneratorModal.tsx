@@ -31,6 +31,11 @@ import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import {
+  formatFriendlyAiError,
+  parseAiHttpResponse,
+  RATE_LIMIT_ASSISTANT_MESSAGE,
+} from '../../utils/aiErrorHandling';
 
 interface CustomerPromotionGeneratorModalProps {
   isOpen: boolean;
@@ -151,7 +156,7 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
     setIsGenerating(true);
     setGenerationError(null);
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 28000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
     try {
       const response = await fetch('/api/ai/generate-promotion', {
         method: 'POST',
@@ -174,10 +179,14 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
         signal: controller.signal,
       });
 
-      const data = await response.json().catch(() => null);
-      if (response.ok && data) {
+      const parsed = await parseAiHttpResponse<any>(
+        response,
+        `AI promotion service returned HTTP ${response.status || 'error'}. Please try again.`,
+        RATE_LIMIT_ASSISTANT_MESSAGE
+      );
+      if (parsed.ok && parsed.data) {
         const promo: GeneratedPromotion = {
-          ...data,
+          ...parsed.data,
           createdAt: new Date().toISOString(),
         };
         setPromotion(promo);
@@ -187,14 +196,19 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
         setSavedCampaigns(updated);
         safeSetJSON('rofani_ai_promotions_history', updated);
       } else {
-        setGenerationError(data?.error || `AI promotion service returned HTTP ${response.status}. Please try again.`);
+        setGenerationError(parsed.errorMessage);
       }
     } catch (err: any) {
       console.warn('Failed to generate promotion:', err);
       setGenerationError(
         err?.name === 'AbortError'
           ? 'The AI request timed out. Please tap Generate Customer Campaign to try again.'
-          : 'Could not reach the AI service right now. Please check your connection and try again.'
+          : formatFriendlyAiError(
+              err,
+              'Could not reach the AI service right now. Please check your connection and try again.',
+              undefined,
+              RATE_LIMIT_ASSISTANT_MESSAGE
+            )
       );
     } finally {
       window.clearTimeout(timeoutId);

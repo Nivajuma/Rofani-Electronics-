@@ -32,8 +32,9 @@ import { DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/busine
 import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
 import { hasWorkerPermission } from '../../utils/permissions';
 import { ImageGeneratorModal } from './ImageGeneratorModal';
-import { optimizeImageFile } from '../../utils/imageOptimizer';
+import { optimizeImageFile, captureResizedVideoFrame } from '../../utils/imageOptimizer';
 import {
+  formatFriendlyAiError,
   isRateLimitTextOrStatus,
   parseAiHttpResponse,
   RATE_LIMIT_SCANNER_MESSAGE,
@@ -574,7 +575,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       );
 
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 22000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 30000);
       let response: Response;
       try {
         response = await fetch('/api/ai/identify-product', {
@@ -665,7 +666,12 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
           ? RATE_LIMIT_SCANNER_MESSAGE
           : err?.name === 'AbortError'
           ? 'AI image scan timed out. Tap Retry or enter item details manually.'
-          : msg || 'Unable to scan photo right now. Check your connection or enter item details manually.'
+          : formatFriendlyAiError(
+              err,
+              'Unable to scan photo right now. Check your connection or enter item details manually.',
+              undefined,
+              RATE_LIMIT_SCANNER_MESSAGE
+            )
       );
     } finally {
       aiScanInFlightRef.current = false;
@@ -691,7 +697,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     setAiIdentifyError(null);
 
     try {
-      const compressedDataUrl = await optimizeImageFile(file, 720, 0.8);
+      const compressedDataUrl = await optimizeImageFile(file, 1024, 0.75);
       const thumbnailDataUrl = await optimizeImageFile(file, 320, 0.62);
 
       if (!compressedDataUrl || compressedDataUrl.length < 50) {
@@ -730,7 +736,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
     try {
       const [visionDataUrl, thumbnailDataUrl] = await Promise.all([
-        optimizeImageFile(file, 720, 0.8),
+        optimizeImageFile(file, 1024, 0.75),
         optimizeImageFile(file, 320, 0.62),
       ]);
 
@@ -771,47 +777,15 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
   const captureLiveCameraSnap = () => {
     if (!videoRef.current) return;
-    const video = videoRef.current;
-
-    let width = video.videoWidth || video.clientWidth || 640;
-    let height = video.videoHeight || video.clientHeight || 480;
-
-    if (width <= 10 || height <= 10) {
+    const dataUrl = captureResizedVideoFrame(videoRef.current, 1024, 0.75);
+    if (!dataUrl) {
       setCameraStreamError('Camera is still focusing/loading. Please wait a second and tap snap again.');
       return;
     }
 
-    const MAX_DIM = 800;
-    if (width > MAX_DIM || height > MAX_DIM) {
-      if (width > height) {
-        height = Math.round((height * MAX_DIM) / width);
-        width = MAX_DIM;
-      } else {
-        width = Math.round((width * MAX_DIM) / height);
-        height = MAX_DIM;
-      }
-    }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d', { alpha: false });
-
-    if (ctx) {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, width, height);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'medium';
-      ctx.drawImage(video, 0, 0, width, height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-
-      canvas.width = 0;
-      canvas.height = 0;
-      stopLiveCamera();
-
-      if (dataUrl && dataUrl.length > 100) {
-        runModalAiScanFromDataUrl(dataUrl, dataUrl, `Camera_Product_${Date.now()}`);
-      }
+    stopLiveCamera();
+    if (dataUrl.length > 100) {
+      runModalAiScanFromDataUrl(dataUrl, dataUrl, `Camera_Product_${Date.now()}`);
     }
   };
 

@@ -25,8 +25,9 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { Product } from '../../types';
-import { optimizeImageFile } from '../../utils/imageOptimizer';
+import { optimizeImageFile, optimizeImageDataUrl, captureResizedVideoFrame } from '../../utils/imageOptimizer';
 import {
+  formatFriendlyAiError,
   isRateLimitTextOrStatus,
   parseAiHttpResponse,
   RATE_LIMIT_SCANNER_MESSAGE,
@@ -249,14 +250,11 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
   const handleCaptureFromCamera = () => {
     if (!videoRef.current) return;
     try {
-      const video = videoRef.current;
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 640;
-      canvas.height = video.videoHeight || 480;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const base64 = canvas.toDataURL('image/jpeg', 0.85);
+      const base64 = captureResizedVideoFrame(videoRef.current, 1024, 0.75);
+      if (!base64) {
+        setScanError('Camera is still focusing/loading. Please wait a second and tap capture again.');
+        return;
+      }
       setCapturedImage(base64);
       analyzeImageWithAi(base64);
     } catch (err) {
@@ -271,7 +269,7 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
     if (!file) return;
 
     try {
-      const optimized = await optimizeImageFile(file, 1024, 0.82);
+      const optimized = await optimizeImageFile(file, 1024, 0.75);
       if (optimized) {
         setCapturedImage(optimized);
         analyzeImageWithAi(optimized);
@@ -282,11 +280,12 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
     }
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const base64 = event.target?.result as string;
       if (base64) {
-        setCapturedImage(base64);
-        analyzeImageWithAi(base64);
+        const compressed = await optimizeImageDataUrl(base64, 1024, 0.75);
+        setCapturedImage(compressed);
+        analyzeImageWithAi(compressed);
       }
     };
     reader.readAsDataURL(file);
@@ -308,7 +307,7 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
     setAddedSuccessMessage(null);
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 24000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
 
     try {
       const payload = {
@@ -437,7 +436,14 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
       } else if (err?.name === 'AbortError') {
         setScanError('AI receipt scan timed out. Tap Retry or enter items manually.');
       } else {
-        setScanError(msg || 'Could not identify items. Please ensure good lighting and try again.');
+        setScanError(
+          formatFriendlyAiError(
+            err,
+            'Could not identify items. Please ensure good lighting and try again.',
+            undefined,
+            RATE_LIMIT_SCANNER_MESSAGE
+          )
+        );
       }
       console.warn('AI receipt scan notice:', msg || err);
     } finally {

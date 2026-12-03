@@ -23,6 +23,7 @@ import {
 import { Product, Transaction } from '../../types';
 import { CustomerCareSupportCard } from '../Common/CustomerCareSupportCard';
 import {
+  formatFriendlyAiError,
   isRateLimitTextOrStatus,
   parseAiHttpResponse,
   RATE_LIMIT_ASSISTANT_MESSAGE,
@@ -317,7 +318,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
 
   const fetchAssistantReply = async (payloadBody: string) => {
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 28000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
     try {
       const response = await fetch('/api/ai/assistant', {
         method: 'POST',
@@ -409,7 +410,13 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
         setCooldownSeconds(5);
       }
       console.warn('AI Assistant request could not complete:', errMsgText || err);
-      const isTimeout = err?.name === 'AbortError' || /timeout|timed out|aborted/i.test(errMsgText);
+      const isTimeout = err?.name === 'AbortError' || /timeout|timed out|aborted|deadline/i.test(errMsgText);
+      const friendlyDetail = formatFriendlyAiError(
+        err,
+        'Could not reach AI Co-Pilot right now. Check your internet connection or use Live Human Support below.',
+        undefined,
+        RATE_LIMIT_ASSISTANT_MESSAGE
+      );
       setMessages((prev) => [
         ...prev,
         {
@@ -419,7 +426,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             ? `**Rate Limit Reached:** ${RATE_LIMIT_ASSISTANT_MESSAGE}`
             : isTimeout
             ? '**Slow Network Timeout:** The response took longer than expected on this connection. Tap Retry below to ask again.'
-            : '**Connection Issue:** Could not reach AI Co-Pilot right now. Check your internet connection or use Live Human Support below.',
+            : `**AI Co-Pilot Notice:** ${friendlyDetail}`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           isError: true,
           retryPrompt: textToSend,

@@ -21,6 +21,86 @@ export function isRateLimitTextOrStatus(status?: number, text?: string): boolean
   return RATE_LIMIT_PATTERN.test(text);
 }
 
+const TIMEOUT_PATTERN = /timeout|timed out|aborted|deadline|DEADLINE_EXCEEDED/i;
+
+function unwrapErrorText(rawInput: unknown): string {
+  let text =
+    typeof rawInput === 'string'
+      ? rawInput.trim()
+      : rawInput && typeof rawInput === 'object' && 'message' in rawInput
+      ? String((rawInput as any).message || '').trim()
+      : '';
+
+  for (let depth = 0; depth < 2; depth++) {
+    if (!text) break;
+    if (text.startsWith('{') && text.endsWith('}')) {
+      try {
+        const obj = JSON.parse(text);
+        const extracted = obj?.error?.message || obj?.error || obj?.message;
+        if (typeof extracted === 'string' && extracted.trim()) {
+          text = extracted.trim();
+          continue;
+        }
+      } catch {
+        break;
+      }
+    }
+    break;
+  }
+
+  return text;
+}
+
+export function formatFriendlyAiError(
+  rawInput: unknown,
+  fallbackMessage: string,
+  httpStatus?: number,
+  rateLimitMessage: string = RATE_LIMIT_ASSISTANT_MESSAGE
+): string {
+  const errName =
+    rawInput && typeof rawInput === 'object' && 'name' in rawInput
+      ? String((rawInput as any).name || '')
+      : '';
+  let text = unwrapErrorText(rawInput);
+
+  if (/^<!DOCTYPE|<html/i.test(text)) {
+    text = '';
+  }
+
+  if (isRateLimitTextOrStatus(httpStatus, text)) {
+    return rateLimitMessage;
+  }
+
+  if (errName === 'AbortError' || errName === 'TimeoutError' || httpStatus === 504 || TIMEOUT_PATTERN.test(text)) {
+    return 'The AI request took too long to respond. Please tap Retry in a moment.';
+  }
+
+  if (httpStatus === 403 || /PERMISSION_DENIED/i.test(text)) {
+    return 'AI service permission denied. Please verify GEMINI_API_KEY configuration in server settings.';
+  }
+
+  if (httpStatus === 503 || /UNAVAILABLE|high demand/i.test(text)) {
+    return 'AI service is temporarily busy. Please wait a moment and tap Retry.';
+  }
+
+  if (/API_KEY_INVALID|API key not valid/i.test(text)) {
+    return 'Configured GEMINI_API_KEY is invalid. Please update it in server settings.';
+  }
+
+  if (httpStatus === 400 || /INVALID_ARGUMENT/i.test(text)) {
+    if (text && !text.startsWith('{') && !/deadline|INVALID_ARGUMENT/i.test(text)) {
+      return text;
+    }
+    return 'Could not process this AI request cleanly. Please try a clearer input or tap Retry.';
+  }
+
+  if (!text || text.startsWith('{') || text.startsWith('<')) {
+    return fallbackMessage;
+  }
+
+  return text;
+}
+
 export async function parseAiHttpResponse<T = any>(
   response: Response,
   fallbackMessage: string,
@@ -37,7 +117,11 @@ export async function parseAiHttpResponse<T = any>(
   }
 
   const candidateErrText =
-    (parsed && typeof parsed.error === 'string' && parsed.error) || rawText || '';
+    (parsed && typeof parsed.error === 'string' && parsed.error) ||
+    (parsed && parsed.error && typeof parsed.error.message === 'string' && parsed.error.message) ||
+    (parsed && typeof parsed.message === 'string' && parsed.message) ||
+    rawText ||
+    '';
 
   const isRateLimited = isRateLimitTextOrStatus(response.status, candidateErrText);
 
@@ -61,11 +145,17 @@ export async function parseAiHttpResponse<T = any>(
     };
   }
 
-  const errorMessage =
-    candidateErrText.trim() ||
-    (response.status === 503
+  const resolvedFallback =
+    response.status === 503
       ? 'AI service is temporarily unavailable or GEMINI_API_KEY is not configured. Check Vercel Environment Variables / AI Studio Secrets.'
-      : fallbackMessage);
+      : fallbackMessage;
+
+  const errorMessage = formatFriendlyAiError(
+    candidateErrText,
+    resolvedFallback,
+    response.status,
+    rateLimitMessage
+  );
 
   return {
     ok: false,

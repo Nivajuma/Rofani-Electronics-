@@ -1,14 +1,26 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 function mapGeminiError(err: any): { status: number; error: string } {
-  const errMsg = String(err?.message || '');
+  let errMsg = String(err?.message || '').trim();
   const rawStatus = Number(err?.status || err?.code || 0);
   const name = String(err?.name || '');
+
+  if (errMsg.startsWith('{') && errMsg.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(errMsg);
+      const innerMsg = parsed?.error?.message || parsed?.message;
+      if (typeof innerMsg === 'string' && innerMsg.trim()) {
+        errMsg = innerMsg.trim();
+      }
+    } catch {
+      // Keep original errMsg
+    }
+  }
 
   if (
     name === 'TimeoutError' ||
     name === 'AbortError' ||
-    /timeout|timed out|aborted/i.test(errMsg)
+    /timeout|timed out|aborted|deadline|DEADLINE_EXCEEDED/i.test(errMsg)
   ) {
     return {
       status: 504,
@@ -24,11 +36,17 @@ function mapGeminiError(err: any): { status: number; error: string } {
     };
   }
 
-  if (rawStatus === 400 && /API_KEY_INVALID|API key not valid/i.test(errMsg)) {
+  if (rawStatus === 400 || /INVALID_ARGUMENT|API_KEY_INVALID|API key not valid/i.test(errMsg)) {
+    if (/API_KEY_INVALID|API key not valid/i.test(errMsg)) {
+      return {
+        status: 400,
+        error:
+          'The configured GEMINI_API_KEY appears invalid. Please update it in Vercel Environment Variables or AI Studio Secrets.',
+      };
+    }
     return {
       status: 400,
-      error:
-        'The configured GEMINI_API_KEY appears invalid. Please update it in Vercel Environment Variables or AI Studio Secrets.',
+      error: 'The AI request could not be processed cleanly. Please rephrase or tap Retry.',
     };
   }
 
@@ -48,7 +66,7 @@ function mapGeminiError(err: any): { status: number; error: string } {
   if (rawStatus === 404 || /NOT_FOUND|is not found/i.test(errMsg)) {
     return {
       status: 404,
-      error: errMsg || 'Requested AI model could not be found.',
+      error: 'Requested AI model is temporarily unavailable. Please tap Retry.',
     };
   }
 
@@ -61,7 +79,7 @@ function mapGeminiError(err: any): { status: number; error: string } {
 
   return {
     status: 502,
-    error: errMsg || 'Unable to get a response from Gemini AI right now. Please try again.',
+    error: !errMsg || errMsg.startsWith('{') ? 'Unable to get a response from Gemini AI right now. Please try again.' : errMsg,
   };
 }
 
@@ -74,7 +92,7 @@ async function generateWithFallback(
   let lastError: any = null;
 
   for (const model of candidateModels) {
-    const attemptTimeoutMs = model === 'gemini-4-hydrogen' ? 8500 : 9500;
+    const attemptTimeoutMs = 30000;
     try {
       const config: any = {
         systemInstruction,
@@ -99,7 +117,7 @@ async function generateWithFallback(
       const isTimeout =
         name === 'TimeoutError' ||
         name === 'AbortError' ||
-        /timeout|timed out|aborted/i.test(errMsg);
+        /timeout|timed out|aborted|deadline|DEADLINE_EXCEEDED/i.test(errMsg);
       const isRetryable =
         isTimeout ||
         status === 429 ||
@@ -162,7 +180,7 @@ export default async function handler(req: any, res: any) {
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
-        timeout: 15000,
+        timeout: 30000,
         headers: {
           'User-Agent': 'aistudio-build',
         },

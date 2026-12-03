@@ -10,6 +10,84 @@ const DEFAULT_STORE_CATEGORIES = [
   'Hardware Products',
 ];
 
+function mapGeminiError(err: any, fallbackMessage: string): { status: number; error: string } {
+  let errMsg = String(err?.message || '').trim();
+  const rawStatus = Number(err?.status || err?.code || 0);
+  const name = String(err?.name || '');
+
+  if (errMsg.startsWith('{') && errMsg.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(errMsg);
+      const innerMsg = parsed?.error?.message || parsed?.message;
+      if (typeof innerMsg === 'string' && innerMsg.trim()) {
+        errMsg = innerMsg.trim();
+      }
+    } catch {
+      // Keep original errMsg
+    }
+  }
+
+  if (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    /timeout|timed out|aborted|deadline|DEADLINE_EXCEEDED/i.test(errMsg)
+  ) {
+    return {
+      status: 504,
+      error: 'The AI scan took too long to respond. Please tap Retry or enter item details manually.',
+    };
+  }
+
+  if (rawStatus === 403 || /PERMISSION_DENIED/i.test(errMsg)) {
+    return {
+      status: 403,
+      error: 'Gemini API permission denied. Please verify GEMINI_API_KEY in Vercel Environment Variables or AI Studio Secrets.',
+    };
+  }
+
+  if (rawStatus === 400 || /INVALID_ARGUMENT|API_KEY_INVALID|API key not valid/i.test(errMsg)) {
+    if (/API_KEY_INVALID|API key not valid/i.test(errMsg)) {
+      return {
+        status: 400,
+        error: 'The configured GEMINI_API_KEY appears invalid. Please update it in Vercel Environment Variables or AI Studio Secrets.',
+      };
+    }
+    return {
+      status: 400,
+      error: 'Could not process this image request cleanly. Please try a clearer photo or tap Retry.',
+    };
+  }
+
+  if (
+    rawStatus === 429 ||
+    /RESOURCE_EXHAUSTED|ResourceExhausted|rate[\s_-]*exceeded|rate[\s_-]*limit|too many requests|quota/i.test(errMsg)
+  ) {
+    return {
+      status: 429,
+      error: 'AI assistant is busy right now due to high traffic/rate limits. Please wait a moment and tap Retry—or enter item details manually.',
+    };
+  }
+
+  if (rawStatus === 404 || /NOT_FOUND|is not found/i.test(errMsg)) {
+    return {
+      status: 404,
+      error: 'Requested AI vision model is temporarily unavailable. Please tap Retry.',
+    };
+  }
+
+  if (rawStatus === 503 || /UNAVAILABLE|high demand/i.test(errMsg)) {
+    return {
+      status: 503,
+      error: 'AI service is temporarily busy. Please wait a moment and tap Retry.',
+    };
+  }
+
+  return {
+    status: 502,
+    error: !errMsg || errMsg.startsWith('{') ? fallbackMessage : errMsg,
+  };
+}
+
 async function generateWithFallback(
   ai: GoogleGenAI,
   requestParams: { contents: any; config?: any }
@@ -18,7 +96,7 @@ async function generateWithFallback(
   let lastError: any = null;
 
   for (const model of candidateModels) {
-    const attemptTimeoutMs = model === 'gemini-4-hydrogen' ? 5000 : 4000;
+    const attemptTimeoutMs = 30000;
     try {
       const config: any = {
         ...(requestParams.config || {}),
@@ -47,7 +125,7 @@ async function generateWithFallback(
         status === 503 ||
         status === 429 ||
         status === 404 ||
-        /timeout|timed out|aborted|high demand|UNAVAILABLE|RESOURCE_EXHAUSTED|temporarily unavailable|not found|is not supported/i.test(
+        /timeout|timed out|aborted|deadline|DEADLINE_EXCEEDED|high demand|UNAVAILABLE|RESOURCE_EXHAUSTED|temporarily unavailable|not found|is not supported/i.test(
           errMsg
         );
 
@@ -104,7 +182,7 @@ export default async function handler(req: any, res: any) {
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
-        timeout: 9000,
+        timeout: 30000,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -250,10 +328,11 @@ OUTPUT REQUIREMENTS:
       needsNameReview: false,
     });
   } catch (err: any) {
-    console.error('Product identification error:', err);
-    const status = err?.status === 429 ? 429 : err?.status === 403 ? 403 : 502;
-    res.status(status).json({
-      error: err?.message || 'AI vision service failed to analyze the product photo. Please retry.',
-    });
+    console.error('Product identification error:', err?.message || err);
+    const mapped = mapGeminiError(
+      err,
+      'AI vision service failed to analyze the product photo. Please retry.'
+    );
+    res.status(mapped.status).json({ error: mapped.error });
   }
 }

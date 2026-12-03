@@ -33,6 +33,11 @@ import {
   ReplenishmentUrgency
 } from '../../utils/replenishment';
 import { useCurrency } from '../../utils/currency';
+import {
+  formatFriendlyAiError,
+  parseAiHttpResponse,
+  RATE_LIMIT_ASSISTANT_MESSAGE,
+} from '../../utils/aiErrorHandling';
 import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
 
@@ -101,7 +106,7 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
     setLoadingAi(true);
     setAiError(null);
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 28000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
     try {
       const response = await fetch('/api/ai/replenishment-forecast', {
         method: 'POST',
@@ -115,18 +120,27 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
         signal: controller.signal,
       });
 
-      const data = await response.json().catch(() => null);
-      if (response.ok && data) {
-        setAiReport(data);
+      const parsed = await parseAiHttpResponse<any>(
+        response,
+        `Unable to load AI strategy briefing (HTTP ${response.status || 'error'}).`,
+        RATE_LIMIT_ASSISTANT_MESSAGE
+      );
+      if (parsed.ok && parsed.data) {
+        setAiReport(parsed.data);
       } else {
-        setAiError(data?.error || `Unable to load AI strategy briefing (HTTP ${response.status}).`);
+        setAiError(parsed.errorMessage);
       }
     } catch (err: any) {
       console.warn('Could not fetch AI forecast:', err);
       setAiError(
         err?.name === 'AbortError'
           ? 'AI forecast timed out. Tap Refresh AI Strategy to try again.'
-          : 'Could not reach AI forecast service. Please try again.'
+          : formatFriendlyAiError(
+              err,
+              'Could not reach AI forecast service. Please try again.',
+              undefined,
+              RATE_LIMIT_ASSISTANT_MESSAGE
+            )
       );
     } finally {
       window.clearTimeout(timeoutId);

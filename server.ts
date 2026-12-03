@@ -26,7 +26,7 @@ async function startServer() {
     return new GoogleGenAI({
       apiKey,
       httpOptions: {
-        timeout: 25000,
+        timeout: 30000,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -36,18 +36,30 @@ async function startServer() {
 
   // Map upstream Gemini errors to clear HTTP status & user-actionable error messages
   const mapGeminiHttpError = (err: any, fallbackMessage: string): { status: number; error: string } => {
-    const errMsg = String(err?.message || '');
+    let errMsg = String(err?.message || '').trim();
     const rawStatus = Number(err?.status || err?.code || 0);
     const name = String(err?.name || '');
+
+    if (errMsg.startsWith('{') && errMsg.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(errMsg);
+        const innerMsg = parsed?.error?.message || parsed?.message;
+        if (typeof innerMsg === 'string' && innerMsg.trim()) {
+          errMsg = innerMsg.trim();
+        }
+      } catch {
+        // Keep original errMsg
+      }
+    }
 
     if (
       name === 'TimeoutError' ||
       name === 'AbortError' ||
-      /timeout|timed out|aborted/i.test(errMsg)
+      /timeout|timed out|aborted|deadline|DEADLINE_EXCEEDED/i.test(errMsg)
     ) {
       return {
         status: 504,
-        error: 'The AI service took too long to respond. Please tap retry in a moment.',
+        error: 'The AI service took too long to respond. Please tap Retry in a moment.',
       };
     }
 
@@ -58,10 +70,16 @@ async function startServer() {
       };
     }
 
-    if (rawStatus === 400 && /API_KEY_INVALID|API key not valid/i.test(errMsg)) {
+    if (rawStatus === 400 || /INVALID_ARGUMENT|API_KEY_INVALID|API key not valid/i.test(errMsg)) {
+      if (/API_KEY_INVALID|API key not valid/i.test(errMsg)) {
+        return {
+          status: 400,
+          error: 'The configured GEMINI_API_KEY appears invalid. Please update it in Settings > Secrets.',
+        };
+      }
       return {
         status: 400,
-        error: 'The configured GEMINI_API_KEY appears invalid. Please update it in Settings > Secrets.',
+        error: 'The AI request could not be processed cleanly. Please try a clearer input or tap Retry.',
       };
     }
 
@@ -81,7 +99,7 @@ async function startServer() {
     if (rawStatus === 404 || /NOT_FOUND|is not found/i.test(errMsg)) {
       return {
         status: 404,
-        error: errMsg || 'Requested AI model could not be found.',
+        error: 'Requested AI model is temporarily unavailable. Please tap Retry.',
       };
     }
 
@@ -94,7 +112,7 @@ async function startServer() {
 
     return {
       status: 502,
-      error: errMsg || fallbackMessage,
+      error: !errMsg || errMsg.startsWith('{') ? fallbackMessage : errMsg,
     };
   };
 
@@ -109,12 +127,11 @@ async function startServer() {
   ) => {
     // Try recommended gemini-4-hydrogen (with ThinkingLevel.LOW for fast responsiveness), then fallback to gemini-3.1-flash-lite
     const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-    const perAttemptTimeoutMs = requestParams.timeoutMs || 15000;
+    const perAttemptTimeoutMs = requestParams.timeoutMs || 30000;
     let lastError: any = null;
 
     for (const model of candidateModels) {
-      const attemptTimeoutMs =
-        requestParams.timeoutMs || (model === 'gemini-4-hydrogen' ? 11000 : 15000);
+      const attemptTimeoutMs = requestParams.timeoutMs || 30000;
       try {
         const baseConfig = requestParams.config ? { ...requestParams.config } : {};
         if (!baseConfig.abortSignal) {
@@ -141,7 +158,7 @@ async function startServer() {
         const isTimeout =
           name === 'TimeoutError' ||
           name === 'AbortError' ||
-          /timeout|timed out|aborted/i.test(errMsg);
+          /timeout|timed out|aborted|deadline|DEADLINE_EXCEEDED/i.test(errMsg);
         const isRateLimit =
           status === 429 ||
           /RESOURCE_EXHAUSTED|ResourceExhausted|rate[\s_-]*exceeded|rate[\s_-]*limit|too many requests|quota/i.test(

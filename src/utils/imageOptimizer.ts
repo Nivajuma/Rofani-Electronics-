@@ -6,8 +6,8 @@
 
 export async function optimizeImageFile(
   file: File | Blob,
-  maxDimension = 720,
-  quality = 0.8
+  maxDimension = 1024,
+  quality = 0.75
 ): Promise<string> {
   return new Promise((resolve) => {
     // 1. If createImageBitmap is available with hardware resize, use it to avoid large memory footprint
@@ -30,6 +30,8 @@ export async function optimizeImageFile(
           canvas.height = height;
           const ctx = canvas.getContext('2d', { alpha: false });
           if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, width, height);
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'medium';
             ctx.drawImage(bitmap, 0, 0, width, height);
@@ -119,15 +121,10 @@ function fallbackViaImage(
  */
 export async function optimizeImageDataUrl(
   dataUrl: string,
-  maxDimension = 720,
-  quality = 0.8
+  maxDimension = 1024,
+  quality = 0.75
 ): Promise<string> {
   if (!dataUrl || !dataUrl.startsWith('data:image')) {
-    return dataUrl;
-  }
-
-  // If the base64 string is already tiny (< 100KB), return as is
-  if (dataUrl.length < 100000) {
     return dataUrl;
   }
 
@@ -135,7 +132,13 @@ export async function optimizeImageDataUrl(
     const img = new Image();
     img.onload = () => {
       let { width, height } = img;
-      if (width > maxDimension || height > maxDimension) {
+      const needsResize = width > maxDimension || height > maxDimension;
+      if (!needsResize && dataUrl.length < 180000 && dataUrl.startsWith('data:image/jpeg')) {
+        resolve(dataUrl);
+        return;
+      }
+
+      if (needsResize) {
         if (width > height) {
           height = Math.round((height * maxDimension) / width);
           width = maxDimension;
@@ -146,13 +149,15 @@ export async function optimizeImageDataUrl(
       }
 
       const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
+      canvas.width = width || 400;
+      canvas.height = height || 400;
       const ctx = canvas.getContext('2d', { alpha: false });
       if (ctx) {
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'medium';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const compressed = canvas.toDataURL('image/jpeg', quality);
         canvas.width = 0;
         canvas.height = 0;
@@ -164,4 +169,51 @@ export async function optimizeImageDataUrl(
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;
   });
+}
+
+/**
+ * Captures a frame from a live video element resized to maxDimension (default 1024px) as JPEG (default 0.75).
+ */
+export function captureResizedVideoFrame(
+  video: HTMLVideoElement,
+  maxDimension = 1024,
+  quality = 0.75
+): string {
+  let width = video.videoWidth || video.clientWidth || 640;
+  let height = video.videoHeight || video.clientHeight || 480;
+
+  if (width <= 10 || height <= 10) {
+    return '';
+  }
+
+  if (width > maxDimension || height > maxDimension) {
+    if (width > height) {
+      height = Math.round((height * maxDimension) / width);
+      width = maxDimension;
+    } else {
+      width = Math.round((width * maxDimension) / height);
+      height = maxDimension;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
+    return '';
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';
+  ctx.drawImage(video, 0, 0, width, height);
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
+
+  canvas.width = 0;
+  canvas.height = 0;
+  return dataUrl;
 }

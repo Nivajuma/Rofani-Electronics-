@@ -43,6 +43,7 @@
         "backupEmail": { "type": "string", "maxLength": 200 },
         "backupEmailConfirmed": { "type": "boolean" },
         "emailAutoBackupEnabled": { "type": "boolean" },
+        "lastAutoBackupDate": { "type": "string", "maxLength": 64 },
         "dismissedBackupBannerDate": { "type": "string", "maxLength": 32 },
         "isMultiBranch": { "type": "boolean" },
         "businessGroupId": { "type": "string", "maxLength": 128 },

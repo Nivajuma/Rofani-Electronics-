@@ -168,9 +168,11 @@ import {
   getBackupSettings,
   saveBackupSettings,
   getGmailAccessToken,
+  initGmailAuth,
   buildAndDispatchStoreBackup,
   dismissBackupBannerForDate,
   isBackupBannerDismissedForDate,
+  BACKUP_EMAIL_SENT_EVENT,
   BackupSettings,
 } from './lib/gmailService';
 import {
@@ -1531,7 +1533,8 @@ export default function App() {
         if (
           prof.backupEmail ||
           typeof prof.emailAutoBackupEnabled === 'boolean' ||
-          prof.dismissedBackupBannerDate
+          prof.dismissedBackupBannerDate ||
+          prof.lastAutoBackupDate
         ) {
           const cleanProfEmail = (prof.backupEmail || '').trim();
           if (cleanProfEmail) {
@@ -1546,6 +1549,21 @@ export default function App() {
             typeof prof.emailAutoBackupEnabled === 'boolean'
               ? prof.emailAutoBackupEnabled
               : currentLocalBackupCfg.enabled;
+
+          let resolvedLastSentDate = currentLocalBackupCfg.lastSentDate;
+          if (prof.lastAutoBackupDate) {
+            const rawAuto = String(prof.lastAutoBackupDate).trim();
+            const parsedAuto = /^\d{4}-\d{2}-\d{2}$/.test(rawAuto)
+              ? rawAuto
+              : (() => {
+                  const d = new Date(rawAuto);
+                  return Number.isNaN(d.getTime()) ? '' : getLocalDateString(d);
+                })();
+            if (parsedAuto && (!resolvedLastSentDate || parsedAuto > resolvedLastSentDate)) {
+              resolvedLastSentDate = parsedAuto;
+            }
+          }
+
           saveBackupSettings({
             ...(resolvedEmail ? { recipientEmail: resolvedEmail } : {}),
             ...(cleanProfEmail
@@ -1554,14 +1572,15 @@ export default function App() {
               ? { recipientEmailConfirmed: true }
               : {}),
             enabled: autoEnabled,
+            ...(resolvedLastSentDate ? { lastSentDate: resolvedLastSentDate } : {}),
             ...(prof.dismissedBackupBannerDate
               ? { dismissedBackupBannerDate: prof.dismissedBackupBannerDate }
               : {}),
           });
 
-          const todayIso = new Date().toISOString().split('T')[0];
+          const todayLocal = getLocalDateString();
           if (
-            prof.dismissedBackupBannerDate === todayIso ||
+            prof.dismissedBackupBannerDate === todayLocal ||
             (Boolean(resolvedEmail) && autoEnabled)
           ) {
             setBackupBanner((prev) => (prev?.type === 'info' ? null : prev));
@@ -5267,6 +5286,48 @@ export default function App() {
   useEffect(() => {
     let isCancelled = false;
     let isCheckRunning = false;
+    let lastAutoAttemptEpochMs = 0;
+
+    const toLocalDateKeyFromValue = (val?: string | null): string => {
+      if (!val) return '';
+      const trimmed = String(val).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+      const d = new Date(trimmed);
+      return Number.isNaN(d.getTime()) ? '' : getLocalDateString(d);
+    };
+
+    const persistAutoBackupTimestampToStore = (sentIso: string, emailUsed?: string) => {
+      const targetCloudStoreId = storeProfileRef.current?.id || getActiveTenantStoreId();
+      setStoreProfile((prev) => {
+        if (!prev) return prev;
+        const updated: StoreSubscriptionProfile = {
+          ...prev,
+          lastAutoBackupDate: sentIso,
+          ...(emailUsed && !prev.backupEmail ? { backupEmail: emailUsed, backupEmailConfirmed: true } : {}),
+        };
+        safeSetJSON('rofani_pos_store_profile', updated);
+        return updated;
+      });
+      if (
+        targetCloudStoreId &&
+        targetCloudStoreId !== '__unauthenticated__' &&
+        targetCloudStoreId !== CLIENT_DEMO_STORE_ID &&
+        isAuthorizedCloudUser(auth.currentUser)
+      ) {
+        updateStoreProfileDetails(targetCloudStoreId, {
+          lastAutoBackupDate: sentIso,
+        }).catch(() => {});
+      }
+    };
+
+    const unsubscribeGmailAuth = initGmailAuth();
+
+    const handleBackupEmailSent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ timestamp?: string; recipientEmail?: string }>)?.detail;
+      const sentIso = detail?.timestamp || new Date().toISOString();
+      persistAutoBackupTimestampToStore(sentIso, detail?.recipientEmail);
+    };
+    window.addEventListener(BACKUP_EMAIL_SENT_EVENT, handleBackupEmailSent);
 
     const performDailyBackupCheck = async () => {
       if (isCheckRunning || isCancelled || isClientDemoMode) return;
@@ -5281,8 +5342,9 @@ export default function App() {
         if (!effectiveAutoEnabled) return;
 
         const now = new Date();
-        const todayStr = now.toISOString().split('T')[0];
+        const todayStr = getLocalDateString(now);
         const currentHour = now.getHours();
+        const currentMinute = now.getMinutes();
 
         const localDismissedDate = safeGetJSON<string>(
           'rofani_pos_dismissed_backup_banner_date',
@@ -5314,10 +5376,23 @@ export default function App() {
           });
         }
 
-        // Check if scheduled hour has arrived and today's backup has not been delivered yet
-        const isPastScheduledHour = currentHour >= settings.scheduledHour;
-        const isMissedPreviousDay = settings.lastSentDate ? settings.lastSentDate < todayStr : true;
-        const isDue = (isPastScheduledHour || isMissedPreviousDay) && settings.lastSentDate !== todayStr;
+        // Compare against both local lastSentDate and stores/{storeId}.lastAutoBackupDate
+        const storeLastAutoDateKey = toLocalDateKeyFromValue(
+          storeProfileRef.current?.lastAutoBackupDate
+        );
+        const alreadySentToday =
+          settings.lastSentDate === todayStr || storeLastAutoDateKey === todayStr;
+        if (alreadySentToday) return;
+
+        const scheduledMin = Number.isFinite(settings.scheduledMinute)
+          ? settings.scheduledMinute
+          : 0;
+        const isAtOrAfterScheduledTime =
+          currentHour > settings.scheduledHour ||
+          (currentHour === settings.scheduledHour && currentMinute >= scheduledMin);
+        const lastKnownSentKey = settings.lastSentDate || storeLastAutoDateKey || '';
+        const isMissedPreviousDay = lastKnownSentKey ? lastKnownSentKey < todayStr : false;
+        const isDue = isAtOrAfterScheduledTime || isMissedPreviousDay;
 
         if (!isDue) return;
 
@@ -5336,6 +5411,7 @@ export default function App() {
           return;
         }
 
+        const targetCloudStoreId = storeProfileRef.current?.id || getActiveTenantStoreId();
         const currentStore =
           storesRef.current.find((s) => s.id === activeStoreIdRef.current)?.name ||
           storeProfileRef.current?.storeName ||
@@ -5357,26 +5433,32 @@ export default function App() {
             recipientEmailConfirmed: true,
             lastQueuedDate: todayStr,
             lastQueuedTimestamp: now.toISOString(),
-            lastSentMessage: `Auto-backup snapshot queued silently for ${configuredEmail} (${todayStr})`,
+            lastSentMessage: `Auto-backup snapshot queued locally for ${configuredEmail} (${todayStr})`,
           });
         };
 
         const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
         const token = getGmailAccessToken();
 
-        // Skip network Gmail call if offline, missing session token, or already attempted & queued today
-        if (
-          isOffline ||
-          !token ||
-          (settings.lastAutoAttemptDate === todayStr && settings.lastQueuedDate === todayStr)
-        ) {
+        // If offline or no authorized Gmail token yet, queue locally without consuming auto-attempt quota
+        // so coming online or authorizing Gmail later can immediately dispatch today's backup.
+        if (isOffline || !token) {
           if (settings.lastQueuedDate !== todayStr) {
             queueLocalSnapshotSilently();
           }
           return;
         }
 
-        console.log('[Daily Email Backup] Scheduled hour reached, dispatching daily store backup silently...');
+        // Prevent duplicate automatic sends/retries within the same day or rapid online-event bursts
+        if (
+          settings.lastAutoAttemptDate === todayStr ||
+          Date.now() - lastAutoAttemptEpochMs < 5 * 60 * 1000
+        ) {
+          return;
+        }
+        lastAutoAttemptEpochMs = Date.now();
+
+        console.log('[Daily Email Backup] Scheduled time reached, dispatching daily store backup...');
         const result = await buildAndDispatchStoreBackup({
           accessToken: token,
           recipientEmail: configuredEmail,
@@ -5388,14 +5470,17 @@ export default function App() {
           cashTransactions: cashTransactionsRef.current,
           allUsers: allUsersRef.current,
           storeName: currentStore,
+          storeId: targetCloudStoreId,
         });
 
         if (isCancelled) return;
 
         if (result.success) {
+          const sentIso = new Date().toISOString();
           const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          persistAutoBackupTimestampToStore(sentIso, configuredEmail);
           recordLastBackupMeta({
-            timestamp: now.toISOString(),
+            timestamp: sentIso,
             method: 'gmail_api',
             fileName: `Rofani_Store_Backup_${todayStr}.json`,
             recipientEmail: configuredEmail,
@@ -5403,11 +5488,12 @@ export default function App() {
             categoriesCount: 0,
             salesCount: transactionsRef.current.length,
             customersCount: customersRef.current.length,
+            storeId: targetCloudStoreId,
             storeName: currentStore,
           });
           if (!isDismissedToday) {
             setBackupBanner({
-              message: `Daily automated backup email sent silently to ${configuredEmail} at ${timeStr}.`,
+              message: `Daily automated backup email sent to ${configuredEmail} at ${timeStr}.`,
               type: 'success',
             });
             window.setTimeout(() => {
@@ -5415,7 +5501,6 @@ export default function App() {
             }, 6000);
           }
         } else {
-          // Silently fall back to queued local snapshot without retrying every 60s
           queueLocalSnapshotSilently();
         }
       } catch (err: any) {
@@ -5425,14 +5510,31 @@ export default function App() {
       }
     };
 
+    const handleOnlineOrFocus = () => {
+      performDailyBackupCheck();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        performDailyBackupCheck();
+      }
+    };
+
     performDailyBackupCheck();
     const intervalId = window.setInterval(performDailyBackupCheck, 60000);
+    window.addEventListener('online', handleOnlineOrFocus);
+    window.addEventListener('focus', handleOnlineOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       isCancelled = true;
       window.clearInterval(intervalId);
+      window.removeEventListener('online', handleOnlineOrFocus);
+      window.removeEventListener('focus', handleOnlineOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener(BACKUP_EMAIL_SENT_EVENT, handleBackupEmailSent);
+      unsubscribeGmailAuth();
     };
-  }, []);
+  }, [isClientDemoMode]);
 
   // Low stock counter
   const lowStockProducts = products.filter((p) => p.stockQuantity <= p.minStockAlert);

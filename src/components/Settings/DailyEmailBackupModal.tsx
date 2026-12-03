@@ -31,6 +31,7 @@ import {
   saveBackupSettings,
   sendBackupEmailViaGmail,
   sanitizeProductsForEmailBackup,
+  emitBackupEmailSentEvent,
   BackupSettings
 } from '../../lib/gmailService';
 import { getFirebaseAuthConsoleUrl } from '../../lib/firebase';
@@ -39,6 +40,8 @@ import { playBackupSuccessSound } from '../../utils/uiFeedback';
 import {
   recordLastBackupMeta,
   buildCompleteStoreBackupPayload,
+  buildHumanReadableStoreSummaryCSV,
+  getLocalBackupDateString,
   shareOrEmailStoreBackup,
 } from '../../utils/storeBackup';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
@@ -107,6 +110,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
   const [sendNotice, setSendNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{ hostname: string; consoleUrl: string } | null>(null);
   const [showPopupFallbackActions, setShowPopupFallbackActions] = useState(false);
+  const [needsAuthRefresh, setNeedsAuthRefresh] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [showConfirmSendDialog, setShowConfirmSendDialog] = useState(false);
 
@@ -152,21 +156,24 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
       trimmedRecipient.toLowerCase() === knownConfirmedEmail.toLowerCase()
   );
 
-  const handleConnectGmail = async (forceSelectAccount = false) => {
+  const handleConnectGmail = async (forceSelectAccount = false, forceConsent = false) => {
     setIsConnecting(true);
     setSendNotice(null);
     setShowPopupFallbackActions(false);
+    setNeedsAuthRefresh(false);
     try {
       const hintEmail =
         trimmedRecipient || asCleanString(accountEmail) || asCleanString(settings.recipientEmail);
       const { user, accessToken: token } = await signInWithGoogleForGmail({
         loginHint: hintEmail || undefined,
         forceSelectAccount,
+        forceConsent,
       });
       setGoogleUser(user);
       setConnectedGmailEmail(user?.email || hintEmail || null);
       setAccessToken(token);
       setUnauthorizedDomainInfo(null);
+      setNeedsAuthRefresh(false);
       setSendNotice({
         type: 'success',
         message: `Connected as ${user?.email || hintEmail || 'Google Account'}! Gmail sending is now authorized.`,
@@ -182,17 +189,16 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
           hostname: typeof window !== 'undefined' ? window.location.hostname : 'vercel.app',
           consoleUrl: err?.consoleUrl || getFirebaseAuthConsoleUrl(),
         });
+        setShowPopupFallbackActions(true);
         setSendNotice({
           type: 'error',
-          message: 'Firebase Error: unauthorized-domain. Add your domain to Firebase Authorized domains (or use Email App / Share Backup below).',
+          message: 'Firebase Error: unauthorized-domain. Add your domain to Firebase Authorized domains or tap "Share / Send via Gmail App" below.',
         });
       } else {
-        if (err?.isPopupBlocked) {
-          setShowPopupFallbackActions(true);
-        }
+        setShowPopupFallbackActions(true);
         setSendNotice({
           type: 'error',
-          message: err?.message || 'Google authentication was cancelled or could not be completed.',
+          message: err?.message || 'Google authorization was cancelled or could not be completed.',
         });
       }
     } finally {
@@ -394,9 +400,10 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
           </div>
 
           <div style="background-color: #022c22; border: 1px solid #059669; border-radius: 10px; padding: 14px; margin-top: 16px;">
-            <div style="font-size: 12px; font-weight: bold; color: #34d399;">✓ Backup File Attached: ${todayStr}</div>
+            <div style="font-size: 12px; font-weight: bold; color: #34d399;">✓ Backup Files Attached: ${todayStr}</div>
             <div style="font-size: 11px; color: #a7f3d0; margin-top: 4px;">
-              Attachment: <code>Rofani_Full_Backup_${new Date().toISOString().slice(0, 10)}.json</code>
+              • <code>Rofani_Store_Backup_${getLocalBackupDateString()}.json</code>
+              <br>• <code>Rofani_Store_Summary_${getLocalBackupDateString()}.csv</code>
               <br>Contains full verified records for Products, Inventory, Sales, Customers, Suppliers, and Expenses.
             </div>
           </div>
@@ -458,6 +465,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
   const executeSendBackupEmail = async () => {
     setShowConfirmSendDialog(false);
     setShowPopupFallbackActions(false);
+    setNeedsAuthRefresh(false);
     const targetRecipient =
       trimmedRecipient || asCleanString(settings.recipientEmail) || asCleanString(confirmedBackupEmail);
     if (!targetRecipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetRecipient)) {
@@ -490,17 +498,17 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
             hostname: typeof window !== 'undefined' ? window.location.hostname : 'vercel.app',
             consoleUrl: authErr?.consoleUrl || getFirebaseAuthConsoleUrl(),
           });
+          setShowPopupFallbackActions(true);
           setSendNotice({
             type: 'error',
-            message: 'Firebase Error: unauthorized-domain. Add your domain to Firebase Authorized domains (or use Email App / Share Backup below).',
+            message: 'Firebase Error: unauthorized-domain. Add your domain to Firebase Authorized domains or tap "Share / Send via Gmail App" below.',
           });
         } else {
-          if (authErr?.isPopupBlocked) {
-            setShowPopupFallbackActions(true);
-          }
+          setNeedsAuthRefresh(true);
+          setShowPopupFallbackActions(true);
           setSendNotice({
             type: 'error',
-            message: authErr?.message || 'Google authorization is required to send emails via Gmail.',
+            message: authErr?.message || 'Google authorization is required to send emails via Gmail. Tap Refresh or use "Share / Send via Gmail App".',
           });
         }
         return;
@@ -517,8 +525,23 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
       const compactJson = JSON.stringify(payload);
       const jsonString =
         compactJson.length > 2 * 1024 * 1024 ? compactJson : JSON.stringify(payload, null, 2);
-      const dateStr = new Date().toISOString().slice(0, 10);
+      const csvPayload = buildCompleteStoreBackupPayload({
+        storeName: storeName || 'Rofani POS',
+        accountEmail: targetRecipient || accountEmail || '',
+        products: payload.collections.products,
+        categories: [],
+        transactions: payload.collections.transactions,
+        customers: payload.collections.customers,
+        suppliers: payload.collections.suppliers,
+        expenses: payload.collections.expenses,
+        attendanceRecords: [],
+        allUsers: Array.isArray(allUsers) ? allUsers : [],
+      });
+      const csvString = buildHumanReadableStoreSummaryCSV(csvPayload);
+
+      const dateStr = getLocalBackupDateString();
       const fileName = `Rofani_Store_Backup_${dateStr}.json`;
+      const csvFileName = `Rofani_Store_Summary_${dateStr}.csv`;
       const subject = `ROFANI POS Daily Backup • ${dateStr} (${payload.summary.totalProducts} Items)`;
       const htmlBody = generateEmailHtml(payload);
 
@@ -529,27 +552,33 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
         htmlContent: htmlBody,
         backupFileName: fileName,
         backupJsonString: jsonString,
+        backupCsvFileName: csvFileName,
+        backupCsvString: csvString,
       });
 
-      const fileSizeKB = Math.round(new Blob([jsonString]).size / 1024);
+      const fileSizeKB = Math.round(
+        (new Blob([jsonString]).size + new Blob([csvString]).size) / 1024
+      );
       const existingHistory = Array.isArray(settings.history) ? settings.history : [];
 
       if (result.success) {
+        const sentIso = new Date().toISOString();
         const newHistoryEntry = {
           id: `hist_${Date.now()}`,
-          timestamp: new Date().toISOString(),
+          timestamp: sentIso,
           recipient: targetRecipient,
           productsCount: payload.summary.totalProducts,
           transactionsCount: payload.summary.totalTransactions,
           fileSizeKB,
           status: 'success' as const,
-          message: `Delivered via Gmail (Message ID: ${String(result.messageId || '').slice(0, 8) || 'verified'})`,
+          message: `Delivered via Gmail (ID: ${String(result.messageId || '').slice(0, 8) || 'verified'})`,
         };
 
         const updatedSettings = saveBackupSettings({
           recipientEmail: targetRecipient,
           recipientEmailConfirmed: true,
           lastSentDate: dateStr,
+          lastAutoAttemptDate: dateStr,
           lastSentStatus: 'success',
           lastSentMessage: `Successfully emailed to ${targetRecipient}`,
           history: [newHistoryEntry, ...existingHistory.slice(0, 9)],
@@ -558,11 +587,18 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
         safeSetJSON('rofani_pos_backup_email', targetRecipient);
         setSettings(updatedSettings);
         setIsEditingRecipient(false);
+        setNeedsAuthRefresh(false);
+        setShowPopupFallbackActions(false);
         if (onConfirmBackupEmail) {
-          Promise.resolve(onConfirmBackupEmail(targetRecipient)).catch(() => {});
+          Promise.resolve(onConfirmBackupEmail(targetRecipient, updatedSettings.enabled)).catch(() => {});
         }
+        emitBackupEmailSentEvent({
+          timestamp: sentIso,
+          dateKey: dateStr,
+          recipientEmail: targetRecipient,
+        });
         recordLastBackupMeta({
-          timestamp: new Date().toISOString(),
+          timestamp: sentIso,
           method: 'gmail_api',
           fileName,
           recipientEmail: targetRecipient,
@@ -575,7 +611,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
         playBackupSuccessSound();
         setSendNotice({
           type: 'success',
-          message: `✨ Daily backup email successfully sent to ${targetRecipient}! (File size: ${fileSizeKB} KB)`,
+          message: `✨ Daily backup (.json + .csv) successfully sent to ${targetRecipient}! (${fileSizeKB} KB)`,
         });
         if (onNotification) {
           onNotification(`Daily backup email successfully sent to ${targetRecipient}!`, 'success');
@@ -584,7 +620,9 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
         if (result.isAuthExpired) {
           setAccessToken(null);
           clearGmailAccessToken();
+          setNeedsAuthRefresh(true);
         }
+        setShowPopupFallbackActions(true);
         const newHistoryEntry = {
           id: `hist_${Date.now()}`,
           timestamp: new Date().toISOString(),
@@ -605,21 +643,15 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
         setSettings(updatedSettings);
         setSendNotice({
           type: 'error',
-          message: result.isAuthExpired
-            ? 'Your Gmail authorization session expired. Tap "Send Backup Email Now" to refresh or use Email App / Share Sheet below.'
-            : result.isNetworkError
-            ? result.error || 'Could not reach Gmail servers right now. Use Email App / Share Sheet or Download .JSON Backup below.'
-            : `Failed to send backup: ${result.error}`,
+          message: result.error || 'Failed to send backup email. Tap Refresh to re-authorize or use Share / Send via Gmail App below.',
         });
-        if (result.isAuthExpired || result.isNetworkError) {
-          setShowPopupFallbackActions(true);
-        }
         if (onNotification) {
           onNotification(`Failed to send backup email: ${result.error}`, 'error');
         }
       }
     } catch (err: any) {
       console.error('Error sending backup email:', err);
+      setShowPopupFallbackActions(true);
       setSendNotice({
         type: 'error',
         message: err?.message || 'An error occurred while preparing or sending the backup.',
@@ -707,8 +739,19 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
                 )}
                 <span className="flex-1">{sendNotice.message}</span>
               </div>
-              {showPopupFallbackActions && (
+              {(showPopupFallbackActions || needsAuthRefresh) && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {needsAuthRefresh && (
+                    <button
+                      type="button"
+                      onClick={() => handleConnectGmail(false, true)}
+                      disabled={isConnecting || isSending}
+                      className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isConnecting ? 'animate-spin' : ''}`} />
+                      <span>Refresh Gmail Auth</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleFallbackEmailAppShare}
@@ -716,7 +759,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
                     className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>Send via Email App / Share Sheet</span>
+                    <span>Share / Send via Gmail App</span>
                   </button>
                   <button
                     type="button"
@@ -842,7 +885,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
                 </span>
               ) : settings.enabled && isCurrentRecipientConfirmed ? (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-bold flex items-center gap-1">
-                  ● Auto-Backup Active{settings.lastQueuedDate === new Date().toISOString().slice(0, 10) ? ' • Queued Today' : ''}
+                  ● Auto-Backup Active{settings.lastQueuedDate === getLocalBackupDateString() ? ' • Queued Today' : ''}
                 </span>
               ) : (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-bold">
@@ -864,7 +907,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    onClick={() => handleConnectGmail(false)}
+                    onClick={() => handleConnectGmail(false, true)}
                     disabled={isConnecting}
                     className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg border border-slate-700 transition flex items-center gap-1 cursor-pointer"
                   >
@@ -894,7 +937,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
                 <p className="text-xs text-slate-300 leading-relaxed">
                   {settings.enabled && isCurrentRecipientConfirmed
                     ? `Daily snapshots run silently in the background for ${trimmedRecipient}${
-                        settings.lastQueuedDate === new Date().toISOString().slice(0, 10)
+                        settings.lastQueuedDate === getLocalBackupDateString()
                           ? ` (today's snapshot queued safely).`
                           : '.'
                       } Connect Gmail anytime for direct background email delivery.`
@@ -1145,43 +1188,50 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-6 py-4 bg-slate-950 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <button
-            type="button"
-            data-feedback="backup"
-            onClick={handleDownloadBackupLocally}
-            disabled={isExportBusy}
-            aria-busy={isActionActive('backup-json')}
-            className="w-full sm:w-auto px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-60 text-white text-xs font-extrabold rounded-xl border border-emerald-400/70 ring-2 ring-emerald-400/35 shadow-lg shadow-emerald-600/25 transition flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed active:scale-95"
-          >
-            {isActionActive('backup-json') ? (
-              <DownProgressLabel text="JSON..." />
-            ) : (
-              <>
-                <Download className="w-3.5 h-3.5 text-amber-200" />
-                <span>Download .JSON Backup</span>
-              </>
-            )}
-          </button>
+        <div className="px-6 py-4 bg-slate-950 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              data-feedback="backup"
+              onClick={handleDownloadBackupLocally}
+              disabled={isExportBusy}
+              aria-busy={isActionActive('backup-json')}
+              className="flex-1 sm:flex-initial px-3.5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-60 text-white text-xs font-extrabold rounded-xl border border-emerald-400/70 shadow-lg shadow-emerald-600/20 transition flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed active:scale-95"
+            >
+              {isActionActive('backup-json') ? (
+                <DownProgressLabel text="JSON..." />
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5 text-amber-200" />
+                  <span>Download .JSON</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              data-feedback="backup"
+              onClick={handleFallbackEmailAppShare}
+              disabled={isSending}
+              className="flex-1 sm:flex-initial px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sky-300 text-xs font-bold rounded-xl border border-slate-700 transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+              title="Share .JSON + .CSV via device Share Sheet or open in your Gmail / Email app"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Share / Send via Gmail App</span>
+            </button>
+          </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-slate-400 hover:text-white text-xs font-bold transition cursor-pointer"
+              className="px-3.5 py-2 text-slate-400 hover:text-white text-xs font-bold transition cursor-pointer"
             >
               Close
             </button>
             <button
               type="button"
               data-feedback="backup"
-              onClick={() => {
-                if (isCurrentRecipientConfirmed) {
-                  executeSendBackupEmail();
-                } else {
-                  setShowConfirmSendDialog(true);
-                }
-              }}
+              onClick={() => setShowConfirmSendDialog(true)}
               disabled={isSending || isConnecting}
               className="flex-1 sm:flex-initial px-5 py-2.5 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 disabled:opacity-50 text-white text-xs font-extrabold rounded-xl border border-sky-300/60 ring-2 ring-sky-400/35 shadow-lg shadow-sky-600/30 transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
             >
@@ -1206,13 +1256,14 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
               </div>
 
               <p className="text-xs text-slate-300 leading-relaxed">
-                Are you sure you want to send the complete store database backup to <b>{recipientInput.trim() || settings.recipientEmail}</b>?
+                Send the complete store backup email to <b>{recipientInput.trim() || settings.recipientEmail || accountEmail}</b> via Gmail?
               </p>
 
               <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 text-[11px] text-slate-400 space-y-1 font-mono">
                 <div>• Products Included: <b>{products.length}</b></div>
                 <div>• Sales Transactions: <b>{transactions.length}</b></div>
-                <div>• Attachment: <code>Rofani_Store_Backup_{new Date().toISOString().slice(0, 10)}.json</code></div>
+                <div>• JSON: <code>Rofani_Store_Backup_{getLocalBackupDateString()}.json</code></div>
+                <div>• CSV: <code>Rofani_Store_Summary_{getLocalBackupDateString()}.csv</code></div>
               </div>
 
               <div className="flex justify-end gap-2 pt-2">

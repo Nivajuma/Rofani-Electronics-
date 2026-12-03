@@ -158,12 +158,19 @@ export function sanitizeStoreSlug(storeName: string): string {
   return clean || 'RofaniPOS';
 }
 
+export function getLocalBackupDateString(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function getStoreBackupFileName(
   storeName: string,
   ext: 'json' | 'csv' = 'json',
   prefix: 'RofaniPOS_Backup' | 'RofaniPOS_Summary' = 'RofaniPOS_Backup'
 ): string {
-  const datePart = new Date().toISOString().slice(0, 10);
+  const datePart = getLocalBackupDateString();
   const storeSlug = sanitizeStoreSlug(storeName);
   return `${prefix}_${storeSlug}_${datePart}.${ext}`;
 }
@@ -462,14 +469,30 @@ export async function shareOrEmailStoreBackup(params: {
     `Keep this ${fileName} file safe. You can restore it anytime from Settings → Data Settings, Sync & Backups → Restore from File.`,
   ].join('\n');
 
+  const csvFileName = getStoreBackupFileName(payload.storeInfo.storeName, 'csv', 'RofaniPOS_Summary');
+  const csvString = buildHumanReadableStoreSummaryCSV(emailSafePayload);
+
   if (preferNativeShare && typeof File !== 'undefined') {
     const backupFile = new File([jsonString], fileName, { type: 'application/json' });
-    if (canUseNativeFileShare(backupFile)) {
+    const csvFile = new File([csvString], csvFileName, { type: 'text/csv;charset=utf-8' });
+    const canShareBoth =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.canShare === 'function' &&
+      (() => {
+        try {
+          return navigator.canShare({ files: [backupFile, csvFile] });
+        } catch {
+          return false;
+        }
+      })();
+    const filesToShare = canShareBoth ? [backupFile, csvFile] : [backupFile];
+
+    if (canShareBoth || canUseNativeFileShare(backupFile)) {
       try {
         await navigator.share({
           title: `Rofani POS Backup • ${payload.storeInfo.storeName} (${dateReadable})`,
           text: summaryText,
-          files: [backupFile],
+          files: filesToShare,
         });
         recordLastBackupMeta({
           timestamp: new Date().toISOString(),

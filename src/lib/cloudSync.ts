@@ -3727,6 +3727,7 @@ export async function updateStoreProfileDetails(
       | 'backupEmail'
       | 'backupEmailConfirmed'
       | 'emailAutoBackupEnabled'
+      | 'lastAutoBackupDate'
       | 'dismissedBackupBannerDate'
       | 'isMultiBranch'
       | 'businessGroupId'

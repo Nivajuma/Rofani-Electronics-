@@ -8,85 +8,99 @@ import {
 import { auth, getFirebaseAuthConsoleUrl } from './firebase';
 import { resolveTenantStorageKey, readTenantStorageRaw } from '../utils/tenantScope';
 import { formatMoney } from '../utils/currency';
+import {
+  buildCompleteStoreBackupPayload,
+  buildHumanReadableStoreSummaryCSV,
+  getLocalBackupDateString,
+} from '../utils/storeBackup';
 
 export const GMAIL_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
 ];
 
-function createGmailProvider(options?: { loginHint?: string; forceSelectAccount?: boolean }) {
+export const BACKUP_EMAIL_SENT_EVENT = 'rofani:backup-email-sent';
+
+export function emitBackupEmailSentEvent(detail: {
+  timestamp: string;
+  dateKey: string;
+  recipientEmail: string;
+}): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(BACKUP_EMAIL_SENT_EVENT, { detail }));
+  } catch {
+    // Ignore restricted environments
+  }
+}
+
+function createGmailProvider(options?: {
+  loginHint?: string;
+  forceSelectAccount?: boolean;
+  forceConsent?: boolean;
+}) {
   const nextProvider = new GoogleAuthProvider();
   GMAIL_SCOPES.forEach((scope) => nextProvider.addScope(scope));
-  if (options?.forceSelectAccount) {
-    nextProvider.setCustomParameters({ prompt: 'select_account' });
+  const customParams: Record<string, string> = {
+    include_granted_scopes: 'true',
+  };
+  if (options?.forceConsent && options?.forceSelectAccount) {
+    customParams.prompt = 'select_account consent';
+  } else if (options?.forceConsent) {
+    customParams.prompt = 'consent';
+  } else if (options?.forceSelectAccount) {
+    customParams.prompt = 'select_account';
   } else {
     const hint = (options?.loginHint || auth.currentUser?.email || '').trim();
     if (hint) {
-      nextProvider.setCustomParameters({ login_hint: hint });
+      customParams.login_hint = hint;
     } else {
-      nextProvider.setCustomParameters({ prompt: 'select_account' });
+      customParams.prompt = 'select_account';
     }
   }
+  nextProvider.setCustomParameters(customParams);
   return nextProvider;
 }
 
-// Session-scoped token cache (in-memory + sessionStorage with 50m TTL; never stored in localStorage)
-const SESSION_TOKEN_KEY = 'rofani_gmail_session_token_v1';
+// Strict in-memory token cache (never stored in localStorage or sessionStorage)
 let cachedAccessToken: string | null = null;
 let cachedTokenExpiresAt = 0;
 let cachedGmailEmail: string | null = null;
 let isSigningIn = false;
+let authListenerInitialized = false;
 
-function persistSessionToken(token: string | null, email?: string | null) {
-  cachedAccessToken = token;
-  cachedGmailEmail = email ? email.trim() : null;
-  cachedTokenExpiresAt = token ? Date.now() + 50 * 60 * 1000 : 0;
-  try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return;
-    if (!token) {
-      window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
-    } else {
-      window.sessionStorage.setItem(
-        SESSION_TOKEN_KEY,
-        JSON.stringify({
-          token,
-          email: cachedGmailEmail,
-          expiresAt: cachedTokenExpiresAt,
-        })
-      );
-    }
-  } catch {
-    // Ignore restricted storage contexts
-  }
+function setInMemoryToken(
+  token: string | null,
+  email?: string | null,
+  expiresInSeconds = 50 * 60
+) {
+  cachedAccessToken = token ? token.trim() : null;
+  cachedGmailEmail = token ? (email ? email.trim() : cachedGmailEmail) : null;
+  cachedTokenExpiresAt = token
+    ? Date.now() + Math.max(60, expiresInSeconds) * 1000
+    : 0;
 }
 
-function hydrateSessionToken(): string | null {
-  if (cachedAccessToken && Date.now() < cachedTokenExpiresAt) {
-    return cachedAccessToken;
+function getValidInMemoryToken(): string | null {
+  if (!cachedAccessToken) return null;
+  if (cachedTokenExpiresAt > 0 && Date.now() >= cachedTokenExpiresAt) {
+    setInMemoryToken(null);
+    return null;
   }
+  return cachedAccessToken;
+}
+
+function ensureAuthSignOutClearListener() {
+  if (authListenerInitialized) return;
+  authListenerInitialized = true;
   try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return null;
-    const raw = window.sessionStorage.getItem(SESSION_TOKEN_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed.token === 'string' &&
-      parsed.token.length > 0 &&
-      typeof parsed.expiresAt === 'number' &&
-      Date.now() < parsed.expiresAt
-    ) {
-      cachedAccessToken = parsed.token;
-      cachedTokenExpiresAt = parsed.expiresAt;
-      cachedGmailEmail = typeof parsed.email === 'string' ? parsed.email : null;
-      return cachedAccessToken;
-    }
-    window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    onAuthStateChanged(auth, (user: User | null) => {
+      if (!user && !isSigningIn) {
+        setInMemoryToken(null);
+      }
+    });
   } catch {
-    // Ignore parse errors
+    // Ignore if Firebase Auth is not ready yet
   }
-  cachedAccessToken = null;
-  cachedTokenExpiresAt = 0;
-  return null;
 }
 
 // Initialize Auth listener to clear token on sign-out
@@ -94,13 +108,16 @@ export const initGmailAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
+  authListenerInitialized = true;
   return onAuthStateChanged(auth, async (user: User | null) => {
-    const activeToken = hydrateSessionToken();
+    const activeToken = getValidInMemoryToken();
     if (user && activeToken) {
       if (onAuthSuccess) onAuthSuccess(user, activeToken);
     } else if (!isSigningIn && user === null) {
-      persistSessionToken(null);
+      setInMemoryToken(null);
       if (onAuthFailure) onAuthFailure();
+    } else if (!activeToken && onAuthFailure) {
+      onAuthFailure();
     }
   });
 };
@@ -109,7 +126,9 @@ export const initGmailAuth = (
 export const signInWithGoogleForGmail = async (options?: {
   loginHint?: string;
   forceSelectAccount?: boolean;
+  forceConsent?: boolean;
 }): Promise<{ user: User; accessToken: string }> => {
+  ensureAuthSignOutClearListener();
   try {
     isSigningIn = true;
     const activeProvider = createGmailProvider(options);
@@ -142,10 +161,12 @@ export const signInWithGoogleForGmail = async (options?: {
     const token = credential?.accessToken;
 
     if (!token) {
-      throw new Error('Google Auth succeeded but no Gmail access token was returned. Please try "Switch Account" or allow Gmail send permissions.');
+      throw new Error(
+        'Google Auth succeeded but no Gmail access token was returned. Please tap "Switch Account" or allow Gmail send permissions.'
+      );
     }
 
-    persistSessionToken(token, result.user?.email || options?.loginHint || null);
+    setInMemoryToken(token, result.user?.email || options?.loginHint || null);
     return { user: result.user, accessToken: token };
   } catch (err: any) {
     console.error('Google Gmail Sign-in Error:', err);
@@ -171,8 +192,8 @@ export const signInWithGoogleForGmail = async (options?: {
     ) {
       const popupErr: any = new Error(
         err?.code === 'auth/popup-closed-by-user'
-          ? 'Google authorization popup was closed before completing. You can try again or use Email App / Share Backup below.'
-          : 'Browser popup authorization could not complete here. Allow popups for this site or use Email App / Share Backup below.'
+          ? 'Google authorization popup was closed before completing. You can try again or use Share / Send via Gmail App below.'
+          : 'Browser popup authorization could not complete here. Allow popups for this site or use Share / Send via Gmail App below.'
       );
       popupErr.code = err?.code || 'auth/popup-blocked';
       popupErr.isPopupBlocked = true;
@@ -185,25 +206,108 @@ export const signInWithGoogleForGmail = async (options?: {
 };
 
 export const getGmailAccessToken = (): string | null => {
-  return hydrateSessionToken();
+  ensureAuthSignOutClearListener();
+  return getValidInMemoryToken();
 };
 
 export const getGmailUserEmail = (): string | null => {
-  hydrateSessionToken();
+  getValidInMemoryToken();
   return cachedGmailEmail || auth.currentUser?.email || null;
 };
 
 export const setGmailAccessToken = (token: string | null, email?: string | null) => {
-  persistSessionToken(token, email ?? cachedGmailEmail);
+  ensureAuthSignOutClearListener();
+  setInMemoryToken(token, email ?? cachedGmailEmail);
 };
 
 export const clearGmailAccessToken = () => {
-  persistSessionToken(null);
+  setInMemoryToken(null);
 };
 
 export const logoutGmail = async () => {
-  persistSessionToken(null);
+  setInMemoryToken(null);
   await auth.signOut();
+};
+
+/**
+ * Checks in-memory token expiry and verifies with Google tokeninfo when possible
+ * so expired or scope-missing tokens are detected immediately with an actionable message.
+ */
+export const verifyGmailAccessToken = async (
+  accessToken: string
+): Promise<{
+  valid: boolean;
+  isAuthExpired?: boolean;
+  isMissingScope?: boolean;
+  error?: string;
+}> => {
+  const cleanToken = (accessToken || '').trim();
+  if (!cleanToken) {
+    return {
+      valid: false,
+      isAuthExpired: true,
+      error: 'Gmail session expired — tap Refresh to re-authorize.',
+    };
+  }
+
+  if (cachedAccessToken === cleanToken && cachedTokenExpiresAt > 0 && Date.now() >= cachedTokenExpiresAt - 10_000) {
+    clearGmailAccessToken();
+    return {
+      valid: false,
+      isAuthExpired: true,
+      error: 'Gmail session expired — tap Refresh to re-authorize.',
+    };
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { valid: true };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(cleanToken)}`,
+      { method: 'GET', signal: controller.signal }
+    );
+    if (res.status === 400 || res.status === 401) {
+      clearGmailAccessToken();
+      return {
+        valid: false,
+        isAuthExpired: true,
+        error: 'Gmail session expired — tap Refresh to re-authorize.',
+      };
+    }
+    if (res.ok) {
+      const info = await res.json().catch(() => null);
+      if (info) {
+        const expiresIn = Number(info.expires_in);
+        if (Number.isFinite(expiresIn) && expiresIn > 0 && cachedAccessToken === cleanToken) {
+          cachedTokenExpiresAt = Date.now() + expiresIn * 1000;
+        }
+        const scopeStr = typeof info.scope === 'string' ? info.scope : '';
+        const hasSendScope =
+          scopeStr.includes('https://www.googleapis.com/auth/gmail.send') ||
+          scopeStr.includes('https://mail.google.com/');
+        if (scopeStr && !hasSendScope) {
+          clearGmailAccessToken();
+          return {
+            valid: false,
+            isAuthExpired: true,
+            isMissingScope: true,
+            error:
+              'Gmail send permission was not granted — tap Refresh to re-authorize and allow sending email.',
+          };
+        }
+      }
+    }
+    return { valid: true };
+  } catch {
+    // If tokeninfo endpoint cannot be reached (e.g. network filter), let the direct Gmail API POST run
+    return { valid: true };
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 export interface BackupSettings {
@@ -461,7 +565,17 @@ const uint8ToBase64 = (bytes: Uint8Array): string => {
   return btoa(chunks.join(''));
 };
 
-// Encode UTF-8 strings to Base64URL for Gmail REST API
+// Wrap base64 lines at 76 characters per RFC 2045 MIME specification
+const wrapBase6476 = (b64: string): string => {
+  if (!b64) return '';
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += 76) {
+    lines.push(b64.slice(i, i + 76));
+  }
+  return lines.join('\r\n');
+};
+
+// Encode ASCII/UTF-8 MIME message string to Base64URL for Gmail REST API
 const base64UrlEncode = (str: string): string => {
   const utf8Bytes = new TextEncoder().encode(str);
   const b64 = uint8ToBase64(utf8Bytes);
@@ -476,7 +590,7 @@ const encodeMimeSubject = (subject: string): string => {
   return `=?UTF-8?B?${uint8ToBase64(utf8Bytes)}?=`;
 };
 
-// Send email with attached database JSON backup using Gmail REST API
+// Send email with attached database JSON + optional CSV backup using Gmail REST API
 export const sendBackupEmailViaGmail = async ({
   accessToken,
   recipientEmail,
@@ -484,6 +598,8 @@ export const sendBackupEmailViaGmail = async ({
   htmlContent,
   backupFileName,
   backupJsonString,
+  backupCsvFileName,
+  backupCsvString,
 }: {
   accessToken: string;
   recipientEmail: string;
@@ -491,11 +607,14 @@ export const sendBackupEmailViaGmail = async ({
   htmlContent: string;
   backupFileName: string;
   backupJsonString: string;
+  backupCsvFileName?: string;
+  backupCsvString?: string;
 }): Promise<{
   success: boolean;
   messageId?: string;
   error?: string;
   isAuthExpired?: boolean;
+  isMissingScope?: boolean;
   isNetworkError?: boolean;
 }> => {
   try {
@@ -503,49 +622,79 @@ export const sendBackupEmailViaGmail = async ({
       return {
         success: false,
         isNetworkError: true,
-        error: 'Device is offline. Backup snapshot is saved locally — retry when connected or use Download .JSON Backup.',
+        error:
+          'Device is offline. Tap "Share / Send via Gmail App" or retry once connected.',
       };
     }
 
-    const jsonBytes = new TextEncoder().encode(backupJsonString);
-    // Gmail raw upload limit is ~25 MB after MIME/base64 encoding; guard at 15 MB JSON
-    if (jsonBytes.byteLength > 15 * 1024 * 1024) {
+    const tokenCheck = await verifyGmailAccessToken(accessToken);
+    if (!tokenCheck.valid) {
       return {
         success: false,
-        error: `Backup size (${Math.round(jsonBytes.byteLength / (1024 * 1024))} MB) exceeds Gmail's 25 MB attachment limit. Use "Download .JSON Backup" for full device archive.`,
+        isAuthExpired: true,
+        isMissingScope: tokenCheck.isMissingScope,
+        error: tokenCheck.error || 'Gmail session expired — tap Refresh to re-authorize.',
       };
     }
 
-    const boundary = `====_Boundary_${Date.now()}_====`;
-    const attachmentBase64 = uint8ToBase64(jsonBytes);
+    const encoder = new TextEncoder();
+    const jsonBytes = encoder.encode(backupJsonString);
+    const csvBytes =
+      backupCsvString && backupCsvFileName ? encoder.encode(backupCsvString) : null;
+    const totalRawBytes = jsonBytes.byteLength + (csvBytes ? csvBytes.byteLength : 0);
+
+    // Gmail raw upload limit is ~25 MB after MIME/base64 encoding (~33% overhead); guard at 17 MB raw
+    if (totalRawBytes > 17 * 1024 * 1024) {
+      return {
+        success: false,
+        error: `Backup size (${Math.round(totalRawBytes / (1024 * 1024))} MB) exceeds Gmail's 25 MB attachment limit. Use "Download .JSON Backup" for the full archive.`,
+      };
+    }
+
+    const boundary = `====_RofaniPOS_${Date.now()}_${Math.random().toString(36).slice(2, 8)}_====`;
+    const htmlBase64 = wrapBase6476(uint8ToBase64(encoder.encode(htmlContent)));
+    const jsonAttachmentBase64 = wrapBase6476(uint8ToBase64(jsonBytes));
 
     const messageParts = [
-      `To: ${recipientEmail}`,
+      `To: ${recipientEmail.trim()}`,
       `Subject: ${encodeMimeSubject(subject)}`,
       'MIME-Version: 1.0',
       `Content-Type: multipart/mixed; boundary="${boundary}"`,
       '',
       `--${boundary}`,
       'Content-Type: text/html; charset="UTF-8"',
-      'Content-Transfer-Encoding: 8bit',
+      'Content-Transfer-Encoding: base64',
       '',
-      htmlContent,
+      htmlBase64,
       '',
       `--${boundary}`,
       `Content-Type: application/json; name="${backupFileName}"`,
       'Content-Transfer-Encoding: base64',
       `Content-Disposition: attachment; filename="${backupFileName}"`,
       '',
-      attachmentBase64,
-      '',
-      `--${boundary}--`,
+      jsonAttachmentBase64,
     ];
+
+    if (csvBytes && backupCsvFileName) {
+      const csvAttachmentBase64 = wrapBase6476(uint8ToBase64(csvBytes));
+      messageParts.push(
+        '',
+        `--${boundary}`,
+        `Content-Type: text/csv; charset="UTF-8"; name="${backupCsvFileName}"`,
+        'Content-Transfer-Encoding: base64',
+        `Content-Disposition: attachment; filename="${backupCsvFileName}"`,
+        '',
+        csvAttachmentBase64
+      );
+    }
+
+    messageParts.push('', `--${boundary}--`, '');
 
     const rawMessage = messageParts.join('\r\n');
     const encodedRaw = base64UrlEncode(rawMessage);
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20000);
+    const timeoutId = setTimeout(() => controller.abort(), 35000);
     let response: Response;
     try {
       response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
@@ -563,31 +712,91 @@ export const sendBackupEmailViaGmail = async ({
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
-      const errMsg = errData?.error?.message || `Gmail API returned HTTP ${response.status}`;
-      const isAuthExpired = response.status === 401;
-      if (isAuthExpired) {
+      const rawApiMsg = String(errData?.error?.message || '');
+      const reason = String(errData?.error?.errors?.[0]?.reason || '');
+
+      if (response.status === 401) {
         clearGmailAccessToken();
+        return {
+          success: false,
+          isAuthExpired: true,
+          error: 'Gmail session expired — tap Refresh to re-authorize.',
+        };
       }
-      return { success: false, error: errMsg, isAuthExpired };
+
+      const isScopeError =
+        response.status === 403 &&
+        /insufficient|scope|permission/i.test(`${rawApiMsg} ${reason}`);
+      if (isScopeError) {
+        clearGmailAccessToken();
+        return {
+          success: false,
+          isAuthExpired: true,
+          isMissingScope: true,
+          error:
+            'Gmail send permission missing — tap Refresh to re-authorize and tick "Send email on your behalf".',
+        };
+      }
+
+      if (response.status === 403) {
+        return {
+          success: false,
+          error: rawApiMsg
+            ? `Gmail API blocked request (403): ${rawApiMsg}`
+            : 'Gmail API returned 403 Forbidden. Tap Refresh or use Share / Send via Gmail App below.',
+        };
+      }
+
+      return {
+        success: false,
+        error: rawApiMsg
+          ? `Gmail API error (${response.status}): ${rawApiMsg}`
+          : `Gmail API returned HTTP ${response.status}`,
+      };
     }
 
-    const resData = await response.json();
+    const resData = await response.json().catch(() => ({}));
     return { success: true, messageId: resData?.id };
   } catch (err: any) {
     const msg = String(err?.message || '');
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const isTimeout = err?.name === 'AbortError' || /aborted/i.test(msg);
     const isNetworkError =
-      (typeof navigator !== 'undefined' && !navigator.onLine) ||
+      isOffline ||
+      isTimeout ||
       err?.name === 'TypeError' ||
-      err?.name === 'AbortError' ||
-      /failed to fetch|networkerror|load failed|network request failed|aborted/i.test(msg);
+      /failed to fetch|networkerror|load failed|network request failed/i.test(msg);
 
     console.warn('[Gmail Backup Dispatch Notice]:', msg || err);
+
+    if (isOffline) {
+      return {
+        success: false,
+        isNetworkError: true,
+        error:
+          'Your device is offline. Retry when online or tap "Share / Send via Gmail App" below.',
+      };
+    }
+    if (isTimeout) {
+      return {
+        success: false,
+        isNetworkError: true,
+        error:
+          'Upload to Gmail timed out after 35s. Check your connection or tap "Share / Send via Gmail App" below.',
+      };
+    }
+    if (isNetworkError) {
+      return {
+        success: false,
+        isNetworkError: true,
+        error: `Could not connect to Gmail API (${msg || 'request blocked by network or browser extension'}). Tap "Share / Send via Gmail App" below.`,
+      };
+    }
+
     return {
       success: false,
-      isNetworkError,
-      error: isNetworkError
-        ? 'Could not reach Gmail servers right now (offline or blocked in preview). Your backup is saved locally — use Email App / Share Sheet or Download .JSON Backup.'
-        : msg || 'Unknown network error',
+      isNetworkError: false,
+      error: msg || 'Unexpected error while dispatching email backup.',
     };
   }
 };
@@ -603,6 +812,7 @@ export interface BuildBackupParams {
   cashTransactions?: any[];
   allUsers?: any[];
   storeName?: string;
+  storeId?: string;
 }
 
 export const buildAndDispatchStoreBackup = async ({
@@ -616,12 +826,14 @@ export const buildAndDispatchStoreBackup = async ({
   cashTransactions = [],
   allUsers = [],
   storeName = 'Rofani POS',
+  storeId,
 }: BuildBackupParams): Promise<{
   success: boolean;
   messageId?: string;
   fileSizeKB?: number;
   error?: string;
   isAuthExpired?: boolean;
+  isMissingScope?: boolean;
   isNetworkError?: boolean;
 }> => {
   try {
@@ -633,8 +845,9 @@ export const buildAndDispatchStoreBackup = async ({
     const safeCashTransactions = Array.isArray(cashTransactions) ? cashTransactions.filter(Boolean) : [];
     const safeUsers = Array.isArray(allUsers) ? allUsers.filter(Boolean) : [];
 
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const friendlyDate = new Date().toLocaleDateString('en-GB', {
+    const now = new Date();
+    const todayStr = getLocalBackupDateString(now);
+    const friendlyDate = now.toLocaleDateString('en-GB', {
       weekday: 'long',
       year: 'numeric',
       month: 'long',
@@ -654,8 +867,9 @@ export const buildAndDispatchStoreBackup = async ({
       app: 'Rofani POS',
       version: '2.5.0',
       exportType: 'daily_email_auto_backup',
+      storeId: storeId || undefined,
       storeName,
-      exportedAt: new Date().toISOString(),
+      exportedAt: now.toISOString(),
       summary: {
         totalProducts: safeProducts.length,
         totalTransactions: safeTransactions.length,
@@ -689,8 +903,27 @@ export const buildAndDispatchStoreBackup = async ({
     const compactJson = JSON.stringify(payload);
     const jsonString =
       compactJson.length > 2 * 1024 * 1024 ? compactJson : JSON.stringify(payload, null, 2);
-    const fileSizeKB = Math.round(new Blob([jsonString]).size / 1024);
+
+    const csvPayload = buildCompleteStoreBackupPayload({
+      storeId,
+      storeName,
+      accountEmail: recipientEmail,
+      products: safeProducts,
+      categories: [],
+      transactions: safeTransactions,
+      customers: safeCustomers,
+      suppliers: safeSuppliers,
+      expenses: safeExpenses,
+      attendanceRecords: [],
+      allUsers: safeUsers,
+    });
+    const csvString = buildHumanReadableStoreSummaryCSV(csvPayload);
+
+    const totalSizeKB = Math.round(
+      (new Blob([jsonString]).size + new Blob([csvString]).size) / 1024
+    );
     const fileName = `Rofani_Store_Backup_${todayStr}.json`;
+    const csvFileName = `Rofani_Store_Summary_${todayStr}.csv`;
     const subject = `ROFANI POS Daily Backup • ${todayStr} (${safeProducts.length} Items)`;
 
     const htmlBody = `
@@ -722,7 +955,7 @@ export const buildAndDispatchStoreBackup = async ({
           <p style="font-size: 14px; line-height: 1.5; color: #e2e8f0;">
             Hello Store Owner,
             <br><br>
-            Your daily store data backup for <b>${friendlyDate}</b> has been compiled and is securely attached to this email as a verified JSON database backup file.
+            Your daily store data backup for <b>${friendlyDate}</b> has been compiled and is securely attached to this email as verified <b>.json</b> and <b>.csv</b> backup files.
           </p>
           <div class="stats-grid">
             <div class="stat-box">
@@ -743,9 +976,10 @@ export const buildAndDispatchStoreBackup = async ({
             </div>
           </div>
           <div style="background-color: #022c22; border: 1px solid #059669; border-radius: 10px; padding: 14px; margin-top: 16px;">
-            <div style="font-size: 12px; font-weight: bold; color: #34d399;">✓ Backup File Attached: ${fileName} (${fileSizeKB} KB)</div>
+            <div style="font-size: 12px; font-weight: bold; color: #34d399;">✓ Backup Files Attached (${totalSizeKB} KB):</div>
             <div style="font-size: 11px; color: #a7f3d0; margin-top: 4px;">
-              Contains complete verified records for Products, Inventory, Sales Transactions, Customers, Suppliers, and Expenses.
+              • <code>${fileName}</code> (Full Restore Snapshot)<br>
+              • <code>${csvFileName}</code> (Spreadsheet Inventory &amp; Sales Report)
             </div>
           </div>
           <div class="footer">
@@ -764,18 +998,21 @@ export const buildAndDispatchStoreBackup = async ({
       htmlContent: htmlBody,
       backupFileName: fileName,
       backupJsonString: jsonString,
+      backupCsvFileName: csvFileName,
+      backupCsvString: csvString,
     });
 
     const existingHistory = Array.isArray(getBackupSettings().history) ? getBackupSettings().history : [];
 
     if (sendRes.success) {
+      const sentTimestamp = new Date().toISOString();
       const historyEntry = {
         id: `hist_${Date.now()}`,
-        timestamp: new Date().toISOString(),
+        timestamp: sentTimestamp,
         recipient: recipientEmail,
         productsCount: safeProducts.length,
         transactionsCount: safeTransactions.length,
-        fileSizeKB,
+        fileSizeKB: totalSizeKB,
         status: 'success' as const,
         message: `Delivered via Gmail (ID: ${String(sendRes.messageId || '').slice(0, 8) || 'verified'})`,
       };
@@ -788,7 +1025,12 @@ export const buildAndDispatchStoreBackup = async ({
         lastSentMessage: `Successfully emailed to ${recipientEmail}`,
         history: [historyEntry, ...existingHistory.slice(0, 19)],
       });
-      return { success: true, messageId: sendRes.messageId, fileSizeKB };
+      emitBackupEmailSentEvent({
+        timestamp: sentTimestamp,
+        dateKey: todayStr,
+        recipientEmail,
+      });
+      return { success: true, messageId: sendRes.messageId, fileSizeKB: totalSizeKB };
     } else {
       const historyEntry = {
         id: `hist_${Date.now()}`,
@@ -796,7 +1038,7 @@ export const buildAndDispatchStoreBackup = async ({
         recipient: recipientEmail,
         productsCount: safeProducts.length,
         transactionsCount: safeTransactions.length,
-        fileSizeKB,
+        fileSizeKB: totalSizeKB,
         status: 'failed' as const,
         message: sendRes.error || 'Failed to send',
       };
@@ -810,6 +1052,7 @@ export const buildAndDispatchStoreBackup = async ({
         success: false,
         error: sendRes.error,
         isAuthExpired: sendRes.isAuthExpired,
+        isMissingScope: sendRes.isMissingScope,
         isNetworkError: sendRes.isNetworkError,
       };
     }
@@ -817,3 +1060,4 @@ export const buildAndDispatchStoreBackup = async ({
     return { success: false, error: err?.message || 'Failed to compile or send backup' };
   }
 };
+

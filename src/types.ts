@@ -905,6 +905,7 @@ export interface StoreSubscriptionProfile {
   backupEmail?: string;
   backupEmailConfirmed?: boolean;
   emailAutoBackupEnabled?: boolean;
+  lastAutoBackupDate?: string;
   dismissedBackupBannerDate?: string;
   isMultiBranch?: boolean;
   businessGroupId?: string;

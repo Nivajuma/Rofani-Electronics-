@@ -40,6 +40,7 @@ import {
   RATE_LIMIT_SCANNER_MESSAGE,
 } from '../../utils/aiErrorHandling';
 import { useItemSettings } from '../../utils/itemSettings';
+import { useShopFeatures } from '../../utils/shopFeatures';
 import { findConflictingProductWithImage } from '../../utils/productImages';
 import { safeGetJSON, safeSetJSON, safeRemove } from '../../utils/safeStorage';
 import { useI18n } from '../../utils/i18n';
@@ -116,12 +117,21 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const businessTypeConfig = getBusinessTypeConfig(businessType);
   const [itemSettings] = useItemSettings(activeStoreId);
+  const [shopFeatures] = useShopFeatures(activeStoreId);
 
-  const showImageUI = itemSettings.enableProductImages;
-  const showBarcodeUI = itemSettings.barcodeScanning;
-  const showExpiryUI = itemSettings.trackExpiryDate;
+  const showImageUI = shopFeatures.enableProductImages;
+  const showBarcodeUI = shopFeatures.enableBarcodeScanner;
+  const showExpiryUI = shopFeatures.enableExpiryManagement;
+  const showWholesaleUI = shopFeatures.enableWholesalePricing;
+  const showTaxUI = shopFeatures.enableTax;
   const autoZeroMargin = itemSettings.autoSetSellingPriceZeroMargin;
-  const canSellBelowCost = itemSettings.canSellBelowBuyingPrice;
+  const autoMarkupEnabled = !autoZeroMargin && shopFeatures.enableAutoMarkupPercent;
+  const configuredDefaultMargin = autoZeroMargin
+    ? 0
+    : autoMarkupEnabled
+    ? Math.max(0, Number(shopFeatures.autoMarkupPercent) || 0)
+    : 30;
+  const canSellBelowCost = shopFeatures.allowSellBelowBuyingPrice;
 
   const consolidatedCategories = React.useMemo(() => {
     const categoryMap = new Map<string, Set<string>>();
@@ -308,14 +318,16 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
           initialProduct.sellingPrice === 0 || (initialProduct.sellingPrice as any) === '0'
             ? ('' as any)
             : initialProduct.sellingPrice,
+        wholesalePrice:
+          initialProduct.wholesalePrice === 0 || (initialProduct.wholesalePrice as any) === '0'
+            ? ('' as any)
+            : initialProduct.wholesalePrice,
         profitMargin:
           initialProduct.profitMargin !== undefined
             ? initialProduct.profitMargin
             : initialProduct.costPrice && initialProduct.costPrice > 0 && initialProduct.sellingPrice
             ? Math.round(((initialProduct.sellingPrice - initialProduct.costPrice) / initialProduct.costPrice) * 100)
-            : autoZeroMargin
-            ? 0
-            : 30,
+            : configuredDefaultMargin,
         stockQuantity:
           initialProduct.stockQuantity === 0 || (initialProduct.stockQuantity as any) === '0'
             ? ('' as any)
@@ -345,7 +357,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         description: '',
         costPrice: '' as any,
         sellingPrice: '' as any,
-        profitMargin: autoZeroMargin ? 0 : 30,
+        wholesalePrice: '' as any,
+        profitMargin: configuredDefaultMargin,
         stockQuantity: '' as any,
         minStockAlert: '' as any,
         unit: businessTypeConfig.defaultUnit || 'pcs',
@@ -1194,13 +1207,17 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     setProductFormError(null);
 
     const parsedMarginNum = parseFloat(String(editingProduct.profitMargin));
-    const safeDefaultMargin = autoZeroMargin ? 0 : 30;
+    const safeDefaultMargin = configuredDefaultMargin;
     const computedMargin =
       finalCost > 0 && finalSelling > 0
         ? Math.round(((finalSelling - finalCost) / finalCost) * 100)
         : Number.isFinite(parsedMarginNum)
         ? parsedMarginNum
         : safeDefaultMargin;
+
+    const finalWholesale = showWholesaleUI
+      ? parseNum(editingProduct.wholesalePrice, 0)
+      : Number(editingProduct.wholesalePrice) || 0;
 
     const enteredStock = parseIntNum(editingProduct.stockQuantity, 0);
     const finalStock =
@@ -1221,6 +1238,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       supplierName: finalSupplierName,
       costPrice: finalCost,
       sellingPrice: finalSelling,
+      wholesalePrice: finalWholesale > 0 ? finalWholesale : undefined,
       profitMargin: computedMargin,
       stockQuantity: finalStock,
       minStockAlert: parseIntNum(editingProduct.minStockAlert, 0),
@@ -2018,7 +2036,13 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                       const costNum = parseFloat(val);
                       const validCost = isNaN(costNum) ? ('' as any) : costNum;
                       const rawMargin = parseFloat(String(editingProduct.profitMargin));
-                      const margin = autoZeroMargin ? 0 : Number.isFinite(rawMargin) ? rawMargin : 30;
+                      const margin = autoZeroMargin
+                        ? 0
+                        : autoMarkupEnabled
+                        ? configuredDefaultMargin
+                        : Number.isFinite(rawMargin)
+                        ? rawMargin
+                        : configuredDefaultMargin;
                       const newSelling =
                         typeof validCost === 'number' && validCost > 0
                           ? autoZeroMargin
@@ -2031,7 +2055,11 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                               ...prev,
                               costPrice: val as any,
                               sellingPrice: newSelling,
-                              profitMargin: autoZeroMargin ? 0 : prev.profitMargin,
+                              profitMargin: autoZeroMargin
+                                ? 0
+                                : autoMarkupEnabled
+                                ? configuredDefaultMargin
+                                : prev.profitMargin,
                             }
                           : prev
                       );
@@ -2044,7 +2072,13 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                         const parsed = parseFloat(val);
                         const validCost = isNaN(parsed) || parsed === 0 ? ('' as any) : Math.max(0, parsed);
                         const rawMargin = parseFloat(String(editingProduct.profitMargin));
-                        const margin = autoZeroMargin ? 0 : Number.isFinite(rawMargin) ? rawMargin : 30;
+                        const margin = autoZeroMargin
+                          ? 0
+                          : autoMarkupEnabled
+                          ? configuredDefaultMargin
+                          : Number.isFinite(rawMargin)
+                          ? rawMargin
+                          : configuredDefaultMargin;
                         const newSelling =
                           typeof validCost === 'number' && validCost > 0
                             ? autoZeroMargin
@@ -2057,7 +2091,11 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                                 ...prev,
                                 costPrice: validCost,
                                 sellingPrice: newSelling,
-                                profitMargin: autoZeroMargin ? 0 : prev.profitMargin,
+                                profitMargin: autoZeroMargin
+                                  ? 0
+                                  : autoMarkupEnabled
+                                  ? configuredDefaultMargin
+                                  : prev.profitMargin,
                               }
                             : prev
                         );
@@ -2106,7 +2144,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                       <input
                         type="number"
                         step="1"
-                        placeholder={autoZeroMargin ? '0' : '30'}
+                        placeholder={String(configuredDefaultMargin)}
                         value={
                           editingProduct.profitMargin === null ||
                           editingProduct.profitMargin === undefined ||
@@ -2141,9 +2179,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                           editingProduct.profitMargin !== null &&
                           (editingProduct.profitMargin as any) !== ''
                             ? editingProduct.profitMargin
-                            : autoZeroMargin
-                            ? 0
-                            : 30}
+                            : configuredDefaultMargin}
                           %
                         </span>
                       </div>
@@ -2153,7 +2189,9 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
                 {/* Selling Price */}
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Selling Price ({symbol})</label>
+                  <label className="block text-slate-300 font-semibold mb-1">
+                    {showWholesaleUI ? `Retail Selling Price (${symbol})` : `Selling Price (${symbol})`}
+                  </label>
                   <input
                     type="number"
                     step="1"
@@ -2179,7 +2217,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                       const sellingNum = parseFloat(val) || 0;
                       const cost = parseFloat(String(editingProduct.costPrice)) || 0;
                       const existingMargin = parseFloat(String(editingProduct.profitMargin));
-                      const fallbackMargin = Number.isFinite(existingMargin) ? existingMargin : autoZeroMargin ? 0 : 30;
+                      const fallbackMargin = Number.isFinite(existingMargin) ? existingMargin : configuredDefaultMargin;
                       const newMargin = cost > 0 ? Math.round(((sellingNum - cost) / cost) * 100) : fallbackMargin;
                       setEditingProduct((prev) =>
                         prev ? { ...prev, sellingPrice: val as any, profitMargin: newMargin } : prev
@@ -2194,7 +2232,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                         const validSelling = isNaN(parsed) || parsed === 0 ? ('' as any) : Math.max(0, parsed);
                         const cost = parseFloat(String(editingProduct.costPrice)) || 0;
                         const existingMargin = parseFloat(String(editingProduct.profitMargin));
-                        const fallbackMargin = Number.isFinite(existingMargin) ? existingMargin : autoZeroMargin ? 0 : 30;
+                        const fallbackMargin = Number.isFinite(existingMargin) ? existingMargin : configuredDefaultMargin;
                         const newMargin =
                           cost > 0 && typeof validSelling === 'number'
                             ? Math.round(((validSelling - cost) / cost) * 100)
@@ -2208,6 +2246,51 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   />
                 </div>
 
+                {/* Wholesale Price (only when Wholesale & Retail Pricing is enabled) */}
+                {showWholesaleUI && (
+                  <div>
+                    <label className="block text-amber-300 font-semibold mb-1">
+                      Wholesale Price ({symbol}) <span className="text-[10px] text-slate-500 font-normal">(Optional)</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      placeholder="0"
+                      value={
+                        editingProduct.wholesalePrice === null ||
+                        editingProduct.wholesalePrice === undefined ||
+                        editingProduct.wholesalePrice === 0 ||
+                        (editingProduct.wholesalePrice as any) === '0' ||
+                        (editingProduct.wholesalePrice as any) === ''
+                          ? ''
+                          : editingProduct.wholesalePrice
+                      }
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => {
+                        let val = e.target.value;
+                        if (val === '') {
+                          setEditingProduct((prev) => (prev ? { ...prev, wholesalePrice: '' as any } : prev));
+                          return;
+                        }
+                        val = val.replace(/^0+(?=\d)/, '');
+                        setEditingProduct((prev) => (prev ? { ...prev, wholesalePrice: val as any } : prev));
+                      }}
+                      onBlur={(e) => {
+                        const val = String(e.target.value).trim();
+                        if (val === '' || val === '0') {
+                          setEditingProduct((prev) => (prev ? { ...prev, wholesalePrice: '' as any } : prev));
+                        } else {
+                          const parsed = parseFloat(val);
+                          setEditingProduct((prev) =>
+                            prev ? { ...prev, wholesalePrice: isNaN(parsed) || parsed === 0 ? ('' as any) : Math.max(0, parsed) } : prev
+                          );
+                        }
+                      }}
+                      className="w-full bg-slate-950 border border-amber-800/60 rounded-xl px-3 py-2 font-mono font-bold text-amber-300 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                )}
+
                 {(() => {
                   const previewCost = parseFloat(String(editingProduct.costPrice)) || 0;
                   const previewSell = parseFloat(String(editingProduct.sellingPrice)) || 0;
@@ -2219,7 +2302,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                           <span>
                             {canSellBelowCost
                               ? `Warning: Buying cost (${formatMoney(previewCost)}) is higher than selling price (${formatMoney(previewSell)}). Saving will create a negative profit of -${formatMoney(previewCost - previewSell)} per unit.`
-                              : `Blocked by Item Settings: Buying cost (${formatMoney(previewCost)}) is higher than selling price (${formatMoney(previewSell)}). Increase selling price or lower buying cost before saving.`}
+                              : `Blocked by Shop Guard: Buying cost (${formatMoney(previewCost)}) is higher than selling price (${formatMoney(previewSell)}). Increase selling price or lower buying cost before saving.`}
                           </span>
                         </div>
                       )}
@@ -2227,6 +2310,12 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                         <div className="sm:col-span-2 bg-indigo-950/60 border border-indigo-500/40 rounded-xl px-3 py-2 text-[11px] text-indigo-200 flex items-center gap-2">
                           <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                           <span>Auto 0% Margin is ON: Changing Cost Price automatically sets Selling Price equal to Buying Price (0% margin).</span>
+                        </div>
+                      )}
+                      {autoMarkupEnabled && (
+                        <div className="sm:col-span-2 bg-emerald-950/50 border border-emerald-500/40 rounded-xl px-3 py-2 text-[11px] text-emerald-200 flex items-center gap-2">
+                          <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span>Auto Markup (+{configuredDefaultMargin}%) is ON: Changing Cost Price automatically updates Selling Price with your configured store markup.</span>
                         </div>
                       )}
                     </>
@@ -2405,34 +2494,36 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   </div>
                 )}
 
-                {/* KRA eTIMS Tax Classification Selector */}
-                <div className="sm:col-span-2 bg-slate-950/80 border border-slate-800 p-3.5 rounded-2xl space-y-2">
-                  <label className="block text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                    <Percent className="w-3.5 h-3.5 text-amber-400" />
-                    <span>KRA eTIMS Tax Classification</span>
-                  </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {[
-                      { id: 'Standard VAT (16%)', label: '[ A ] Standard VAT (16%)' },
-                      { id: 'Zero-Rated (0%)', label: '[ B ] Zero-Rated (0%)' },
-                      { id: 'Exempt', label: '[ C ] Exempt' },
-                      { id: 'Turnover Tax / Non-VAT', label: '[ E ] Turnover Tax / Non-VAT' },
-                    ].map((taxOpt) => (
-                      <button
-                        key={taxOpt.id}
-                        type="button"
-                        onClick={() => setEditingProduct({ ...editingProduct, kraTaxType: taxOpt.id as any })}
-                        className={`p-2.5 rounded-xl border text-left text-xs transition cursor-pointer ${
-                          (editingProduct.kraTaxType || 'Standard VAT (16%)') === taxOpt.id
-                            ? 'bg-amber-950/80 text-amber-200 border-amber-500 font-bold shadow-sm'
-                            : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
-                        }`}
-                      >
-                        {taxOpt.label}
-                      </button>
-                    ))}
+                {/* Tax Classification Selector (shown when TAX feature is enabled) */}
+                {showTaxUI && (
+                  <div className="sm:col-span-2 bg-slate-950/80 border border-slate-800 p-3.5 rounded-2xl space-y-2">
+                    <label className="block text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                      <Percent className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Tax Classification (Optional)</span>
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {[
+                        { id: 'Standard VAT (16%)', label: '[ A ] Standard VAT (16%)' },
+                        { id: 'Zero-Rated (0%)', label: '[ B ] Zero-Rated (0%)' },
+                        { id: 'Exempt', label: '[ C ] Exempt' },
+                        { id: 'Turnover Tax / Non-VAT', label: '[ E ] Turnover Tax / Non-VAT' },
+                      ].map((taxOpt) => (
+                        <button
+                          key={taxOpt.id}
+                          type="button"
+                          onClick={() => setEditingProduct({ ...editingProduct, kraTaxType: taxOpt.id as any })}
+                          className={`p-2.5 rounded-xl border text-left text-xs transition cursor-pointer ${
+                            (editingProduct.kraTaxType || 'Standard VAT (16%)') === taxOpt.id
+                              ? 'bg-amber-950/80 text-amber-200 border-amber-500 font-bold shadow-sm'
+                              : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
+                          }`}
+                        >
+                          {taxOpt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* Supplier */}
                 <div>

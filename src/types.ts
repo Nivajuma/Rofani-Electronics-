@@ -136,6 +136,7 @@ export interface Product {
   costPrice: number;
   buyingPrice?: number;
   sellingPrice: number;
+  wholesalePrice?: number;
   profitMargin?: number;
   stockQuantity: number;
   stock?: number;
@@ -155,6 +156,7 @@ export interface CartItem {
   product: Product;
   quantity: number;
   unitPrice: number;
+  priceTier?: 'retail' | 'wholesale';
   discount: number; // percentage or fixed amount
   total: number;
   freeQuantity?: number;
@@ -698,12 +700,52 @@ export interface StoreLocation {
   code: string;
   city: string;
   address: string;
+  country?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  googleMapsUrl?: string;
+  landmarkNote?: string;
   phone: string;
   whatsappPhone?: string;
   isMainBranch?: boolean;
   isOnlineStorefront?: boolean;
   active: boolean;
   managerName?: string;
+}
+
+export interface StoreLocationPin {
+  address: string;
+  city: string;
+  country: string;
+  landmarkNote?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  googleMapsUrl?: string;
+  updatedAt?: string;
+}
+
+export interface StoreOnlineStoreSettings {
+  enabled: boolean;
+  storefrontName?: string;
+  tagline?: string;
+  whatsappPhone?: string;
+  enableDelivery: boolean;
+  deliveryFee: number;
+  freeDeliveryThreshold: number;
+  enableStorePickup: boolean;
+  acceptMpesa: boolean;
+  acceptCard: boolean;
+  acceptCashOnDelivery: boolean;
+  updatedAt?: string;
+}
+
+export interface StoreNotificationPreferences {
+  lowStockThreshold: number;
+  enableRestockAlerts: boolean;
+  alertOnSaleEditDelete: boolean;
+  alertOnAnySale: boolean;
+  enable9PmDailySummary: boolean;
+  updatedAt?: string;
 }
 
 export interface OfferDeal {
@@ -862,6 +904,38 @@ export type BusinessTypeId =
   | 'electronics'
   | 'pharmacy';
 
+export interface ShopFeaturesConfig {
+  // Tax & Fiscal
+  enableTax: boolean;
+  taxRatePercent: number;
+  taxPricingMode: 'inclusive' | 'exclusive';
+
+  // Catalog & Pricing Modules
+  enableWholesalePricing: boolean;
+  enableExpiryManagement: boolean;
+  enableProductImages: boolean;
+  enableBarcodeScanner: boolean;
+
+  // Receipts & Shop Logo
+  enableReceiptAndPrinter: boolean;
+  receiptShopLogoUrl?: string;
+
+  // Pricing & Discount Guards
+  allowSellBelowBuyingPrice: boolean;
+  enableAutoMarkupPercent: boolean;
+  autoMarkupPercent: number;
+  enableDiscounts: boolean;
+
+  // Security & Cart Cache
+  enableInactivityLock: boolean;
+  enableCartDraftCache: boolean;
+
+  // Advanced Stock & AI Tools
+  enableAdvancedInventoryAiTools: boolean;
+
+  updatedAt?: string;
+}
+
 export interface StoreSubscriptionProfile {
   id: string; // 'rofani-pos' for owner or Firebase Auth UID for merchants
   ownerUid: string;
@@ -875,6 +949,7 @@ export interface StoreSubscriptionProfile {
     currency?: string;
     expenseCategories?: string[];
   };
+  features?: ShopFeaturesConfig;
   phone: string;
   kraPin?: string;
   mpesaShortcode?: string;
@@ -919,6 +994,13 @@ export interface StoreSubscriptionProfile {
   branchCity?: string;
   branchAddress?: string;
   branchManagerName?: string;
+  locationPin?: StoreLocationPin;
+  isSupplier?: boolean;
+  supplierOrderingEnabled?: boolean;
+  supplierMinOrderAmount?: number;
+  supplierOrderNote?: string;
+  onlineStoreSettings?: StoreOnlineStoreSettings;
+  notificationPreferences?: StoreNotificationPreferences;
   createdAt: string;
   updatedAt: string;
 }

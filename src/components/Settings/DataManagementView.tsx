@@ -42,7 +42,7 @@ import {
   Send,
   X
 } from 'lucide-react';
-import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, BusinessTypeId } from '../../types';
+import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, BusinessTypeId, ShopFeaturesConfig } from '../../types';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
 import { detectDuplicateProducts, deduplicateProducts } from '../../utils/deduplicate';
 import { DataSnapshotModal } from './DataSnapshotModal';
@@ -160,6 +160,10 @@ interface DataManagementViewProps {
   onLoadRecommendedCategories?: (
     businessType: BusinessTypeId
   ) => { addedCategoriesCount: number; addedSubcategoriesCount: number } | void;
+  currentUser?: User;
+  isShopOwner?: boolean;
+  storeFeatures?: ShopFeaturesConfig;
+  onUpdateShopFeatures?: (features: ShopFeaturesConfig) => Promise<void> | void;
 }
 
 export const DataManagementView: React.FC<DataManagementViewProps> = ({
@@ -228,6 +232,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   businessType = DEFAULT_BUSINESS_TYPE,
   onUpdateBusinessType,
   onLoadRecommendedCategories,
+  currentUser,
+  isShopOwner,
+  storeFeatures,
+  onUpdateShopFeatures,
 }) => {
   const { currency } = useCurrency();
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -983,6 +991,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         businessType={businessType}
         onUpdateBusinessType={onUpdateBusinessType}
         onLoadRecommendedCategories={onLoadRecommendedCategories}
+        currentUser={currentUser}
+        isShopOwner={isShopOwner}
+        storeFeatures={storeFeatures}
+        onUpdateShopFeatures={onUpdateShopFeatures}
       />
 
       <div id="data-management-section" className="p-4 sm:p-6 space-y-6 max-w-7xl mx-auto border-t border-slate-800 pt-8">

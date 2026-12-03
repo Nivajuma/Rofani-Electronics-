@@ -33,6 +33,8 @@ import { StoreCurrencyCode, STORE_CURRENCIES, useCurrency } from '../../utils/cu
 
 interface GeneralSettingsViewProps {
   onBack: () => void;
+  activeStoreId?: string;
+  isShopOwner?: boolean;
   onOpenStoreManager?: () => void;
   onOpenCloudSync?: () => void;
   onOpenDataManagement?: () => void;
@@ -107,6 +109,8 @@ const APP_THEME_TO_DISPLAY_THEME: Record<string, 'light' | 'dark' | 'contrast'> 
 
 export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
   onBack,
+  activeStoreId,
+  isShopOwner = true,
   onOpenStoreManager,
   onOpenCloudSync,
   onOpenDataManagement,
@@ -126,6 +130,11 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
 }) => {
   const { lang, dir, t, setLanguage } = useI18n();
   const { currency, setCurrency } = useCurrency();
+  const cleanStoreId = (activeStoreId || '').trim();
+  const generalStorageKey =
+    !cleanStoreId || cleanStoreId === 'default' || cleanStoreId === 'store-main' || cleanStoreId === 'rofani-pos'
+      ? 'rofani_general_settings_v1'
+      : `rofani_general_settings_${cleanStoreId}`;
   const [searchQuery, setSearchQuery] = useState('');
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [aggressiveAutoSync, setAggressiveAutoSync] = useAggressiveAutoSync();
@@ -143,7 +152,7 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
   }, []);
 
   const [settings, setSettings] = useState<GeneralSettingsState>(() => {
-    const saved = safeGetJSON<GeneralSettingsState>('rofani_general_settings_v1', GENERAL_SETTINGS_DEFAULT);
+    const saved = safeGetJSON<GeneralSettingsState>(generalStorageKey, GENERAL_SETTINGS_DEFAULT);
     return {
       ...GENERAL_SETTINGS_DEFAULT,
       ...saved,
@@ -151,6 +160,16 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
       ...(typeof requirePinOnStartup === 'boolean' ? { passcodeFingerprint: requirePinOnStartup } : {}),
     };
   });
+
+  useEffect(() => {
+    const saved = safeGetJSON<GeneralSettingsState>(generalStorageKey, GENERAL_SETTINGS_DEFAULT);
+    setSettings({
+      ...GENERAL_SETTINGS_DEFAULT,
+      ...saved,
+      ...(displayTheme ? { appTheme: DISPLAY_THEME_TO_APP_THEME[displayTheme] || saved.appTheme } : {}),
+      ...(typeof requirePinOnStartup === 'boolean' ? { passcodeFingerprint: requirePinOnStartup } : {}),
+    });
+  }, [generalStorageKey]);
 
   // Keep synced with App-level theme and startup PIN settings when props change
   useEffect(() => {
@@ -180,8 +199,8 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
   }, [masterPin]);
 
   useEffect(() => {
-    safeSetJSON('rofani_general_settings_v1', settings);
-  }, [settings]);
+    safeSetJSON(generalStorageKey, settings);
+  }, [settings, generalStorageKey]);
 
   const triggerToast = (msg: string) => {
     setSuccessToast(msg);
@@ -387,6 +406,25 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
 
       {/* Main Content Layout */}
       <div className="max-w-3xl mx-auto px-4 py-5 space-y-5 text-xs">
+        {!isShopOwner ? (
+          <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-6 text-center space-y-3 shadow-lg">
+            <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+              <Shield className="w-5 h-5" />
+            </div>
+            <h2 className="text-sm font-extrabold text-white">Shop Owner Access Required</h2>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              General settings, register PIN security, company outlets, and backup preferences are restricted to the Shop Owner.
+            </p>
+            <button
+              type="button"
+              onClick={onBack}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white transition cursor-pointer"
+            >
+              Back
+            </button>
+          </div>
+        ) : (
+          <>
         {!anySectionVisible && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-3">
             <p className="text-slate-300 font-semibold">
@@ -1126,6 +1164,8 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
               )}
             </div>
           </div>
+        )}
+          </>
         )}
 
       </div>

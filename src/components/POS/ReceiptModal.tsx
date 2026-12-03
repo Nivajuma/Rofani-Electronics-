@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Transaction } from '../../types';
+import { Transaction, ShopFeaturesConfig } from '../../types';
 import { exportReceiptPDF } from '../../utils/pdfGenerator';
 import {
   X,
@@ -16,6 +16,7 @@ import { TransactionSmsModal } from './TransactionSmsModal';
 import { getSmsDeliveryLogs, SmsDeliveryRecord } from '../../utils/smsService';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useTransactionSettings } from '../../utils/transactionSettings';
+import { useShopFeatures } from '../../utils/shopFeatures';
 import { resolveActiveStoreKraPin } from '../../utils/supportConfig';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock } from '../../utils/useExportShareLock';
@@ -27,6 +28,7 @@ interface ReceiptModalProps {
   storeName?: string;
   activeStoreId?: string;
   storeKraPin?: string;
+  shopFeatures?: ShopFeaturesConfig;
   onClose: () => void;
 }
 
@@ -48,10 +50,20 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   storeName,
   activeStoreId,
   storeKraPin,
+  shopFeatures: propShopFeatures,
   onClose,
 }) => {
   const { formatMoney } = useCurrency();
   const [txSettings] = useTransactionSettings(activeStoreId);
+  const [hookShopFeatures] = useShopFeatures(activeStoreId);
+  const activeFeatures = propShopFeatures || hookShopFeatures;
+  const isTaxEnabled = Boolean(activeFeatures.enableTax);
+  const activeTaxRate = Number(activeFeatures.taxRatePercent) > 0 ? Number(activeFeatures.taxRatePercent) : 16;
+  const activeTaxMode = activeFeatures.taxPricingMode || 'inclusive';
+  const shopLogoUrl =
+    activeFeatures.enableReceiptAndPrinter && activeFeatures.receiptShopLogoUrl
+      ? activeFeatures.receiptShopLogoUrl
+      : '';
   const [currentTx, setCurrentTx] = useState<Transaction>(transaction);
   const [showSmsModal, setShowSmsModal] = useState(false);
   const [latestSms, setLatestSms] = useState<SmsDeliveryRecord | null>(null);
@@ -59,7 +71,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const [receiptToast, setReceiptToast] = useState<string | null>(null);
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
 
-  const resolvedStoreKraPin = resolveActiveStoreKraPin(storeKraPin);
+  const resolvedStoreKraPin = isTaxEnabled ? resolveActiveStoreKraPin(storeKraPin) : '';
 
   const customShopName = safeGetJSON<string>('rofani_settings_shop_name', '');
   const resolvedStoreName = (() => {
@@ -280,14 +292,28 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   const handleExportPdf = () =>
     runLockedAction('pdf', () =>
-      exportReceiptPDF(currentTx, { storeName: resolvedStoreName, storeKraPin: resolvedStoreKraPin })
+      exportReceiptPDF(currentTx, {
+        storeName: resolvedStoreName,
+        storeKraPin: resolvedStoreKraPin,
+        shopLogoUrl,
+        enableTax: isTaxEnabled,
+        taxRatePercent: activeTaxRate,
+        taxPricingMode: activeTaxMode,
+      })
     );
 
   const handleSmartShare = () => {
     const mode = txSettings.shareTransactionAs || 'ask';
     if (mode === 'pdf') {
       runLockedAction('share', () =>
-        exportReceiptPDF(currentTx, { storeName: resolvedStoreName, storeKraPin: resolvedStoreKraPin })
+        exportReceiptPDF(currentTx, {
+          storeName: resolvedStoreName,
+          storeKraPin: resolvedStoreKraPin,
+          shopLogoUrl,
+          enableTax: isTaxEnabled,
+          taxRatePercent: activeTaxRate,
+          taxPricingMode: activeTaxMode,
+        })
       );
     } else if (mode === 'thermal') {
       runLockedAction('share', () => doDownloadThermalImage(), { deferMs: 0 });
@@ -360,6 +386,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           <div className="bg-white text-slate-900 rounded-xl p-6 shadow-xl font-mono text-xs max-w-sm mx-auto space-y-3 border border-slate-200">
             {/* Store branding */}
             <div className="text-center space-y-1 pb-3 border-b border-dashed border-slate-300">
+              {shopLogoUrl && (
+                <div className="flex justify-center pb-1">
+                  <img
+                    src={shopLogoUrl}
+                    alt={`${resolvedStoreName} Logo`}
+                    className="h-12 max-w-[140px] object-contain mx-auto rounded"
+                  />
+                </div>
+              )}
               <div className="font-bold text-sm tracking-tight font-sans">{resolvedStoreName}</div>
               <div className="text-[11px] text-slate-600">Retail &amp; Wholesale Point of Sale</div>
               <div className="text-[10px] text-slate-500">Official Customer Receipt</div>
@@ -493,12 +528,24 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   </span>
                 </div>
               )}
-              <div className="flex justify-between text-slate-600 text-[10px]">
-                <span>KRA Turnover Tax (1.5% TOT)</span>
-                <span>
-                  {formatMoney(currentTx.grandTotal * 0.015, { showDecimals: true })}
-                </span>
-              </div>
+              {(isTaxEnabled || (currentTx.taxTotal || 0) > 0) && (() => {
+                const displayTaxAmount =
+                  (currentTx.taxTotal || 0) > 0
+                    ? currentTx.taxTotal
+                    : activeTaxMode === 'inclusive'
+                    ? currentTx.grandTotal - currentTx.grandTotal / (1 + activeTaxRate / 100)
+                    : currentTx.grandTotal * (activeTaxRate / 100);
+                return (
+                  <div className="flex justify-between text-slate-600 text-[10px]">
+                    <span>
+                      Tax ({activeTaxRate}% {activeTaxMode === 'exclusive' ? 'Excl.' : 'Incl.'})
+                    </span>
+                    <span>
+                      {formatMoney(displayTaxAmount, { showDecimals: true })}
+                    </span>
+                  </div>
+                );
+              })()}
               {currentTx.roundOffAmount !== undefined && currentTx.roundOffAmount !== 0 && (
                 <div className="flex justify-between text-slate-600 text-[10px]">
                   <span>Round Off</span>
@@ -610,7 +657,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   </div>
                 </div>
               </div>
-            ) : (
+            ) : isTaxEnabled ? (
               <div className="pt-2 border-t border-dashed border-slate-300 text-[10px] text-slate-500 space-y-1.5 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
                 <div className="flex items-center justify-between text-[9px] font-bold text-slate-700">
                   <span>Standard Retail Receipt</span>
@@ -627,7 +674,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   <span>Add Tax Invoice Details (Optional)</span>
                 </button>
               </div>
-            )}
+            ) : null}
 
             {/* Footer / Custom Terms & Conditions */}
             <div className="text-center pt-3 text-[10px] text-slate-500 font-sans border-t border-slate-200 space-y-1">

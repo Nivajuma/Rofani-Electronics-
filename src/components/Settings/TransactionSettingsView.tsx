@@ -20,6 +20,7 @@ import {
   PlusCircle,
   Cloud,
   X,
+  ShieldCheck,
 } from 'lucide-react';
 import { StoreLocation } from '../../types';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
@@ -42,6 +43,7 @@ interface TransactionSettingsViewProps {
   activeStoreName?: string;
   stores?: StoreLocation[];
   requirePinOnStartup?: boolean;
+  isShopOwner?: boolean;
 }
 
 type ExpandableSectionKey =
@@ -71,9 +73,22 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
   activeStoreName = 'Rofani POS',
   stores = [],
   requirePinOnStartup = true,
+  isShopOwner = true,
 }) => {
   const { currency, symbol, formatMoney } = useCurrency();
   const effectiveStoreId = (activeStoreId || '').trim() || 'default';
+  const isDefaultStoreScope =
+    effectiveStoreId === 'default' || effectiveStoreId === 'store-main' || effectiveStoreId === 'rofani-pos';
+  const taxModeStorageKey = isDefaultStoreScope
+    ? 'rofani_settings_tax_mode'
+    : `rofani_settings_tax_mode_${effectiveStoreId}`;
+  const enableVatStorageKey = isDefaultStoreScope
+    ? 'rofani_settings_enable_vat'
+    : `rofani_settings_enable_vat_${effectiveStoreId}`;
+  const totRateStorageKey = isDefaultStoreScope
+    ? 'rofani_settings_tot_rate'
+    : `rofani_settings_tot_rate_${effectiveStoreId}`;
+
   const [settings, setSettings] = useState<TransactionSettingsState>(() =>
     loadTransactionSettings(effectiveStoreId)
   );
@@ -87,7 +102,7 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
   const [expandedRow, setExpandedRow] = useState<ExpandableSectionKey | null>(null);
 
   const [taxMode, setTaxMode] = useState<'none' | 'tot' | 'vat'>(() =>
-    safeGetJSON<'none' | 'tot' | 'vat'>('rofani_settings_tax_mode', 'none')
+    safeGetJSON<'none' | 'tot' | 'vat'>(taxModeStorageKey, 'none')
   );
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'local-only'>('idle');
@@ -99,7 +114,8 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
     const loaded = loadTransactionSettings(effectiveStoreId);
     setSettings(loaded);
     setCountLabelDraft(loaded.customCountLabel || 'Count');
-  }, [effectiveStoreId]);
+    setTaxMode(safeGetJSON<'none' | 'tot' | 'vat'>(taxModeStorageKey, 'none'));
+  }, [effectiveStoreId, taxModeStorageKey]);
 
   useEffect(() => {
     if (searchOpen) {
@@ -126,6 +142,7 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
       | ((prev: TransactionSettingsState) => TransactionSettingsState),
     toastLabel?: string
   ) => {
+    if (!isShopOwner) return;
     setSettings((prev) => {
       const candidate = typeof updater === 'function' ? updater(prev) : updater;
       const saved = saveTransactionSettingsLocal(candidate, effectiveStoreId);
@@ -168,10 +185,11 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
   };
 
   const handleTaxModeChange = (nextMode: 'none' | 'tot' | 'vat') => {
+    if (!isShopOwner) return;
     setTaxMode(nextMode);
-    safeSetJSON('rofani_settings_tax_mode', nextMode);
-    safeSetJSON('rofani_settings_enable_vat', nextMode === 'vat');
-    if (nextMode === 'tot') safeSetJSON('rofani_settings_tot_rate', 1.5);
+    safeSetJSON(taxModeStorageKey, nextMode);
+    safeSetJSON(enableVatStorageKey, nextMode === 'vat');
+    if (nextMode === 'tot') safeSetJSON(totRateStorageKey, 1.5);
     showToast(
       nextMode === 'none'
         ? 'Sales Tax / Levy set to None (Off)'
@@ -454,6 +472,25 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
 
       {/* Main Content */}
       <div className="max-w-4xl mx-auto p-4 sm:p-6 space-y-5">
+        {!isShopOwner ? (
+          <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-6 text-center space-y-3 shadow-lg">
+            <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <h2 className="text-sm font-extrabold text-white">Shop Owner Access Required</h2>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              Transaction rules, invoice prefixes, profit/loss rules, and passcode settings are restricted to the Shop Owner.
+            </p>
+            <button
+              type="button"
+              onClick={onBack}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white transition cursor-pointer"
+            >
+              Back
+            </button>
+          </div>
+        ) : (
+          <>
         {/* SECTION 1: Transaction Header */}
         {s1Visible && (
           <section className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-lg">
@@ -1742,6 +1779,8 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
               Clear Search Filter
             </button>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

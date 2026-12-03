@@ -32,6 +32,7 @@ interface ShopControlsSettingsViewProps {
   onBack: () => void;
   activeStoreId?: string;
   activeStoreName?: string;
+  isShopOwner?: boolean;
   onOpenShopQrShare: () => void;
   onPreview9PmSummary: () => void;
 }
@@ -42,6 +43,7 @@ export const ShopControlsSettingsView: React.FC<ShopControlsSettingsViewProps> =
   onBack,
   activeStoreId,
   activeStoreName = 'Rofani POS',
+  isShopOwner = true,
   onOpenShopQrShare,
   onPreview9PmSummary,
 }) => {
@@ -54,6 +56,7 @@ export const ShopControlsSettingsView: React.FC<ShopControlsSettingsViewProps> =
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
   const persistUpdate = (next: ShopProtectionSettingsState) => {
+    if (!isShopOwner) return;
     setSettings(next);
     const currentItemSettings = loadItemSettings(activeStoreId);
     const nextItemSettings = saveItemSettingsLocal(
@@ -284,6 +287,25 @@ export const ShopControlsSettingsView: React.FC<ShopControlsSettingsViewProps> =
       </header>
 
       <div className="max-w-3xl mx-auto px-4 pt-5 space-y-5">
+        {!isShopOwner ? (
+          <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-6 text-center space-y-3 shadow-lg">
+            <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+              <Lock className="w-5 h-5" />
+            </div>
+            <h2 className="text-sm font-extrabold text-white">Shop Owner Access Required</h2>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              Shop controls, homepage live summary cards, expiry guards, inactivity lock, and alert preferences can only be customized by the Shop Owner.
+            </p>
+            <button
+              type="button"
+              onClick={onBack}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white transition cursor-pointer"
+            >
+              Back
+            </button>
+          </div>
+        ) : (
+          <>
         {/* Section 1: Cart Cache, Pricing & Stock Guards */}
         {showCartAndPricing && (
           <section className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-lg">
@@ -391,17 +413,58 @@ export const ShopControlsSettingsView: React.FC<ShopControlsSettingsViewProps> =
             <div className="divide-y divide-slate-800/80">
               {summaryCardOptions
                 .filter((opt) => matchesSearch(opt.label, opt.desc, 'homepage summary dashboard card'))
-                .map((opt) =>
-                  renderToggleRow(
-                    `summary_${opt.key}`,
-                    opt.label,
-                    opt.desc,
-                    `Toggles visibility of the "${opt.label}" card on the POS & Home Live Summary strip.`,
-                    settings.homepageSummaryCards[opt.key],
-                    () => toggleSummaryCard(opt.key),
-                    'blue'
-                  )
-                )}
+                .map((opt) => {
+                  const checked = Boolean(settings.homepageSummaryCards[opt.key]);
+                  const tooltipKey = `summary_${opt.key}`;
+                  const isTooltipOpen = openTooltipKey === tooltipKey;
+                  return (
+                    <label
+                      key={tooltipKey}
+                      className="p-4 flex items-start justify-between gap-3 hover:bg-slate-800/35 transition cursor-pointer select-none"
+                    >
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSummaryCard(opt.key)}
+                          className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-emerald-500 cursor-pointer shrink-0"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-sm font-bold text-slate-100">{opt.label}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setOpenTooltipKey(isTooltipOpen ? null : tooltipKey);
+                              }}
+                              className="text-slate-400 hover:text-sky-400 p-0.5 rounded-full transition cursor-pointer"
+                              aria-label={`More info about ${opt.label}`}
+                            >
+                              <Info className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <p className="text-xs text-slate-400 leading-relaxed">{opt.desc}</p>
+                          {isTooltipOpen && (
+                            <div className="mt-1.5 p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-[11px] text-sky-200 leading-relaxed">
+                              Controls visibility of the &ldquo;{opt.label}&rdquo; card on the POS &amp; Home Live Summary strip for {activeStoreName}.
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-md border shrink-0 ${
+                          checked
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        {checked ? 'Visible' : 'Hidden'}
+                      </span>
+                    </label>
+                  );
+                })}
             </div>
           </section>
         )}
@@ -535,6 +598,8 @@ export const ShopControlsSettingsView: React.FC<ShopControlsSettingsViewProps> =
             Reset Shop Controls to Defaults
           </button>
         </div>
+          </>
+        )}
       </div>
     </div>
   );

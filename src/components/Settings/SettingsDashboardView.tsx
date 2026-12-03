@@ -42,7 +42,7 @@ import {
   Tag,
   AlertTriangle
 } from 'lucide-react';
-import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, Role, WorkerPermissions, BusinessTypeId } from '../../types';
+import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, Role, WorkerPermissions, BusinessTypeId, ShopFeaturesConfig, StoreSubscriptionProfile } from '../../types';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
 import { AppLanguageCode, SUPPORTED_LANGUAGES, useI18n } from '../../utils/i18n';
 import { StoreCurrencyCode, STORE_CURRENCIES, useCurrency } from '../../utils/currency';
@@ -56,6 +56,9 @@ import { GeneralSettingsView } from './GeneralSettingsView';
 import { PrintAndTaxSettingsView } from './PrintAndTaxSettingsView';
 import { TransactionSettingsView } from './TransactionSettingsView';
 import { ShopControlsSettingsView } from './ShopControlsSettingsView';
+import { ShopFeaturesPanel } from './ShopFeaturesPanel';
+import { CompanyOnlineStoreSettingsCard, CompanyCustomizationPayload } from './CompanyOnlineStoreSettingsCard';
+import { syncShopFeaturesToModuleSettings } from '../../utils/shopFeatures';
 import { AssignedRolesPermissionsSection } from '../Auth/AssignedRolesPermissionsSection';
 import {
   DEFAULT_EMPTY_PERMISSIONS,
@@ -65,6 +68,7 @@ import {
   getUserRoles,
   getWorkerPermissions,
   isProtectedOwnerAccount,
+  isShopOwnerRole,
 } from '../../utils/permissions';
 
 interface SettingsDashboardViewProps {
@@ -124,6 +128,14 @@ interface SettingsDashboardViewProps {
   onLoadRecommendedCategories?: (
     businessType: BusinessTypeId
   ) => { addedCategoriesCount: number; addedSubcategoriesCount: number } | void;
+  currentUser?: User;
+  isShopOwner?: boolean;
+  storeProfile?: StoreSubscriptionProfile | null;
+  confirmedBackupEmail?: string;
+  onConfirmBackupEmail?: (email: string, autoBackupEnabled?: boolean) => Promise<void> | void;
+  storeFeatures?: ShopFeaturesConfig;
+  onUpdateShopFeatures?: (features: ShopFeaturesConfig) => Promise<void> | void;
+  onUpdateCompanySettings?: (payload: CompanyCustomizationPayload) => Promise<void> | void;
 }
 
 type SettingCategoryKey =
@@ -384,7 +396,24 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   businessType = DEFAULT_BUSINESS_TYPE,
   onUpdateBusinessType,
   onLoadRecommendedCategories,
+  currentUser,
+  isShopOwner,
+  storeProfile,
+  confirmedBackupEmail,
+  onConfirmBackupEmail,
+  storeFeatures,
+  onUpdateShopFeatures,
+  onUpdateCompanySettings,
 }) => {
+  const canEditStoreSettings = isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : false);
+  const resolvedSettingsStoreId = (activeStoreId || storeProfile?.id || 'default').trim() || 'default';
+  const isDefaultStoreScope =
+    resolvedSettingsStoreId === 'default' ||
+    resolvedSettingsStoreId === 'store-main' ||
+    resolvedSettingsStoreId === 'rofani-pos';
+  const scopedKey = (base: string) =>
+    isDefaultStoreScope ? base : `${base}_${resolvedSettingsStoreId}`;
+
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSubPanel, setActiveSubPanel] = useState<SettingCategoryKey | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
@@ -668,106 +697,156 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     }
   };
 
-  // Persistent settings states
+  // Persistent settings states (strictly scoped per stores/{storeId})
+  const shopNameKey = scopedKey('rofani_settings_shop_name');
   const [shopName, setShopName] = useState(() => {
-    const saved = safeGetJSON<string>('rofani_settings_shop_name', 'Rofani POS');
+    const saved = safeGetJSON<string>(shopNameKey, activeStoreName || 'Rofani POS');
     if (isLegacyRofaniStoreBrand(saved)) {
       return 'Rofani POS';
     }
     return saved;
   });
-  useEffect(() => { safeSetJSON('rofani_settings_shop_name', shopName); }, [shopName]);
+  useEffect(() => { safeSetJSON(shopNameKey, shopName); }, [shopNameKey, shopName]);
 
+  const branchKey = scopedKey('rofani_settings_branch');
   const [branchLocation, setBranchLocation] = useState(() =>
-    safeGetJSON<string>('rofani_settings_branch', 'Main Store - Nairobi CBD')
+    safeGetJSON<string>(branchKey, storeProfile?.branchAddress || 'Main Store - Nairobi CBD')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_branch', branchLocation); }, [branchLocation]);
+  useEffect(() => { safeSetJSON(branchKey, branchLocation); }, [branchKey, branchLocation]);
 
+  const footerKey = scopedKey('rofani_settings_footer');
   const [receiptFooter, setReceiptFooter] = useState(() =>
-    safeGetJSON<string>('rofani_settings_footer', 'Goods once sold are non-returnable after 7 days. Thank you for shopping with Rofani POS!')
+    safeGetJSON<string>(footerKey, 'Goods once sold are non-returnable after 7 days. Thank you for shopping with Rofani POS!')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_footer', receiptFooter); }, [receiptFooter]);
+  useEffect(() => { safeSetJSON(footerKey, receiptFooter); }, [footerKey, receiptFooter]);
 
+  const phoneKey = scopedKey('rofani_settings_phone');
   const [storePhone, setStorePhone] = useState(() =>
-    safeGetJSON<string>('rofani_settings_phone', '+254 700 000 000')
+    safeGetJSON<string>(phoneKey, storeProfile?.phone || ownerPhone || '+254 700 000 000')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_phone', storePhone); }, [storePhone]);
+  useEffect(() => { safeSetJSON(phoneKey, storePhone); }, [phoneKey, storePhone]);
 
   // Transaction settings
+  const defaultPaymentKey = scopedKey('rofani_settings_default_payment');
   const [defaultPaymentMethod, setDefaultPaymentMethod] = useState(() =>
-    safeGetJSON<string>('rofani_settings_default_payment', 'mpesa')
+    safeGetJSON<string>(defaultPaymentKey, 'mpesa')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_default_payment', defaultPaymentMethod); }, [defaultPaymentMethod]);
+  useEffect(() => { safeSetJSON(defaultPaymentKey, defaultPaymentMethod); }, [defaultPaymentKey, defaultPaymentMethod]);
 
+  const autoPrintKey = scopedKey('rofani_settings_auto_print');
   const [autoPrintReceipt, setAutoPrintReceipt] = useState(() =>
-    safeGetJSON<boolean>('rofani_settings_auto_print', true)
+    safeGetJSON<boolean>(autoPrintKey, true)
   );
-  useEffect(() => { safeSetJSON('rofani_settings_auto_print', autoPrintReceipt); }, [autoPrintReceipt]);
+  useEffect(() => { safeSetJSON(autoPrintKey, autoPrintReceipt); }, [autoPrintKey, autoPrintReceipt]);
 
+  const defaultRepKey = scopedKey('rofani_settings_default_rep');
   const [defaultSalesRep, setDefaultSalesRep] = useState(() =>
-    safeGetJSON<string>('rofani_settings_default_rep', 'Any Available Cashier')
+    safeGetJSON<string>(defaultRepKey, 'Any Available Cashier')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_default_rep', defaultSalesRep); }, [defaultSalesRep]);
+  useEffect(() => { safeSetJSON(defaultRepKey, defaultSalesRep); }, [defaultRepKey, defaultSalesRep]);
 
   // Invoice Print settings
+  const paperSizeKey = scopedKey('rofani_settings_paper_size');
   const [paperSize, setPaperSize] = useState(() =>
-    safeGetJSON<string>('rofani_settings_paper_size', '58mm')
+    safeGetJSON<string>(paperSizeKey, '58mm')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_paper_size', paperSize); }, [paperSize]);
+  useEffect(() => { safeSetJSON(paperSizeKey, paperSize); }, [paperSizeKey, paperSize]);
 
+  const showLogoKey = scopedKey('rofani_settings_show_logo');
   const [showLogoOnReceipt, setShowLogoOnReceipt] = useState(() =>
-    safeGetJSON<boolean>('rofani_settings_show_logo', true)
+    safeGetJSON<boolean>(showLogoKey, true)
   );
-  useEffect(() => { safeSetJSON('rofani_settings_show_logo', showLogoOnReceipt); }, [showLogoOnReceipt]);
+  useEffect(() => { safeSetJSON(showLogoKey, showLogoOnReceipt); }, [showLogoKey, showLogoOnReceipt]);
 
+  const customHeaderKey = scopedKey('rofani_settings_custom_header');
   const [customHeader, setCustomHeader] = useState(() =>
-    safeGetJSON<string>('rofani_settings_custom_header', 'ROFANI POS OFFICIAL RECEIPT')
+    safeGetJSON<string>(customHeaderKey, 'ROFANI POS OFFICIAL RECEIPT')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_custom_header', customHeader); }, [customHeader]);
+  useEffect(() => { safeSetJSON(customHeaderKey, customHeader); }, [customHeaderKey, customHeader]);
 
   // Taxes settings
+  const totRateKey = scopedKey('rofani_settings_tot_rate');
   const [kraTotRate, setKraTotRate] = useState(() =>
-    safeGetJSON<number>('rofani_settings_tot_rate', 1.5)
+    safeGetJSON<number>(totRateKey, 1.5)
   );
-  useEffect(() => { safeSetJSON('rofani_settings_tot_rate', kraTotRate); }, [kraTotRate]);
+  useEffect(() => { safeSetJSON(totRateKey, kraTotRate); }, [totRateKey, kraTotRate]);
 
+  const enableVatKey = scopedKey('rofani_settings_enable_vat');
   const [enableVat, setEnableVat] = useState(() =>
-    safeGetJSON<boolean>('rofani_settings_enable_vat', false)
+    safeGetJSON<boolean>(enableVatKey, false)
   );
-  useEffect(() => { safeSetJSON('rofani_settings_enable_vat', enableVat); }, [enableVat]);
+  useEffect(() => { safeSetJSON(enableVatKey, enableVat); }, [enableVatKey, enableVat]);
 
+  const pricingModeKey = scopedKey('rofani_settings_pricing_mode');
   const [pricingMode, setPricingMode] = useState(() =>
-    safeGetJSON<string>('rofani_settings_pricing_mode', 'tax_inclusive')
+    safeGetJSON<string>(pricingModeKey, 'tax_inclusive')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_pricing_mode', pricingMode); }, [pricingMode]);
+  useEffect(() => { safeSetJSON(pricingModeKey, pricingMode); }, [pricingModeKey, pricingMode]);
 
   // Reminders & Notifications
+  const lowStockKey = scopedKey('rofani_settings_low_stock_threshold');
   const [lowStockThreshold, setLowStockThreshold] = useState(() =>
-    safeGetJSON<number>('rofani_settings_low_stock_threshold', 5)
+    safeGetJSON<number>(lowStockKey, storeProfile?.notificationPreferences?.lowStockThreshold ?? 5)
   );
-  useEffect(() => { safeSetJSON('rofani_settings_low_stock_threshold', lowStockThreshold); }, [lowStockThreshold]);
+  useEffect(() => { safeSetJSON(lowStockKey, lowStockThreshold); }, [lowStockKey, lowStockThreshold]);
 
+  const restockAlertsKey = scopedKey('rofani_settings_restock_alerts');
   const [enableRestockAlerts, setEnableRestockAlerts] = useState(() =>
-    safeGetJSON<boolean>('rofani_settings_restock_alerts', true)
+    safeGetJSON<boolean>(restockAlertsKey, storeProfile?.notificationPreferences?.enableRestockAlerts ?? true)
   );
-  useEffect(() => { safeSetJSON('rofani_settings_restock_alerts', enableRestockAlerts); }, [enableRestockAlerts]);
+  useEffect(() => { safeSetJSON(restockAlertsKey, enableRestockAlerts); }, [restockAlertsKey, enableRestockAlerts]);
 
   // Party / Customer Management
+  const custTypeKey = scopedKey('rofani_settings_default_cust_type');
   const [defaultCustomerType, setDefaultCustomerType] = useState(() =>
-    safeGetJSON<string>('rofani_settings_default_cust_type', 'Walk-in')
+    safeGetJSON<string>(custTypeKey, 'Walk-in')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_default_cust_type', defaultCustomerType); }, [defaultCustomerType]);
+  useEffect(() => { safeSetJSON(custTypeKey, defaultCustomerType); }, [custTypeKey, defaultCustomerType]);
 
+  const creditLimitKey = scopedKey('rofani_settings_default_credit_limit');
   const [defaultCreditLimit, setDefaultCreditLimit] = useState(() =>
-    safeGetJSON<number>('rofani_settings_default_credit_limit', 10000)
+    safeGetJSON<number>(creditLimitKey, 10000)
   );
-  useEffect(() => { safeSetJSON('rofani_settings_default_credit_limit', defaultCreditLimit); }, [defaultCreditLimit]);
+  useEffect(() => { safeSetJSON(creditLimitKey, defaultCreditLimit); }, [creditLimitKey, defaultCreditLimit]);
 
   // Item / Inventory Defaults
+  const defaultUnitKey = scopedKey('rofani_settings_default_unit');
   const [defaultUnitCategory, setDefaultUnitCategory] = useState(() =>
-    safeGetJSON<string>('rofani_settings_default_unit', 'pcs')
+    safeGetJSON<string>(defaultUnitKey, 'pcs')
   );
-  useEffect(() => { safeSetJSON('rofani_settings_default_unit', defaultUnitCategory); }, [defaultUnitCategory]);
+  useEffect(() => { safeSetJSON(defaultUnitKey, defaultUnitCategory); }, [defaultUnitKey, defaultUnitCategory]);
+
+  // Keep scoped settings hydrated when store switches or cloud storeProfile loads
+  useEffect(() => {
+    setShopName(storeProfile?.storeName || activeStoreName || safeGetJSON<string>(shopNameKey, 'Rofani POS'));
+    if (storeProfile?.phone || ownerPhone) {
+      setStorePhone(storeProfile?.phone || ownerPhone || '');
+    } else {
+      setStorePhone(safeGetJSON<string>(phoneKey, '+254 700 000 000'));
+    }
+    if (typeof storeProfile?.notificationPreferences?.lowStockThreshold === 'number') {
+      setLowStockThreshold(storeProfile.notificationPreferences.lowStockThreshold);
+    } else {
+      setLowStockThreshold(safeGetJSON<number>(lowStockKey, 5));
+    }
+    if (typeof storeProfile?.notificationPreferences?.enableRestockAlerts === 'boolean') {
+      setEnableRestockAlerts(storeProfile.notificationPreferences.enableRestockAlerts);
+    } else {
+      setEnableRestockAlerts(safeGetJSON<boolean>(restockAlertsKey, true));
+    }
+  }, [
+    resolvedSettingsStoreId,
+    storeProfile?.storeName,
+    storeProfile?.phone,
+    storeProfile?.notificationPreferences?.lowStockThreshold,
+    storeProfile?.notificationPreferences?.enableRestockAlerts,
+    activeStoreName,
+    ownerPhone,
+    shopNameKey,
+    phoneKey,
+    lowStockKey,
+    restockAlertsKey,
+  ]);
 
   const { currency, currencyConfig, symbol, setCurrency, formatMoney } = useCurrency();
   const primaryCurrency = `${currencyConfig.code} (${currencyConfig.symbol})`;
@@ -866,6 +945,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   ];
 
   const filteredItems = settingsMenuItems.filter((item) => {
+    if (!canEditStoreSettings) return false;
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
@@ -938,6 +1018,21 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         <div className="bg-emerald-900/80 border border-emerald-500/50 text-emerald-200 text-xs p-3.5 rounded-xl flex items-center gap-2 font-medium shadow-lg">
           <Check className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{successToast}</span>
+        </div>
+      )}
+
+      {/* Owner Role Protection Notice for Restricted Staff */}
+      {!canEditStoreSettings && (
+        <div className="bg-amber-950/50 border border-amber-500/40 rounded-2xl p-4 flex items-start gap-3 text-xs text-amber-100 shadow-lg">
+          <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 flex items-center justify-center shrink-0">
+            <Lock className="w-4 h-4" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="font-extrabold text-sm text-amber-200">Shop Owner Access Required</h3>
+            <p className="text-slate-300 leading-relaxed">
+              Store customization, GPS location pin, supplier mode, backup email destination, shop features, PIN security, and user permissions are locked to the Shop Owner. You can still adjust display language or lock the register below.
+            </p>
+          </div>
         </div>
       )}
 
@@ -1044,23 +1139,30 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           </div>
 
           <div className="space-y-2.5">
-            <button
-              type="button"
-              id="btn-toggle-change-password"
-              onClick={() => {
-                setIsPasswordFormOpen((prev) => !prev);
-                setPasswordError(null);
-              }}
-              className="w-full py-2.5 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs flex items-center justify-between transition cursor-pointer"
-            >
-              <span className="flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-amber-400" />
-                <span>Change Password / Admin PIN</span>
-              </span>
-              <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${isPasswordFormOpen ? 'rotate-180' : ''}`} />
-            </button>
+            {canEditStoreSettings ? (
+              <button
+                type="button"
+                id="btn-toggle-change-password"
+                onClick={() => {
+                  setIsPasswordFormOpen((prev) => !prev);
+                  setPasswordError(null);
+                }}
+                className="w-full py-2.5 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs flex items-center justify-between transition cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-amber-400" />
+                  <span>Change Password / Admin PIN</span>
+                </span>
+                <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${isPasswordFormOpen ? 'rotate-180' : ''}`} />
+              </button>
+            ) : (
+              <div className="w-full py-2.5 px-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-400 text-[11px] flex items-center gap-2">
+                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>Admin PIN &amp; Password locked to Shop Owner</span>
+              </div>
+            )}
 
-            {isPasswordFormOpen && (
+            {canEditStoreSettings && isPasswordFormOpen && (
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -1213,56 +1315,65 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               </div>
             </div>
 
-            <div className="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="font-bold text-xs text-slate-100">
-                  PIN + Biometric / Fingerprint Unlock
+            {canEditStoreSettings ? (
+              <>
+                <div className="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-bold text-xs text-slate-100">
+                      PIN + Biometric / Fingerprint Unlock
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Use device fingerprint/passkey with automatic 4-digit Admin PIN fallback
+                    </p>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(biometricUnlockEnabled)}
+                      disabled={isUpdatingBiometric}
+                      onChange={async (e) => {
+                        const nextVal = e.target.checked;
+                        setIsUpdatingBiometric(true);
+                        try {
+                          if (onToggleBiometricUnlock) {
+                            await onToggleBiometricUnlock(nextVal);
+                          } else {
+                            onToggleRequirePinOnStartup?.(nextVal || requirePinOnStartup);
+                          }
+                          triggerNotify(
+                            nextVal
+                              ? 'PIN + Biometric Fingerprint Unlock enabled!'
+                              : 'Biometric Fingerprint Unlock disabled (Admin PIN remains active).'
+                          );
+                        } finally {
+                          setIsUpdatingBiometric(false);
+                        }
+                      }}
+                      className="sr-only peer"
+                    />
+                    <div className="w-10 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                  </label>
                 </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Use device fingerprint/passkey with automatic 4-digit Admin PIN fallback
-                </p>
-              </div>
-              <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  checked={Boolean(biometricUnlockEnabled)}
-                  disabled={isUpdatingBiometric}
-                  onChange={async (e) => {
-                    const nextVal = e.target.checked;
-                    setIsUpdatingBiometric(true);
-                    try {
-                      if (onToggleBiometricUnlock) {
-                        await onToggleBiometricUnlock(nextVal);
-                      } else {
-                        onToggleRequirePinOnStartup?.(nextVal || requirePinOnStartup);
-                      }
-                      triggerNotify(
-                        nextVal
-                          ? 'PIN + Biometric Fingerprint Unlock enabled!'
-                          : 'Biometric Fingerprint Unlock disabled (Admin PIN remains active).'
-                      );
-                    } finally {
-                      setIsUpdatingBiometric(false);
-                    }
-                  }}
-                  className="sr-only peer"
-                />
-                <div className="w-10 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
-              </label>
-            </div>
 
-            <div className="bg-slate-800/40 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between text-[11px]">
-              <span className="text-slate-300">Require PIN on Startup</span>
-              <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  checked={Boolean(requirePinOnStartup)}
-                  onChange={(e) => onToggleRequirePinOnStartup?.(e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500"></div>
-              </label>
-            </div>
+                <div className="bg-slate-800/40 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between text-[11px]">
+                  <span className="text-slate-300">Require PIN on Startup</span>
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(requirePinOnStartup)}
+                      onChange={(e) => onToggleRequirePinOnStartup?.(e.target.checked)}
+                      className="sr-only peer"
+                    />
+                    <div className="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500"></div>
+                  </label>
+                </div>
+              </>
+            ) : (
+              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-[11px] text-slate-400 flex items-center gap-2">
+                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>Startup PIN &amp; Biometric settings are managed by the Shop Owner.</span>
+              </div>
+            )}
           </div>
 
           {onLockNow && (
@@ -1356,7 +1467,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {/* Store Currency Selector Card */}
-      {(!searchQuery.trim() ||
+      {canEditStoreSettings && (!searchQuery.trim() ||
         'store currency kes ksh usd eur gbp ugx tzs rwf etb ngn zar aed cny inr money'.includes(
           searchQuery.trim().toLowerCase()
         )) && (
@@ -1427,8 +1538,47 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         </div>
       )}
 
+      {/* Owner-Only Self-Service Customize Shop Features & Modules Panel */}
+      {canEditStoreSettings && (
+        <ShopFeaturesPanel
+          activeStoreId={resolvedSettingsStoreId}
+          activeStoreName={activeStoreName}
+          initialFeatures={storeFeatures}
+          externalSearchQuery={searchQuery}
+          onSaveFeatures={async (nextFeatures) => {
+            if (onUpdateShopFeatures) {
+              await onUpdateShopFeatures(nextFeatures);
+            } else {
+              syncShopFeaturesToModuleSettings(nextFeatures, resolvedSettingsStoreId);
+            }
+            triggerNotify('Shop features updated for this store!');
+          }}
+          onNotify={(msg) => triggerNotify(msg)}
+        />
+      )}
+
+      {/* Owner-Only Company Customization: Location Pin, Supplier Mode, Notifications & Online Storefront */}
+      {canEditStoreSettings && onUpdateCompanySettings && (
+        <CompanyOnlineStoreSettingsCard
+          activeStoreId={resolvedSettingsStoreId}
+          activeStoreName={activeStoreName}
+          storeProfile={storeProfile}
+          activeStoreLocation={stores.find((s) => s.id === activeStoreId) || stores[0]}
+          confirmedBackupEmail={confirmedBackupEmail}
+          accountEmail={accountEmail}
+          ownerPhone={ownerPhone}
+          isShopOwner={canEditStoreSettings}
+          externalSearchQuery={searchQuery}
+          onSaveCompanySettings={async (payload) => {
+            await onUpdateCompanySettings(payload);
+            triggerNotify('Company, Location & Online Store settings saved for this shop!');
+          }}
+          onOpenEmailBackupModal={onOpenEmailBackup}
+        />
+      )}
+
       {/* Business Type & Smart Starter Categories Card */}
-      {(() => {
+      {canEditStoreSettings && (() => {
         const activeBt = getBusinessTypeConfig(businessType);
         return (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
@@ -1526,7 +1676,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         );
       })()}
 
-      {/* Settings Menu List */}
+      {/* Settings Menu List (Owner Only) */}
+      {canEditStoreSettings && (
       <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden divide-y divide-slate-800/80">
         {filteredItems.length === 0 ? (
           <div className="p-12 text-center text-slate-400 text-xs">
@@ -1591,19 +1742,21 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           })
         )}
       </div>
+      )}
 
-      {activeSubPanel === 'inventory' && (
+      {canEditStoreSettings && activeSubPanel === 'inventory' && (
         <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
           <ItemSettingsView
             onBack={() => setActiveSubPanel(null)}
             onOpenCategoryManager={onOpenCategoryManager}
-            activeStoreId={activeStoreId}
+            activeStoreId={resolvedSettingsStoreId}
             activeStoreName={activeStoreName}
+            isShopOwner={canEditStoreSettings}
           />
         </div>
       )}
 
-      {activeSubPanel === 'general' && (
+      {canEditStoreSettings && activeSubPanel === 'general' && (
         <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
           <GeneralSettingsView
             onBack={() => setActiveSubPanel(null)}
@@ -1628,38 +1781,44 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
             isMultiBranch={isMultiBranch}
             businessGroupName={businessGroupName}
             branchCount={branchCount}
+            activeStoreId={resolvedSettingsStoreId}
+            isShopOwner={canEditStoreSettings}
           />
         </div>
       )}
 
-      {activeSubPanel === 'print_tax' && (
+      {canEditStoreSettings && activeSubPanel === 'print_tax' && (
         <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
           <PrintAndTaxSettingsView
             onBack={() => setActiveSubPanel(null)}
             storeKraPin={storeKraPin}
             onSaveStoreKraPin={onUpdateStoreKraPin}
+            activeStoreId={resolvedSettingsStoreId}
+            isShopOwner={canEditStoreSettings}
           />
         </div>
       )}
 
-      {activeSubPanel === 'transaction' && (
+      {canEditStoreSettings && activeSubPanel === 'transaction' && (
         <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
           <TransactionSettingsView
             onBack={() => setActiveSubPanel(null)}
-            activeStoreId={activeStoreId}
+            activeStoreId={resolvedSettingsStoreId}
             activeStoreName={activeStoreName}
             stores={stores}
             requirePinOnStartup={requirePinOnStartup}
+            isShopOwner={canEditStoreSettings}
           />
         </div>
       )}
 
-      {activeSubPanel === 'shop_controls' && (
+      {canEditStoreSettings && activeSubPanel === 'shop_controls' && (
         <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
           <ShopControlsSettingsView
             onBack={() => setActiveSubPanel(null)}
-            activeStoreId={activeStoreId}
+            activeStoreId={resolvedSettingsStoreId}
             activeStoreName={activeStoreName}
+            isShopOwner={canEditStoreSettings}
             onOpenShopQrShare={() => {
               if (onOpenShopQrShare) onOpenShopQrShare();
             }}
@@ -1671,7 +1830,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {/* Sub-Panel Modal Overlay */}
-      {activeSubPanel && activeSubPanel !== 'inventory' && activeSubPanel !== 'general' && activeSubPanel !== 'print_tax' && activeSubPanel !== 'data' && activeSubPanel !== 'transaction' && activeSubPanel !== 'shop_controls' && (
+      {canEditStoreSettings && activeSubPanel && activeSubPanel !== 'inventory' && activeSubPanel !== 'general' && activeSubPanel !== 'print_tax' && activeSubPanel !== 'data' && activeSubPanel !== 'transaction' && activeSubPanel !== 'shop_controls' && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
             {/* Modal Header */}

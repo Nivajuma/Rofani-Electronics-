@@ -105,6 +105,10 @@ import {
   useItemSettings,
   loadItemSettings,
 } from '../../utils/itemSettings';
+import {
+  useShopFeatures,
+  loadShopFeatures,
+} from '../../utils/shopFeatures';
 import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
 import {
@@ -155,6 +159,7 @@ interface ActiveSaleDraft {
   selectedCustomer: Customer | null;
   selectedCartItemId: string | null;
   mobileTab: 'catalog' | 'cart';
+  priceMode?: 'retail' | 'wholesale';
   searchTerm?: string;
   selectedCategory?: string;
   performanceFilter?: 'All' | 'high_sales_high_profit' | 'low_sales' | 'high_sales_low_profit' | 'low_sales_high_profit';
@@ -287,18 +292,21 @@ export const POSView: React.FC<POSViewProps> = ({
   const [txSettings] = useTransactionSettings(activeStoreId);
   const [shopControls] = useShopProtectionSettings(activeStoreId);
   const [itemSettings] = useItemSettings(activeStoreId);
+  const [shopFeatures] = useShopFeatures(activeStoreId);
   const storeDraftKey = getPosDraftStorageKey(activeStoreId);
   const quickAddDraftKey = getPosQuickAddDraftKey(activeStoreId);
   const storePrefsKey = getPosPrefsStorageKey(activeStoreId);
-  const showProductImages = itemSettings.enableProductImages;
-  const enableBarcode = itemSettings.barcodeScanning && txSettings.enableBarcodeScanning;
-  const canSellBelowBuyingPrice = itemSettings.canSellBelowBuyingPrice;
-  const enableCacheOnCart = itemSettings.enableCacheOnCart;
-  const itemWiseDiscountEnabled = itemSettings.itemWiseDiscount;
-  const globalItemDiscountPct = itemSettings.enableGlobalItemDiscount
-    ? Math.max(0, Math.min(100, Number(itemSettings.globalItemDiscountPercent) || 0))
-    : 0;
-  const enableExpiryTracking = itemSettings.trackExpiryDate && shopControls.enableExpiryAlerts;
+  const showProductImages = shopFeatures.enableProductImages;
+  const enableBarcode = shopFeatures.enableBarcodeScanner && itemSettings.barcodeScanning && txSettings.enableBarcodeScanning;
+  const canSellBelowBuyingPrice = shopFeatures.allowSellBelowBuyingPrice;
+  const enableCacheOnCart = shopFeatures.enableCartDraftCache;
+  const discountsEnabled = shopFeatures.enableDiscounts;
+  const itemWiseDiscountEnabled = discountsEnabled && itemSettings.itemWiseDiscount;
+  const globalItemDiscountPct =
+    discountsEnabled && itemSettings.enableGlobalItemDiscount
+      ? Math.max(0, Math.min(100, Number(itemSettings.globalItemDiscountPercent) || 0))
+      : 0;
+  const enableExpiryTracking = shopFeatures.enableExpiryManagement;
   const expiryAlertDays = itemSettings.expiryAlertDays;
   const isNonAdminCashierLocked =
     currentUser.role !== 'Admin' && (requirePinOnStartup || currentUser.role === 'Cashier');
@@ -336,7 +344,7 @@ export const POSView: React.FC<POSViewProps> = ({
   const hasRestoredSavedDraftRef = useRef<boolean>(false);
   if (initialSavedDraftRef.current === null) {
     const initialCartCacheEnabled =
-      isPersistablePosStore(activeStoreId) && loadItemSettings(activeStoreId).enableCacheOnCart;
+      isPersistablePosStore(activeStoreId) && loadShopFeatures(activeStoreId).enableCartDraftCache;
     const loadedDraft = initialCartCacheEnabled
       ? safeGetJSON<ActiveSaleDraft | null>(
           storeDraftKey,
@@ -353,6 +361,7 @@ export const POSView: React.FC<POSViewProps> = ({
         selectedCustomer: null,
         selectedCartItemId: null,
         mobileTab: 'catalog',
+        priceMode: 'retail',
         searchTerm: '',
         selectedCategory: 'All',
         performanceFilter: 'All',
@@ -439,6 +448,41 @@ export const POSView: React.FC<POSViewProps> = ({
   const [mobileTab, setMobileTab] = useState<'catalog' | 'cart'>(() =>
     initialSavedDraftRef.current?.mobileTab === 'cart' ? 'cart' : 'catalog'
   );
+
+  // Retail vs Wholesale price tier mode (only active when enableWholesalePricing is ON)
+  const [priceMode, setPriceMode] = useState<'retail' | 'wholesale'>(() =>
+    initialSavedDraftRef.current?.priceMode === 'wholesale' && shopFeatures.enableWholesalePricing
+      ? 'wholesale'
+      : 'retail'
+  );
+
+  useEffect(() => {
+    if (!shopFeatures.enableWholesalePricing && priceMode !== 'retail') {
+      setPriceMode('retail');
+    }
+  }, [shopFeatures.enableWholesalePricing, priceMode]);
+
+  const handleSwitchPriceMode = (nextMode: 'retail' | 'wholesale') => {
+    if (!shopFeatures.enableWholesalePricing) return;
+    setPriceMode(nextMode);
+    setCart((prev) =>
+      prev.map((item) => {
+        const hasWholesale = Number(item.product.wholesalePrice) > 0;
+        const targetPrice =
+          nextMode === 'wholesale' && hasWholesale
+            ? Number(item.product.wholesalePrice)
+            : item.product.sellingPrice;
+        const safeDisc = Math.min(targetPrice, item.discount || 0);
+        return {
+          ...item,
+          unitPrice: targetPrice,
+          priceTier: nextMode === 'wholesale' && hasWholesale ? 'wholesale' : 'retail',
+          discount: safeDisc,
+          total: (targetPrice - safeDisc) * item.quantity,
+        };
+      })
+    );
+  };
 
   const [isKeyboardActive, setIsKeyboardActive] = useState<boolean>(false);
   const [isSearchFocused, setIsSearchFocused] = useState<boolean>(false);
@@ -1350,6 +1394,7 @@ export const POSView: React.FC<POSViewProps> = ({
     setLast5RatesItemId(null);
     setSaleDate(todayLocal);
     setMobileTab('catalog');
+    setPriceMode('retail');
     if (!options?.preserveReceiptPreview) {
       setCompletedTx(null);
     }
@@ -1497,6 +1542,7 @@ export const POSView: React.FC<POSViewProps> = ({
     selectedCustomer,
     selectedCartItemId,
     mobileTab,
+    priceMode,
     searchTerm,
     selectedCategory,
     performanceFilter,
@@ -1625,6 +1671,11 @@ export const POSView: React.FC<POSViewProps> = ({
       setSelectedCustomer(matchedCustomer);
       setSelectedCartItemId(saved.selectedCartItemId || null);
       setMobileTab(saved.mobileTab === 'cart' ? 'cart' : 'catalog');
+      setPriceMode(
+        saved.priceMode === 'wholesale' && loadShopFeatures(targetStoreId).enableWholesalePricing
+          ? 'wholesale'
+          : 'retail'
+      );
       const restoredSearch = typeof saved.searchTerm === 'string' ? saved.searchTerm : '';
       setSearchTerm(restoredSearch);
       setDebouncedSearchTerm(restoredSearch);
@@ -1692,6 +1743,7 @@ export const POSView: React.FC<POSViewProps> = ({
       setSelectedCustomer(defaultCust);
       setSelectedCartItemId(null);
       setMobileTab('catalog');
+      setPriceMode('retail');
       setSearchTerm('');
       setDebouncedSearchTerm('');
       setSelectedCategory('All');
@@ -1754,14 +1806,14 @@ export const POSView: React.FC<POSViewProps> = ({
     const prevKey = getPosDraftStorageKey(prevStoreIdRef.current);
     const prevCacheEnabled =
       isPersistablePosStore(prevStoreIdRef.current) &&
-      loadItemSettings(prevStoreIdRef.current).enableCacheOnCart;
+      loadShopFeatures(prevStoreIdRef.current).enableCartDraftCache;
     if (prevCacheEnabled && hasActiveDraftData(latestDraftRef.current)) {
       safeSetJSON(prevKey, { ...latestDraftRef.current, updatedAt: Date.now() });
     }
 
     prevStoreIdRef.current = activeStoreId;
     const nextCacheEnabled =
-      isPersistablePosStore(activeStoreId) && loadItemSettings(activeStoreId).enableCacheOnCart;
+      isPersistablePosStore(activeStoreId) && loadShopFeatures(activeStoreId).enableCartDraftCache;
     const nextKey = getPosDraftStorageKey(activeStoreId);
     const saved = nextCacheEnabled
       ? safeGetJSON<ActiveSaleDraft | null>(
@@ -1796,6 +1848,7 @@ export const POSView: React.FC<POSViewProps> = ({
     selectedCustomer,
     selectedCartItemId,
     mobileTab,
+    priceMode,
     searchTerm,
     selectedCategory,
     performanceFilter,
@@ -2066,24 +2119,38 @@ export const POSView: React.FC<POSViewProps> = ({
           };
           return updated;
         } else {
+          const isWholesaleTier =
+            shopFeatures.enableWholesalePricing &&
+            priceMode === 'wholesale' &&
+            Number(product.wholesalePrice) > 0;
+          const activeUnitPrice = isWholesaleTier
+            ? Number(product.wholesalePrice)
+            : product.sellingPrice;
           const autoDisc =
             globalItemDiscountPct > 0
-              ? Math.min(product.sellingPrice, Math.round((globalItemDiscountPct / 100) * product.sellingPrice))
+              ? Math.min(activeUnitPrice, Math.round((globalItemDiscountPct / 100) * activeUnitPrice))
               : 0;
           return [
             ...prev,
             {
               product,
               quantity: 1,
-              unitPrice: product.sellingPrice,
+              unitPrice: activeUnitPrice,
+              priceTier: isWholesaleTier ? 'wholesale' : 'retail',
               discount: autoDisc,
-              total: Math.max(0, product.sellingPrice - autoDisc),
+              total: Math.max(0, activeUnitPrice - autoDisc),
             },
           ];
         }
       });
     },
-    [playItemSelectAudioCue, enableExpiryTracking, globalItemDiscountPct]
+    [
+      playItemSelectAudioCue,
+      enableExpiryTracking,
+      globalItemDiscountPct,
+      shopFeatures.enableWholesalePricing,
+      priceMode,
+    ]
   );
 
   // Barcode Scanned Handler with smart normalization (trim, leading zeros, UPC/EAN, and QR audit links)
@@ -2294,27 +2361,30 @@ export const POSView: React.FC<POSViewProps> = ({
   const activeAdditionalCharge =
     txSettings.additionalCharges.enabled ? Math.max(0, Number(additionalChargeAmount) || 0) : 0;
   const activePaymentDiscount =
-    txSettings.discountDuringPayment ? Math.max(0, Number(paymentDiscountAmount) || 0) : 0;
-
-  // Transaction-wise Tax & Exclusive Line Tax Math
-  const exclusiveVatAddOn =
-    txSettings.enableTransactionWiseTax && kraTaxModeSetting === 'vat'
-      ? cart.reduce((sum, item) => {
-          if (txSettings.allowTaxInclusiveExclusiveOnRate && item.taxModeOnRate === 'exclusive') {
-            return sum + item.total * 0.16;
-          }
-          return sum;
-        }, 0)
+    discountsEnabled && txSettings.discountDuringPayment
+      ? Math.max(0, Number(paymentDiscountAmount) || 0)
       : 0;
 
-  const baseTxRate = txSettings.enableTransactionWiseTax
-    ? (taxRate > 0 ? taxRate : 0)
+  // Store-controlled Tax Calculation (Tax Feature OFF = 0 tax everywhere; ON = configured rate & inclusive/exclusive)
+  const configuredTaxRate = shopFeatures.enableTax
+    ? Math.max(0, Number(shopFeatures.taxRatePercent) || 0)
     : 0;
-  const taxTotal = Math.max(0, afterDiscountAmount * (baseTxRate / 100) + exclusiveVatAddOn);
+  const isTaxExclusive = shopFeatures.enableTax && shopFeatures.taxPricingMode === 'exclusive';
+  const exclusiveVatAddOn = isTaxExclusive
+    ? Math.max(0, afterDiscountAmount * (configuredTaxRate / 100))
+    : 0;
+  const extractedInclusiveTax =
+    shopFeatures.enableTax && !isTaxExclusive && configuredTaxRate > 0
+      ? Math.max(0, afterDiscountAmount - afterDiscountAmount / (1 + configuredTaxRate / 100))
+      : 0;
+  const displayTaxAmount = Number(
+    (isTaxExclusive ? exclusiveVatAddOn : extractedInclusiveTax).toFixed(2)
+  );
+  const taxTotal = shopFeatures.enableTax ? displayTaxAmount : 0;
 
   const rawGrandTotal = Math.max(
     0,
-    afterDiscountAmount + taxTotal + activeAdditionalCharge - activePaymentDiscount
+    afterDiscountAmount + exclusiveVatAddOn + activeAdditionalCharge - activePaymentDiscount
   );
   const grandTotal = txSettings.roundOffTransactionAmount
     ? Math.round(rawGrandTotal)
@@ -2448,47 +2518,26 @@ export const POSView: React.FC<POSViewProps> = ({
   const availableCustomerDeposit = Math.max(0, Number(liveSelectedCustomer?.depositBalance) || 0);
 
   const computeCartTaxBreakdown = () => {
-    const isTaxEnabled = txSettings.enableTransactionWiseTax && kraTaxModeSetting !== 'none';
-    const hasItemTaxOverride = cart.some((c) => Boolean(c.product.kraTaxType));
-    if (hasItemTaxOverride) {
-      let vat16Total = 0;
-      let zeroRatedTotal = 0;
-      let exemptTotal = 0;
-      let totTotal = 0;
-      cart.forEach((item) => {
-        const lineAmt = Number(item.total) || 0;
-        const t = item.product.kraTaxType;
-        if (t === 'Standard VAT (16%)') {
-          vat16Total += lineAmt - lineAmt / 1.16;
-        } else if (t === 'Zero-Rated (0%)') {
-          zeroRatedTotal += lineAmt;
-        } else if (t === 'Exempt') {
-          exemptTotal += lineAmt;
-        } else {
-          if (isTaxEnabled && kraTaxModeSetting === 'vat') {
-            vat16Total += lineAmt - lineAmt / 1.16;
-          } else if (isTaxEnabled && kraTaxModeSetting === 'tot') {
-            totTotal += lineAmt * 0.015;
-          } else {
-            exemptTotal += lineAmt;
-          }
-        }
-      });
+    if (!shopFeatures.enableTax) {
       return {
-        vat16Total: Number(vat16Total.toFixed(2)),
-        zeroRatedTotal: Number(zeroRatedTotal.toFixed(2)),
-        exemptTotal: Number(exemptTotal.toFixed(2)),
-        totTotal: Number(totTotal.toFixed(2)),
+        vat16Total: 0,
+        zeroRatedTotal: 0,
+        exemptTotal: grandTotal,
+        totTotal: 0,
       };
     }
+    const rate = Math.max(0, Number(shopFeatures.taxRatePercent) || 0);
+    const computedVat =
+      shopFeatures.taxPricingMode === 'exclusive'
+        ? Number((afterDiscountAmount * (rate / 100)).toFixed(2))
+        : rate > 0
+        ? Number((afterDiscountAmount - afterDiscountAmount / (1 + rate / 100)).toFixed(2))
+        : 0;
     return {
-      vat16Total:
-        isTaxEnabled && kraTaxModeSetting === 'vat'
-          ? Number((grandTotal - grandTotal / 1.16).toFixed(2))
-          : 0,
+      vat16Total: computedVat,
       zeroRatedTotal: 0,
-      exemptTotal: !isTaxEnabled ? grandTotal : 0,
-      totTotal: isTaxEnabled && kraTaxModeSetting === 'tot' ? Number((grandTotal * 0.015).toFixed(2)) : 0,
+      exemptTotal: 0,
+      totTotal: 0,
     };
   };
 
@@ -2598,8 +2647,9 @@ export const POSView: React.FC<POSViewProps> = ({
     const activePrefixes = getActiveFirmPrefixes(txSettings, activeStoreId);
     const receiptNo = formatDocumentNumberWithPrefix(activePrefixes.saleInvoice, txDateObj);
 
-    const cuin = isEtimsRequested ? `CUIN-2026-${Math.floor(100000 + Math.random() * 900000)}` : undefined;
-    const cusn = isEtimsRequested ? `CUSN-KENYA-${Math.floor(10000000 + Math.random() * 90000000)}` : undefined;
+    const effectiveEtims = shopFeatures.enableTax && isEtimsRequested;
+    const cuin = effectiveEtims ? `CUIN-2026-${Math.floor(100000 + Math.random() * 900000)}` : undefined;
+    const cusn = effectiveEtims ? `CUSN-KENYA-${Math.floor(10000000 + Math.random() * 90000000)}` : undefined;
     const taxBreakdown = computeCartTaxBreakdown();
     const etimsCfg = safeGetJSON<EtimsComplianceConfig | null>('rofani_kra_etims_config', null);
 
@@ -2636,11 +2686,11 @@ export const POSView: React.FC<POSViewProps> = ({
       cashierCommissionAmount: currentCartComm.amount,
       commissionModelApplied: currentCartComm.modelDescription,
       notes: `Lipa Na M-PESA STK Push (${receiptCode}) - Customer: ${phone}`,
-      isEtimsRequested,
-      customerKraPin: isEtimsRequested && customerKraPin ? customerKraPin.trim() : undefined,
+      isEtimsRequested: effectiveEtims,
+      customerKraPin: effectiveEtims && customerKraPin ? customerKraPin.trim() : undefined,
       cuin,
       cusn,
-      etimsComplianceMode: isEtimsRequested
+      etimsComplianceMode: effectiveEtims
         ? etimsCfg?.integrationMode === 'vscu_connected'
           ? 'vscu_certified'
           : 'etims_ready'
@@ -2701,7 +2751,7 @@ export const POSView: React.FC<POSViewProps> = ({
     }
 
     resetActiveSaleDraftState({ preserveReceiptPreview: true });
-    if (hasWorkerPermission(currentUser, 'canPreviewReceipt')) {
+    if (shopFeatures.enableReceiptAndPrinter && hasWorkerPermission(currentUser, 'canPreviewReceipt')) {
       setCompletedTx(newTx);
     } else {
       setPosNotice({
@@ -2808,8 +2858,9 @@ export const POSView: React.FC<POSViewProps> = ({
     const currentCommRate = currentCartComm.rate;
     const currentCommAmount = currentCartComm.amount;
 
-    const cuin = isEtimsRequested ? `CUIN-2026-${Math.floor(100000 + Math.random() * 900000)}` : undefined;
-    const cusn = isEtimsRequested ? `CUSN-KENYA-${Math.floor(10000000 + Math.random() * 90000000)}` : undefined;
+    const effectiveEtims = shopFeatures.enableTax && isEtimsRequested;
+    const cuin = effectiveEtims ? `CUIN-2026-${Math.floor(100000 + Math.random() * 900000)}` : undefined;
+    const cusn = effectiveEtims ? `CUSN-KENYA-${Math.floor(10000000 + Math.random() * 90000000)}` : undefined;
     const taxBreakdown = computeCartTaxBreakdown();
     const etimsCfg = safeGetJSON<EtimsComplianceConfig | null>('rofani_kra_etims_config', null);
 
@@ -2861,11 +2912,11 @@ export const POSView: React.FC<POSViewProps> = ({
       cashierCommissionAmount: currentCommAmount,
       commissionModelApplied: currentCartComm.modelDescription,
       notes: saleNotes,
-      isEtimsRequested,
-      customerKraPin: isEtimsRequested && customerKraPin ? customerKraPin.trim() : undefined,
+      isEtimsRequested: effectiveEtims,
+      customerKraPin: effectiveEtims && customerKraPin ? customerKraPin.trim() : undefined,
       cuin,
       cusn,
-      etimsComplianceMode: isEtimsRequested
+      etimsComplianceMode: effectiveEtims
         ? etimsCfg?.integrationMode === 'vscu_connected'
           ? 'vscu_certified'
           : 'etims_ready'
@@ -2956,7 +3007,7 @@ export const POSView: React.FC<POSViewProps> = ({
     }
 
     resetActiveSaleDraftState({ preserveReceiptPreview: true });
-    if (hasWorkerPermission(currentUser, 'canPreviewReceipt')) {
+    if (shopFeatures.enableReceiptAndPrinter && hasWorkerPermission(currentUser, 'canPreviewReceipt')) {
       setCompletedTx(newTx);
     } else {
       setPosNotice({
@@ -3228,6 +3279,11 @@ export const POSView: React.FC<POSViewProps> = ({
                     <h4 className={`font-bold text-xs sm:text-sm leading-snug break-words truncate ${isSelected ? 'text-sky-200 font-black' : 'text-slate-100'}`}>
                       {item.product.name}
                     </h4>
+                    {shopFeatures.enableWholesalePricing && item.priceTier === 'wholesale' && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-950/90 text-amber-300 border border-amber-600/60 shrink-0">
+                        Wholesale
+                      </span>
+                    )}
                     {(Number(item.product.costPrice) || 0) > 0 &&
                       item.unitPrice - (item.discount || 0) < Number(item.product.costPrice) && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-950/90 text-rose-300 border border-rose-500/40 shrink-0">
@@ -3315,7 +3371,7 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
 
               {/* Dynamic Transaction Settings Item Controls (Tax Mode, Cost Price, Last 5 Rates, Free Qty, Count) */}
-              {(txSettings.allowTaxInclusiveExclusiveOnRate ||
+              {((shopFeatures.enableTax && txSettings.allowTaxInclusiveExclusiveOnRate) ||
                 (txSettings.displayPurchasePrice && canViewCostAndProfit) ||
                 txSettings.showLast5SalePrices ||
                 txSettings.enableFreeItemQuantity ||
@@ -3324,7 +3380,7 @@ export const POSView: React.FC<POSViewProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-900/90 text-[10px]"
                 >
-                  {txSettings.allowTaxInclusiveExclusiveOnRate && (
+                  {shopFeatures.enableTax && txSettings.allowTaxInclusiveExclusiveOnRate && (
                     <button
                       type="button"
                       onClick={() =>
@@ -3651,7 +3707,7 @@ export const POSView: React.FC<POSViewProps> = ({
       {/* Financial Summary */}
       <div className="bg-slate-950/80 p-3 rounded-2xl border border-slate-800 space-y-2.5 text-xs">
         {/* Transaction-wise Discount Control */}
-        {txSettings.enableTransactionWiseDiscount && hasWorkerPermission(currentUser, 'canGiveDiscounts') && cart.length > 0 && (
+        {discountsEnabled && txSettings.enableTransactionWiseDiscount && hasWorkerPermission(currentUser, 'canGiveDiscounts') && cart.length > 0 && (
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
             <span className="text-[11px] font-semibold text-slate-300">{t('pos.discount')}:</span>
             <div className="flex items-center gap-1">
@@ -3726,31 +3782,23 @@ export const POSView: React.FC<POSViewProps> = ({
             </div>
           )}
 
-          {txSettings.enableTransactionWiseTax && (
+          {shopFeatures.enableTax && (
             <div className="flex justify-between items-center text-amber-400/90 text-[11px]">
               <span className="flex items-center gap-1.5">
                 <span>
-                  {kraTaxModeSetting === 'vat'
-                    ? 'Standard Tax (16%):'
-                    : kraTaxModeSetting === 'none'
-                      ? 'Tax (Off):'
-                      : 'Turnover Levy (1.5%):'}
+                  Tax ({configuredTaxRate}% {isTaxExclusive ? 'Excl.' : 'Incl.'}):
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowKraTotModal(true)}
                   className="text-[10px] text-amber-300 hover:text-white font-bold underline cursor-pointer"
-                  title="View Optional Sales Tax & Levy Summary"
+                  title="View Sales Tax & Levy Summary"
                 >
                   Tax Summary ↗
                 </button>
               </span>
               <span className="font-mono font-bold">
-                {kraTaxModeSetting === 'vat'
-                  ? formatMoney(exclusiveVatAddOn > 0 ? exclusiveVatAddOn : grandTotal - grandTotal / 1.16, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                  : kraTaxModeSetting === 'none'
-                    ? formatMoney(0, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                    : formatMoney(grandTotal * 0.015, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {formatMoney(displayTaxAmount, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
           )}
@@ -4207,6 +4255,38 @@ export const POSView: React.FC<POSViewProps> = ({
                   <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-pulse shrink-0" />
                   <span>AI Scan to Receipt</span>
                 </button>
+
+                {/* Retail / Wholesale Price Tier Toggle (when enabled in Customize Shop Features) */}
+                {shopFeatures.enableWholesalePricing && (
+                  <div
+                    className="inline-flex items-center bg-slate-950 p-0.5 rounded-xl border border-slate-700/80 shrink-0"
+                    role="group"
+                    aria-label="Pricing mode"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchPriceMode('retail')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                        priceMode === 'retail'
+                          ? 'bg-sky-600 text-white shadow-sm'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Retail
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchPriceMode('wholesale')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                        priceMode === 'wholesale'
+                          ? 'bg-amber-500 text-slate-950 shadow-sm'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Wholesale
+                    </button>
+                  </div>
+                )}
 
                 {/* Scan QR Code (Tablet/Desktop) */}
                 {enableBarcode && (
@@ -4991,6 +5071,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         onAddToCart={handleAddToCart}
                         showImages={showProductImages}
                         showBarcode={enableBarcode}
+                        priceMode={shopFeatures.enableWholesalePricing ? priceMode : 'retail'}
                       />
                     ))
                   )}
@@ -5068,6 +5149,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       onAddToCart={handleAddToCart}
                       showImages={showProductImages}
                       showBarcode={enableBarcode}
+                      priceMode={shopFeatures.enableWholesalePricing ? priceMode : 'retail'}
                     />
                   ))}
 
@@ -5224,11 +5306,9 @@ export const POSView: React.FC<POSViewProps> = ({
                 <div>
                   <div className="text-xs text-slate-400">{t('pos.totalBillAmount')}</div>
                   <div className="text-2xl font-extrabold text-sky-400 font-mono">{formatMoney(grandTotal, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                  {txSettings.enableTransactionWiseTax && kraTaxModeSetting !== 'none' && (
+                  {shopFeatures.enableTax && (
                     <div className="text-[11px] text-amber-400 font-mono mt-0.5">
-                      {kraTaxModeSetting === 'vat'
-                        ? `Incl. Standard Tax (16%): ${formatMoney(exclusiveVatAddOn > 0 ? exclusiveVatAddOn : grandTotal - grandTotal / 1.16, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                        : `Incl. Turnover Levy (1.5%): ${formatMoney(grandTotal * 0.015, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                      {`${isTaxExclusive ? 'Excl.' : 'Incl.'} Tax (${configuredTaxRate}%): ${formatMoney(displayTaxAmount, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                     </div>
                   )}
                 </div>
@@ -5400,9 +5480,9 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
 
               {/* Discount during Payment & Link Payments */}
-              {(txSettings.discountDuringPayment || txSettings.linkPaymentsToInvoices) && (
+              {((discountsEnabled && txSettings.discountDuringPayment) || txSettings.linkPaymentsToInvoices) && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs">
-                  {txSettings.discountDuringPayment && (
+                  {discountsEnabled && txSettings.discountDuringPayment && (
                     <div>
                       <label className="text-[11px] text-amber-300 font-semibold block mb-1">
                         Discount During Payment ({symbol})
@@ -5651,48 +5731,50 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
 
               {/* Optional Tax / Fiscal Invoice Toggle */}
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-200">
-                    <input
-                      type="checkbox"
-                      checked={isEtimsRequested}
-                      onChange={(e) => setIsEtimsRequested(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-0"
-                    />
-                    <span className="flex items-center gap-1.5">
-                      <ReceiptText className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Include Tax Invoice Details (Optional)</span>
+              {shopFeatures.enableTax && (
+                <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={isEtimsRequested}
+                        onChange={(e) => setIsEtimsRequested(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-0"
+                      />
+                      <span className="flex items-center gap-1.5">
+                        <ReceiptText className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Include Tax Invoice Details (Optional)</span>
+                      </span>
+                    </label>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        isEtimsRequested
+                          ? 'bg-amber-950/80 text-amber-300 border border-amber-800'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {isEtimsRequested ? 'Tax Invoice Active' : 'Standard Receipt'}
                     </span>
-                  </label>
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      isEtimsRequested
-                        ? 'bg-amber-950/80 text-amber-300 border border-amber-800'
-                        : 'bg-slate-800 text-slate-400'
-                    }`}
-                  >
-                    {isEtimsRequested ? 'Tax Invoice Active' : 'Standard Receipt'}
-                  </span>
-                </div>
-
-                {isEtimsRequested ? (
-                  <div className="pt-2 border-t border-slate-800/80 flex items-center gap-2">
-                    <span className="text-[11px] text-slate-400 whitespace-nowrap">Buyer Tax PIN (Optional):</span>
-                    <input
-                      type="text"
-                      placeholder="Optional buyer Tax PIN"
-                      value={customerKraPin}
-                      onChange={(e) => setCustomerKraPin(e.target.value.toUpperCase())}
-                      className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-amber-300 font-mono font-bold focus:outline-none focus:border-amber-500"
-                    />
                   </div>
-                ) : (
-                  <p className="text-[10px] text-slate-500 pl-6 leading-tight">
-                    Standard customer receipt. Optional sales tax / levy rules can be configured anytime in Settings.
-                  </p>
-                )}
-              </div>
+
+                  {isEtimsRequested ? (
+                    <div className="pt-2 border-t border-slate-800/80 flex items-center gap-2">
+                      <span className="text-[11px] text-slate-400 whitespace-nowrap">Buyer Tax PIN (Optional):</span>
+                      <input
+                        type="text"
+                        placeholder="Optional buyer Tax PIN"
+                        value={customerKraPin}
+                        onChange={(e) => setCustomerKraPin(e.target.value.toUpperCase())}
+                        className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-amber-300 font-mono font-bold focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-slate-500 pl-6 leading-tight">
+                      Standard customer receipt. Optional sales tax / levy rules can be configured anytime in Settings.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Modal Footer */}
@@ -5949,6 +6031,7 @@ export const POSView: React.FC<POSViewProps> = ({
           storeName={resolvedStoreName}
           activeStoreId={activeStoreId}
           storeKraPin={storeKraPin}
+          shopFeatures={shopFeatures}
           onClose={() => {
             setCompletedTx(null);
             executeNewSale();

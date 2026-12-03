@@ -215,11 +215,19 @@ export function normalizeTransactionSettings(
   };
 }
 
+function isDefaultOrPrimaryTxStore(storeId?: string): boolean {
+  const clean = (storeId || '').trim();
+  return !clean || clean === 'default' || clean === 'store-main' || clean === 'rofani-pos';
+}
+
 export function loadTransactionSettings(storeId?: string): TransactionSettingsState {
   const scopedKey = getStorageKey(storeId);
   const scoped = safeGetJSON<Partial<TransactionSettingsState> | null>(scopedKey, null);
   if (scoped) {
     return normalizeTransactionSettings(scoped);
+  }
+  if (!isDefaultOrPrimaryTxStore(storeId)) {
+    return normalizeTransactionSettings(null);
   }
   const fallback = safeGetJSON<Partial<TransactionSettingsState> | null>(
     'rofani_transaction_settings_v1',
@@ -251,10 +259,12 @@ export function saveTransactionSettingsLocal(
     updatedAt: new Date().toISOString(),
   });
   safeSetJSON(getStorageKey(storeId), normalized);
-  safeSetJSON('rofani_transaction_settings_v1', normalized);
-  safeSetJSON('rofani_settings_default_payment', normalized.cashSaleByDefault ? 'cash' : normalized.defaultPaymentMethod);
-  safeSetJSON('rofani_settings_auto_print', normalized.autoPrintReceipt);
-  safeSetJSON('rofani_settings_default_rep', normalized.defaultSalesRep);
+  if (isDefaultOrPrimaryTxStore(storeId)) {
+    safeSetJSON('rofani_transaction_settings_v1', normalized);
+    safeSetJSON('rofani_settings_default_payment', normalized.cashSaleByDefault ? 'cash' : normalized.defaultPaymentMethod);
+    safeSetJSON('rofani_settings_auto_print', normalized.autoPrintReceipt);
+    safeSetJSON('rofani_settings_default_rep', normalized.defaultSalesRep);
+  }
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(

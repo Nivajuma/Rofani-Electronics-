@@ -12,6 +12,7 @@ interface POSProductItemProps {
   onAddToCart: (product: Product) => void;
   showImages?: boolean;
   showBarcode?: boolean;
+  priceMode?: 'retail' | 'wholesale';
 }
 
 const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
@@ -22,9 +23,12 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
   onAddToCart,
   showImages = true,
   showBarcode = true,
+  priceMode = 'retail',
 }) => {
   const { formatMoney } = useCurrency();
   const [imgFailed, setImgFailed] = React.useState(false);
+  const isWholesaleActive = priceMode === 'wholesale' && Number(p.wholesalePrice) > 0;
+  const displayPrice = isWholesaleActive ? Number(p.wholesalePrice) : p.sellingPrice;
 
   React.useEffect(() => {
     setImgFailed(false);
@@ -127,7 +131,14 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
       </td>
 
       <td className="p-3 text-right font-mono tabular-nums font-bold text-white text-sm">
-        {formatMoney(p.sellingPrice, { showDecimals: true })}
+        <div className="inline-flex items-center gap-1 justify-end">
+          {isWholesaleActive && (
+            <span className="text-[9px] font-sans font-bold px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-600/60">
+              WS
+            </span>
+          )}
+          <span>{formatMoney(displayPrice, { showDecimals: true })}</span>
+        </div>
       </td>
 
       <td className="p-3 text-center font-mono tabular-nums">
@@ -170,9 +181,12 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
   isSelected,
   onAddToCart,
   showImages = true,
+  priceMode = 'retail',
 }) => {
   const { formatMoney } = useCurrency();
   const [imgFailed, setImgFailed] = React.useState(false);
+  const isWholesaleActive = priceMode === 'wholesale' && Number(p.wholesalePrice) > 0;
+  const displayPrice = isWholesaleActive ? Number(p.wholesalePrice) : p.sellingPrice;
 
   React.useEffect(() => {
     setImgFailed(false);
@@ -272,9 +286,16 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
       </div>
 
       <div className="mt-3 pt-2 border-t border-slate-700/80 flex items-center justify-between gap-1.5 min-w-0">
-        <span className="text-sm font-extrabold text-white font-mono tabular-nums truncate">
-          {formatMoney(p.sellingPrice, { showDecimals: true })}
-        </span>
+        <div className="flex items-center gap-1 min-w-0">
+          {isWholesaleActive && (
+            <span className="text-[9px] font-sans font-bold px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-600/60 shrink-0">
+              WS
+            </span>
+          )}
+          <span className="text-sm font-extrabold text-white font-mono tabular-nums truncate">
+            {formatMoney(displayPrice, { showDecimals: true })}
+          </span>
+        </div>
 
         <span
           className={`text-[10px] px-2 py-0.5 rounded-md font-bold font-mono tabular-nums shrink-0 ${

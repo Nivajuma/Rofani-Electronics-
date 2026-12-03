@@ -37,7 +37,11 @@ const addReportHeader = (doc: jsPDF, title: string, subtitle: string, storeName?
 /**
  * 1. Export Sales Report PDF
  */
-export const exportSalesReportPDF = (transactions: Transaction[], dateRangeStr: string) => {
+export const exportSalesReportPDF = (
+  transactions: Transaction[],
+  dateRangeStr: string,
+  options?: { enableTax?: boolean; taxRatePercent?: number }
+) => {
   const doc = new jsPDF();
   addReportHeader(doc, 'SALES TRANSACTION REPORT', dateRangeStr);
 
@@ -75,17 +79,21 @@ export const exportSalesReportPDF = (transactions: Transaction[], dateRangeStr: 
   });
 
   // Summary box
-  const kraTaxTotal = totalRevenue * 0.015;
+  const showTax = options?.enableTax !== false;
+  const taxRate = Number(options?.taxRatePercent) > 0 ? Number(options?.taxRatePercent) : 1.5;
+  const kraTaxTotal = showTax ? totalRevenue * (taxRate / 100) : 0;
   const finalY = (doc as any).lastAutoTable.finalY + 10;
   doc.setFillColor(241, 245, 249);
-  doc.roundedRect(14, finalY, 182, 30, 3, 3, 'F');
+  doc.roundedRect(14, finalY, 182, showTax ? 30 : 24, 3, 3, 'F');
 
   doc.setFontSize(10);
   doc.setFont('helvetica', 'bold');
   doc.text(`Total Transactions: ${transactions.length}`, 20, finalY + 8);
   doc.text(`Total Gross Sales: ${formatMoney(totalRevenue, { showDecimals: true })}`, 20, finalY + 16);
-  doc.setTextColor(217, 119, 6); // Amber tax color
-  doc.text(`KRA Turnover Tax Payable (1.5% TOT): ${formatMoney(kraTaxTotal, { showDecimals: true })}`, 20, finalY + 24);
+  if (showTax) {
+    doc.setTextColor(217, 119, 6); // Amber tax color
+    doc.text(`Estimated Tax (${taxRate}%): ${formatMoney(kraTaxTotal, { showDecimals: true })}`, 20, finalY + 24);
+  }
 
   doc.setTextColor(15, 23, 42);
   doc.text(`Total Collected: ${formatMoney(totalPaid, { showDecimals: true })}`, 105, finalY + 8);
@@ -101,7 +109,8 @@ export const exportSalesReportPDF = (transactions: Transaction[], dateRangeStr: 
 export const exportProfitReportPDF = (
   transactions: Transaction[],
   expenses: Expense[],
-  periodLabel: string
+  periodLabel: string,
+  options?: { enableTax?: boolean; taxRatePercent?: number }
 ) => {
   const doc = new jsPDF();
   addReportHeader(doc, 'PROFIT & LOSS STATEMENT', periodLabel);
@@ -118,7 +127,9 @@ export const exportProfitReportPDF = (
 
   const grossProfit = grossSales - cogs;
   const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
-  const kraTax = grossSales * 0.015; // KRA Turnover Tax 1.5%
+  const showTax = options?.enableTax !== false;
+  const taxRate = Number(options?.taxRatePercent) > 0 ? Number(options?.taxRatePercent) : 1.5;
+  const kraTax = showTax ? grossSales * (taxRate / 100) : 0;
   const netProfit = grossProfit - totalExpenses - kraTax;
 
   const financialSummary = [
@@ -126,8 +137,10 @@ export const exportProfitReportPDF = (
     ['Less: Cost of Goods Sold (COGS)', `-${formatMoney(cogs, { showDecimals: true })}`],
     ['Gross Operating Profit', formatMoney(grossProfit, { showDecimals: true })],
     ['Less: Operating Expenses', `-${formatMoney(totalExpenses, { showDecimals: true })}`],
-    ['Less: KRA Turnover Tax (1.5% of Gross Sales)', `-${formatMoney(kraTax, { showDecimals: true })}`],
-    ['NET PROFIT AFTER TAX', formatMoney(netProfit, { showDecimals: true })]
+    ...(showTax
+      ? [[`Less: Estimated Tax (${taxRate}%)`, `-${formatMoney(kraTax, { showDecimals: true })}`]]
+      : []),
+    [showTax ? 'NET PROFIT AFTER TAX' : 'NET PROFIT', formatMoney(netProfit, { showDecimals: true })]
   ];
 
   autoTable(doc, {
@@ -364,14 +377,24 @@ export const exportKRATaxReportPDF = (
  */
 export const exportReceiptPDF = (
   tx: Transaction,
-  options?: { storeName?: string; storeKraPin?: string }
+  options?: {
+    storeName?: string;
+    storeKraPin?: string;
+    shopLogoUrl?: string;
+    enableTax?: boolean;
+    taxRatePercent?: number;
+    taxPricingMode?: 'inclusive' | 'exclusive';
+  }
 ) => {
   const showInvoiceNumber = !tx.hideInvoiceNumber;
   const showTime = tx.showTimeOnReceipt !== false;
   const formattedDate = formatTransactionDateDisplay(tx, showTime);
-  const resolvedKraPin = resolveActiveStoreKraPin(options?.storeKraPin);
+  const showTax = options?.enableTax === true || Boolean(tx.isEtimsRequested) || (tx.taxTotal || 0) > 0;
+  const resolvedKraPin = showTax ? resolveActiveStoreKraPin(options?.storeKraPin) : '';
+  const hasLogo = Boolean(options?.shopLogoUrl && options.shopLogoUrl.startsWith('data:image/'));
 
   const extraLines =
+    (hasLogo ? 4 : 0) +
     (tx.billingPartyName ? 1 : 0) +
     (tx.customerPoNumber ? 1 : 0) +
     ((tx.additionalChargeAmount || 0) > 0 ? 1 : 0) +
@@ -383,22 +406,33 @@ export const exportReceiptPDF = (
     format: [80, 175 + tx.items.length * 10 + extraLines * 5] // Thermal receipt style dimensions (80mm width)
   });
 
+  let titleY = 10;
+  if (hasLogo && options?.shopLogoUrl) {
+    try {
+      const imgType = options.shopLogoUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(options.shopLogoUrl, imgType, 31, 4, 18, 12);
+      titleY = 20;
+    } catch {
+      titleY = 10;
+    }
+  }
+
   const receiptTitle = (options?.storeName || 'Rofani POS').toUpperCase();
   doc.setFontSize(10);
   doc.setFont('helvetica', 'bold');
-  doc.text(receiptTitle, 40, 10, { align: 'center' });
+  doc.text(receiptTitle, 40, titleY, { align: 'center' });
 
   doc.setFontSize(8);
   doc.setFont('helvetica', 'normal');
-  doc.text('Official Customer Receipt', 40, 15, { align: 'center' });
-  let headerY = 25;
+  doc.text('Official Customer Receipt', 40, titleY + 5, { align: 'center' });
+  let headerY = titleY + 15;
   if (resolvedKraPin) {
-    doc.text(`Tax PIN: ${resolvedKraPin}`, 40, 19, { align: 'center' });
-    doc.text('----------------------------------------------------', 40, 24, { align: 'center' });
-    headerY = 29;
+    doc.text(`Tax PIN: ${resolvedKraPin}`, 40, titleY + 9, { align: 'center' });
+    doc.text('----------------------------------------------------', 40, titleY + 14, { align: 'center' });
+    headerY = titleY + 19;
   } else {
-    doc.text('----------------------------------------------------', 40, 20, { align: 'center' });
-    headerY = 25;
+    doc.text('----------------------------------------------------', 40, titleY + 10, { align: 'center' });
+    headerY = titleY + 15;
   }
   if (showInvoiceNumber) {
     doc.setFont('helvetica', 'bold');
@@ -481,8 +515,9 @@ export const exportReceiptPDF = (
     y += 4;
   }
 
-  if (tx.taxTotal > 0) {
-    doc.text('Sales Tax / Levy:', 6, y);
+  if (showTax && tx.taxTotal > 0) {
+    const rateTxt = options?.taxRatePercent ? ` (${options.taxRatePercent}%)` : '';
+    doc.text(`Sales Tax / VAT${rateTxt}:`, 6, y);
     doc.text(formatMoney(tx.taxTotal, { showDecimals: true }), 74, y, { align: 'right' });
     y += 4;
   }

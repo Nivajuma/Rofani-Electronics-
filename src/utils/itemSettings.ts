@@ -45,7 +45,7 @@ export const DEFAULT_ITEM_SETTINGS: ItemSettingsState = {
   defaultUnit: false,
   itemCategory: true,
   partyWiseItemRate: false,
-  wholesalePrice: true,
+  wholesalePrice: false,
   quantityDecimals: 2,
   itemWiseTax: false,
   itemWiseDiscount: true,
@@ -190,7 +190,8 @@ export function loadItemSettings(storeId?: string): ItemSettingsState {
     };
   }
 
-  const isDefaultStore = !storeId || storeId === 'default' || storeId === 'store-main';
+  const isDefaultStore =
+    !storeId || storeId === 'default' || storeId === 'store-main' || storeId === 'rofani-pos';
   const legacyFallback = isDefaultStore
     ? safeGetJSON<any>('rofani_item_settings_v1', null)
     : null;
@@ -224,7 +225,9 @@ export function saveItemSettingsLocal(
   });
   const key = getItemSettingsStorageKey(storeId);
   safeSetJSON(key, normalized);
-  safeSetJSON('rofani_item_settings_v1', normalized);
+  if (!storeId || storeId === 'default' || storeId === 'store-main' || storeId === 'rofani-pos') {
+    safeSetJSON('rofani_item_settings_v1', normalized);
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(ITEM_SETTINGS_EVENT, {

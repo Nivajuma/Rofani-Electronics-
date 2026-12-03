@@ -12,9 +12,12 @@ import {
   Sliders
 } from 'lucide-react';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { getPrintAndTaxStorageKey } from '../../utils/shopFeatures';
 
 interface PrintAndTaxSettingsViewProps {
   onBack: () => void;
+  activeStoreId?: string;
+  isShopOwner?: boolean;
   storeKraPin?: string;
   onSaveStoreKraPin?: (kraPin: string) => Promise<void> | void;
 }
@@ -58,15 +61,18 @@ export const PRINT_AND_TAX_SETTINGS_DEFAULT: PrintAndTaxSettingsState = {
 
 export const PrintAndTaxSettingsView: React.FC<PrintAndTaxSettingsViewProps> = ({
   onBack,
+  activeStoreId,
+  isShopOwner = true,
   storeKraPin,
   onSaveStoreKraPin,
 }) => {
+  const storageKey = getPrintAndTaxStorageKey(activeStoreId);
   const [searchQuery, setSearchQuery] = useState('');
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [printerConnected, setPrinterConnected] = useState(false);
 
   const [settings, setSettings] = useState<PrintAndTaxSettingsState>(() => {
-    const loaded = safeGetJSON<PrintAndTaxSettingsState>('printAndTaxSettings', PRINT_AND_TAX_SETTINGS_DEFAULT);
+    const loaded = safeGetJSON<PrintAndTaxSettingsState>(storageKey, PRINT_AND_TAX_SETTINGS_DEFAULT);
     if (storeKraPin && storeKraPin.trim()) {
       return { ...loaded, kraPinNumber: storeKraPin.trim().toUpperCase() };
     }
@@ -74,11 +80,20 @@ export const PrintAndTaxSettingsView: React.FC<PrintAndTaxSettingsViewProps> = (
   });
 
   useEffect(() => {
-    safeSetJSON('printAndTaxSettings', settings);
+    const loaded = safeGetJSON<PrintAndTaxSettingsState>(storageKey, PRINT_AND_TAX_SETTINGS_DEFAULT);
+    setSettings(
+      storeKraPin && storeKraPin.trim()
+        ? { ...loaded, kraPinNumber: storeKraPin.trim().toUpperCase() }
+        : loaded
+    );
+  }, [storageKey, storeKraPin]);
+
+  useEffect(() => {
+    safeSetJSON(storageKey, settings);
     if (settings.kraPinNumber?.trim()) {
       safeSetJSON('retail_pos_kra_pin', settings.kraPinNumber.trim().toUpperCase());
     }
-  }, [settings]);
+  }, [settings, storageKey]);
 
   const triggerToast = (msg: string) => {
     setSuccessToast(msg);
@@ -144,7 +159,25 @@ export const PrintAndTaxSettingsView: React.FC<PrintAndTaxSettingsViewProps> = (
 
       {/* Main Content Layout */}
       <div className="max-w-3xl mx-auto px-4 py-5 space-y-5 text-xs">
-
+        {!isShopOwner ? (
+          <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-6 text-center space-y-3 shadow-lg">
+            <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <h2 className="text-sm font-extrabold text-white">Shop Owner Access Required</h2>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              Receipt mode, thermal printer setup, and tax rates are restricted to the Shop Owner.
+            </p>
+            <button
+              type="button"
+              onClick={onBack}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white transition cursor-pointer"
+            >
+              Back
+            </button>
+          </div>
+        ) : (
+          <>
         {/* Section 1: Invoice & Receipt Design (Print Settings) */}
         <div className="bg-slate-900 rounded-2xl shadow-sm border border-slate-800 overflow-hidden">
           <div className="px-5 py-3 bg-slate-900/90 border-b border-slate-800 text-[11px] font-extrabold text-slate-400 uppercase tracking-wider flex items-center gap-2">
@@ -476,6 +509,8 @@ export const PrintAndTaxSettingsView: React.FC<PrintAndTaxSettingsViewProps> = (
             </div>
           </div>
         </div>
+          </>
+        )}
 
       </div>
     </div>

@@ -145,13 +145,20 @@ export function normalizeShopProtectionSettings(raw: any): ShopProtectionSetting
   };
 }
 
+function isDefaultOrPrimaryStore(storeId?: string): boolean {
+  const clean = (storeId || '').trim();
+  return !clean || clean === 'default' || clean === 'store-main' || clean === 'rofani-pos';
+}
+
 export function loadShopProtectionSettings(storeId?: string): ShopProtectionSettingsState {
   const key = getShopProtectionSettingsStorageKey(storeId);
   const stored = safeGetJSON<any>(key, null);
   if (stored && typeof stored === 'object') {
     return normalizeShopProtectionSettings(stored);
   }
-  const fallback = safeGetJSON<any>('rofani_shop_controls_default', null);
+  const fallback = isDefaultOrPrimaryStore(storeId)
+    ? safeGetJSON<any>('rofani_shop_controls_default', null)
+    : null;
   return normalizeShopProtectionSettings(fallback);
 }
 
@@ -165,7 +172,9 @@ export function saveShopProtectionSettingsLocal(
   });
   const key = getShopProtectionSettingsStorageKey(storeId);
   safeSetJSON(key, normalized);
-  safeSetJSON('rofani_shop_controls_default', normalized);
+  if (isDefaultOrPrimaryStore(storeId)) {
+    safeSetJSON('rofani_shop_controls_default', normalized);
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(SHOP_PROTECTION_SETTINGS_EVENT, {

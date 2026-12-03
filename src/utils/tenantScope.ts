@@ -287,3 +287,98 @@ export function clearClientDemoStorage(): void {
     // Ignore IDB cleanup errors
   }
 }
+
+/**
+ * Deletes ONLY localStorage and IndexedDB entries belonging to `storeId`.
+ * Never touches global UI keys or any other tenant store's data.
+ */
+export function clearLocalDataForStoreScope(storeId: string): number {
+  const cleanStore = (storeId || '').trim();
+  if (!cleanStore || cleanStore === UNAUTHENTICATED_SCOPE_ID || cleanStore === 'default') {
+    return 0;
+  }
+
+  const mode = getStorageModePrefix(cleanStore);
+  const storeExactPrefixes = [
+    `rofani_${mode}_${cleanStore}_`,
+    `tenant__${cleanStore}__`,
+    `rofani_shop_controls_${cleanStore}`,
+    `rofani_item_settings_${cleanStore}`,
+    `rofani_transaction_settings_${cleanStore}`,
+    `rofani_shop_features_${cleanStore}`,
+    `rofani_general_settings_${cleanStore}`,
+    `printAndTaxSettings_${cleanStore}`,
+    `rofani_ref_check_ts_${cleanStore}`,
+    `rofani_9pm_dismissed_${cleanStore}_`,
+    `rofani_cloud_sync_meta_${mode}_${cleanStore}`,
+    `rofani_cloud_delta_cursors_${mode}_${cleanStore}`,
+    `rofani_cloud_local_cache_${mode}_${cleanStore}`,
+    `rofani_cloud_session_fetch_${mode}_${cleanStore}`,
+    `rofani_cloud_sync_meta_${cleanStore}`,
+    `rofani_cloud_delta_cursors_${cleanStore}`,
+    `rofani_cloud_local_cache_${cleanStore}`,
+  ];
+
+  const matchesTargetStoreKey = (k: string): boolean => {
+    if (!k || GLOBAL_UI_KEYS.has(k)) return false;
+    if (doesStorageKeyBelongToScope(k, cleanStore)) return true;
+    return storeExactPrefixes.some((prefix) => k === prefix || k.startsWith(prefix));
+  };
+
+  let removedCount = 0;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && matchesTargetStoreKey(k)) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => {
+        try {
+          window.localStorage.removeItem(k);
+          removedCount += 1;
+        } catch {}
+      });
+    }
+  } catch {
+    // Ignore storage cleanup errors
+  }
+
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const sessKeysToRemove: string[] = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const k = window.sessionStorage.key(i);
+        if (k && matchesTargetStoreKey(k)) {
+          sessKeysToRemove.push(k);
+        }
+      }
+      sessKeysToRemove.forEach((k) => {
+        try {
+          window.sessionStorage.removeItem(k);
+        } catch {}
+      });
+    }
+  } catch {
+    // Ignore session cleanup errors
+  }
+
+  try {
+    getAllKeysFromIDB()
+      .then((keys) => {
+        keys.forEach((k) => {
+          if (k && matchesTargetStoreKey(k)) {
+            removeFromIDB(k).catch(() => {});
+          }
+        });
+      })
+      .catch(() => {});
+  } catch {
+    // Ignore IDB cleanup errors
+  }
+
+  return removedCount;
+}
+

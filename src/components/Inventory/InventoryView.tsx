@@ -91,6 +91,7 @@ import { BarcodeScanHistoryModal, BarcodeScanHistoryView } from './BarcodeScanHi
 import { computeProductsPerformance, computePerformanceSummary, ProductPerformanceInfo } from '../../utils/salesPerformance';
 import { useShopProtectionSettings, evaluateProductExpiry } from '../../utils/shopProtectionSettings';
 import { useItemSettings } from '../../utils/itemSettings';
+import { useShopFeatures } from '../../utils/shopFeatures';
 import {
   findConflictingProductWithImage,
   detectRepeatedItemPhotos,
@@ -194,12 +195,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const businessTypeConfig = getBusinessTypeConfig(businessType);
   const [shopControls] = useShopProtectionSettings(activeStoreId);
   const [itemSettings] = useItemSettings(activeStoreId);
-  const showImageUI = itemSettings.enableProductImages;
-  const showBarcodeUI = itemSettings.barcodeScanning;
-  const showExpiryUI = itemSettings.trackExpiryDate;
+  const [shopFeatures] = useShopFeatures(activeStoreId);
+  const showImageUI = shopFeatures.enableProductImages;
+  const showBarcodeUI = shopFeatures.enableBarcodeScanner;
+  const showExpiryUI = shopFeatures.enableExpiryManagement;
+  const showWholesaleUI = shopFeatures.enableWholesalePricing;
+  const showAdvancedTools = shopFeatures.enableAdvancedInventoryAiTools;
   const expiryAlertDays = itemSettings.expiryAlertDays;
   const autoZeroMargin = itemSettings.autoSetSellingPriceZeroMargin;
-  const canSellBelowCost = itemSettings.canSellBelowBuyingPrice;
+  const canSellBelowCost = shopFeatures.allowSellBelowBuyingPrice;
   const [showExpiringOnly, setShowExpiringOnly] = useState(false);
 
   useEffect(() => {
@@ -396,11 +400,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         ? Math.max(0, updatedUnitCost)
         : Number(existing.costPrice || existing.buyingPrice || 0);
     const shouldZeroMargin = autoZeroMargin && effectiveUnitCost > 0;
+    const shouldAutoMarkup = !shouldZeroMargin && shopFeatures.enableAutoMarkupPercent && effectiveUnitCost > 0;
+    const nextMargin = shouldZeroMargin
+      ? 0
+      : shouldAutoMarkup
+      ? Math.max(0, Number(shopFeatures.autoMarkupPercent) || 0)
+      : existing.profitMargin;
+    const nextSellingPrice = shouldZeroMargin
+      ? effectiveUnitCost
+      : shouldAutoMarkup
+      ? Math.round(effectiveUnitCost * (1 + (Number(nextMargin) || 0) / 100))
+      : existing.sellingPrice;
     const updatedProduct: Product = {
       ...existing,
       costPrice: effectiveUnitCost > 0 ? effectiveUnitCost : existing.costPrice,
-      sellingPrice: shouldZeroMargin ? effectiveUnitCost : existing.sellingPrice,
-      profitMargin: shouldZeroMargin ? 0 : existing.profitMargin,
+      sellingPrice: nextSellingPrice,
+      profitMargin: nextMargin,
       stockQuantity: currentStock + addedQuantity,
       stock: currentStock + addedQuantity,
       updatedAt: new Date().toISOString()
@@ -592,6 +607,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   useEffect(() => {
     safeSetJSON('retail_pos_inventory_view_mode', inventoryViewMode);
   }, [inventoryViewMode]);
+
+  useEffect(() => {
+    if (!showAdvancedTools && (inventoryViewMode === 'excel' || inventoryViewMode === 'heatmap')) {
+      setInventoryViewMode('standard');
+    }
+  }, [showAdvancedTools, inventoryViewMode]);
 
   // Product QR Code Generation Modal state for Store Manager Audits
   const [qrModalProduct, setQrModalProduct] = useState<Product | null>(null);
@@ -2636,10 +2657,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     (performanceFilter !== 'All' ? 1 : 0) +
     (showExpiringOnly ? 1 : 0);
 
-  const moreToolsAlertCount =
-    (duplicateGroups.length > 0 ? 1 : 0) +
-    (showImageUI && totalItemsWithRepeatedPhotos > 0 ? 1 : 0) +
-    (canBulkEditInventory && lossMakingProductsCount > 0 ? 1 : 0);
+  const moreToolsAlertCount = showAdvancedTools
+    ? (duplicateGroups.length > 0 ? 1 : 0) +
+      (showImageUI && totalItemsWithRepeatedPhotos > 0 ? 1 : 0) +
+      (canBulkEditInventory && lossMakingProductsCount > 0 ? 1 : 0)
+    : 0;
 
   return (
     <div dir={dir} className="max-w-7xl mx-auto w-full px-1.5 sm:px-6 lg:px-8 py-2 sm:py-5 space-y-3 flex-1 flex flex-col min-h-full pb-2 lg:pb-6">
@@ -2855,28 +2877,30 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                id="btn-inventory-autodelete-duplicates"
-                onClick={() => openDeduplicateModal(duplicateGroups.length > 0 ? 'auto' : 'manual')}
-                className={`font-semibold px-3 py-2 rounded-xl text-xs transition flex items-center justify-between gap-1.5 cursor-pointer border whitespace-nowrap ${
-                  duplicateGroups.length > 0
-                    ? 'bg-amber-950/60 hover:bg-amber-900/70 border-amber-600/60 text-amber-200'
-                    : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-200'
-                }`}
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <Trash2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="truncate">Auto Delete Duplicates</span>
-                </span>
-                {duplicateGroups.length > 0 && (
-                  <span className="bg-amber-500 text-slate-950 text-[10px] font-bold px-1.5 rounded font-mono tabular-nums shrink-0">
-                    {duplicateGroups.length}
+              {showAdvancedTools && (
+                <button
+                  type="button"
+                  id="btn-inventory-autodelete-duplicates"
+                  onClick={() => openDeduplicateModal(duplicateGroups.length > 0 ? 'auto' : 'manual')}
+                  className={`font-semibold px-3 py-2 rounded-xl text-xs transition flex items-center justify-between gap-1.5 cursor-pointer border whitespace-nowrap ${
+                    duplicateGroups.length > 0
+                      ? 'bg-amber-950/60 hover:bg-amber-900/70 border-amber-600/60 text-amber-200'
+                      : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-200'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Trash2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate">Auto Delete Duplicates</span>
                   </span>
-                )}
-              </button>
+                  {duplicateGroups.length > 0 && (
+                    <span className="bg-amber-500 text-slate-950 text-[10px] font-bold px-1.5 rounded font-mono tabular-nums shrink-0">
+                      {duplicateGroups.length}
+                    </span>
+                  )}
+                </button>
+              )}
 
-              {showImageUI && (
+              {showAdvancedTools && showImageUI && (
                 <button
                   type="button"
                   id="btn-inventory-fix-photos"
@@ -2900,7 +2924,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </button>
               )}
 
-              {canBulkEditInventory && (
+              {showAdvancedTools && canBulkEditInventory && (
                 <button
                   type="button"
                   id="btn-inventory-auditor"
@@ -2940,22 +2964,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                id="btn-inventory-predictive-restock"
-                onClick={() => setShowPredictiveRestockModal(true)}
-                className="bg-slate-950 hover:bg-slate-800 text-indigo-300 border border-slate-800 font-semibold px-3 py-2 rounded-xl text-xs transition flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                  <span className="truncate">Predictive Restock</span>
-                </span>
-                {criticalRestockCount > 0 && (
-                  <span className="bg-rose-500 text-white text-[10px] font-bold px-1.5 rounded font-mono tabular-nums shrink-0">
-                    {criticalRestockCount}
+              {showAdvancedTools && (
+                <button
+                  type="button"
+                  id="btn-inventory-predictive-restock"
+                  onClick={() => setShowPredictiveRestockModal(true)}
+                  className="bg-slate-950 hover:bg-slate-800 text-indigo-300 border border-slate-800 font-semibold px-3 py-2 rounded-xl text-xs transition flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="truncate">Predictive Restock</span>
                   </span>
-                )}
-              </button>
+                  {criticalRestockCount > 0 && (
+                    <span className="bg-rose-500 text-white text-[10px] font-bold px-1.5 rounded font-mono tabular-nums shrink-0">
+                      {criticalRestockCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               {hasWorkerPermission(currentUser, 'canAddNewProducts') && (
                 <>
@@ -2999,21 +3025,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             {/* Extra View Switchers */}
             <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80 text-[11px]">
               <span className="text-slate-400 font-semibold mr-1">Views:</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setInventoryViewMode('excel');
-                  setShowMoreToolsDrawer(false);
-                }}
-                className={`px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
-                  inventoryViewMode === 'excel'
-                    ? 'bg-emerald-600 text-white border-emerald-500'
-                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
-                }`}
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>Excel Grid</span>
-              </button>
+              {showAdvancedTools && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInventoryViewMode('excel');
+                    setShowMoreToolsDrawer(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
+                    inventoryViewMode === 'excel'
+                      ? 'bg-emerald-600 text-white border-emerald-500'
+                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Excel Grid</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -3029,38 +3057,42 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <FolderTree className="w-3.5 h-3.5" />
                 <span>Grouped Hierarchy</span>
               </button>
-              <button
-                type="button"
-                id="btn-inventory-tab-scan-history"
-                onClick={() => {
-                  setInventoryViewMode('scan_history');
-                  setShowMoreToolsDrawer(false);
-                }}
-                className={`px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
-                  inventoryViewMode === 'scan_history'
-                    ? 'bg-sky-600 text-white border-sky-500'
-                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
-                }`}
-              >
-                <Barcode className="w-3.5 h-3.5" />
-                <span>Scan History</span>
-              </button>
-              <button
-                type="button"
-                id="btn-inventory-tab-heatmap"
-                onClick={() => {
-                  setInventoryViewMode('heatmap');
-                  setShowMoreToolsDrawer(false);
-                }}
-                className={`px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
-                  inventoryViewMode === 'heatmap'
-                    ? 'bg-amber-600 text-white border-amber-500'
-                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
-                }`}
-              >
-                <Flame className="w-3.5 h-3.5 text-amber-400" />
-                <span>Density Heatmap</span>
-              </button>
+              {showBarcodeUI && (
+                <button
+                  type="button"
+                  id="btn-inventory-tab-scan-history"
+                  onClick={() => {
+                    setInventoryViewMode('scan_history');
+                    setShowMoreToolsDrawer(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
+                    inventoryViewMode === 'scan_history'
+                      ? 'bg-sky-600 text-white border-sky-500'
+                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
+                  }`}
+                >
+                  <Barcode className="w-3.5 h-3.5" />
+                  <span>Scan History</span>
+                </button>
+              )}
+              {showAdvancedTools && (
+                <button
+                  type="button"
+                  id="btn-inventory-tab-heatmap"
+                  onClick={() => {
+                    setInventoryViewMode('heatmap');
+                    setShowMoreToolsDrawer(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
+                    inventoryViewMode === 'heatmap'
+                      ? 'bg-amber-600 text-white border-amber-500'
+                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
+                  }`}
+                >
+                  <Flame className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Density Heatmap</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -3585,18 +3617,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       Clear Tier
                     </button>
                   )}
-                  <button
-                    type="button"
-                    id="btn-inventory-quick-heatmap"
-                    onClick={() => {
-                      setInventoryViewMode('heatmap');
-                      setShowInsightsDrawer(false);
-                    }}
-                    className="px-2.5 py-1 rounded-lg text-xs font-bold transition inline-flex items-center gap-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 cursor-pointer"
-                  >
-                    <Flame className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Density Heatmap</span>
-                  </button>
+                  {showAdvancedTools && (
+                    <button
+                      type="button"
+                      id="btn-inventory-quick-heatmap"
+                      onClick={() => {
+                        setInventoryViewMode('heatmap');
+                        setShowInsightsDrawer(false);
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-xs font-bold transition inline-flex items-center gap-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 cursor-pointer"
+                    >
+                      <Flame className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Density Heatmap</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -3731,7 +3765,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 setShowLowStockOnly(true);
                 setShowInsightsDrawer(false);
               }}
-              onOpenRestockCenter={() => setShowPredictiveRestockModal(true)}
+              onOpenRestockCenter={showAdvancedTools ? () => setShowPredictiveRestockModal(true) : undefined}
               activeLowStockFilter={showLowStockOnly}
             />
           </div>
@@ -4272,6 +4306,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                           <div>
                                             {formatMoney(p.sellingPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                                           </div>
+                                          {showWholesaleUI && Number(p.wholesalePrice) > 0 && (
+                                            <div className="text-[10px] text-amber-300 font-mono">
+                                              WS: {formatMoney(Number(p.wholesalePrice), { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                            </div>
+                                          )}
                                           {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
                                             <span className="inline-block mt-0.5 text-[9px] px-1.5 py-0.2 rounded bg-rose-950 text-rose-300 border border-rose-500/40 font-bold">
                                               Below Cost
@@ -4781,6 +4820,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             <span className={`text-base font-black font-mono ${p.costPrice > 0 && p.sellingPrice < p.costPrice ? 'text-rose-400' : 'text-emerald-400'}`}>
                               {formatMoney(p.sellingPrice)}
                             </span>
+                            {showWholesaleUI && Number(p.wholesalePrice) > 0 && (
+                              <div className="text-[10px] text-amber-300 font-mono font-bold">
+                                Wholesale: {formatMoney(Number(p.wholesalePrice))}
+                              </div>
+                            )}
                             {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
                               <div className="text-[9px] font-bold text-rose-300">Below Cost!</div>
                             )}
@@ -5305,6 +5349,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <div>
                           {formatMoney(p.sellingPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                         </div>
+                        {showWholesaleUI && Number(p.wholesalePrice) > 0 && (
+                          <div className="text-[10px] text-amber-300 font-mono">
+                            WS: {formatMoney(Number(p.wholesalePrice), { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                          </div>
+                        )}
                         {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
                           <span className="inline-block mt-0.5 text-[9px] px-1.5 py-0.2 rounded bg-rose-950 text-rose-300 border border-rose-500/40 font-bold">
                             Below Cost

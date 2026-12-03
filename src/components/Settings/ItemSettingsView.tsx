@@ -6,6 +6,7 @@ import {
   Check,
   Layers,
   BellRing,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   ItemSettingsState,
@@ -34,6 +35,7 @@ interface ItemSettingsViewProps {
   onOpenCategoryManager?: () => void;
   activeStoreId?: string;
   activeStoreName?: string;
+  isShopOwner?: boolean;
 }
 
 export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
@@ -41,6 +43,7 @@ export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
   onOpenCategoryManager,
   activeStoreId,
   activeStoreName = 'Rofani POS',
+  isShopOwner = true,
 }) => {
   const { dir } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
@@ -53,6 +56,7 @@ export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
   };
 
   const updateSetting = <K extends keyof ItemSettingsState>(key: K, value: ItemSettingsState[K]) => {
+    if (!isShopOwner) return;
     const next: ItemSettingsState = {
       ...settings,
       [key]: value,
@@ -322,6 +326,25 @@ export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
 
       {/* Clean List with Info Badges */}
       <div className="max-w-2xl mx-auto px-4 py-6 space-y-3">
+        {!isShopOwner ? (
+          <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-6 text-center space-y-3 shadow-lg">
+            <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <h2 className="text-sm font-extrabold text-white">Shop Owner Access Required</h2>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              Item catalog toggles, expiry tracking, barcode rules, and pricing guardrails are restricted to the Shop Owner.
+            </p>
+            <button
+              type="button"
+              onClick={onBack}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white transition cursor-pointer"
+            >
+              Back
+            </button>
+          </div>
+        ) : (
+          <>
         {onOpenCategoryManager && (
           <div className="bg-sky-950/30 border border-sky-800/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-1 flex-1 pr-2">
@@ -552,6 +575,8 @@ export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
                 </div>
               </section>
             )}
+          </>
+        )}
           </>
         )}
       </div>

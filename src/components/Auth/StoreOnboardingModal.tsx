@@ -12,11 +12,15 @@ import {
   Briefcase,
   Check,
   Globe,
+  Sliders,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { signOutFromCloud } from '../../lib/firebase';
 import { lookupReferralCode, normalizeReferralCode } from '../../lib/cloudSync';
-import { BusinessTypeId, ReferralCodeLookup } from '../../types';
+import { BusinessTypeId, ReferralCodeLookup, ShopFeaturesConfig } from '../../types';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE } from '../../utils/businessTypes';
+import { DEFAULT_SHOP_FEATURES, SHOP_FEATURE_CATALOG, normalizeShopFeatures } from '../../utils/shopFeatures';
 import { AppLanguageCode, SUPPORTED_LANGUAGES, useI18n } from '../../utils/i18n';
 import { StoreCurrencyCode, STORE_CURRENCIES, useCurrency } from '../../utils/currency';
 
@@ -34,6 +38,7 @@ interface StoreOnboardingModalProps {
     mpesaShortcode: string;
     mpesaShortcodeType: 'till' | 'paybill';
     referralCode?: string;
+    features?: ShopFeaturesConfig;
   }) => Promise<void>;
 }
 
@@ -57,6 +62,21 @@ export const StoreOnboardingModal: React.FC<StoreOnboardingModalProps> = ({
   const [referralCheckStatus, setReferralCheckStatus] = useState<'idle' | 'checking' | 'valid' | 'invalid'>('idle');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showStarterFeatures, setShowStarterFeatures] = useState(false);
+  const [starterFeatures, setStarterFeatures] = useState<ShopFeaturesConfig>({
+    ...DEFAULT_SHOP_FEATURES,
+  });
+  const [userTouchedExpiry, setUserTouchedExpiry] = useState(false);
+
+  useEffect(() => {
+    const bt = BUSINESS_TYPES.find((b) => b.id === businessType);
+    if (!userTouchedExpiry) {
+      setStarterFeatures((prev) => ({
+        ...prev,
+        enableExpiryManagement: Boolean(bt?.suggestExpiryTracking),
+      }));
+    }
+  }, [businessType, userTouchedExpiry]);
 
   useEffect(() => {
     const clean = normalizeReferralCode(referralCode);
@@ -119,6 +139,7 @@ export const StoreOnboardingModal: React.FC<StoreOnboardingModalProps> = ({
         mpesaShortcode: mpesaShortcode.trim(),
         mpesaShortcodeType,
         referralCode: referralCode.trim() ? normalizeReferralCode(referralCode) : undefined,
+        features: normalizeShopFeatures(starterFeatures),
       });
     } catch (err: any) {
       setErrorMsg(err?.message || 'Could not create your store profile. Please try again.');
@@ -327,6 +348,118 @@ export const StoreOnboardingModal: React.FC<StoreOnboardingModalProps> = ({
             {selectedBusinessConfig?.suggestExpiryTracking && (
               <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 text-[11px] text-amber-200">
                 Expiry Date Alerts will be enabled automatically so you get warnings on expiring stock.
+              </div>
+            )}
+          </div>
+
+          {/* Starter Shop Features & Modules (Optional) */}
+          <div className="bg-[#0f172a]/70 border border-slate-700/70 rounded-2xl p-3.5 space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowStarterFeatures((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Sliders className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <span className="font-semibold text-slate-200 block">
+                    Customize Shop Features (Optional)
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Choose Tax, Wholesale Pricing, Expiry Tracking, Images, Scanner &amp; Receipts — change anytime in Settings
+                  </span>
+                </div>
+              </div>
+              {showStarterFeatures ? (
+                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+
+            {showStarterFeatures && (
+              <div className="space-y-2.5 pt-2 border-t border-slate-700/70">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {SHOP_FEATURE_CATALOG.filter((f) => f.onboardingFeatured).map((feat) => {
+                    const enabled = Boolean(starterFeatures[feat.key]);
+                    return (
+                      <div
+                        key={feat.key}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                          enabled
+                            ? 'bg-emerald-500/10 border-emerald-500/40'
+                            : 'bg-[#1e293b]/70 border-slate-700/80'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-[11px] text-white truncate">
+                            {feat.title}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            Default: {feat.defaultLabel}
+                          </div>
+                        </div>
+                        <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={() => {
+                              if (feat.key === 'enableExpiryManagement') {
+                                setUserTouchedExpiry(true);
+                              }
+                              setStarterFeatures((prev) => ({
+                                ...prev,
+                                [feat.key]: !prev[feat.key],
+                              }));
+                            }}
+                            className="sr-only peer"
+                          />
+                          <div className="w-9 h-5 bg-slate-700 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {starterFeatures.enableTax && (
+                  <div className="bg-[#1e293b] border border-amber-500/40 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-amber-300">Tax Rate %:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        value={starterFeatures.taxRatePercent}
+                        onChange={(e) =>
+                          setStarterFeatures((prev) => ({
+                            ...prev,
+                            taxRatePercent: Math.max(0, Math.min(100, parseFloat(e.target.value) || 0)),
+                          }))
+                        }
+                        className="w-16 bg-[#0f172a] border border-slate-700 rounded-lg px-2 py-1 font-mono font-bold text-amber-300"
+                      />
+                    </div>
+                    <div className="inline-flex bg-[#0f172a] border border-slate-700 rounded-lg p-0.5">
+                      {(['inclusive', 'exclusive'] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() =>
+                            setStarterFeatures((prev) => ({ ...prev, taxPricingMode: m }))
+                          }
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold capitalize cursor-pointer ${
+                            starterFeatures.taxPricingMode === m
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

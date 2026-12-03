@@ -93,6 +93,7 @@ import {
   CustomerReturnItem,
   ReturnRefundMode,
   BusinessTypeId,
+  ShopFeaturesConfig,
 } from './types';
 import {
   INITIAL_USERS,
@@ -251,6 +252,7 @@ import {
   saveStoreLanguageToCloud,
   saveStoreCurrencyToCloud,
   saveShopProtectionSettingsToCloud,
+  saveShopFeaturesToCloud,
   deleteTransactionFromCloud,
   updateStoreProfileDetails,
   isLegacyRofaniStoreBrand,
@@ -305,6 +307,11 @@ import {
   saveItemSettingsLocal,
   normalizeItemSettings,
 } from './utils/itemSettings';
+import {
+  DEFAULT_SHOP_FEATURES,
+  normalizeShopFeatures,
+  syncShopFeaturesToModuleSettings,
+} from './utils/shopFeatures';
 import {
   DEFAULT_EXPENSE_CATEGORIES,
   EXPENSE_CATEGORIES_EVENT,
@@ -1529,6 +1536,9 @@ export default function App() {
         }
         if (prof.businessCard) {
           safeSetJSON(BUSINESS_CARD_STORAGE_KEY, prof.businessCard);
+        }
+        if (prof.features) {
+          syncShopFeaturesToModuleSettings(prof.features, prof.id);
         }
         if (
           prof.backupEmail ||
@@ -8238,6 +8248,44 @@ export default function App() {
     }
   };
 
+  const handleUpdateShopFeatures = async (nextFeatures: ShopFeaturesConfig) => {
+    const targetStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
+    const normalized = syncShopFeaturesToModuleSettings(nextFeatures, resolvedSettingsStoreId);
+
+    setStoreProfile((prev) => {
+      if (!prev) return prev;
+      const updated: StoreSubscriptionProfile = {
+        ...prev,
+        features: normalized,
+        taxMode: normalized.enableTax ? 'vat' : 'none',
+        transactionWiseTax: normalized.enableTax,
+      };
+      safeSetJSON('rofani_pos_store_profile', updated);
+      return updated;
+    });
+    setGroupBranches((prev) =>
+      prev.map((b) =>
+        b.id === targetStoreId
+          ? {
+              ...b,
+              features: normalized,
+              taxMode: normalized.enableTax ? 'vat' : 'none',
+              transactionWiseTax: normalized.enableTax,
+            }
+          : b
+      )
+    );
+
+    if (
+      !isClientDemoMode &&
+      targetStoreId &&
+      targetStoreId !== '__unauthenticated__' &&
+      isAuthorizedCloudUser(firebaseUser)
+    ) {
+      await saveShopFeaturesToCloud(targetStoreId, normalized).catch(() => {});
+    }
+  };
+
   const handleSaveBusinessCard = async (nextCard: DigitalBusinessCard) => {
     safeSetJSON(BUSINESS_CARD_STORAGE_KEY, nextCard);
     setStoreProfile((prev) => {
@@ -9494,6 +9542,10 @@ export default function App() {
           businessType={activeBusinessType}
           onUpdateBusinessType={handleUpdateBusinessType}
           onLoadRecommendedCategories={(bt) => handleLoadRecommendedCategories(bt)}
+          currentUser={currentUser}
+          isShopOwner={isShopOwner}
+          storeFeatures={storeProfile?.features}
+          onUpdateShopFeatures={handleUpdateShopFeatures}
         />
       )}
 
@@ -9653,6 +9705,7 @@ export default function App() {
               mpesaShortcode: formData.mpesaShortcode,
               mpesaShortcodeType: formData.mpesaShortcodeType,
               referralCode: formData.referralCode || pendingReferralCode,
+              features: formData.features,
             });
             prevTenantScopeRef.current = created.id;
             reloadAppStateForTenantScope(created.id, false, created);
@@ -9660,12 +9713,16 @@ export default function App() {
             setActiveLanguage(chosenLang);
             saveStoreCurrencyLocal(chosenCurrency, created.id);
             setActiveCurrency(chosenCurrency);
+            const appliedFeatures = syncShopFeaturesToModuleSettings(
+              created.features || formData.features || DEFAULT_SHOP_FEATURES,
+              created.id
+            );
             updatePendingReferralCode('');
             setStoreProfile(created);
             safeSetJSON('rofani_pos_store_profile', created);
             safeSetJSON('rofani_pos_business_type', formData.businessType);
-            safeSetJSON('rofani_settings_tax_mode', created.taxMode || 'none');
-            safeSetJSON('rofani_settings_enable_vat', false);
+            safeSetJSON('rofani_settings_tax_mode', appliedFeatures.enableTax ? 'vat' : 'none');
+            safeSetJSON('rofani_settings_enable_vat', appliedFeatures.enableTax);
             handleLoadRecommendedCategories(formData.businessType, { replaceBlankInitial: true });
             if (created.referredBy) {
               setReferralRewardToast({

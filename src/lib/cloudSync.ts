@@ -53,6 +53,7 @@ import { AppLanguageCode, normalizeLanguageCode } from '../utils/i18n';
 import { StoreCurrencyCode, normalizeCurrencyCode, formatMoney } from '../utils/currency';
 import { normalizeExpenseCategories } from '../utils/expenseCategories';
 import { getTransactionLocalDateKey, parseLocalYmd } from '../utils/dateHelpers';
+import { normalizeShopFeatures } from '../utils/shopFeatures';
 import {
   normalizeProductsList,
   normalizeTransactionsList,
@@ -78,6 +79,7 @@ import {
   CustomerReturnRecord,
   EtimsComplianceConfig,
   BusinessTypeId,
+  ShopFeaturesConfig,
 } from '../types';
 
 const DEFAULT_FIRESTORE_WRITE_TIMEOUT_MS = 18000;
@@ -3397,10 +3399,12 @@ export async function createMerchantStoreProfile(params: {
   mpesaShortcode?: string;
   mpesaShortcodeType?: 'till' | 'paybill';
   referralCode?: string;
+  features?: ShopFeaturesConfig;
 }): Promise<StoreSubscriptionProfile> {
   const now = new Date();
   const nowIso = now.toISOString();
   const storeId = generateUniqueClientStoreId(params.uid);
+  const normalizedFeatures = normalizeShopFeatures(params.features);
 
   const matchedReferrer = params.referralCode
     ? await lookupReferralCode(params.referralCode).catch(() => null)
@@ -3447,8 +3451,9 @@ export async function createMerchantStoreProfile(params: {
     isPrimaryBranch: true,
     isBranchStore: false,
     maxAllowedBranches: 1,
-    taxMode: 'none',
-    transactionWiseTax: false,
+    taxMode: normalizedFeatures.enableTax ? 'vat' : 'none',
+    transactionWiseTax: normalizedFeatures.enableTax,
+    features: normalizedFeatures,
     settings: {
       language: normalizeLanguageCode(params.language),
       currency: normalizeCurrencyCode(params.currency),
@@ -3540,7 +3545,9 @@ export async function createMerchantStoreProfile(params: {
         getScopedDocRef('settings', 'transaction', storeId),
         cleanForFirestore({
           ...TRANSACTION_SETTINGS_DEFAULT,
-          enableTransactionWiseTax: false,
+          enableTransactionWiseTax: normalizedFeatures.enableTax,
+          enableBarcodeScanning: normalizedFeatures.enableBarcodeScanner,
+          enableTransactionWiseDiscount: normalizedFeatures.enableDiscounts,
           activePrefixFirmId: storeId,
           updatedAt: nowIso,
         }),
@@ -3717,6 +3724,9 @@ export async function updateStoreProfileDetails(
       StoreSubscriptionProfile,
       | 'storeName'
       | 'businessType'
+      | 'features'
+      | 'taxMode'
+      | 'transactionWiseTax'
       | 'phone'
       | 'kraPin'
       | 'mpesaShortcode'
@@ -3741,6 +3751,13 @@ export async function updateStoreProfileDetails(
       | 'branchCity'
       | 'branchAddress'
       | 'branchManagerName'
+      | 'locationPin'
+      | 'isSupplier'
+      | 'supplierOrderingEnabled'
+      | 'supplierMinOrderAmount'
+      | 'supplierOrderNote'
+      | 'onlineStoreSettings'
+      | 'notificationPreferences'
     >
   >
 ): Promise<void> {
@@ -3769,6 +3786,22 @@ export async function updateStoreProfileDetails(
     handleFirestoreError(error, OperationType.UPDATE, path);
     throw error;
   }
+}
+
+export async function saveShopFeaturesToCloud(
+  storeId: string,
+  features: ShopFeaturesConfig
+): Promise<void> {
+  if (!storeId || isClientDemoScope(storeId) || isUnauthenticatedScope(storeId)) return;
+  const normalized = normalizeShopFeatures({
+    ...features,
+    updatedAt: new Date().toISOString(),
+  });
+  await updateStoreProfileDetails(storeId, {
+    features: normalized,
+    taxMode: normalized.enableTax ? 'vat' : 'none',
+    transactionWiseTax: normalized.enableTax,
+  });
 }
 
 export async function activateStoreSubscription(
@@ -5383,4 +5416,122 @@ export async function syncStoreIncrementalDeltaFromCloud(
     skipped: false,
   };
 }
+
+const ISOLATED_STORE_SUBCOLLECTIONS = [
+  'products',
+  'transactions',
+  'customers',
+  'customer_deposits',
+  'customer_complaints',
+  'customer_returns',
+  'suppliers',
+  'expenses',
+  'users',
+  'restock_records',
+  'sensitive_action_logs',
+  'store_settings',
+  'settings',
+  'subscription_payments',
+  'referral_rewards',
+] as const;
+
+export async function deleteIsolatedStoreFromCloud(
+  storeId: string,
+  options?: { referralCode?: string }
+): Promise<{ deletedDocsCount: number; errors: string[] }> {
+  const cleanStoreId = (storeId || '').trim();
+  if (!cleanStoreId || isClientDemoScope(cleanStoreId) || isUnauthenticatedScope(cleanStoreId)) {
+    throw new Error('Cannot delete demo or unauthenticated store scope.');
+  }
+
+  let deletedDocsCount = 0;
+  const errors: string[] = [];
+
+  for (const subcol of ISOLATED_STORE_SUBCOLLECTIONS) {
+    try {
+      const colRef = collection(db, 'stores', cleanStoreId, subcol);
+      const snap = await withFirestoreTimeout(
+        getDocs(query(colRef, limit(450))),
+        `reading ${subcol} for store deletion`,
+        15000
+      );
+      if (snap.empty) continue;
+
+      const docsList = snap.docs;
+      for (let i = 0; i < docsList.length; i += 400) {
+        const chunk = docsList.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((docSnap) => {
+          batch.delete(docSnap.ref);
+        });
+        await withFirestoreTimeout(
+          batch.commit(),
+          `deleting ${subcol} chunk`,
+          15000
+        );
+        deletedDocsCount += chunk.length;
+      }
+
+      // If more than 450 docs existed, loop once more until empty (bounded safety)
+      if (docsList.length >= 450) {
+        for (let pass = 0; pass < 10; pass++) {
+          const nextSnap = await withFirestoreTimeout(
+            getDocs(query(colRef, limit(400))),
+            `reading remaining ${subcol} for deletion`,
+            15000
+          );
+          if (nextSnap.empty) break;
+          const batch = writeBatch(db);
+          nextSnap.docs.forEach((d) => batch.delete(d.ref));
+          await withFirestoreTimeout(batch.commit(), `deleting ${subcol} extra chunk`, 15000);
+          deletedDocsCount += nextSnap.docs.length;
+          if (nextSnap.docs.length < 400) break;
+        }
+      }
+    } catch (err: any) {
+      errors.push(`${subcol}: ${err?.message || 'skipped'}`);
+    }
+  }
+
+  const cleanCode = (options?.referralCode || '').trim().toUpperCase();
+  if (cleanCode) {
+    try {
+      await withFirestoreTimeout(
+        deleteDoc(doc(db, 'referral_codes', cleanCode)),
+        'deleting store referral index',
+        10000
+      );
+      deletedDocsCount += 1;
+    } catch (err: any) {
+      errors.push(`referral_codes/${cleanCode}: ${err?.message || 'skipped'}`);
+    }
+  }
+
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(doc(db, 'stores', cleanStoreId)),
+      'deleting store profile document',
+      15000
+    );
+    deletedDocsCount += 1;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `stores/${cleanStoreId}`);
+    throw err;
+  }
+
+  // Purge in-memory caches strictly for cleanStoreId
+  storeProfileMemoryCache.delete(cleanStoreId);
+  for (const key of Array.from(storeCollectionMemoryCache.keys())) {
+    if (key.startsWith(`${cleanStoreId}::`)) {
+      storeCollectionMemoryCache.delete(key);
+    }
+  }
+  memorySyncMeta.delete(cleanStoreId);
+  memoryDeltaCursors.delete(cleanStoreId);
+  clearSessionFetchGuards(cleanStoreId);
+  clearLocalCacheMarker(cleanStoreId);
+
+  return { deletedDocsCount, errors };
+}
+
 

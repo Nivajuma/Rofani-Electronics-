@@ -48,6 +48,7 @@ import { getEffectiveBranchStatus } from '../../utils/branchLicensing';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useTransactionSettings } from '../../utils/transactionSettings';
+import { useShopFeatures } from '../../utils/shopFeatures';
 import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
 import {
@@ -133,6 +134,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const { dir, t } = useI18n();
   const { symbol, formatMoney } = useCurrency();
   const [txSettings] = useTransactionSettings(activeStoreId);
+  const [shopFeatures] = useShopFeatures(activeStoreId);
+  const isTaxFeatureEnabled = Boolean(shopFeatures.enableTax);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedReport, setSelectedReport] = useState<ReportItem | null>(null);
   const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
@@ -428,11 +431,26 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         { id: 'day_book', title: 'Day Book', description: 'Chronological ledger of all cash, M-Pesa, and credit transactions.' },
         { id: 'all_transactions', title: 'All Transactions', description: 'Complete itemized receipt archive with payment mode details.' },
         { id: 'bill_wise_profit', title: 'Bill Wise Profit', description: 'Gross profit margins and COGS calculated per individual sales receipt.' },
-        { id: 'profit_loss', title: 'Profit & Loss', description: 'Operating revenue minus cost of goods, overhead expenses, and KRA TOT tax.' },
+        {
+          id: 'profit_loss',
+          title: 'Profit & Loss',
+          description: isTaxFeatureEnabled
+            ? 'Operating revenue minus cost of goods, overhead expenses, and store tax.'
+            : 'Operating revenue minus cost of goods and overhead expenses.',
+        },
         { id: 'cashflow', title: 'Cashflow', description: 'Cash-in and cash-out liquidity movements across POS tills and bank accounts.' },
         { id: 'balance_sheet', title: 'Balance Sheet', description: 'Total store assets (inventory valuation, receivables) vs liabilities.' },
         { id: 'trial_balance', title: 'Trial Balance', description: 'Verification of debit and credit balancing across financial ledgers.' },
-        { id: 'kra_etims_report', title: 'KRA Tax & Monthly Turnover Tax (TOT) Center', description: 'Mandatory Monthly KRA Turnover Tax (TOT) returns, iTax filing exports, PRN payment tracking, and optional e-TIMS invoice manager.' },
+        ...(isTaxFeatureEnabled
+          ? [
+              {
+                id: 'kra_etims_report',
+                title: 'Tax Reports & Fiscal Invoice Center',
+                description:
+                  'Configured Tax returns, tax summaries, filing exports, and optional fiscal invoice manager.',
+              },
+            ]
+          : []),
       ],
     },
     {
@@ -507,7 +525,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         ),
       }))
       .filter((group) => group.reports.length > 0);
-  }, [searchQuery, groupBranches?.length, t]);
+  }, [searchQuery, groupBranches?.length, isTaxFeatureEnabled, t]);
 
   // Real-time calculations for selected report modal
   const reportData = useMemo(() => {
@@ -554,8 +572,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
     const grossProfit = totalRev - totalCogs;
     const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
-    const kraTot = totalRev * 0.015;
-    
+    const activeTaxRate = Number(shopFeatures.taxRatePercent) > 0 ? Number(shopFeatures.taxRatePercent) : 1.5;
+    const kraTot = isTaxFeatureEnabled ? totalRev * (activeTaxRate / 100) : 0;
+
     // Net Profit safeguard: If totalRev == 0, netProfit is 0 (preventing negative expense math)
     const netProfit = totalRev === 0 ? 0 : grossProfit - totalExpenses - kraTot;
 
@@ -651,7 +670,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       categories: categoryArray,
       totalItemDiscounts,
     };
-  }, [selectedReport, datePreset, customStartDate, customEndDate, transactions, expenses, products, customers, suppliers, purchaseOrders, modalSearchQuery]);
+  }, [selectedReport, datePreset, customStartDate, customEndDate, transactions, expenses, products, customers, suppliers, purchaseOrders, modalSearchQuery, isTaxFeatureEnabled, shopFeatures.taxRatePercent]);
 
   const buildPeriodLabel = () => {
     if (datePreset === 'custom' && customStartDate && customEndDate) {
@@ -667,9 +686,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const periodLabel = buildPeriodLabel();
       try {
         if (id === 'profit_loss' || id === 'balance_sheet' || id === 'trial_balance') {
-          exportProfitReportPDF(reportData.transactions, reportData.expenses, periodLabel);
+          exportProfitReportPDF(reportData.transactions, reportData.expenses, periodLabel, {
+            enableTax: isTaxFeatureEnabled,
+            taxRatePercent: shopFeatures.taxRatePercent,
+          });
         } else if (id === 'sale_report' || id === 'day_book' || id === 'all_transactions' || id === 'bill_wise_profit') {
-          exportSalesReportPDF(reportData.transactions, periodLabel);
+          exportSalesReportPDF(reportData.transactions, periodLabel, {
+            enableTax: isTaxFeatureEnabled,
+            taxRatePercent: shopFeatures.taxRatePercent,
+          });
         } else if (id === 'kra_etims_report') {
           exportKRATaxReportPDF(reportData.transactions, periodLabel, {
             storeName: storeName || 'Rofani POS',
@@ -2390,7 +2415,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <>
                   <div className="flex justify-between"><span>Gross Profit:</span><span className="font-bold text-emerald-600">{formatMoney(reportData.grossProfit)}</span></div>
                   <div className="flex justify-between"><span>Operating Expenses:</span><span className="font-bold text-rose-600">- {formatMoney(reportData.totalExpenses)}</span></div>
-                  <div className="flex justify-between"><span>KRA Turnover Tax (1.5%):</span><span className="font-bold text-rose-600">- {formatMoney(reportData.kraTot)}</span></div>
+                  {isTaxFeatureEnabled && (
+                    <div className="flex justify-between">
+                      <span>Estimated Tax ({shopFeatures.taxRatePercent}%):</span>
+                      <span className="font-bold text-rose-600">- {formatMoney(reportData.kraTot)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between border-t pt-2 font-bold text-sm">
                     <span>Net Profit:</span>
                     <span className={reportData.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
@@ -3015,7 +3045,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             });
           } else {
             void runLockedAction('pdf', () => {
-              exportProfitReportPDF(transactions, expenses, 'ALL TIME');
+              exportProfitReportPDF(transactions, expenses, 'ALL TIME', {
+                enableTax: isTaxFeatureEnabled,
+                taxRatePercent: shopFeatures.taxRatePercent,
+              });
               triggerToast('📄 Profit & Loss overview PDF downloaded!');
             });
           }

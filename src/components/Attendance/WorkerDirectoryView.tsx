@@ -90,6 +90,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
 
   // New Worker Form State
   const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
+  const [accountType, setAccountType] = useState('Cashier');
   const [role, setRole] = useState<Role>('Cashier');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -179,6 +181,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
 
   const handleOpenAdd = () => {
     setName('');
+    setUsername('');
+    setAccountType('Cashier');
     setRole('Cashier');
     setPhone('');
     setEmail('');
@@ -228,9 +232,14 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
       return;
     }
 
+    const derivedUsername =
+      username.trim() ||
+      name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '');
     const newUser: User = {
       id: `usr-${Date.now()}`,
       name: name.trim(),
+      username: derivedUsername || undefined,
+      accountType: accountType.trim() || role,
       role,
       roles: [role],
       assignedRoles: [role],
@@ -301,13 +310,15 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         const matchName = u.name?.toLowerCase().includes(q);
+        const matchUsername = u.username?.toLowerCase().includes(q);
+        const matchAccountType = u.accountType?.toLowerCase().includes(q);
         const roles = getUserRoles(u);
         const matchRole = roles.some((r) => r.toLowerCase().includes(q));
         const matchEmail = u.email?.toLowerCase().includes(q);
         const matchPhone = u.phone?.toLowerCase().includes(q);
         const matchDept = u.department?.toLowerCase().includes(q);
         const matchPin = u.pin?.includes(q);
-        if (!matchName && !matchRole && !matchEmail && !matchPhone && !matchDept && !matchPin) {
+        if (!matchName && !matchUsername && !matchAccountType && !matchRole && !matchEmail && !matchPhone && !matchDept && !matchPin) {
           return false;
         }
       }
@@ -595,6 +606,16 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                     <div>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-extrabold text-slate-100 text-sm">{u.name}</span>
+                        {u.username && (
+                          <span className="bg-slate-800 text-slate-300 border border-slate-700 text-[9px] font-mono px-1.5 py-0.2 rounded">
+                            @{u.username}
+                          </span>
+                        )}
+                        {u.accountType && (
+                          <span className="bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[9px] font-semibold px-1.5 py-0.2 rounded">
+                            {u.accountType}
+                          </span>
+                        )}
                         {isCurrent && (
                           <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[9px] font-bold px-1.5 py-0.2 rounded font-mono">
                             YOU
@@ -904,6 +925,35 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Account Type</label>
+                  <select
+                    value={accountType}
+                    onChange={(e) => setAccountType(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-purple-500 font-semibold"
+                  >
+                    <option value="Cashier">Cashier</option>
+                    <option value="Attendant">Attendant</option>
+                    <option value="Sales Rep">Sales Rep</option>
+                    <option value="Storekeeper">Storekeeper</option>
+                    <option value="Manager">Manager</option>
+                    <option value="Admin">Admin</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Username (Sign-In ID)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. mary.w"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-purple-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
                   <label className="block text-slate-300 font-semibold mb-1">Phone / Mobile</label>
                   <input
                     type="tel"
@@ -1132,6 +1182,33 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                     <option value="Manager">Manager (Full Store Operations)</option>
                     <option value="Admin">Admin (Full System Access)</option>
                   </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Account Type</label>
+                  <select
+                    value={editingUser.accountType || editingUser.role || 'Cashier'}
+                    onChange={(e) => setEditingUser({ ...editingUser, accountType: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-purple-500 font-semibold"
+                  >
+                    <option value="Cashier">Cashier</option>
+                    <option value="Attendant">Attendant</option>
+                    <option value="Sales Rep">Sales Rep</option>
+                    <option value="Storekeeper">Storekeeper</option>
+                    <option value="Manager">Manager</option>
+                    <option value="Admin">Admin</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">Username (Sign-In ID)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. mary.w"
+                    value={editingUser.username || ''}
+                    onChange={(e) => setEditingUser({ ...editingUser, username: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-purple-500"
+                  />
                 </div>
 
                 {/* Redesigned Assigned Roles & Categorized Permissions */}

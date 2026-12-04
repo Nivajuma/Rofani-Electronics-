@@ -94,6 +94,7 @@ import {
   ReturnRefundMode,
   BusinessTypeId,
   ShopFeaturesConfig,
+  BadStockRecord,
 } from './types';
 import {
   INITIAL_USERS,
@@ -161,6 +162,7 @@ import { StoreOnboardingModal } from './components/Auth/StoreOnboardingModal';
 import { SubscriptionPlansModal } from './components/Subscription/SubscriptionPlansModal';
 import { SuperAdminSubscribersModal } from './components/Admin/SuperAdminSubscribersModal';
 import { SuggestFeatureModal } from './components/Common/SuggestFeatureModal';
+import { CompanyCustomizationPayload } from './components/Settings/CompanyOnlineStoreSettingsCard';
 import {
   DigitalBusinessCardModal,
   BUSINESS_CARD_STORAGE_KEY,
@@ -254,6 +256,7 @@ import {
   saveShopProtectionSettingsToCloud,
   saveShopFeaturesToCloud,
   deleteTransactionFromCloud,
+  deleteIsolatedStoreFromCloud,
   updateStoreProfileDetails,
   isLegacyRofaniStoreBrand,
   upgradeStoreToMultiBranchGroup,
@@ -268,6 +271,12 @@ import {
   canAttemptCloudRead,
   fetchStoreSettingsBundleFromCloud,
   fetchSecondaryCustomerLedgersFromCloud,
+  fetchInventoryLedgersFromCloud,
+  saveOfferToCloud,
+  deleteOfferFromCloud,
+  saveStockCountAuditToCloud,
+  saveBadStockRecordToCloud,
+  deleteBadStockRecordFromCloud,
   saveExpenseCategoriesToCloud,
   syncStoreIncrementalDeltaFromCloud,
   fetchTransactionsByDateRangeFromCloud,
@@ -299,6 +308,7 @@ import {
 } from './utils/transactionSettings';
 import {
   useShopProtectionSettings,
+  loadShopProtectionSettings,
   saveShopProtectionSettingsLocal,
   normalizeShopProtectionSettings,
 } from './utils/shopProtectionSettings';
@@ -372,6 +382,7 @@ import {
   doesStorageKeyBelongToScope,
   getMappedStoreIdForUid,
   setMappedStoreIdForUid,
+  clearLocalDataForStoreScope,
 } from './utils/tenantScope';
 import {
   createClientDemoProfiles,
@@ -1159,6 +1170,8 @@ export default function App() {
       setWorkerLoans([]);
       setFinancingFacilities([]);
       setOffers([]);
+      setStockAudits([]);
+      setBadStockRecords([]);
       setOnlineOrders([]);
       setStockTransfers([]);
       setScanLogs([]);
@@ -1292,6 +1305,8 @@ export default function App() {
     setWorkerLoans(loadArr<WorkerLoan>('retail_pos_worker_loans', INITIAL_WORKER_LOANS));
     setFinancingFacilities(loadArr<FinancingFacility>('retail_pos_financing_facilities', INITIAL_FINANCING_FACILITIES));
     setOffers(loadArr<OfferDeal>('retail_pos_offers', INITIAL_OFFERS));
+    setStockAudits(loadArr<StockCountAudit>('retail_pos_stock_audits', []));
+    setBadStockRecords(loadArr<BadStockRecord>('retail_pos_bad_stock', []));
     setOnlineOrders(loadArr<OnlineOrder>('retail_pos_online_orders', INITIAL_ONLINE_ORDERS));
     setStockTransfers(loadArr<StockTransferRecord>('retail_pos_stock_transfers', INITIAL_STOCK_TRANSFERS));
     setScanLogs(loadArr<BarcodeScanLog>('retail_pos_barcode_scan_logs', INITIAL_BARCODE_SCAN_LOGS));
@@ -1540,6 +1555,28 @@ export default function App() {
         if (prof.features) {
           syncShopFeaturesToModuleSettings(prof.features, prof.id);
         }
+        if (prof.notificationPreferences) {
+          const isDefScope =
+            !prof.id || prof.id === 'default' || prof.id === 'store-main' || prof.id === 'rofani-pos';
+          const lowKey = isDefScope
+            ? 'rofani_settings_low_stock_threshold'
+            : `rofani_settings_low_stock_threshold_${prof.id}`;
+          const restockKey = isDefScope
+            ? 'rofani_settings_restock_alerts'
+            : `rofani_settings_restock_alerts_${prof.id}`;
+          safeSetJSON(lowKey, Math.max(0, Number(prof.notificationPreferences.lowStockThreshold) || 0));
+          safeSetJSON(restockKey, Boolean(prof.notificationPreferences.enableRestockAlerts));
+          const curControls = loadShopProtectionSettings(prof.id);
+          saveShopProtectionSettingsLocal(
+            {
+              ...curControls,
+              alertOnSaleEditDelete: Boolean(prof.notificationPreferences.alertOnSaleEditDelete),
+              alertOnAnySale: Boolean(prof.notificationPreferences.alertOnAnySale),
+              enable9PmDailySummary: Boolean(prof.notificationPreferences.enable9PmDailySummary),
+            },
+            prof.id
+          );
+        }
         if (
           prof.backupEmail ||
           typeof prof.emailAutoBackupEnabled === 'boolean' ||
@@ -1601,6 +1638,8 @@ export default function App() {
         const cleanProfileStoreName = isLegacyRofaniStoreBrand(prof.storeName)
           ? 'Rofani POS'
           : prof.storeName;
+        const locPin = prof.locationPin;
+        const onlineWhatsapp = prof.onlineStoreSettings?.whatsappPhone;
         setStores((prev) => {
           if (!prev || prev.length === 0) {
             return [
@@ -1608,35 +1647,51 @@ export default function App() {
                 id: 'store-main',
                 name: cleanProfileStoreName,
                 code: 'MAIN-01',
-                city: 'Nairobi',
-                address: 'Main Branch',
+                city: locPin?.city || prof.branchCity || 'Nairobi',
+                address: locPin?.address || prof.branchAddress || 'Main Branch',
+                country: locPin?.country || 'Kenya',
+                landmarkNote: locPin?.landmarkNote,
+                latitude: typeof locPin?.latitude === 'number' ? locPin.latitude : null,
+                longitude: typeof locPin?.longitude === 'number' ? locPin.longitude : null,
+                googleMapsUrl: locPin?.googleMapsUrl,
                 phone: prof.phone || '',
+                whatsappPhone: onlineWhatsapp || prof.phone || '',
                 isMainBranch: true,
                 active: true,
               },
             ];
           }
-          if (isOwnerCloudUser(firebaseUser) && !isLegacyRofaniStoreBrand(prof.storeName) && prof.storeName !== prev[0]?.name) {
-            return prev.map((s, idx) =>
-              idx === 0 || s.id === 'store-main'
-                ? { ...s, name: cleanProfileStoreName }
-                : s
-            );
-          }
-          if (isOwnerCloudUser(firebaseUser)) {
-            return prev.map((s) =>
-              isLegacyRofaniStoreBrand(s.name) ? { ...s, name: 'Rofani POS' } : s
-            );
-          }
-          return prev.map((s, idx) =>
-            idx === 0 || s.id === 'store-main'
-              ? {
-                  ...s,
-                  name: cleanProfileStoreName || s.name,
-                  phone: prof.phone || s.phone,
-                }
-              : s
-          );
+          return prev.map((s, idx) => {
+            if (idx === 0 || s.id === 'store-main') {
+              const nextName = isOwnerCloudUser(firebaseUser)
+                ? isLegacyRofaniStoreBrand(prof.storeName)
+                  ? 'Rofani POS'
+                  : cleanProfileStoreName || s.name
+                : cleanProfileStoreName || s.name;
+              return {
+                ...s,
+                name: nextName,
+                phone: prof.phone || s.phone,
+                ...(locPin
+                  ? {
+                      address: locPin.address || s.address,
+                      city: locPin.city || s.city,
+                      country: locPin.country || s.country,
+                      landmarkNote: locPin.landmarkNote ?? s.landmarkNote,
+                      latitude:
+                        locPin.latitude !== undefined ? locPin.latitude : s.latitude,
+                      longitude:
+                        locPin.longitude !== undefined ? locPin.longitude : s.longitude,
+                      googleMapsUrl: locPin.googleMapsUrl ?? s.googleMapsUrl,
+                    }
+                  : {}),
+                ...(onlineWhatsapp ? { whatsappPhone: onlineWhatsapp } : {}),
+              };
+            }
+            return isOwnerCloudUser(firebaseUser) && isLegacyRofaniStoreBrand(s.name)
+              ? { ...s, name: 'Rofani POS' }
+              : s;
+          });
         });
       }
     };
@@ -2830,6 +2885,12 @@ export default function App() {
         : []
     )
   );
+  const [stockAudits, setStockAudits] = useState<StockCountAudit[]>(() =>
+    safeGetJSON<StockCountAudit[]>('retail_pos_stock_audits', [])
+  );
+  const [badStockRecords, setBadStockRecords] = useState<BadStockRecord[]>(() =>
+    safeGetJSON<BadStockRecord[]>('retail_pos_bad_stock', [])
+  );
 
   const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>(() =>
     safeGetJSON(
@@ -3063,6 +3124,14 @@ export default function App() {
   }, [offers]);
 
   useEffect(() => {
+    safeSetJSON('retail_pos_stock_audits', stockAudits);
+  }, [stockAudits]);
+
+  useEffect(() => {
+    safeSetJSON('retail_pos_bad_stock', badStockRecords);
+  }, [badStockRecords]);
+
+  useEffect(() => {
     safeSetJSON('retail_pos_online_orders', onlineOrders);
   }, [onlineOrders]);
 
@@ -3072,6 +3141,12 @@ export default function App() {
 
   const cashTransactionsRef = useRef<CashTransaction[]>(cashTransactions);
   cashTransactionsRef.current = cashTransactions;
+  const offersRef = useRef<OfferDeal[]>(offers);
+  offersRef.current = offers;
+  const stockAuditsRef = useRef<StockCountAudit[]>(stockAudits);
+  stockAuditsRef.current = stockAudits;
+  const badStockRecordsRef = useRef<BadStockRecord[]>(badStockRecords);
+  badStockRecordsRef.current = badStockRecords;
   const storesRef = useRef<StoreLocation[]>(stores);
   storesRef.current = stores;
   const activeStoreIdRef = useRef<string>(activeStoreId);
@@ -3797,6 +3872,42 @@ export default function App() {
     };
   }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, mergeByTimestampList, isIdbProductsHydrated]);
 
+  // Session-gated loader for Promotional Offers, Physical Stock Count Audits & Bad/Damaged Stock Ledgers
+  useEffect(() => {
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
+    if (
+      hasLocalCacheMarker(activeUid, 'inventory_ledgers') ||
+      hasFetchedThisSession(activeUid, 'inventory_ledgers')
+    ) {
+      return;
+    }
+    let cancelled = false;
+
+    fetchInventoryLedgersFromCloud(activeUid)
+      .then(({ offers: cloudOffers, stockAudits: cloudAudits, badStockRecords: cloudBadStock }) => {
+        if (cancelled) return;
+        if (cloudOffers && cloudOffers.length > 0) {
+          setOffers((prev) => mergeByTimestampList(prev, cloudOffers, 'updatedAt'));
+        }
+        if (cloudAudits && cloudAudits.length > 0) {
+          setStockAudits((prev) => mergeByTimestampList(prev, cloudAudits, 'auditDate'));
+        }
+        if (cloudBadStock && cloudBadStock.length > 0) {
+          setBadStockRecords((prev) => mergeByTimestampList(prev, cloudBadStock, 'date'));
+        }
+      })
+      .catch((err) => {
+        if (!isQuotaExceededError(err)) {
+          console.warn('Inventory ledgers fetch notice:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
+
   const syncInFlightPromiseRef = useRef<Promise<SyncRetryResult> | null>(null);
   const lastAutoSyncFailedAtRef = useRef<number>(0);
 
@@ -3900,6 +4011,20 @@ export default function App() {
               await saveCustomerReturnToCloud(item.data);
             } else if (item.type === 'expense_categories') {
               await saveExpenseCategoriesToCloud(item.data?.categories || [], item.data?.storeId);
+            } else if (item.type === 'offer') {
+              if (item.data?._deleted) {
+                await deleteOfferFromCloud(item.data.id);
+              } else {
+                await saveOfferToCloud(item.data);
+              }
+            } else if (item.type === 'stock_count_audit') {
+              await saveStockCountAuditToCloud(item.data);
+            } else if (item.type === 'bad_stock') {
+              if (item.data?._deleted) {
+                await deleteBadStockRecordFromCloud(item.data.id);
+              } else {
+                await saveBadStockRecordToCloud(item.data);
+              }
             }
             removePendingSyncItem(item.id);
             syncedCount += 1;
@@ -4024,7 +4149,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid]);
 
-  // Comprehensive pull from Cloud Firestore handler with safety merge & backup snapshot
+  // Comprehensive pull from Cloud Firestore handler with full-store pre-pull safety guard & non-reduction merge
   const handlePullFromCloud = async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setCloudSyncStatus('offline');
@@ -4037,32 +4162,74 @@ export default function App() {
 
     setCloudSyncStatus('syncing');
     try {
-      // 1. Proactively record a local rollback snapshot and protect master backup before pulling
+      // 1. Always record a complete local rollback snapshot (products, sales, expenses, customers, staff)
+      //    and protect the largest master backup BEFORE attempting any cloud pull.
+      const localProductsSnapshot = productsRef.current || [];
+      const localSalesSnapshot = transactionsRef.current || [];
+      const localCustomersSnapshot = customersRef.current || [];
+      const localSuppliersSnapshot = suppliersRef.current || [];
+      const localExpensesSnapshot = expensesRef.current || [];
+      const localStaffSnapshot = allUsersRef.current || [];
+      const localRecordCount =
+        localProductsSnapshot.length +
+        localSalesSnapshot.length +
+        localCustomersSnapshot.length +
+        localExpensesSnapshot.length +
+        localStaffSnapshot.length;
+
       try {
-        if (products && products.length > 0) {
-          protectLargestBackup(products, transactions, customers, suppliers, expenses, allUsers);
+        if (localRecordCount > 0 || localSuppliersSnapshot.length > 0) {
+          protectLargestBackup(
+            localProductsSnapshot,
+            localSalesSnapshot,
+            localCustomersSnapshot,
+            localSuppliersSnapshot,
+            localExpensesSnapshot,
+            localStaffSnapshot
+          );
           const prePullSnapshot = {
             timestamp: Date.now(),
-            products,
-            transactions,
-            customers,
-            suppliers,
-            expenses,
-            allUsers,
+            storeId: effectiveCloudStoreId || activeStoreIdRef.current || 'default',
+            productsCount: localProductsSnapshot.length,
+            salesCount: localSalesSnapshot.length,
+            expensesCount: localExpensesSnapshot.length,
+            customersCount: localCustomersSnapshot.length,
+            staffCount: localStaffSnapshot.length,
+            products: localProductsSnapshot,
+            sales: localSalesSnapshot,
+            transactions: localSalesSnapshot,
+            expenses: localExpensesSnapshot,
+            customers: localCustomersSnapshot,
+            staff: localStaffSnapshot,
+            allUsers: localStaffSnapshot,
+            suppliers: localSuppliersSnapshot,
           };
           safeSetJSON('rofani_pos_pre_pull_backup', prePullSnapshot);
+          saveToIDB(resolveTenantStorageKey('rofani_pos_pre_pull_backup'), prePullSnapshot).catch(() => {});
         }
       } catch {}
 
       const targetPullStoreId = effectiveCloudStoreId || undefined;
       invalidateStoreSyncCache(targetPullStoreId);
 
-      // 2. Fetch all collections from Cloud Firestore, distinguishing network failure from empty cloud
+      // 2. Fetch all collections from Cloud Firestore, tracking per-collection failures cleanly
       let failedCollections = 0;
       let quotaErrorHit = false;
       let lastFetchError: any = null;
-      const trackFetch = <T,>(promise: Promise<T[]>): Promise<T[]> =>
+      const collectionFailed = {
+        products: false,
+        transactions: false,
+        customers: false,
+        suppliers: false,
+        expenses: false,
+        users: false,
+      };
+      const trackFetch = <T,>(
+        key: keyof typeof collectionFailed,
+        promise: Promise<T[]>
+      ): Promise<T[]> =>
         promise.catch((err) => {
+          collectionFailed[key] = true;
           failedCollections += 1;
           lastFetchError = err;
           if (isQuotaExceededError(err)) {
@@ -4081,18 +4248,26 @@ export default function App() {
         cloudUsers,
         pulledSettingsBundle,
         pulledSecondaryLedgers,
+        pulledInventoryLedgers,
       ] = await Promise.all([
-        trackFetch(fetchProductsFromCloud(targetPullStoreId, pullFetchOpts)),
-        trackFetch(fetchTransactionsFromCloud(targetPullStoreId, { ...pullFetchOpts, fullHistory: true })),
-        trackFetch(fetchCustomersFromCloud(targetPullStoreId, pullFetchOpts)),
-        trackFetch(fetchSuppliersFromCloud(targetPullStoreId, pullFetchOpts)),
-        trackFetch(fetchExpensesFromCloud(targetPullStoreId, pullFetchOpts)),
-        trackFetch(fetchUsersFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch('products', fetchProductsFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch(
+          'transactions',
+          fetchTransactionsFromCloud(targetPullStoreId, { ...pullFetchOpts, fullHistory: true })
+        ),
+        trackFetch('customers', fetchCustomersFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch('suppliers', fetchSuppliersFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch('expenses', fetchExpensesFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch('users', fetchUsersFromCloud(targetPullStoreId, pullFetchOpts)),
         fetchStoreSettingsBundleFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
           if (isQuotaExceededError(err)) quotaErrorHit = true;
           return null;
         }),
         fetchSecondaryCustomerLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+          if (isQuotaExceededError(err)) quotaErrorHit = true;
+          return null;
+        }),
+        fetchInventoryLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
           if (isQuotaExceededError(err)) quotaErrorHit = true;
           return null;
         }),
@@ -4102,23 +4277,67 @@ export default function App() {
         throw lastFetchError;
       }
 
+      const totalPulled =
+        cloudProducts.length +
+        cloudSales.length +
+        cloudCustomers.length +
+        cloudSuppliers.length +
+        cloudExpenses.length +
+        cloudUsers.length;
+
+      if (quotaErrorHit && totalPulled === 0) {
+        throw (
+          lastFetchError ||
+          new Error('Cloud Firestore daily quota reached. Serving from Local Cache Mode.')
+        );
+      }
+
+      // Block empty or failed cloud pull from touching or reducing local records
+      if (totalPulled === 0 && localRecordCount > 0) {
+        if (failedCollections > 0 && lastFetchError) {
+          throw lastFetchError;
+        }
+        setCloudSyncStatus('synced');
+        setLastSyncedTime(new Date().toLocaleTimeString());
+        addSyncHistoryEntry({
+          operation: 'cloud_pull',
+          status: 'partial',
+          syncedCount: 0,
+          failedCount: failedCollections,
+          summary: `Blocked empty cloud pull — preserved ${localProductsSnapshot.length} products, ${localSalesSnapshot.length} sales, ${localExpensesSnapshot.length} expenses, ${localCustomersSnapshot.length} customers, and ${localStaffSnapshot.length} staff locally`,
+        });
+        return {
+          productsCount: 0,
+          salesCount: 0,
+          customersCount: 0,
+          suppliersCount: 0,
+          expensesCount: 0,
+          usersCount: 0,
+        };
+      }
+
       if (targetPullStoreId) {
-        [
-          'products',
-          'transactions',
-          'customers',
-          'suppliers',
-          'expenses',
-          'users',
-          'settings_bundle',
-          'secondary_customer_ledgers',
-        ].forEach((ch) => {
-          markFetchedThisSession(targetPullStoreId, ch);
-          markLocalCachePresent(targetPullStoreId, ch);
+        (
+          [
+            ['products', !collectionFailed.products && cloudProducts.length > 0],
+            ['transactions', !collectionFailed.transactions && cloudSales.length > 0],
+            ['customers', !collectionFailed.customers && cloudCustomers.length > 0],
+            ['suppliers', !collectionFailed.suppliers && cloudSuppliers.length > 0],
+            ['expenses', !collectionFailed.expenses && cloudExpenses.length > 0],
+            ['users', !collectionFailed.users && cloudUsers.length > 0],
+            ['settings_bundle', Boolean(pulledSettingsBundle)],
+            ['secondary_customer_ledgers', Boolean(pulledSecondaryLedgers)],
+            ['inventory_ledgers', Boolean(pulledInventoryLedgers)],
+          ] as Array<[string, boolean]>
+        ).forEach(([ch, ok]) => {
+          if (ok) {
+            markFetchedThisSession(targetPullStoreId, ch);
+            markLocalCachePresent(targetPullStoreId, ch);
+          }
         });
       }
 
-      // Apply pulled settings bundle & secondary customer ledgers
+      // Apply pulled settings bundle & secondary customer ledgers only when pull succeeded
       if (pulledSettingsBundle && targetPullStoreId) {
         if (pulledSettingsBundle.transaction) {
           saveTransactionSettingsLocal(normalizeTransactionSettings(pulledSettingsBundle.transaction), targetPullStoreId);
@@ -4156,11 +4375,22 @@ export default function App() {
           setCustomerReturns((prev) => mergeByTimestampList(prev, pulledSecondaryLedgers.returns, 'date'));
         }
       }
+      if (pulledInventoryLedgers) {
+        if (pulledInventoryLedgers.offers?.length > 0) {
+          setOffers((prev) => mergeByTimestampList(prev, pulledInventoryLedgers.offers, 'updatedAt'));
+        }
+        if (pulledInventoryLedgers.stockAudits?.length > 0) {
+          setStockAudits((prev) => mergeByTimestampList(prev, pulledInventoryLedgers.stockAudits, 'auditDate'));
+        }
+        if (pulledInventoryLedgers.badStockRecords?.length > 0) {
+          setBadStockRecords((prev) => mergeByTimestampList(prev, pulledInventoryLedgers.badStockRecords, 'date'));
+        }
+      }
 
-      // 3. ID-based union merge with exact-ms conflict detection: NEVER discard local items or newer local edits
+      // 3. ID-based union merge with non-reduction guarantee: NEVER reduce local records
       const pullConflicts: SyncConflict[] = [];
 
-      if (cloudProducts && cloudProducts.length > 0) {
+      if (!collectionFailed.products && cloudProducts && cloudProducts.length > 0) {
         const deletedIds = getDeletedProductIds();
         const pendingMap = getPendingProductMap();
         const { merged, conflicts } = mergeRecordsWithConflictDetection<Product>({
@@ -4172,16 +4402,18 @@ export default function App() {
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
           sourceLabel: 'Manual Cloud Pull',
         });
-        productsRef.current = merged;
-        setProducts(merged);
-        safeSetJSON('retail_pos_products', merged);
-        try {
-          saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
-        } catch {}
-        pullConflicts.push(...conflicts);
+        if (merged.length >= productsRef.current.length) {
+          productsRef.current = merged;
+          setProducts(merged);
+          safeSetJSON('retail_pos_products', merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
+          } catch {}
+          pullConflicts.push(...conflicts);
+        }
       }
 
-      if (cloudSales && cloudSales.length > 0) {
+      if (!collectionFailed.transactions && cloudSales && cloudSales.length > 0) {
         const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
           recordType: 'transaction',
           localRecords: transactionsRef.current,
@@ -4190,14 +4422,16 @@ export default function App() {
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
           sourceLabel: 'Manual Cloud Pull',
         });
-        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        transactionsRef.current = merged;
-        setTransactions(merged);
-        safeSetJSON('retail_pos_transactions', merged);
-        pullConflicts.push(...conflicts);
+        if (merged.length >= transactionsRef.current.length) {
+          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          transactionsRef.current = merged;
+          setTransactions(merged);
+          safeSetJSON('retail_pos_transactions', merged);
+          pullConflicts.push(...conflicts);
+        }
       }
 
-      if (cloudCustomers && cloudCustomers.length > 0) {
+      if (!collectionFailed.customers && cloudCustomers && cloudCustomers.length > 0) {
         const { merged, conflicts } = mergeRecordsWithConflictDetection<Customer>({
           recordType: 'customer',
           localRecords: customersRef.current,
@@ -4206,13 +4440,15 @@ export default function App() {
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
           sourceLabel: 'Manual Cloud Pull',
         });
-        customersRef.current = merged;
-        setCustomers(merged);
-        safeSetJSON('retail_pos_customers', merged);
-        pullConflicts.push(...conflicts);
+        if (merged.length >= customersRef.current.length) {
+          customersRef.current = merged;
+          setCustomers(merged);
+          safeSetJSON('retail_pos_customers', merged);
+          pullConflicts.push(...conflicts);
+        }
       }
 
-      if (cloudSuppliers && cloudSuppliers.length > 0) {
+      if (!collectionFailed.suppliers && cloudSuppliers && cloudSuppliers.length > 0) {
         const deletedIds: string[] = safeGetJSON('retail_pos_deleted_suppliers', []);
         const deletedSet = new Set(deletedIds);
         const { merged, conflicts } = mergeRecordsWithConflictDetection<Supplier>({
@@ -4224,13 +4460,15 @@ export default function App() {
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
           sourceLabel: 'Manual Cloud Pull',
         });
-        suppliersRef.current = merged;
-        setSuppliers(merged);
-        safeSetJSON('retail_pos_suppliers', merged);
-        pullConflicts.push(...conflicts);
+        if (merged.length >= suppliersRef.current.length) {
+          suppliersRef.current = merged;
+          setSuppliers(merged);
+          safeSetJSON('retail_pos_suppliers', merged);
+          pullConflicts.push(...conflicts);
+        }
       }
 
-      if (cloudExpenses && cloudExpenses.length > 0) {
+      if (!collectionFailed.expenses && cloudExpenses && cloudExpenses.length > 0) {
         const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
           recordType: 'expense',
           localRecords: expensesRef.current,
@@ -4239,14 +4477,16 @@ export default function App() {
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
           sourceLabel: 'Manual Cloud Pull',
         });
-        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        expensesRef.current = merged;
-        setExpenses(merged);
-        safeSetJSON('retail_pos_expenses', merged);
-        pullConflicts.push(...conflicts);
+        if (merged.length >= expensesRef.current.length) {
+          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          expensesRef.current = merged;
+          setExpenses(merged);
+          safeSetJSON('retail_pos_expenses', merged);
+          pullConflicts.push(...conflicts);
+        }
       }
 
-      if (cloudUsers && cloudUsers.length > 0) {
+      if (!collectionFailed.users && cloudUsers && cloudUsers.length > 0) {
         const { merged, conflicts } = mergeRecordsWithConflictDetection<User>({
           recordType: 'user',
           localRecords: allUsersRef.current,
@@ -4255,10 +4495,12 @@ export default function App() {
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
           sourceLabel: 'Manual Cloud Pull',
         });
-        allUsersRef.current = merged;
-        setAllUsers(merged);
-        safeSetJSON('retail_pos_users', merged);
-        pullConflicts.push(...conflicts);
+        if (merged.length >= allUsersRef.current.length) {
+          allUsersRef.current = merged;
+          setAllUsers(merged);
+          safeSetJSON('retail_pos_users', merged);
+          pullConflicts.push(...conflicts);
+        }
       }
 
       if (pullConflicts.length > 0) {
@@ -4278,13 +4520,6 @@ export default function App() {
         setCloudSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
       }
 
-      const totalPulled =
-        cloudProducts.length +
-        cloudSales.length +
-        cloudCustomers.length +
-        cloudSuppliers.length +
-        cloudExpenses.length +
-        cloudUsers.length;
       addSyncHistoryEntry({
         operation: 'cloud_pull',
         status: quotaErrorHit || failedCollections > 0 ? 'partial' : 'success',
@@ -4298,10 +4533,6 @@ export default function App() {
               : String(lastFetchError)
             : undefined,
       });
-
-      if (quotaErrorHit && totalPulled === 0) {
-        throw lastFetchError || new Error('Cloud Firestore daily quota reached. Serving from Local Cache Mode.');
-      }
 
       return {
         productsCount: cloudProducts.length,
@@ -7372,6 +7603,27 @@ export default function App() {
         }
       });
 
+      const stampedAudit: StockCountAudit = {
+        ...audit,
+        updatedAt: nowIso,
+      };
+      setStockAudits((prev) => [stampedAudit, ...prev.filter((a) => a.id !== stampedAudit.id)]);
+      if (canAutoSyncCloud()) {
+        saveStockCountAuditToCloud(stampedAudit).catch(() => {
+          addPendingSyncItem({
+            type: 'stock_count_audit',
+            description: `Stock Audit: ${stampedAudit.items.length} items`,
+            data: stampedAudit,
+          });
+        });
+      } else {
+        addPendingSyncItem({
+          type: 'stock_count_audit',
+          description: `Stock Audit: ${stampedAudit.items.length} items`,
+          data: stampedAudit,
+        });
+      }
+
       const log = buildSensitiveActionLog({
         actionType: 'ADJUST_STOCK',
         actionTitle: `Stock Adjustment: ${audit.items.length} Products Reconciled`,
@@ -8286,6 +8538,178 @@ export default function App() {
     }
   };
 
+  const handleUpdateCompanySettings = async (payload: CompanyCustomizationPayload) => {
+    if (!isShopOwner) return;
+    const targetStoreScope = resolvedSettingsStoreId || 'default';
+    const targetCloudStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
+    const isDefScope =
+      !targetStoreScope ||
+      targetStoreScope === 'default' ||
+      targetStoreScope === 'store-main' ||
+      targetStoreScope === 'rofani-pos';
+    const scopedKey = (base: string) => (isDefScope ? base : `${base}_${targetStoreScope}`);
+
+    const cleanName = payload.storeName?.trim()
+      ? isLegacyRofaniStoreBrand(payload.storeName.trim())
+        ? 'Rofani POS'
+        : payload.storeName.trim()
+      : undefined;
+    const cleanPhone = payload.phone?.trim();
+
+    if (cleanName) {
+      safeSetJSON(scopedKey('retail_pos_store_name'), cleanName);
+      safeSetJSON(scopedKey('rofani_settings_shop_name'), cleanName);
+    }
+    if (cleanPhone) {
+      safeSetJSON(scopedKey('rofani_settings_phone'), cleanPhone);
+      safeSetJSON(scopedKey('retail_pos_store_phone'), cleanPhone);
+    }
+
+    safeSetJSON(
+      scopedKey('rofani_settings_low_stock_threshold'),
+      Math.max(0, Number(payload.notificationPreferences.lowStockThreshold) || 0)
+    );
+    safeSetJSON(
+      scopedKey('rofani_settings_restock_alerts'),
+      Boolean(payload.notificationPreferences.enableRestockAlerts)
+    );
+
+    const curControls = loadShopProtectionSettings(targetStoreScope);
+    const nextControls = saveShopProtectionSettingsLocal(
+      {
+        ...curControls,
+        alertOnSaleEditDelete: Boolean(payload.notificationPreferences.alertOnSaleEditDelete),
+        alertOnAnySale: Boolean(payload.notificationPreferences.alertOnAnySale),
+        enable9PmDailySummary: Boolean(payload.notificationPreferences.enable9PmDailySummary),
+      },
+      targetStoreScope
+    );
+
+    setStores((prev) =>
+      prev.map((s, idx) =>
+        s.id === activeStoreId || s.id === 'store-main' || (idx === 0 && s.isMainBranch)
+          ? {
+              ...s,
+              ...(cleanName ? { name: cleanName } : {}),
+              ...(cleanPhone ? { phone: cleanPhone } : {}),
+              address: payload.locationPin.address || s.address,
+              city: payload.locationPin.city || s.city,
+              country: payload.locationPin.country || s.country,
+              landmarkNote: payload.locationPin.landmarkNote,
+              latitude: payload.locationPin.latitude ?? null,
+              longitude: payload.locationPin.longitude ?? null,
+              googleMapsUrl: payload.locationPin.googleMapsUrl,
+              whatsappPhone: payload.onlineStoreSettings.whatsappPhone || cleanPhone || s.whatsappPhone,
+            }
+          : s
+      )
+    );
+
+    if (payload.backupEmail || typeof payload.emailAutoBackupEnabled === 'boolean') {
+      await handleConfirmBackupEmail(payload.backupEmail || '', payload.emailAutoBackupEnabled).catch(
+        () => {}
+      );
+    }
+
+    const profilePatch: Partial<StoreSubscriptionProfile> = {
+      ...(cleanName ? { storeName: cleanName } : {}),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      branchCity: payload.locationPin.city || undefined,
+      branchAddress: payload.locationPin.address || undefined,
+      locationPin: payload.locationPin,
+      isSupplier: payload.isSupplier,
+      supplierOrderingEnabled: payload.supplierOrderingEnabled,
+      supplierMinOrderAmount: payload.supplierMinOrderAmount,
+      supplierOrderNote: payload.supplierOrderNote,
+      notificationPreferences: payload.notificationPreferences,
+      onlineStoreSettings: payload.onlineStoreSettings,
+      ...(payload.backupEmail
+        ? { backupEmail: payload.backupEmail, backupEmailConfirmed: true }
+        : {}),
+      ...(typeof payload.emailAutoBackupEnabled === 'boolean'
+        ? { emailAutoBackupEnabled: payload.emailAutoBackupEnabled }
+        : {}),
+    };
+
+    setStoreProfile((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, ...profilePatch, updatedAt: new Date().toISOString() };
+      safeSetJSON('rofani_pos_store_profile', updated);
+      return updated;
+    });
+    setGroupBranches((prev) =>
+      prev.map((b) =>
+        b.id === targetCloudStoreId
+          ? { ...b, ...profilePatch, updatedAt: new Date().toISOString() }
+          : b
+      )
+    );
+
+    if (
+      !isClientDemoMode &&
+      targetCloudStoreId &&
+      targetCloudStoreId !== '__unauthenticated__' &&
+      isAuthorizedCloudUser(firebaseUser)
+    ) {
+      await Promise.all([
+        updateStoreProfileDetails(targetCloudStoreId, profilePatch),
+        saveShopProtectionSettingsToCloud(nextControls, targetCloudStoreId).catch(() => {}),
+      ]);
+    }
+  };
+
+  const handleDeleteThisShop = async (targetStoreId: string) => {
+    if (!isShopOwner) {
+      throw new Error('Only the Shop Owner can permanently delete this store.');
+    }
+    if (isClientDemoMode) {
+      throw new Error('Cannot delete a shop while Client Demo mode is active. Exit Demo first.');
+    }
+
+    const cloudTargetId = (
+      effectiveCloudStoreId ||
+      primaryCloudStoreId ||
+      targetStoreId ||
+      ''
+    ).trim();
+
+    if (
+      !cloudTargetId ||
+      cloudTargetId === UNAUTHENTICATED_SCOPE_ID ||
+      cloudTargetId === CLIENT_DEMO_STORE_ID ||
+      cloudTargetId.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`)
+    ) {
+      throw new Error('No active isolated store found to delete.');
+    }
+
+    if (isAuthorizedCloudUser(firebaseUser) && getIsOnline()) {
+      await deleteIsolatedStoreFromCloud(cloudTargetId, {
+        referralCode: storeProfile?.referralCode,
+      });
+    }
+
+    clearLocalDataForStoreScope(cloudTargetId);
+    if (targetStoreId && targetStoreId !== cloudTargetId) {
+      clearLocalDataForStoreScope(targetStoreId);
+    }
+
+    if (firebaseUser?.uid) {
+      setMappedStoreIdForUid(firebaseUser.uid, null);
+    }
+
+    safeSetJSON('rofani_pos_store_profile', undefined);
+    safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
+    setCachedCloudSession(null);
+    setStoreProfile(null);
+    setGroupBranches([]);
+    setActiveBranchCloudStoreId(null);
+    setActiveBranchStoreIdState(null);
+    setAllowOfflineOwnerMode(false);
+    prevTenantScopeRef.current = UNAUTHENTICATED_SCOPE_ID;
+    reloadAppStateForTenantScope(UNAUTHENTICATED_SCOPE_ID, false);
+    await signOutFromCloud().catch(() => {});
+  };
+
   const handleSaveBusinessCard = async (nextCard: DigitalBusinessCard) => {
     safeSetJSON(BUSINESS_CARD_STORAGE_KEY, nextCard);
     setStoreProfile((prev) => {
@@ -8479,19 +8903,152 @@ export default function App() {
   const handleAddOffer = (newOfferData: Omit<OfferDeal, 'id'>) => {
     const newOffer: OfferDeal = {
       ...newOfferData,
-      id: `offer-${Date.now()}`
+      id: `offer-${Date.now()}`,
+      storeId: newOfferData.storeId || effectiveCloudStoreId || getActiveTenantStoreId(),
+      updatedAt: new Date().toISOString(),
     };
-    setOffers((prev) => [...prev, newOffer]);
+    setOffers((prev) => [newOffer, ...prev]);
+    if (canAutoSyncCloud()) {
+      saveOfferToCloud(newOffer).catch(() => {
+        addPendingSyncItem({
+          type: 'offer',
+          description: `Offer: ${newOffer.title}`,
+          data: newOffer,
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'offer',
+        description: `Offer: ${newOffer.title}`,
+        data: newOffer,
+      });
+    }
   };
 
   const handleToggleOffer = (offerId: string) => {
+    let toggledOffer: OfferDeal | null = null;
+    const nowIso = new Date().toISOString();
     setOffers((prev) =>
-      prev.map((o) => (o.id === offerId ? { ...o, active: !o.active } : o))
+      prev.map((o) => {
+        if (o.id === offerId) {
+          toggledOffer = { ...o, active: !o.active, updatedAt: nowIso };
+          return toggledOffer;
+        }
+        return o;
+      })
     );
+    setTimeout(() => {
+      const target = toggledOffer || offersRef.current.find((o) => o.id === offerId);
+      if (!target) return;
+      if (canAutoSyncCloud()) {
+        saveOfferToCloud(target).catch(() => {
+          addPendingSyncItem({
+            type: 'offer',
+            description: `Toggle Offer: ${target.title}`,
+            data: target,
+          });
+        });
+      } else {
+        addPendingSyncItem({
+          type: 'offer',
+          description: `Toggle Offer: ${target.title}`,
+          data: target,
+        });
+      }
+    }, 0);
   };
 
   const handleDeleteOffer = (offerId: string) => {
     setOffers((prev) => prev.filter((o) => o.id !== offerId));
+    if (canAutoSyncCloud()) {
+      deleteOfferFromCloud(offerId).catch(() => {
+        addPendingSyncItem({
+          type: 'offer',
+          description: `Delete Offer: ${offerId}`,
+          data: { id: offerId, _deleted: true },
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'offer',
+        description: `Delete Offer: ${offerId}`,
+        data: { id: offerId, _deleted: true },
+      });
+    }
+  };
+
+  const handleAddBadStockRecord = (recData: Omit<BadStockRecord, 'id'>) => {
+    const nowIso = new Date().toISOString();
+    const record: BadStockRecord = {
+      ...recData,
+      id: `bad-${Date.now()}`,
+      storeId: recData.storeId || effectiveCloudStoreId || getActiveTenantStoreId(),
+      updatedAt: nowIso,
+    };
+
+    setBadStockRecords((prev) => [record, ...prev]);
+
+    const targetProduct = productsRef.current.find((p) => p.id === record.productId);
+    if (targetProduct) {
+      const nextQty = Math.max(0, (targetProduct.stockQuantity || 0) - (record.quantity || 0));
+      const updatedProduct: Product = {
+        ...targetProduct,
+        stockQuantity: nextQty,
+        stock: nextQty,
+        updatedAt: nowIso,
+      };
+      setProducts((prev) => prev.map((p) => (p.id === updatedProduct.id ? updatedProduct : p)));
+      if (canAutoSyncCloud()) {
+        saveProductToCloud(updatedProduct).catch(() => {
+          addPendingSyncItem({
+            type: 'product',
+            description: `Bad Stock Deduct: ${updatedProduct.name}`,
+            data: updatedProduct,
+          });
+        });
+      } else {
+        addPendingSyncItem({
+          type: 'product',
+          description: `Bad Stock Deduct: ${updatedProduct.name}`,
+          data: updatedProduct,
+        });
+      }
+    }
+
+    if (canAutoSyncCloud()) {
+      saveBadStockRecordToCloud(record).catch(() => {
+        addPendingSyncItem({
+          type: 'bad_stock',
+          description: `Bad Stock: ${record.productName} (-${record.quantity})`,
+          data: record,
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'bad_stock',
+        description: `Bad Stock: ${record.productName} (-${record.quantity})`,
+        data: record,
+      });
+    }
+  };
+
+  const handleDeleteBadStockRecord = (recordId: string) => {
+    setBadStockRecords((prev) => prev.filter((r) => r.id !== recordId));
+    if (canAutoSyncCloud()) {
+      deleteBadStockRecordFromCloud(recordId).catch(() => {
+        addPendingSyncItem({
+          type: 'bad_stock',
+          description: `Delete Bad Stock: ${recordId}`,
+          data: { id: recordId, _deleted: true },
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'bad_stock',
+        description: `Delete Bad Stock: ${recordId}`,
+        data: { id: recordId, _deleted: true },
+      });
+    }
   };
 
   const handleTransferStock = (
@@ -9273,6 +9830,15 @@ export default function App() {
           onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
           activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
           businessType={activeBusinessType}
+          offers={offers}
+          onAddOffer={handleAddOffer}
+          onToggleOffer={handleToggleOffer}
+          onDeleteOffer={handleDeleteOffer}
+          stockAudits={stockAudits}
+          onApplyStockAdjustment={handleApplyStockAdjustment}
+          badStockRecords={badStockRecords}
+          onAddBadStock={handleAddBadStockRecord}
+          onDeleteBadStock={handleDeleteBadStockRecord}
         />
       )}
 
@@ -9293,6 +9859,10 @@ export default function App() {
         <PhysicalStockCountView
           products={products}
           onApplyStockAdjustment={handleApplyStockAdjustment}
+          currentUser={currentUser}
+          stockAudits={stockAudits}
+          canPerformStockCount={hasWorkerPermission(currentUser, 'canCountUpdateStockBalance')}
+          canViewStockQty={hasWorkerPermission(currentUser, 'canViewStockBalance')}
         />
       )}
 
@@ -9420,6 +9990,7 @@ export default function App() {
           groupBranches={groupBranches}
           onOpenMultiBranch={() => setShowMultiBranchModal(true)}
           onSyncDateRangeFromCloud={handleSyncReportDateRange}
+          currentUser={currentUser}
         />
       )}
 
@@ -9439,6 +10010,8 @@ export default function App() {
           stores={stores}
           onPlaceOrder={handlePlaceOnlineOrder}
           activeStore={stores.find((s) => s.id === activeStoreId) || stores[0]}
+          storeProfile={activeBranchProfile || storeProfile}
+          activeCloudStoreId={resolvedSettingsStoreId}
         />
       )}
 
@@ -9450,6 +10023,7 @@ export default function App() {
           customers={customers}
           products={products}
           activeStore={stores.find((s) => s.id === activeStoreId) || stores[0]}
+          activeCloudStoreId={resolvedSettingsStoreId}
           onUpdateOrderStatus={handleUpdateOrderStatus}
           onAddOffer={handleAddOffer}
           onToggleOffer={handleToggleOffer}
@@ -9458,6 +10032,37 @@ export default function App() {
             setStores((prev) =>
               prev.map((s) => (s.id === storeId ? { ...s, whatsappPhone: whatsappNum } : s))
             );
+            const targetCloudId = effectiveCloudStoreId || getActiveTenantStoreId();
+            if (isShopOwner && storeProfile) {
+              const nextOnline = {
+                enabled: storeProfile.onlineStoreSettings?.enabled ?? true,
+                storefrontName: storeProfile.onlineStoreSettings?.storefrontName || storeProfile.storeName,
+                tagline: storeProfile.onlineStoreSettings?.tagline || '',
+                enableDelivery: storeProfile.onlineStoreSettings?.enableDelivery ?? true,
+                deliveryFee: storeProfile.onlineStoreSettings?.deliveryFee ?? 300,
+                freeDeliveryThreshold: storeProfile.onlineStoreSettings?.freeDeliveryThreshold ?? 3000,
+                enableStorePickup: storeProfile.onlineStoreSettings?.enableStorePickup ?? true,
+                acceptMpesa: storeProfile.onlineStoreSettings?.acceptMpesa ?? true,
+                acceptCard: storeProfile.onlineStoreSettings?.acceptCard ?? true,
+                acceptCashOnDelivery: storeProfile.onlineStoreSettings?.acceptCashOnDelivery ?? true,
+                ...storeProfile.onlineStoreSettings,
+                whatsappPhone: whatsappNum,
+                updatedAt: new Date().toISOString(),
+              };
+              setStoreProfile((prev) =>
+                prev ? { ...prev, onlineStoreSettings: nextOnline } : prev
+              );
+              if (
+                !isClientDemoMode &&
+                targetCloudId &&
+                targetCloudId !== '__unauthenticated__' &&
+                isAuthorizedCloudUser(firebaseUser)
+              ) {
+                updateStoreProfileDetails(targetCloudId, { onlineStoreSettings: nextOnline }).catch(
+                  () => {}
+                );
+              }
+            }
           }}
         />
       )}
@@ -9544,8 +10149,15 @@ export default function App() {
           onLoadRecommendedCategories={(bt) => handleLoadRecommendedCategories(bt)}
           currentUser={currentUser}
           isShopOwner={isShopOwner}
+          storeProfile={activeBranchProfile || storeProfile}
+          isClientDemoMode={isClientDemoMode}
           storeFeatures={storeProfile?.features}
           onUpdateShopFeatures={handleUpdateShopFeatures}
+          onUpdateCompanySettings={handleUpdateCompanySettings}
+          onDeleteThisShop={handleDeleteThisShop}
+          offersCount={offers.length}
+          stockAuditsCount={stockAudits.length}
+          badStockCount={badStockRecords.length}
         />
       )}
 
@@ -10103,6 +10715,7 @@ export default function App() {
           }}
           onTransferStock={handleTransferStock}
           onUpdateTransferStatus={handleUpdateTransferStatus}
+          isShopOwner={isShopOwner}
         />
 
         {/* Category & Subcategory Management Modal (Phone Format Mode) */}
@@ -12268,6 +12881,7 @@ export default function App() {
         }}
         onTransferStock={handleTransferStock}
         onUpdateTransferStatus={handleUpdateTransferStatus}
+        isShopOwner={isShopOwner}
       />
 
       {/* Restock & Sales History Audit Modal */}

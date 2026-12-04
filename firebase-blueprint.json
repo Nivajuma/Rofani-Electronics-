@@ -282,6 +282,68 @@
       },
       "required": ["id", "productId", "quantityAdded"]
     },
+    "OfferDeal": {
+      "title": "OfferDeal",
+      "description": "Promotional coupon or product offer scoped to storeId",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 500 },
+        "discountType": { "type": "string", "enum": ["percentage", "fixed", "bogo"] },
+        "discountValue": { "type": "number" },
+        "minOrderAmount": { "type": "number" },
+        "applicableCategory": { "type": "string", "maxLength": 128 },
+        "bannerTag": { "type": "string", "maxLength": 64 },
+        "validUntil": { "type": "string", "maxLength": 32 },
+        "active": { "type": "boolean" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "code", "title", "discountType", "discountValue", "active"]
+    },
+    "StockCountAudit": {
+      "title": "StockCountAudit",
+      "description": "Physical stock count audit history record with variances",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "auditDate": { "type": "string", "maxLength": 64 },
+        "auditedBy": { "type": "string", "maxLength": 160 },
+        "items": { "type": "array", "description": "Counted items snapshot" },
+        "totalVarianceCount": { "type": "number" },
+        "totalVarianceCost": { "type": "number" },
+        "status": { "type": "string", "enum": ["Completed", "Pending Adjustment"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "source": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "auditDate", "auditedBy", "status"]
+    },
+    "BadStockRecord": {
+      "title": "BadStockRecord",
+      "description": "Damaged, expired, or defective stock write-off entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 300 },
+        "sku": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 128 },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 64 },
+        "unitCost": { "type": "number" },
+        "totalCostLoss": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "recordedBy": { "type": "string", "maxLength": 160 },
+        "date": { "type": "string", "maxLength": 64 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "productId", "productName", "quantity", "totalCostLoss", "reason", "date"]
+    },
     "SensitiveActionLog": {
       "title": "SensitiveActionLog",
       "description": "Immutable security and inventory audit log entry",
@@ -361,6 +423,48 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "type": "object",
+      "description": "Tenant-isolated supplier purchase order or received purchase bill",
+      "properties": {
+        "id": { "type": "string" },
+        "poNumber": { "type": "string" },
+        "billNumber": { "type": "string" },
+        "recordType": { "type": "string", "enum": ["po", "bill"] },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "orderDate": { "type": "string" },
+        "expectedDeliveryDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["Pending", "Received", "Cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["Paid", "Partial", "Unpaid"] },
+        "amountPaid": { "type": "number" },
+        "balanceDue": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "poNumber", "supplierId", "supplierName", "status", "totalCost"]
+    },
+    "PurchaseReturn": {
+      "title": "PurchaseReturn",
+      "type": "object",
+      "description": "Tenant-isolated purchase return (debit note) issued back to a supplier",
+      "properties": {
+        "id": { "type": "string" },
+        "debitNoteNumber": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "linkedPoNumber": { "type": "string" },
+        "date": { "type": "string" },
+        "totalReturnAmount": { "type": "number" },
+        "reason": { "type": "string" },
+        "settlementMode": { "type": "string", "enum": ["reduce_payable", "cash_refund", "credit_note"] },
+        "recordedBy": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "debitNoteNumber", "supplierId", "supplierName", "totalReturnAmount", "settlementMode"]
     }
   },
   "firestore": {
@@ -431,6 +535,26 @@
     "/stores/{storeId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/StoreSetting" },
       "description": "Tenant-isolated store operational settings documents (e.g. transaction rules and prefixes)"
+    },
+    "/stores/{storeId}/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/OfferDeal" },
+      "description": "Tenant-isolated promotional offers and discount codes"
+    },
+    "/stores/{storeId}/stock_count_audits/{auditId}": {
+      "schema": { "$ref": "#/entities/StockCountAudit" },
+      "description": "Tenant-isolated physical stock count audit history records"
+    },
+    "/stores/{storeId}/bad_stock/{recordId}": {
+      "schema": { "$ref": "#/entities/BadStockRecord" },
+      "description": "Tenant-isolated bad, damaged, and expired stock write-off records"
+    },
+    "/stores/{storeId}/purchase_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Tenant-isolated supplier purchase orders and purchase bills"
+    },
+    "/stores/{storeId}/purchase_returns/{returnId}": {
+      "schema": { "$ref": "#/entities/PurchaseReturn" },
+      "description": "Tenant-isolated supplier purchase returns and debit notes"
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },

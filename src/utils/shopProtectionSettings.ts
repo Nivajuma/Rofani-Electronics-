@@ -5,6 +5,7 @@ export type InactivityTimeoutMinutes = 2 | 5 | 10 | 15 | 30;
 
 export interface HomepageSummaryCardToggles {
   cashInHand: boolean;
+  toPay: boolean;
   toReceiveCredit: boolean;
   todaysSales: boolean;
   todaysStockIn: boolean;
@@ -36,6 +37,7 @@ export const SHOP_PROTECTION_SETTINGS_EVENT = 'rofani:shop-controls-updated';
 
 export const DEFAULT_HOMEPAGE_SUMMARY_CARDS: HomepageSummaryCardToggles = {
   cashInHand: true,
+  toPay: true,
   toReceiveCredit: true,
   todaysSales: true,
   todaysStockIn: true,
@@ -99,6 +101,10 @@ export function normalizeShopProtectionSettings(raw: any): ShopProtectionSetting
         typeof rawCards.cashInHand === 'boolean'
           ? rawCards.cashInHand
           : DEFAULT_HOMEPAGE_SUMMARY_CARDS.cashInHand,
+      toPay:
+        typeof rawCards.toPay === 'boolean'
+          ? rawCards.toPay
+          : DEFAULT_HOMEPAGE_SUMMARY_CARDS.toPay,
       toReceiveCredit:
         typeof rawCards.toReceiveCredit === 'boolean'
           ? rawCards.toReceiveCredit

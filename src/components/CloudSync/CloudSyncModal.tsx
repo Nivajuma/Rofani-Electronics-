@@ -27,6 +27,7 @@ import {
   Clock,
   GitCompareArrows,
   HardDrive,
+  Database,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
@@ -42,6 +43,9 @@ import {
 import {
   FIREBASE_UPGRADE_URL,
   OWNER_CLOUD_EMAIL,
+  MANAGED_FIREBASE_PROJECT_ID,
+  MANAGED_FIRESTORE_DATABASE_ID,
+  firebaseConfig,
   isAuthorizedCloudUser,
   isQuotaExceededError,
   getIsQuotaExceeded,
@@ -133,6 +137,9 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [showRedirectOption, setShowRedirectOption] = useState(false);
   const [copiedHost, setCopiedHost] = useState(false);
+  const [copiedDbId, setCopiedDbId] = useState(false);
+  const activeDbId = firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID;
+  const activeProjectId = firebaseConfig.projectId || MANAGED_FIREBASE_PROJECT_ID;
   const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{
     hostname: string;
     consoleUrl: string;
@@ -509,11 +516,18 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     try {
       const res = await onPullFromCloud();
       if (res && typeof res === 'object') {
-        if (res.productsCount === 0 && res.salesCount === 0 && (res.customersCount ?? 0) === 0) {
+        const totalPulledCount =
+          res.productsCount +
+          res.salesCount +
+          (res.customersCount ?? 0) +
+          (res.suppliersCount ?? 0) +
+          (res.expensesCount ?? 0) +
+          (res.usersCount ?? 0);
+        if (totalPulledCount === 0) {
           setSyncFeedback({
             type: 'warning',
             title: 'Cloud Database Currently Empty (0 Items)',
-            details: `No records were found in Cloud Firestore yet. Tap "Push to Cloud" to upload your ${products.length} local products now.`,
+            details: `No records were found in Cloud Firestore yet, so your ${products.length} local products and local records were kept untouched. Tap "Push to Cloud" to upload them now.`,
             timestamp: new Date().toLocaleTimeString(),
           });
         } else {
@@ -1109,6 +1123,37 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     <span className="text-slate-400 block text-[10px]">Cached Staff</span>
                     <strong className="font-mono text-slate-100 tabular-nums">{allUsers.length}</strong>
                   </div>
+                </div>
+
+                {/* Connected Managed Firestore Database ID Verification Row */}
+                <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                        <span>Connected Firestore Database</span>
+                        <span className="text-slate-500">• Project:</span>
+                        <span className="font-mono text-sky-300">{activeProjectId}</span>
+                      </div>
+                      <div className="font-mono text-[11px] font-bold text-emerald-300 truncate select-all">
+                        {activeDbId}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (navigator.clipboard && window.isSecureContext) {
+                        navigator.clipboard.writeText(activeDbId).catch(() => {});
+                      }
+                      setCopiedDbId(true);
+                      window.setTimeout(() => setCopiedDbId(false), 2000);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer self-start sm:self-center"
+                  >
+                    {copiedDbId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-sky-400" />}
+                    <span>{copiedDbId ? 'Copied' : 'Copy DB ID'}</span>
+                  </button>
                 </div>
               </div>
             );

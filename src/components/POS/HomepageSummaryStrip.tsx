@@ -17,6 +17,7 @@ import {
   OnlineOrder,
   PurchaseOrder,
   RestockRecord,
+  Supplier,
   Transaction,
 } from '../../types';
 import { HomepageSummaryCardToggles } from '../../utils/shopProtectionSettings';
@@ -27,12 +28,14 @@ interface HomepageSummaryStripProps {
   toggles: HomepageSummaryCardToggles;
   transactions: Transaction[];
   customers: Customer[];
+  suppliers?: Supplier[];
   expenses?: Expense[];
   restockRecords?: RestockRecord[];
   onlineOrders?: OnlineOrder[];
   purchaseOrders?: PurchaseOrder[];
   cashTransactions?: CashTransaction[];
   canViewProfit: boolean;
+  canViewTotalSales?: boolean;
 }
 
 const getTodayIsoPrefix = (): string => {
@@ -57,12 +60,14 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
   toggles,
   transactions,
   customers,
+  suppliers = [],
   expenses = [],
   restockRecords = [],
   onlineOrders = [],
   purchaseOrders = [],
   cashTransactions = [],
   canViewProfit,
+  canViewTotalSales = true,
 }) => {
   const { formatMoney } = useCurrency();
   const [collapsed, setCollapsed] = useState(false);
@@ -104,6 +109,11 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       0
     );
 
+    const toPaySuppliers = suppliers.reduce(
+      (s, sup) => s + Math.max(0, sup.currentBalanceDue ?? sup.currentBalance ?? 0),
+      0
+    );
+
     const todayRestock = restockRecords.filter((r) => isToday(r.date, todayKey));
     const todaysStockInValue = todayRestock.reduce((s, r) => s + (r.totalCost || 0), 0);
     const todaysStockInUnits = todayRestock.reduce((s, r) => s + (r.quantityAdded || 0), 0);
@@ -125,6 +135,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
     return {
       cashInHand,
       toReceiveCredit,
+      toPaySuppliers,
       todaysSales,
       todaysSalesCount,
       todaysStockInValue,
@@ -136,7 +147,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       pendingOnline,
       pendingPurchase,
     };
-  }, [transactions, customers, expenses, restockRecords, onlineOrders, purchaseOrders, cashTransactions]);
+  }, [transactions, customers, suppliers, expenses, restockRecords, onlineOrders, purchaseOrders, cashTransactions]);
 
   const visibleCards = [
     toggles.cashInHand && {
@@ -157,14 +168,25 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: 'text-amber-400',
       border: 'border-amber-500/25',
     },
+    toggles.toPay && {
+      key: 'toPay',
+      label: 'To Pay',
+      value: formatMoney(metrics.toPaySuppliers),
+      sub: 'Supplier payables',
+      icon: CreditCard,
+      accent: 'text-rose-400',
+      border: 'border-rose-500/25',
+    },
     toggles.todaysSales && {
       key: 'todaysSales',
       label: "Today's Sales",
-      value: formatMoney(metrics.todaysSales),
-      sub: `${metrics.todaysSalesCount} ${metrics.todaysSalesCount === 1 ? 'receipt' : 'receipts'}`,
+      value: canViewTotalSales ? formatMoney(metrics.todaysSales) : 'Hidden',
+      sub: canViewTotalSales
+        ? `${metrics.todaysSalesCount} ${metrics.todaysSalesCount === 1 ? 'receipt' : 'receipts'}`
+        : 'Restricted role',
       icon: TrendingUp,
-      accent: 'text-sky-400',
-      border: 'border-sky-500/25',
+      accent: canViewTotalSales ? 'text-sky-400' : 'text-slate-400',
+      border: canViewTotalSales ? 'border-sky-500/25' : 'border-slate-700',
     },
     toggles.todaysStockIn && {
       key: 'todaysStockIn',
@@ -240,7 +262,9 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
               ? 'grid-cols-2'
               : visibleCards.length <= 4
               ? 'grid-cols-2 sm:grid-cols-4'
-              : 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-7'
+              : visibleCards.length <= 7
+              ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-7'
+              : 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-8'
           }`}
         >
           {visibleCards.map((card) => {

@@ -19,6 +19,7 @@ import { User, WorkerPermissions, Role } from '../../types';
 import {
   PERMISSION_DEFINITIONS,
   DEFAULT_ROLE_WORKER_PERMISSIONS,
+  DEFAULT_EMPTY_PERMISSIONS,
   getWorkerPermissions,
   PermissionDefinition,
   ALL_21_GRANULAR_ROLES,
@@ -95,10 +96,13 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
     if (presetRole === 'customSalesStock') {
       // Hybrid sales + stock lead
       setPermissions({
+        ...DEFAULT_EMPTY_PERMISSIONS,
         canMakeSales: true,
         canManageCustomerOrders: true,
         canUpdateSalesOrderStatus: true,
+        canViewTotalSalesAmount: true,
         canViewManageCustomers: true,
+        canReprintReceipt: true,
         canEnableSalesCommission: true,
         canAddStockIn: true,
         canManageSupplierOrders: true,
@@ -106,10 +110,12 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
         canAddBadStock: true,
         canAddNewProducts: true,
         canCreateOffers: true,
+        canViewStockBalance: true,
         canViewOutOfStock: true,
         canCountUpdateStockBalance: true,
         canAddExpenses: true,
         canGiveDiscounts: true,
+        canGiveUnlimitedDiscounts: false,
         canEditDailyEntries: false,
         canDeleteDailyEntries: false,
         canBackdateEntries: false,

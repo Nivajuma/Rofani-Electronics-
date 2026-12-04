@@ -62,7 +62,18 @@ import {
   CheckSquare,
   GitMerge
 } from 'lucide-react';
-import { Product, Supplier, BarcodeScanLog, User, Transaction, RestockRecord, BusinessTypeId } from '../../types';
+import {
+  Product,
+  Supplier,
+  BarcodeScanLog,
+  User,
+  Transaction,
+  RestockRecord,
+  BusinessTypeId,
+  OfferDeal,
+  StockCountAudit,
+  BadStockRecord,
+} from '../../types';
 import { DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
 import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
 import { calculateProfitMargin } from '../../utils/margin';
@@ -74,6 +85,9 @@ import { ImageGeneratorModal } from './ImageGeneratorModal';
 import { AddEditProductModal } from './AddEditProductModal';
 import { ProductQrCodeModal } from './ProductQrCodeModal';
 import { ItemAuditMiniPage } from './ItemAuditMiniPage';
+import { OffersManagerPanel } from './OffersManagerPanel';
+import { PhysicalStockCountView } from './PhysicalStockCountView';
+import { BadStockPanel } from './BadStockPanel';
 import {
   detectDuplicateProducts,
   deduplicateProducts,
@@ -151,6 +165,15 @@ interface InventoryViewProps {
   onOpenCategoryManager?: () => void;
   activeStoreId?: string;
   businessType?: BusinessTypeId;
+  offers?: OfferDeal[];
+  onAddOffer?: (offer: Omit<OfferDeal, 'id'>) => void;
+  onToggleOffer?: (offerId: string) => void;
+  onDeleteOffer?: (offerId: string) => void;
+  stockAudits?: StockCountAudit[];
+  onApplyStockAdjustment?: (updatedProducts: Product[], audit: StockCountAudit) => void;
+  badStockRecords?: BadStockRecord[];
+  onAddBadStock?: (record: Omit<BadStockRecord, 'id'>) => void;
+  onDeleteBadStock?: (recordId: string) => void;
 }
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
@@ -188,6 +211,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onOpenCategoryManager,
   activeStoreId,
   businessType = DEFAULT_BUSINESS_TYPE,
+  offers = [],
+  onAddOffer,
+  onToggleOffer,
+  onDeleteOffer,
+  stockAudits = [],
+  onApplyStockAdjustment,
+  badStockRecords = [],
+  onAddBadStock,
+  onDeleteBadStock,
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
@@ -204,6 +236,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const expiryAlertDays = itemSettings.expiryAlertDays;
   const autoZeroMargin = itemSettings.autoSetSellingPriceZeroMargin;
   const canSellBelowCost = shopFeatures.allowSellBelowBuyingPrice;
+  const canViewStockQty = hasWorkerPermission(currentUser, 'canViewStockBalance');
+  const canManageOffers = hasWorkerPermission(currentUser, 'canCreateOffers');
+  const canDoStockCounts = hasWorkerPermission(currentUser, 'canCountUpdateStockBalance');
+  const canRecordBadStock = hasWorkerPermission(currentUser, 'canAddBadStock');
+  const [activeInventoryTab, setActiveInventoryTab] = useState<'stock' | 'offers' | 'stock_counts' | 'bad_stock'>('stock');
   const [showExpiringOnly, setShowExpiringOnly] = useState(false);
 
   useEffect(() => {
@@ -463,15 +500,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       ? parsedCost
       : Number(quickRestockModalProduct.costPrice || quickRestockModalProduct.buyingPrice || 0);
 
+    const shouldZeroMargin = autoZeroMargin && effectiveCost > 0;
+    const shouldAutoMarkup = !shouldZeroMargin && shopFeatures.enableAutoMarkupPercent && effectiveCost > 0;
+    const effectiveNextSellingPrice = shouldZeroMargin
+      ? effectiveCost
+      : shouldAutoMarkup
+      ? Math.round(effectiveCost * (1 + (Number(shopFeatures.autoMarkupPercent) || 0) / 100))
+      : quickRestockModalProduct.sellingPrice;
+
     if (
-      !autoZeroMargin &&
+      !shouldZeroMargin &&
       !canSellBelowCost &&
       effectiveCost > 0 &&
-      quickRestockModalProduct.sellingPrice > 0 &&
-      effectiveCost > quickRestockModalProduct.sellingPrice
+      effectiveNextSellingPrice > 0 &&
+      effectiveCost > effectiveNextSellingPrice
     ) {
       setQuickRestockError(
-        `Blocked: Buying cost (${formatMoney(effectiveCost)}) cannot exceed selling price (${formatMoney(quickRestockModalProduct.sellingPrice)}) while "Can Sell Below Buying Price" is OFF.`
+        `Blocked: Buying cost (${formatMoney(effectiveCost)}) cannot exceed selling price (${formatMoney(effectiveNextSellingPrice)}) while "Can Sell Below Buying Price" is OFF.`
       );
       return;
     }
@@ -479,7 +524,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     handleQuickRestockProduct(quickRestockModalProduct.id, addQty, quickRestockReason, effectiveCost);
     setQuickRestockSuccessToast(
       `Successfully adjusted stock by +${addQty} ${quickRestockModalProduct.unit} for "${quickRestockModalProduct.name}"${
-        autoZeroMargin && effectiveCost > 0 ? ` (Selling price auto-set to ${formatMoney(effectiveCost)} at 0% margin)` : ''
+        shouldZeroMargin
+          ? ` (Selling price auto-set to ${formatMoney(effectiveCost)} at 0% margin)`
+          : shouldAutoMarkup
+          ? ` (Selling price auto-set to ${formatMoney(effectiveNextSellingPrice)} at +${shopFeatures.autoMarkupPercent}% markup)`
+          : ''
       }.`
     );
     setTimeout(() => setQuickRestockSuccessToast(null), 5000);
@@ -2665,6 +2714,43 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   return (
     <div dir={dir} className="max-w-7xl mx-auto w-full px-1.5 sm:px-6 lg:px-8 py-2 sm:py-5 space-y-3 flex-1 flex flex-col min-h-full pb-2 lg:pb-6">
+      {/* Top 4-Tab Stock & Inventory Switcher */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-1.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5 shadow-md">
+        {(
+          [
+            { key: 'stock', label: 'My Stock', count: products.length },
+            { key: 'offers', label: 'Offers', count: offers.filter((o) => o.active).length },
+            { key: 'stock_counts', label: 'Stock Counts', count: stockAudits.length },
+            { key: 'bad_stock', label: 'Bad / Damaged Stock', count: badStockRecords.length },
+          ] as const
+        ).map((tab) => {
+          const isActive = activeInventoryTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveInventoryTab(tab.key)}
+              className={`px-3 py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                isActive
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+              }`}
+            >
+              <span className="truncate">{tab.label}</span>
+              <span
+                className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md ${
+                  isActive ? 'bg-slate-950/40 text-white' : 'bg-slate-950 text-slate-400'
+                }`}
+              >
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeInventoryTab === 'stock' && (
+        <>
       {/* 1. Compact Top Summary Strip & Primary Actions (First Screen) */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2.5 shadow-lg">
         {/* Compact 3-Stat Strip: All Items / Low Stock / Out of Stock */}
@@ -4102,8 +4188,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           </h3>
                           <p className="text-[11px] text-slate-400 font-medium mt-0.5">
                             Total Items: <strong className="text-slate-200">{allCatProducts.length}</strong> • Stock:{' '}
-                            <strong className="text-emerald-400">{totalCatStock.toLocaleString()} units</strong> • Value:{' '}
-                            <strong className="text-sky-300">{formatMoney(totalCatValue)}</strong>
+                            <strong className="text-emerald-400">
+                              {canViewStockQty ? `${totalCatStock.toLocaleString()} units` : 'Hidden'}
+                            </strong>{' '}
+                            • Value:{' '}
+                            <strong className="text-sky-300">
+                              {canViewStockQty ? formatMoney(totalCatValue) : 'Hidden'}
+                            </strong>
                           </p>
                         </div>
                       </div>
@@ -4157,8 +4248,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               </div>
 
                               <div className="text-[11px] text-slate-400 font-mono flex items-center gap-3">
-                                <span>Stock: <strong className="text-emerald-400">{subStockTotal} pcs</strong></span>
-                                <span>Valuation: <strong className="text-sky-300">{formatMoney(subValuation)}</strong></span>
+                                <span>Stock: <strong className="text-emerald-400">{canViewStockQty ? `${subStockTotal} pcs` : 'Hidden'}</strong></span>
+                                <span>Valuation: <strong className="text-sky-300">{canViewStockQty ? formatMoney(subValuation) : 'Hidden'}</strong></span>
                               </div>
                             </div>
 
@@ -4346,7 +4437,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                           )}
                                         </td>
                                         <td className="p-2.5 text-center">
-                                          {isOut ? (
+                                          {!canViewStockQty ? (
+                                            <span className="bg-slate-800 text-slate-400 border border-slate-700 px-2 py-0.5 rounded text-[10px] font-bold">
+                                              Hidden
+                                            </span>
+                                          ) : isOut ? (
                                             <span className="bg-rose-950 text-rose-300 border border-rose-800 px-2 py-0.5 rounded text-[10px] font-extrabold">
                                               OUT OF STOCK
                                             </span>
@@ -4677,7 +4772,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                         {/* Stock Level Badge Overlay */}
                         <div className="absolute top-2.5 left-2.5 flex flex-col gap-1 items-start">
-                          {isOut ? (
+                          {!canViewStockQty ? (
+                            <span className="bg-slate-900/95 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-md text-[10px] font-bold">
+                              Stock: Hidden
+                            </span>
+                          ) : isOut ? (
                             <span className="bg-rose-950 text-rose-300 border border-rose-700 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider">
                               Out of Stock
                             </span>
@@ -4709,7 +4808,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     ) : (
                       <div className="p-3 bg-slate-950/60 border-b border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          {isOut ? (
+                          {!canViewStockQty ? (
+                            <span className="bg-slate-900/90 text-slate-400 border border-slate-700 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                              Stock: Hidden
+                            </span>
+                          ) : isOut ? (
                             <span className="bg-rose-950/90 text-rose-300 border border-rose-700 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider">
                               Out of Stock
                             </span>
@@ -4835,7 +4938,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <span className="text-sky-300 font-bold">{margin.marginPercent.toFixed(0)}% Margin</span>
                         </div>
                         <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono pt-1 border-t border-slate-800/60">
-                          <span>Stock: <strong className="text-slate-300">{p.stockQuantity} {p.unit}</strong></span>
+                          <span>
+                            Stock:{' '}
+                            <strong className="text-slate-300">
+                              {canViewStockQty ? `${p.stockQuantity} ${p.unit}` : 'Hidden'}
+                            </strong>
+                          </span>
                           <span>Min Alert: {p.minStockAlert}</span>
                         </div>
                       </div>
@@ -5388,18 +5496,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                       {/* Stock Level Badge */}
                       <td className="p-3.5 text-center">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold font-mono ${
-                            isOut
-                              ? 'bg-red-950/80 text-red-400 border border-red-800'
-                              : isLow
-                              ? 'bg-amber-950/80 text-amber-400 border border-amber-800'
-                              : 'bg-emerald-950/80 text-emerald-400 border border-emerald-800'
-                          }`}
-                        >
-                          {isLow && <AlertTriangle className="w-3 h-3" />}
-                          {p.stockQuantity} {p.unit}
-                        </span>
+                        {canViewStockQty ? (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold font-mono ${
+                              isOut
+                                ? 'bg-red-950/80 text-red-400 border border-red-800'
+                                : isLow
+                                ? 'bg-amber-950/80 text-amber-400 border border-amber-800'
+                                : 'bg-emerald-950/80 text-emerald-400 border border-emerald-800'
+                            }`}
+                          >
+                            {isLow && <AlertTriangle className="w-3 h-3" />}
+                            {p.stockQuantity} {p.unit}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
+                            Hidden
+                          </span>
+                        )}
                         <div className="text-[9px] text-slate-500 mt-0.5">Min Alert: {p.minStockAlert}</div>
                       </td>
 
@@ -5512,7 +5626,43 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       </div>
     )}
     </>
-  )}
+      )}
+        </>
+      )}
+
+      {activeInventoryTab === 'offers' && (
+        <OffersManagerPanel
+          offers={offers}
+          products={products}
+          canManageOffers={canManageOffers}
+          onAddOffer={(offer) => onAddOffer?.(offer)}
+          onToggleOffer={(id) => onToggleOffer?.(id)}
+          onDeleteOffer={(id) => onDeleteOffer?.(id)}
+        />
+      )}
+
+      {activeInventoryTab === 'stock_counts' && (
+        <PhysicalStockCountView
+          products={products}
+          currentUser={currentUser}
+          stockAudits={stockAudits}
+          canPerformStockCount={canDoStockCounts}
+          canViewStockQty={canViewStockQty}
+          onApplyStockAdjustment={(updated, audit) => onApplyStockAdjustment?.(updated, audit)}
+        />
+      )}
+
+      {activeInventoryTab === 'bad_stock' && (
+        <BadStockPanel
+          badStockRecords={badStockRecords}
+          products={products}
+          currentUser={currentUser}
+          canRecordBadStock={canRecordBadStock}
+          canViewStockQty={canViewStockQty}
+          onAddBadStock={(rec) => onAddBadStock?.(rec)}
+          onDeleteBadStock={onDeleteBadStock}
+        />
+      )}
 
       {/* MODAL: ADD / EDIT PRODUCT (Shared with POS Quick-Add Flow) */}
       <AddEditProductModal
@@ -7204,12 +7354,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   const effectiveCost = !isNaN(parsedCost) && parsedCost >= 0
                     ? parsedCost
                     : Number(quickRestockModalProduct.costPrice || quickRestockModalProduct.buyingPrice || 0);
-                  const currentSell = Number(quickRestockModalProduct.sellingPrice || 0);
+                  const shouldAutoMarkup = !autoZeroMargin && shopFeatures.enableAutoMarkupPercent && effectiveCost > 0;
+                  const currentSell = shouldAutoMarkup
+                    ? Math.round(effectiveCost * (1 + (Number(shopFeatures.autoMarkupPercent) || 0) / 100))
+                    : Number(quickRestockModalProduct.sellingPrice || 0);
                   if (autoZeroMargin && effectiveCost > 0) {
                     return (
                       <div className="text-[11px] bg-indigo-950/60 border border-indigo-500/40 text-indigo-200 rounded-xl px-3 py-2 flex items-center gap-2">
                         <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                         <span>Auto 0% Margin is ON: Selling price will update to {formatMoney(effectiveCost)} (0% margin).</span>
+                      </div>
+                    );
+                  }
+                  if (shouldAutoMarkup) {
+                    return (
+                      <div className="text-[11px] bg-sky-950/60 border border-sky-500/40 text-sky-200 rounded-xl px-3 py-2 flex items-center gap-2">
+                        <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        <span>Auto Markup ({shopFeatures.autoMarkupPercent}%) is ON: Selling price will update to {formatMoney(currentSell)}.</span>
                       </div>
                     );
                   }

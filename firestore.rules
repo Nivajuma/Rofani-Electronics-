@@ -266,7 +266,7 @@ service cloud.firestore {
         && request.resource.data.storeName is string
         && request.resource.data.storeName.size() > 0
         && request.resource.data.storeName.size() <= 200;
-      allow delete: if isSuperAdmin() && isValidDocId(code);
+      allow delete: if (isSuperAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)) && isValidDocId(code);
     }
 
     // Multi-tenant store isolation under /stores/{storeId}
@@ -309,7 +309,7 @@ service cloud.firestore {
       allow update: if isStoreOwnerOrAdmin(storeId)
         && isValidDocId(storeId)
         && (isSuperAdmin() || incoming().ownerUid == existing().ownerUid);
-      allow delete: if isSuperAdmin() && isValidDocId(storeId);
+      allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(storeId);
 
       match /referral_rewards/{claimId} {
         allow get: if isStoreOwnerOrAdmin(storeId) && isValidDocId(claimId);
@@ -332,7 +332,7 @@ service cloud.firestore {
           && request.resource.data.referredStoreId == resource.data.referredStoreId
           && request.resource.data.referrerStoreId == resource.data.referrerStoreId
           && request.resource.data.bonusDays == resource.data.bonusDays;
-        allow delete: if isSuperAdmin() && isValidDocId(claimId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(claimId);
       }
 
       match /products/{productId} {
@@ -401,6 +401,31 @@ service cloud.firestore {
       }
 
       match /customer_returns/{returnId} {
+        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(returnId);
+        allow list: if canListStoreSubcollection(storeId);
+      }
+
+      match /offers/{offerId} {
+        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(offerId);
+        allow list: if canListStoreSubcollection(storeId);
+      }
+
+      match /stock_count_audits/{auditId} {
+        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(auditId);
+        allow list: if canListStoreSubcollection(storeId);
+      }
+
+      match /bad_stock/{recordId} {
+        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(recordId);
+        allow list: if canListStoreSubcollection(storeId);
+      }
+
+      match /purchase_orders/{orderId} {
+        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(orderId);
+        allow list: if canListStoreSubcollection(storeId);
+      }
+
+      match /purchase_returns/{returnId} {
         allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(returnId);
         allow list: if canListStoreSubcollection(storeId);
       }

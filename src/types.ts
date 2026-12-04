@@ -34,7 +34,14 @@ export type Granular21Role =
   | 'Can backdate entries'
   | 'Can return stocks'
   | 'Can generate barcode'
-  | 'Can previer receipt';
+  | 'Can previer receipt'
+  // 4 Granular Retail & Security Controls (25 Total)
+  | 'View total sales amount'
+  | 'Can reprint receipt'
+  | 'Can view stock balance'
+  | 'Can give unlimited discounts';
+
+export type Granular25Role = Granular21Role;
 
 export type Role = CoreStoreRole | Granular21Role | (string & {});
 
@@ -54,10 +61,12 @@ export interface WorkerPermissions {
   canMakeSales: boolean;
   canManageCustomerOrders: boolean;
   canUpdateSalesOrderStatus: boolean;
+  canViewTotalSalesAmount: boolean;
   canViewManageCustomers: boolean;
+  canReprintReceipt: boolean;
   canEnableSalesCommission: boolean;
 
-  // STOCK INS ROLES
+  // STOCK & SUPPLIERS ROLES
   canAddStockIn: boolean;
   canManageSupplierOrders: boolean;
   canViewManageSupplies: boolean;
@@ -66,14 +75,14 @@ export interface WorkerPermissions {
   // STOCK SETUP ROLES
   canAddNewProducts: boolean;
   canCreateOffers: boolean;
+  canViewStockBalance: boolean;
   canViewOutOfStock: boolean;
   canCountUpdateStockBalance: boolean;
 
-  // EXPENSES ROLES
+  // EXPENSES & GUARDS ROLES
   canAddExpenses: boolean;
-
-  // OTHER ROLES
   canGiveDiscounts: boolean;
+  canGiveUnlimitedDiscounts: boolean;
   canEditDailyEntries: boolean;
   canDeleteDailyEntries: boolean;
   canBackdateEntries: boolean;
@@ -85,8 +94,10 @@ export interface WorkerPermissions {
 export interface User {
   id: string;
   name: string;
+  username?: string;
+  accountType?: string;
   role: Role; // Primary / display role
-  roles?: Role[]; // Multiple assigned roles (supports assigning multiple roles to a single worker, up to all 21+ roles simultaneously!)
+  roles?: Role[]; // Multiple assigned roles (supports assigning multiple roles to a single worker, up to all 25+ roles simultaneously!)
   assignedRoles?: string[]; // Backwards-compatible alias for roles array
   email: string;
   pin: string;
@@ -114,7 +125,15 @@ export interface User {
   updatedAt?: string;
 }
 
-export type PaymentMethod = 'cash' | 'credit_card' | 'cheque' | 'mpesa' | 'upi' | 'bank_transfer';
+export type PaymentMethod =
+  | 'cash'
+  | 'credit_card'
+  | 'cheque'
+  | 'mpesa'
+  | 'upi'
+  | 'bank_transfer'
+  | 'wallet'
+  | 'credit';
 
 export interface PaymentBreakdown {
   method: PaymentMethod;
@@ -350,17 +369,51 @@ export interface PurchaseOrderItem {
 export interface PurchaseOrder {
   id: string;
   poNumber: string; // e.g. "PO-2026-001"
+  billNumber?: string; // Supplier invoice / purchase bill number e.g. "BILL-2026-001"
+  recordType?: 'po' | 'bill';
   supplierId: string;
   supplierName: string;
   orderDate: string; // ISO string or YYYY-MM-DD
   expectedDeliveryDate: string;
   status: 'Pending' | 'Received' | 'Cancelled';
+  paymentStatus?: 'Paid' | 'Partial' | 'Unpaid';
+  amountPaid?: number;
+  balanceDue?: number;
+  paymentMethod?: string;
   items: PurchaseOrderItem[];
   totalCost: number;
   notes?: string;
   receivedAt?: string;
   receivedBy?: string;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PurchaseReturnItem {
+  productId: string;
+  productName: string;
+  sku: string;
+  quantityReturned: number;
+  unitCost: number;
+  totalAmount: number;
+}
+
+export interface PurchaseReturnRecord {
+  id: string;
+  debitNoteNumber: string;
+  supplierId: string;
+  supplierName: string;
+  linkedPoNumber?: string;
+  linkedBillNumber?: string;
+  date: string;
+  items: PurchaseReturnItem[];
+  totalReturnAmount: number;
+  reason: string;
+  settlementMode: 'reduce_payable' | 'cash_refund' | 'credit_note';
+  notes?: string;
+  recordedBy: string;
+  storeId?: string;
+  updatedAt?: string;
 }
 
 export interface Transaction {
@@ -602,6 +655,34 @@ export interface StockCountAudit {
   totalVarianceCost: number;
   status: 'Completed' | 'Pending Adjustment';
   notes: string;
+  source?: 'manual' | 'csv_import' | 'scanner';
+  updatedAt?: string;
+}
+
+export type BadStockReason =
+  | 'Damaged'
+  | 'Expired'
+  | 'Defective'
+  | 'Lost / Shrinkage'
+  | 'Broken in Transit'
+  | 'Other';
+
+export interface BadStockRecord {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  category?: string;
+  quantity: number;
+  unit: string;
+  unitCost: number;
+  totalCostLoss: number;
+  reason: BadStockReason | string;
+  notes?: string;
+  recordedBy: string;
+  date: string; // ISO string
+  storeId?: string;
+  updatedAt?: string;
 }
 
 export type CashTransactionType = 'CASH_IN' | 'CASH_OUT';
@@ -761,6 +842,7 @@ export interface OfferDeal {
   validUntil?: string; // YYYY-MM-DD
   active: boolean;
   storeId?: string; // 'all' or specific store ID
+  updatedAt?: string;
 }
 
 export interface OnlineOrder {

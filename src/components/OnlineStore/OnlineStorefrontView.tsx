@@ -1,5 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { Product, OfferDeal, OnlineOrder, StoreLocation, CartItem } from '../../types';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Product,
+  OfferDeal,
+  OnlineOrder,
+  StoreLocation,
+  CartItem,
+  StoreSubscriptionProfile,
+} from '../../types';
 import {
   ShoppingBag,
   Tag,
@@ -23,7 +30,10 @@ import {
   Zap,
   ShoppingBasket,
   MessageSquare,
-  X
+  X,
+  Check,
+  AlertCircle,
+  Building2,
 } from 'lucide-react';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useCurrency } from '../../utils/currency';
@@ -34,6 +44,8 @@ interface OnlineStorefrontViewProps {
   stores: StoreLocation[];
   onPlaceOrder: (order: Omit<OnlineOrder, 'id' | 'createdAt' | 'orderNumber'>) => void;
   activeStore: StoreLocation;
+  storeProfile?: StoreSubscriptionProfile | null;
+  activeCloudStoreId?: string;
 }
 
 export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
@@ -41,101 +53,221 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
   offers,
   stores,
   onPlaceOrder,
-  activeStore
+  activeStore,
+  storeProfile,
+  activeCloudStoreId,
 }) => {
   const { formatMoney } = useCurrency();
+
+  const storeScope =
+    (activeCloudStoreId || storeProfile?.id || activeStore?.id || 'default').trim() || 'default';
+  const isDefaultScope =
+    storeScope === 'default' ||
+    storeScope === 'store-main' ||
+    storeScope === 'rofani-pos' ||
+    storeScope === activeStore?.id;
+  const scopedOnlineKey = (base: string) => (isDefaultScope ? base : `${base}_${storeScope}`);
+
+  const onlineCfg = storeProfile?.onlineStoreSettings;
+  const locPin = storeProfile?.locationPin;
+  const isStorefrontEnabled = onlineCfg ? onlineCfg.enabled !== false : true;
+  const storefrontTitle = (
+    onlineCfg?.storefrontName ||
+    storeProfile?.storeName ||
+    activeStore?.name ||
+    'Online Store'
+  ).trim();
+  const storefrontTagline = (
+    onlineCfg?.tagline ||
+    'Shop online with instant discounts, special promo codes, and fast M-Pesa delivery or store pickup.'
+  ).trim();
+  const allowDelivery = onlineCfg ? onlineCfg.enableDelivery !== false : true;
+  const allowPickup = onlineCfg ? onlineCfg.enableStorePickup !== false : true;
+  const configuredDeliveryFee =
+    typeof onlineCfg?.deliveryFee === 'number' && onlineCfg.deliveryFee >= 0
+      ? onlineCfg.deliveryFee
+      : 300;
+  const configuredFreeThreshold =
+    typeof onlineCfg?.freeDeliveryThreshold === 'number' && onlineCfg.freeDeliveryThreshold >= 0
+      ? onlineCfg.freeDeliveryThreshold
+      : 3000;
+  const acceptMpesa = onlineCfg ? onlineCfg.acceptMpesa !== false : true;
+  const acceptCard = onlineCfg ? onlineCfg.acceptCard !== false : true;
+  const acceptCash = onlineCfg ? onlineCfg.acceptCashOnDelivery !== false : true;
+  const rawWaPhone = (
+    onlineCfg?.whatsappPhone ||
+    activeStore?.whatsappPhone ||
+    storeProfile?.phone ||
+    activeStore?.phone ||
+    '+254700111222'
+  ).trim();
+  const mapsUrl =
+    locPin?.googleMapsUrl ||
+    activeStore?.googleMapsUrl ||
+    (typeof locPin?.latitude === 'number' && typeof locPin?.longitude === 'number'
+      ? `https://www.google.com/maps?q=${locPin.latitude},${locPin.longitude}`
+      : '');
+  const displayAddress = [
+    locPin?.address || activeStore?.address,
+    locPin?.city || activeStore?.city,
+    locPin?.country || activeStore?.country,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
   // Shopping Cart state
   const [cart, setCart] = useState<CartItem[]>(() =>
-    safeGetJSON<CartItem[]>('retail_pos_online_cart', [], (val) => Array.isArray(val))
+    safeGetJSON<CartItem[]>(scopedOnlineKey('retail_pos_online_cart'), [], (val) => Array.isArray(val))
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_cart', cart);
-  }, [cart]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_cart'), cart);
+  }, [cart, storeScope]);
 
   const [searchQuery, setSearchQuery] = useState(() =>
-    safeGetJSON<string>('retail_pos_online_search', '', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedOnlineKey('retail_pos_online_search'), '', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_search', searchQuery);
-  }, [searchQuery]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_search'), searchQuery);
+  }, [searchQuery, storeScope]);
 
   const [selectedCategory, setSelectedCategory] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_online_category', 'All', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedOnlineKey('retail_pos_online_category'), 'All', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_category', selectedCategory);
-  }, [selectedCategory]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_category'), selectedCategory);
+  }, [selectedCategory, storeScope]);
 
   // Checkout modal & Promo state
   const [showCheckoutModal, setShowCheckoutModal] = useState<boolean>(() =>
-    safeGetJSON<boolean>('retail_pos_online_show_checkout', false, (val) => typeof val === 'boolean')
+    safeGetJSON<boolean>(scopedOnlineKey('retail_pos_online_show_checkout'), false, (val) => typeof val === 'boolean')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_show_checkout', showCheckoutModal);
-  }, [showCheckoutModal]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_show_checkout'), showCheckoutModal);
+  }, [showCheckoutModal, storeScope]);
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [appliedOffer, setAppliedOffer] = useState<OfferDeal | null>(null);
   const [promoError, setPromoError] = useState('');
+  const [linkCopiedToast, setLinkCopiedToast] = useState(false);
 
   // Checkout Form fields
   const [customerName, setCustomerName] = useState(() =>
-    safeGetJSON<string>('retail_pos_online_cust_name', '', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedOnlineKey('retail_pos_online_cust_name'), '', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_cust_name', customerName);
-  }, [customerName]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_cust_name'), customerName);
+  }, [customerName, storeScope]);
 
   const [customerPhone, setCustomerPhone] = useState(() =>
-    safeGetJSON<string>('retail_pos_online_cust_phone', '', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedOnlineKey('retail_pos_online_cust_phone'), '', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_cust_phone', customerPhone);
-  }, [customerPhone]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_cust_phone'), customerPhone);
+  }, [customerPhone, storeScope]);
 
   const [customerEmail, setCustomerEmail] = useState(() =>
-    safeGetJSON<string>('retail_pos_online_cust_email', '', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedOnlineKey('retail_pos_online_cust_email'), '', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_cust_email', customerEmail);
-  }, [customerEmail]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_cust_email'), customerEmail);
+  }, [customerEmail, storeScope]);
 
   const [deliveryType, setDeliveryType] = useState<'Delivery' | 'Store Pickup'>(() =>
-    safeGetJSON<'Delivery' | 'Store Pickup'>('retail_pos_online_delivery_type', 'Delivery', (val) =>
-      val === 'Delivery' || val === 'Store Pickup'
+    safeGetJSON<'Delivery' | 'Store Pickup'>(
+      scopedOnlineKey('retail_pos_online_delivery_type'),
+      allowDelivery ? 'Delivery' : 'Store Pickup',
+      (val) => val === 'Delivery' || val === 'Store Pickup'
     )
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_delivery_type', deliveryType);
-  }, [deliveryType]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_delivery_type'), deliveryType);
+  }, [deliveryType, storeScope]);
 
   const [pickupStoreId, setPickupStoreId] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_online_pickup_store', activeStore.id, (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedOnlineKey('retail_pos_online_pickup_store'), activeStore.id, (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_pickup_store', pickupStoreId);
-  }, [pickupStoreId]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_pickup_store'), pickupStoreId);
+  }, [pickupStoreId, storeScope]);
 
   const [deliveryAddress, setDeliveryAddress] = useState(() =>
-    safeGetJSON<string>('retail_pos_online_delivery_addr', '', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedOnlineKey('retail_pos_online_delivery_addr'), '', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_delivery_addr', deliveryAddress);
-  }, [deliveryAddress]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_delivery_addr'), deliveryAddress);
+  }, [deliveryAddress, storeScope]);
+
   const [paymentMethod, setPaymentMethod] = useState<'mpesa' | 'card' | 'cash_on_delivery'>(() =>
-    safeGetJSON<'mpesa' | 'card' | 'cash_on_delivery'>('retail_pos_online_payment_method', 'mpesa', (val) =>
-      ['mpesa', 'card', 'cash_on_delivery'].includes(val)
+    safeGetJSON<'mpesa' | 'card' | 'cash_on_delivery'>(
+      scopedOnlineKey('retail_pos_online_payment_method'),
+      'mpesa',
+      (val) => ['mpesa', 'card', 'cash_on_delivery'].includes(val)
     )
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_payment_method', paymentMethod);
-  }, [paymentMethod]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_payment_method'), paymentMethod);
+  }, [paymentMethod, storeScope]);
 
   const [orderNotes, setOrderNotes] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_online_notes', '', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedOnlineKey('retail_pos_online_notes'), '', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_notes', orderNotes);
-  }, [orderNotes]);
+    safeSetJSON(scopedOnlineKey('retail_pos_online_notes'), orderNotes);
+  }, [orderNotes, storeScope]);
+
+  // Re-hydrate online storefront state when storeScope switches between tenants or branches
+  const prevScopeRef = useRef(storeScope);
+  useEffect(() => {
+    if (prevScopeRef.current === storeScope) return;
+    prevScopeRef.current = storeScope;
+    setCart(safeGetJSON<CartItem[]>(scopedOnlineKey('retail_pos_online_cart'), [], (val) => Array.isArray(val)));
+    setSearchQuery(safeGetJSON<string>(scopedOnlineKey('retail_pos_online_search'), '', (val) => typeof val === 'string'));
+    setSelectedCategory(safeGetJSON<string>(scopedOnlineKey('retail_pos_online_category'), 'All', (val) => typeof val === 'string'));
+    setShowCheckoutModal(safeGetJSON<boolean>(scopedOnlineKey('retail_pos_online_show_checkout'), false, (val) => typeof val === 'boolean'));
+    setCustomerName(safeGetJSON<string>(scopedOnlineKey('retail_pos_online_cust_name'), '', (val) => typeof val === 'string'));
+    setCustomerPhone(safeGetJSON<string>(scopedOnlineKey('retail_pos_online_cust_phone'), '', (val) => typeof val === 'string'));
+    setCustomerEmail(safeGetJSON<string>(scopedOnlineKey('retail_pos_online_cust_email'), '', (val) => typeof val === 'string'));
+    setDeliveryType(
+      safeGetJSON<'Delivery' | 'Store Pickup'>(
+        scopedOnlineKey('retail_pos_online_delivery_type'),
+        allowDelivery ? 'Delivery' : 'Store Pickup',
+        (val) => val === 'Delivery' || val === 'Store Pickup'
+      )
+    );
+    setPickupStoreId(safeGetJSON<string>(scopedOnlineKey('retail_pos_online_pickup_store'), activeStore.id, (val) => typeof val === 'string'));
+    setDeliveryAddress(safeGetJSON<string>(scopedOnlineKey('retail_pos_online_delivery_addr'), '', (val) => typeof val === 'string'));
+    setPaymentMethod(
+      safeGetJSON<'mpesa' | 'card' | 'cash_on_delivery'>(
+        scopedOnlineKey('retail_pos_online_payment_method'),
+        'mpesa',
+        (val) => ['mpesa', 'card', 'cash_on_delivery'].includes(val)
+      )
+    );
+    setOrderNotes(safeGetJSON<string>(scopedOnlineKey('retail_pos_online_notes'), '', (val) => typeof val === 'string'));
+    setAppliedOffer(null);
+    setPromoError('');
+  }, [storeScope, activeStore.id, allowDelivery]);
+
+  // Keep delivery type and payment method valid against owner's Online Store toggles
+  useEffect(() => {
+    if (deliveryType === 'Store Pickup' && !allowPickup && allowDelivery) {
+      setDeliveryType('Delivery');
+    } else if (deliveryType === 'Delivery' && !allowDelivery && allowPickup) {
+      setDeliveryType('Store Pickup');
+    }
+  }, [deliveryType, allowDelivery, allowPickup]);
+
+  useEffect(() => {
+    if (paymentMethod === 'mpesa' && !acceptMpesa) {
+      if (acceptCard) setPaymentMethod('card');
+      else if (acceptCash) setPaymentMethod('cash_on_delivery');
+    } else if (paymentMethod === 'card' && !acceptCard) {
+      if (acceptMpesa) setPaymentMethod('mpesa');
+      else if (acceptCash) setPaymentMethod('cash_on_delivery');
+    } else if (paymentMethod === 'cash_on_delivery' && !acceptCash) {
+      if (acceptMpesa) setPaymentMethod('mpesa');
+      else if (acceptCard) setPaymentMethod('card');
+    }
+  }, [paymentMethod, acceptMpesa, acceptCard, acceptCash]);
 
   // Order Placement Success state
   const [createdOrder, setCreatedOrder] = useState<OnlineOrder | null>(null);
@@ -206,7 +338,12 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
     }
   }
 
-  const deliveryFee = deliveryType === 'Delivery' ? (subtotal >= 3000 ? 0 : 300) : 0;
+  const deliveryFee =
+    deliveryType === 'Delivery' && allowDelivery
+      ? configuredFreeThreshold > 0 && subtotal >= configuredFreeThreshold
+        ? 0
+        : configuredDeliveryFee
+      : 0;
   const grandTotal = Math.max(0, subtotal - discountAmount + deliveryFee);
 
   // Apply promo code handle
@@ -246,6 +383,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
   // Submit Order
   const handleSubmitOrder = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isStorefrontEnabled) return;
     if (cart.length === 0) return;
     if (!customerName || !customerPhone) return;
 
@@ -292,26 +430,71 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
       <div className="bg-gradient-to-r from-sky-950 via-slate-900 to-indigo-950 border-b border-slate-800 p-6 md:p-8">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-xs font-bold mb-3">
-              <Sparkles className="w-3.5 h-3.5" /> Official Online Customer Storefront & Offers Portal
+            <div className="flex flex-wrap items-center gap-2 mb-3">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/10 border border-sky-500/20 text-sky-400 text-xs font-bold">
+                <Sparkles className="w-3.5 h-3.5" /> Official Online Customer Storefront &amp; Offers Portal
+              </div>
+              {storeProfile?.isSupplier && (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-bold">
+                  <Building2 className="w-3.5 h-3.5" /> B2B / Wholesale Supplier
+                </div>
+              )}
             </div>
             <h1 className="text-2xl md:text-3xl font-extrabold text-slate-100 tracking-tight">
-              Rofani General Merchant E-Store
+              {storefrontTitle}
             </h1>
             <p className="text-xs md:text-sm text-slate-300 mt-1 max-w-xl">
-              Shop online with instant discounts, special promo codes, and fast M-Pesa delivery or store pickup.
+              {storefrontTagline}
             </p>
+            {(displayAddress || mapsUrl) && (
+              <div className="flex flex-wrap items-center gap-3 mt-3 text-xs text-slate-300">
+                {displayAddress && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>{displayAddress}</span>
+                    {locPin?.landmarkNote ? (
+                      <span className="text-slate-400">({locPin.landmarkNote})</span>
+                    ) : null}
+                  </span>
+                )}
+                {mapsUrl && (
+                  <a
+                    href={mapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 font-bold underline underline-offset-2"
+                  >
+                    <span>View on Google Maps</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
             <button
+              type="button"
               onClick={() => {
-                navigator.clipboard.writeText(window.location.href);
-                alert('E-Store link copied to clipboard!');
+                if (navigator.clipboard && window.isSecureContext) {
+                  navigator.clipboard.writeText(window.location.href).catch(() => {});
+                }
+                setLinkCopiedToast(true);
+                window.setTimeout(() => setLinkCopiedToast(false), 2600);
               }}
-              className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition"
+              className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
             >
-              <Share2 className="w-4 h-4 text-sky-400" /> Share Store Link
+              {linkCopiedToast ? (
+                <>
+                  <Check className="w-4 h-4 text-emerald-400" />
+                  <span className="text-emerald-300">Link Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-4 h-4 text-sky-400" />
+                  <span>Share Store Link</span>
+                </>
+              )}
             </button>
             <div className="bg-slate-900/80 border border-slate-800 p-3 rounded-2xl flex items-center gap-3">
               <Store className="w-5 h-5 text-emerald-400" />
@@ -322,6 +505,16 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
             </div>
           </div>
         </div>
+
+        {!isStorefrontEnabled && (
+          <div className="max-w-7xl mx-auto mt-4 bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 flex items-center gap-2.5 text-xs text-amber-200">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong>Storefront Paused by Owner:</strong> Online ordering is currently paused for{' '}
+              {storefrontTitle}. Customers can browse items, while checkout is temporarily disabled.
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Promotional Offers Carousel / Grid */}
@@ -468,18 +661,22 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
                         >
                           <Plus className="w-3.5 h-3.5" /> Cart
                         </button>
-                        <button
-                          onClick={() => {
-                            const waPhone = (activeStore.whatsappPhone || activeStore.phone || '+254700111222').replace(/\D/g, '');
+                        <a
+                          href={(() => {
+                            const waPhone = rawWaPhone.replace(/\D/g, '');
                             const cleanPhone = waPhone.startsWith('0') ? '254' + waPhone.substring(1) : waPhone;
-                            const msg = encodeURIComponent(`Hello ${activeStore.name}, I want to order: ${p.name} (${formatMoney(p.sellingPrice)}) from your online store.`);
-                            window.open(`https://wa.me/${cleanPhone}?text=${msg}`, '_blank');
-                          }}
+                            const msg = encodeURIComponent(
+                              `Hello ${storefrontTitle}, I want to order: ${p.name} (${formatMoney(p.sellingPrice)}) from your online store.`
+                            );
+                            return `https://wa.me/${cleanPhone}?text=${msg}`;
+                          })()}
+                          target="_blank"
+                          rel="noopener noreferrer"
                           className="bg-emerald-600/20 hover:bg-emerald-600 text-emerald-400 hover:text-slate-950 border border-emerald-500/30 text-xs font-bold px-2.5 py-2 rounded-xl transition flex items-center gap-1"
                           title="Order directly via WhatsApp"
                         >
                           <MessageSquare className="w-3.5 h-3.5" /> WhatsApp
-                        </button>
+                        </a>
                       </div>
                     )}
                   </div>
@@ -615,10 +812,13 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
             {/* Checkout Button */}
             <button
               onClick={() => setShowCheckoutModal(true)}
-              disabled={cart.length === 0}
+              disabled={cart.length === 0 || !isStorefrontEnabled}
               className="w-full bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-extrabold py-3 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-lg shadow-sky-600/20"
             >
-              <span>Proceed to Customer Checkout</span> <ArrowRight className="w-4 h-4" />
+              <span>
+                {!isStorefrontEnabled ? 'Storefront Temporarily Paused' : 'Proceed to Customer Checkout'}
+              </span>{' '}
+              <ArrowRight className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -646,29 +846,33 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
             <form onSubmit={handleSubmitOrder} className="p-5 overflow-y-auto space-y-4 flex-1 text-xs">
               {/* Delivery Type Option */}
               <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setDeliveryType('Delivery')}
-                  className={`p-3 rounded-xl border font-bold flex items-center justify-center gap-2 transition ${
-                    deliveryType === 'Delivery'
-                      ? 'bg-sky-950/60 border-sky-500 text-sky-300'
-                      : 'bg-slate-950 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  <Truck className="w-4 h-4" /> Express Home Delivery
-                </button>
+                {allowDelivery && (
+                  <button
+                    type="button"
+                    onClick={() => setDeliveryType('Delivery')}
+                    className={`p-3 rounded-xl border font-bold flex items-center justify-center gap-2 transition ${
+                      deliveryType === 'Delivery'
+                        ? 'bg-sky-950/60 border-sky-500 text-sky-300'
+                        : 'bg-slate-950 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <Truck className="w-4 h-4" /> Express Home Delivery
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => setDeliveryType('Store Pickup')}
-                  className={`p-3 rounded-xl border font-bold flex items-center justify-center gap-2 transition ${
-                    deliveryType === 'Store Pickup'
-                      ? 'bg-sky-950/60 border-sky-500 text-sky-300'
-                      : 'bg-slate-950 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  <Store className="w-4 h-4" /> Store Branch Pickup
-                </button>
+                {allowPickup && (
+                  <button
+                    type="button"
+                    onClick={() => setDeliveryType('Store Pickup')}
+                    className={`p-3 rounded-xl border font-bold flex items-center justify-center gap-2 transition ${
+                      deliveryType === 'Store Pickup'
+                        ? 'bg-sky-950/60 border-sky-500 text-sky-300'
+                        : 'bg-slate-950 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <Store className="w-4 h-4" /> Store Branch Pickup
+                  </button>
+                )}
               </div>
 
               {/* Customer Info */}
@@ -738,39 +942,45 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
                   Select Payment Option
                 </h4>
                 <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('mpesa')}
-                    className={`p-2.5 rounded-xl border text-center font-bold transition ${
-                      paymentMethod === 'mpesa'
-                        ? 'bg-emerald-950/60 border-emerald-500 text-emerald-300'
-                        : 'bg-slate-900 border-slate-800 text-slate-400'
-                    }`}
-                  >
-                    M-Pesa Express
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('card')}
-                    className={`p-2.5 rounded-xl border text-center font-bold transition ${
-                      paymentMethod === 'card'
-                        ? 'bg-sky-950/60 border-sky-500 text-sky-300'
-                        : 'bg-slate-900 border-slate-800 text-slate-400'
-                    }`}
-                  >
-                    Credit/Debit Card
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('cash_on_delivery')}
-                    className={`p-2.5 rounded-xl border text-center font-bold transition ${
-                      paymentMethod === 'cash_on_delivery'
-                        ? 'bg-amber-950/60 border-amber-500 text-amber-300'
-                        : 'bg-slate-900 border-slate-800 text-slate-400'
-                    }`}
-                  >
-                    Cash on Delivery
-                  </button>
+                  {acceptMpesa && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('mpesa')}
+                      className={`p-2.5 rounded-xl border text-center font-bold transition ${
+                        paymentMethod === 'mpesa'
+                          ? 'bg-emerald-950/60 border-emerald-500 text-emerald-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      M-Pesa Express
+                    </button>
+                  )}
+                  {acceptCard && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('card')}
+                      className={`p-2.5 rounded-xl border text-center font-bold transition ${
+                        paymentMethod === 'card'
+                          ? 'bg-sky-950/60 border-sky-500 text-sky-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      Credit/Debit Card
+                    </button>
+                  )}
+                  {acceptCash && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('cash_on_delivery')}
+                      className={`p-2.5 rounded-xl border text-center font-bold transition ${
+                        paymentMethod === 'cash_on_delivery'
+                          ? 'bg-amber-950/60 border-amber-500 text-amber-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      Cash on Delivery
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -863,7 +1073,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
       )}
       {/* Floating Storefront WhatsApp Chat & Inquiry Widget */}
       <a
-        href={`https://wa.me/${(activeStore.whatsappPhone || activeStore.phone || '+254700111222').replace(/\D/g, '').replace(/^0/, '254')}?text=${encodeURIComponent(`Hello ${activeStore.name}, I am visiting your online store and have a question!`)}`}
+        href={`https://wa.me/${rawWaPhone.replace(/\D/g, '').replace(/^0/, '254')}?text=${encodeURIComponent(`Hello ${storefrontTitle}, I am visiting your online store and have a question!`)}`}
         target="_blank"
         rel="noopener noreferrer"
         className="fixed bottom-5 left-5 z-40 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-slate-950 font-extrabold px-4 py-3 rounded-full text-xs flex items-center gap-2 shadow-2xl shadow-emerald-600/40 border border-emerald-400/40 transition hover:scale-105"

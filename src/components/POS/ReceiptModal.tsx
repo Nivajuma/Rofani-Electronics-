@@ -29,8 +29,31 @@ interface ReceiptModalProps {
   activeStoreId?: string;
   storeKraPin?: string;
   shopFeatures?: ShopFeaturesConfig;
+  canReprint?: boolean;
+  isReprint?: boolean;
   onClose: () => void;
 }
+
+const formatPaymentLabel = (method?: string): string => {
+  switch (method) {
+    case 'mpesa':
+      return 'Mobile (M-Pesa)';
+    case 'credit_card':
+      return 'Card';
+    case 'cash':
+      return 'Cash';
+    case 'wallet':
+      return 'Customer Wallet';
+    case 'credit':
+      return 'Credit';
+    case 'cheque':
+      return 'Cheque';
+    case 'upi':
+      return 'Bank Transfer';
+    default:
+      return method || 'Cash';
+  }
+};
 
 const isLegacyStoreBrand = (val?: string): boolean => {
   if (!val || !val.trim()) return true;
@@ -51,8 +74,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   activeStoreId,
   storeKraPin,
   shopFeatures: propShopFeatures,
+  canReprint = true,
+  isReprint = false,
   onClose,
 }) => {
+  const reprintBlocked = isReprint && !canReprint;
   const { formatMoney } = useCurrency();
   const [txSettings] = useTransactionSettings(activeStoreId);
   const [hookShopFeatures] = useShopFeatures(activeStoreId);
@@ -580,14 +606,21 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             {/* Payment Method Details */}
             <div className="pt-2 border-t border-dashed border-slate-300 text-[10px] text-slate-600">
               <div className="font-semibold mb-1 text-slate-700">Payment Breakdown:</div>
-              {currentTx.payments.map((p, i) => (
-                <div key={i} className="flex justify-between">
-                  <span className="capitalize">
-                    • {p.method} {p.reference ? `(${p.reference})` : ''}
-                  </span>
-                  <span>{formatMoney(p.amount, { showDecimals: true })}</span>
+              {currentTx.payments.length > 0 ? (
+                currentTx.payments.map((p, i) => (
+                  <div key={i} className="flex justify-between">
+                    <span>
+                      • {formatPaymentLabel(p.method)} {p.reference ? `(${p.reference})` : ''}
+                    </span>
+                    <span>{formatMoney(p.amount, { showDecimals: true })}</span>
+                  </div>
+                ))
+              ) : (
+                <div className="flex justify-between">
+                  <span>• {formatPaymentLabel(currentTx.paymentMethod)}</span>
+                  <span>{formatMoney(currentTx.amountPaid || 0, { showDecimals: true })}</span>
                 </div>
-              ))}
+              )}
             </div>
 
             {/* Dispatch & Custom Additional Fields */}
@@ -760,13 +793,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
         {/* Actions Toolbar */}
         <div className="p-4 bg-slate-950 border-t border-slate-800 space-y-3">
+          {reprintBlocked && (
+            <div className="bg-amber-950/70 border border-amber-500/40 text-amber-200 px-3 py-2 rounded-xl text-[11px] font-semibold">
+              Receipt reprint permission is disabled for your role. Contact a supervisor to reprint.
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <button
               type="button"
-              disabled={isExportBusy}
+              disabled={isExportBusy || reprintBlocked}
               aria-busy={exportAction === 'pdf'}
               onClick={handleExportPdf}
-              className="flex items-center justify-center gap-1.5 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
+              className="flex items-center justify-center gap-1.5 bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
             >
               {exportAction === 'pdf' ? (
                 <DownProgressLabel text="PDF..." />
@@ -779,10 +817,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
             <button
               type="button"
-              disabled={isExportBusy}
+              disabled={isExportBusy || reprintBlocked}
               aria-busy={exportAction === 'thermal'}
               onClick={handleDownloadThermalImage}
-              className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 py-2 px-3 rounded-xl text-xs font-semibold transition border border-slate-700 cursor-pointer disabled:cursor-not-allowed"
+              className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 py-2 px-3 rounded-xl text-xs font-semibold transition border border-slate-700 cursor-pointer disabled:cursor-not-allowed"
               title="Download / share Thermal Receipt Image"
             >
               {exportAction === 'thermal' ? (
@@ -796,10 +834,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
             <button
               type="button"
-              disabled={isExportBusy}
+              disabled={isExportBusy || reprintBlocked}
               aria-busy={exportAction === 'share'}
               onClick={handleSmartShare}
-              className="flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
+              className="flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white py-2 px-3 rounded-xl text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed"
             >
               {exportAction === 'share' ? (
                 <DownProgressLabel text="Sharing..." />
@@ -831,7 +869,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold py-3 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/25 cursor-pointer"
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>+ Start New Sale (Next Customer)</span>
+            <span>{isReprint ? 'Done Viewing Receipt' : '+ Start New Sale (Next Customer)'}</span>
           </button>
         </div>
       </div>

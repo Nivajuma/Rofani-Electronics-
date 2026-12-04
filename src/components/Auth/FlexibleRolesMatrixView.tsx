@@ -49,10 +49,12 @@ export const FlexibleRolesMatrixView: React.FC<FlexibleRolesMatrixViewProps> = (
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase();
       const matchName = u.name.toLowerCase().includes(q);
+      const matchUsername = u.username?.toLowerCase().includes(q);
+      const matchAccountType = u.accountType?.toLowerCase().includes(q);
       const roles = getUserRoles(u);
       const matchRole = roles.some((r) => r.toLowerCase().includes(q));
       const matchEmail = u.email.toLowerCase().includes(q);
-      if (!matchName && !matchRole && !matchEmail) return false;
+      if (!matchName && !matchUsername && !matchAccountType && !matchRole && !matchEmail) return false;
     }
     if (roleFilter !== 'all' && !hasRole(u, roleFilter as Role)) return false;
     return true;
@@ -126,11 +128,14 @@ export const FlexibleRolesMatrixView: React.FC<FlexibleRolesMatrixViewProps> = (
     }
     const updated = assignAll21RolesToWorker(worker);
     onUpdateUser(updated);
-    setLastUpdatedNotice(`Assigned all 21 functional roles to ${worker.name}!`);
+    setLastUpdatedNotice(`Assigned all ${PERMISSION_DEFINITIONS.length} functional roles to ${worker.name}!`);
     setTimeout(() => {
       setLastUpdatedNotice(null);
     }, 3000);
   };
+
+  const countForCat = (cat: PermissionDefinition['category']) =>
+    PERMISSION_DEFINITIONS.filter((p) => p.category === cat).length;
 
   const categoryHeaders: {
     key: 'sales' | 'stockIns' | 'stockSetup' | 'expenses' | 'other';
@@ -138,11 +143,11 @@ export const FlexibleRolesMatrixView: React.FC<FlexibleRolesMatrixViewProps> = (
     icon: React.ReactNode;
     color: string;
   }[] = [
-    { key: 'sales', label: 'Sales Role (5)', icon: <ShoppingBag className="w-3.5 h-3.5" />, color: 'text-emerald-400' },
-    { key: 'stockIns', label: 'Stock Ins Roles (4)', icon: <PackagePlus className="w-3.5 h-3.5" />, color: 'text-sky-400' },
-    { key: 'stockSetup', label: 'Stock Setup Roles (4)', icon: <Boxes className="w-3.5 h-3.5" />, color: 'text-indigo-400' },
-    { key: 'expenses', label: 'Expenses Roles (1)', icon: <DollarSign className="w-3.5 h-3.5" />, color: 'text-amber-400' },
-    { key: 'other', label: 'Other Roles (7)', icon: <Sliders className="w-3.5 h-3.5" />, color: 'text-purple-400' },
+    { key: 'sales', label: `Sales (${countForCat('sales')})`, icon: <ShoppingBag className="w-3.5 h-3.5" />, color: 'text-emerald-400' },
+    { key: 'stockIns', label: `Stock Ins (${countForCat('stockIns')})`, icon: <PackagePlus className="w-3.5 h-3.5" />, color: 'text-sky-400' },
+    { key: 'stockSetup', label: `Stock Setup (${countForCat('stockSetup')})`, icon: <Boxes className="w-3.5 h-3.5" />, color: 'text-indigo-400' },
+    { key: 'expenses', label: `Expenses (${countForCat('expenses')})`, icon: <DollarSign className="w-3.5 h-3.5" />, color: 'text-amber-400' },
+    { key: 'other', label: `Guards & Other (${countForCat('other')})`, icon: <Sliders className="w-3.5 h-3.5" />, color: 'text-purple-400' },
   ];
 
   return (
@@ -201,7 +206,7 @@ export const FlexibleRolesMatrixView: React.FC<FlexibleRolesMatrixViewProps> = (
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              All (21 Roles)
+              All ({PERMISSION_DEFINITIONS.length} Roles)
             </button>
             {categoryHeaders.map((cat) => (
               <button
@@ -313,7 +318,7 @@ export const FlexibleRolesMatrixView: React.FC<FlexibleRolesMatrixViewProps> = (
                                 <option value="Admin">Admin</option>
                               </select>
                               <span className="text-emerald-400 font-bold font-mono text-[10px] shrink-0">
-                                {activePermCount}/21
+                                {activePermCount}/{PERMISSION_DEFINITIONS.length}
                               </span>
                             </div>
                             <div className="flex items-center gap-1 mt-1 flex-wrap max-w-[220px]">

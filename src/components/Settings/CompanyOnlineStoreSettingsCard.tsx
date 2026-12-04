@@ -14,6 +14,8 @@ import {
   AlertCircle,
   Loader2,
   RotateCcw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   StoreLocation,
@@ -51,6 +53,7 @@ interface CompanyOnlineStoreSettingsCardProps {
   ownerPhone?: string;
   isShopOwner?: boolean;
   externalSearchQuery?: string;
+  externalExpanded?: boolean | null;
   onSaveCompanySettings: (payload: CompanyCustomizationPayload) => Promise<void> | void;
   onOpenEmailBackupModal?: () => void;
 }
@@ -65,9 +68,21 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
   ownerPhone,
   isShopOwner = true,
   externalSearchQuery = '',
+  externalExpanded = null,
   onSaveCompanySettings,
   onOpenEmailBackupModal,
 }) => {
+  const [isExpanded, setIsExpanded] = useState(true);
+  useEffect(() => {
+    if (externalExpanded !== null && externalExpanded !== undefined) {
+      setIsExpanded(externalExpanded);
+    }
+  }, [externalExpanded]);
+  useEffect(() => {
+    if (externalSearchQuery.trim()) {
+      setIsExpanded(true);
+    }
+  }, [externalSearchQuery]);
   const { symbol } = useCurrency();
   const cleanStoreId = (activeStoreId || storeProfile?.id || 'default').trim() || 'default';
   const isDefaultStore =
@@ -439,25 +454,38 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleSaveAll}
-          disabled={isSaving}
-          className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 shadow-lg ${
-            isDirty
-              ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25'
-              : 'bg-sky-600 hover:bg-sky-500 text-white shadow-sky-600/20'
-          }`}
-        >
-          {isSaving ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <Save className="w-4 h-4" />
-          )}
-          <span>{isSaving ? 'Saving...' : isDirty ? 'Save Shop Settings' : 'Saved'}</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleSaveAll}
+            disabled={isSaving}
+            className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 shadow-lg ${
+              isDirty
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25'
+                : 'bg-sky-600 hover:bg-sky-500 text-white shadow-sky-600/20'
+            }`}
+          >
+            {isSaving ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Save className="w-4 h-4" />
+            )}
+            <span>{isSaving ? 'Saving...' : isDirty ? 'Save Shop Settings' : 'Saved'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsExpanded((v) => !v)}
+            className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer transition"
+            aria-label={isExpanded ? 'Collapse company settings' : 'Expand company settings'}
+          >
+            {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+        </div>
       </div>
 
+      {isExpanded && (
+        <>
       {statusMessage && (
         <div
           className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
@@ -975,6 +1003,8 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
             </label>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -40,7 +40,11 @@ import {
   Layers,
   Globe,
   Tag,
-  AlertTriangle
+  AlertTriangle,
+  HardDrive,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
 } from 'lucide-react';
 import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, Role, WorkerPermissions, BusinessTypeId, ShopFeaturesConfig, StoreSubscriptionProfile } from '../../types';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
@@ -58,6 +62,7 @@ import { TransactionSettingsView } from './TransactionSettingsView';
 import { ShopControlsSettingsView } from './ShopControlsSettingsView';
 import { ShopFeaturesPanel } from './ShopFeaturesPanel';
 import { CompanyOnlineStoreSettingsCard, CompanyCustomizationPayload } from './CompanyOnlineStoreSettingsCard';
+import { StorageAnalyzerTab } from './StorageAnalyzerTab';
 import { syncShopFeaturesToModuleSettings } from '../../utils/shopFeatures';
 import { AssignedRolesPermissionsSection } from '../Auth/AssignedRolesPermissionsSection';
 import {
@@ -136,6 +141,9 @@ interface SettingsDashboardViewProps {
   storeFeatures?: ShopFeaturesConfig;
   onUpdateShopFeatures?: (features: ShopFeaturesConfig) => Promise<void> | void;
   onUpdateCompanySettings?: (payload: CompanyCustomizationPayload) => Promise<void> | void;
+  offersCount?: number;
+  stockAuditsCount?: number;
+  badStockCount?: number;
 }
 
 type SettingCategoryKey =
@@ -167,9 +175,12 @@ export const PERMISSION_CATEGORIES = [
       'Can make sales',
       'Can make / manage customers orders',
       'Can update sales order status',
+      'View total sales amount',
       'Can view and manage customers',
+      'Can reprint receipt',
       'Can enable sales commission',
       'Can give discounts & price overrides',
+      'Can give unlimited discounts (>10%)',
       'Can preview receipt',
       'Can void/cancel ongoing receipt'
     ]
@@ -179,6 +190,7 @@ export const PERMISSION_CATEGORIES = [
     permissions: [
       'Can add stock in',
       'Can add new products',
+      'Can view stock balance',
       'Can view items out of stock',
       'Can count and update stock balance',
       'Can add bad stock / damage write-offs',
@@ -221,7 +233,9 @@ export const PERMISSION_LABEL_TO_KEY: Record<string, keyof WorkerPermissions> = 
   'Can make sales': 'canMakeSales',
   'Can make / manage customers orders': 'canManageCustomerOrders',
   'Can update sales order status': 'canUpdateSalesOrderStatus',
+  'View total sales amount': 'canViewTotalSalesAmount',
   'Can view and manage customers': 'canViewManageCustomers',
+  'Can reprint receipt': 'canReprintReceipt',
   'Can enable sales commission': 'canEnableSalesCommission',
   'Can add stock in': 'canAddStockIn',
   'Can make/manage orders to suppliers': 'canManageSupplierOrders',
@@ -229,10 +243,12 @@ export const PERMISSION_LABEL_TO_KEY: Record<string, keyof WorkerPermissions> = 
   'Can add bad stock / damage write-offs': 'canAddBadStock',
   'Can add new products': 'canAddNewProducts',
   'Can create offers & promotions': 'canCreateOffers',
+  'Can view stock balance': 'canViewStockBalance',
   'Can view items out of stock': 'canViewOutOfStock',
   'Can count and update stock balance': 'canCountUpdateStockBalance',
   'Can add expenses': 'canAddExpenses',
   'Can give discounts & price overrides': 'canGiveDiscounts',
+  'Can give unlimited discounts (>10%)': 'canGiveUnlimitedDiscounts',
   'Can edit daily entries': 'canEditDailyEntries',
   'Can delete daily entries': 'canDeleteDailyEntries',
   'Can backdate entries': 'canBackdateEntries',
@@ -354,6 +370,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   products,
   customers,
   suppliers,
+  transactions,
+  expenses,
   allUsers,
   onAddUser,
   onUpdateUser,
@@ -404,6 +422,9 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   storeFeatures,
   onUpdateShopFeatures,
   onUpdateCompanySettings,
+  offersCount = 0,
+  stockAuditsCount = 0,
+  badStockCount = 0,
 }) => {
   const canEditStoreSettings = isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : false);
   const resolvedSettingsStoreId = (activeStoreId || storeProfile?.id || 'default').trim() || 'default';
@@ -418,6 +439,30 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [activeSubPanel, setActiveSubPanel] = useState<SettingCategoryKey | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [lastBackupMeta, setLastBackupMeta] = useState<LastBackupMeta | null>(() => getLastBackupMeta());
+  const [showStorageAnalyzerModal, setShowStorageAnalyzerModal] = useState(false);
+
+  // Global Expand All / Collapse All state & section accordions
+  const [sectionsExpanded, setSectionsExpanded] = useState<boolean | null>(true);
+  const [overviewCardsOpen, setOverviewCardsOpen] = useState(true);
+  const [languageCardOpen, setLanguageCardOpen] = useState(true);
+  const [currencyCardOpen, setCurrencyCardOpen] = useState(true);
+  const [businessTypeCardOpen, setBusinessTypeCardOpen] = useState(true);
+  const [settingsListOpen, setSettingsListOpen] = useState(true);
+
+  const handleSetAllSectionsExpanded = (expand: boolean) => {
+    setSectionsExpanded(expand);
+    setOverviewCardsOpen(expand);
+    setLanguageCardOpen(expand);
+    setCurrencyCardOpen(expand);
+    setBusinessTypeCardOpen(expand);
+    setSettingsListOpen(expand);
+  };
+
+  useEffect(() => {
+    if (searchQuery.trim()) {
+      handleSetAllSectionsExpanded(true);
+    }
+  }, [searchQuery]);
 
   // Account & Security Card state
   const [isPasswordFormOpen, setIsPasswordFormOpen] = useState(false);
@@ -468,6 +513,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [workerModalOpen, setWorkerModalOpen] = useState(false);
   const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
   const [workerName, setWorkerName] = useState('');
+  const [workerUsername, setWorkerUsername] = useState('');
+  const [workerAccountType, setWorkerAccountType] = useState('Cashier');
   const [workerPhone, setWorkerPhone] = useState('');
   const [workerRole, setWorkerRole] = useState<Role>('Cashier');
   const [workerRoles, setWorkerRoles] = useState<Role[]>(['Cashier']);
@@ -476,6 +523,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [workerPermsObj, setWorkerPermsObj] = useState<WorkerPermissions>({
     ...DEFAULT_ROLE_WORKER_PERMISSIONS.Cashier,
   });
+  const [workerSearchQuery, setWorkerSearchQuery] = useState('');
+  const [workerPendingDelete, setWorkerPendingDelete] = useState<{ id: string; name: string } | null>(null);
 
   const generateRandomPin = () => {
     const randomPin = Math.floor(1000 + Math.random() * 9000).toString();
@@ -486,6 +535,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const handleOpenAddWorker = () => {
     setEditingWorkerId(null);
     setWorkerName('');
+    setWorkerUsername('');
+    setWorkerAccountType('Cashier');
     setWorkerPhone('');
     setWorkerRole('Cashier');
     setWorkerRoles(['Cashier']);
@@ -498,6 +549,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const handleOpenEditWorker = (u: User) => {
     setEditingWorkerId(u.id);
     setWorkerName(u.name);
+    setWorkerUsername(u.username || '');
+    setWorkerAccountType(u.accountType || u.role || 'Cashier');
     setWorkerPhone(u.phone || '');
     setWorkerRole(u.role || 'Cashier');
     setWorkerRoles(getUserRoles(u));
@@ -572,6 +625,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     }
 
     const trimmedPhone = workerPhone.trim();
+    const trimmedUsername = workerUsername.trim().replace(/^@+/, '');
+    const trimmedAccountType = workerAccountType.trim();
     const trimmedPin = workerPin.trim() || '1234';
     const existing = editingWorkerId
       ? localStaffUsers.find((u) => u.id === editingWorkerId)
@@ -598,6 +653,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         ...(existing || {}),
         id: editingWorkerId,
         name: trimmedName,
+        username: trimmedUsername || undefined,
+        accountType: trimmedAccountType || chosenRole,
         phone: trimmedPhone || undefined,
         role: chosenRole,
         roles: finalRoles,
@@ -608,6 +665,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         status: existing?.status || 'active',
         email: existing?.email || `${trimmedName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@rofani.co.ke`,
         hireDate: existing?.hireDate || new Date().toISOString().slice(0, 10),
+        updatedAt: new Date().toISOString(),
       };
 
       // 1. Update local component state immediately so UI updates right away
@@ -636,6 +694,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       const newUser: User = {
         id: newId,
         name: trimmedName,
+        username: trimmedUsername || undefined,
+        accountType: trimmedAccountType || chosenRole,
         phone: trimmedPhone || undefined,
         role: chosenRole,
         roles: finalRoles,
@@ -646,6 +706,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         permissions: finalPermissions,
         email: `${trimmedName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@rofani.co.ke`,
         hireDate: new Date().toISOString().slice(0, 10),
+        updatedAt: new Date().toISOString(),
       };
 
       // 1. Update local component state immediately
@@ -674,27 +735,33 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     setWorkerModalOpen(false);
   };
 
-  const handleDeleteWorker = async (id: string, name: string) => {
-    if (window.confirm(`Are you sure you want to remove worker "${name}"?`)) {
-      setLocalStaffUsers((prev) => {
-        const next = prev.filter((u) => u.id !== id);
-        safeSetJSON('pos_store_staff_users', next);
-        safeSetJSON('retail_pos_users', next);
-        return next;
-      });
+  const handleDeleteWorker = (id: string, name: string) => {
+    setWorkerPendingDelete({ id, name });
+  };
 
-      if (onDeleteUser) {
-        onDeleteUser(id);
-      }
+  const confirmDeleteWorker = async () => {
+    if (!workerPendingDelete) return;
+    const { id, name } = workerPendingDelete;
+    setWorkerPendingDelete(null);
 
-      try {
-        await deleteUserFromCloud(id);
-      } catch (err) {
-        console.warn('Direct cloud delete notification:', err);
-      }
+    setLocalStaffUsers((prev) => {
+      const next = prev.filter((u) => u.id !== id);
+      safeSetJSON('pos_store_staff_users', next);
+      safeSetJSON('retail_pos_users', next);
+      return next;
+    });
 
-      triggerNotify(`Worker "${name}" removed successfully.`);
+    if (onDeleteUser) {
+      onDeleteUser(id);
     }
+
+    try {
+      await deleteUserFromCloud(id);
+    } catch (err) {
+      console.warn('Direct cloud delete notification:', err);
+    }
+
+    triggerNotify(`Worker "${name}" removed successfully.`);
   };
 
   // Persistent settings states (strictly scoped per stores/{storeId})
@@ -988,19 +1055,27 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           </div>
         </div>
 
-        {/* Top Search & Quick Shop QR */}
-        <div className="w-full md:w-auto flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
+        {/* Top Search, Store QR Code, Storage Analyzer */}
+        <div className="w-full md:w-auto flex items-center gap-2 flex-wrap">
           {onOpenShopQrShare && (
             <button
               type="button"
               onClick={onOpenShopQrShare}
-              className="px-3 py-2.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+              className="px-3.5 py-2.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
             >
               <QrCode className="w-4 h-4" />
-              <span>Shop QR / Link</span>
+              <span>Store QR Code</span>
             </button>
           )}
-          <div className="w-full md:w-72 relative">
+          <button
+            type="button"
+            onClick={() => setShowStorageAnalyzerModal(true)}
+            className="px-3.5 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <HardDrive className="w-4 h-4" />
+            <span>Storage Analyzer</span>
+          </button>
+          <div className="w-full sm:w-64 relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
             <input
               type="text"
@@ -1010,6 +1085,31 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               className="w-full bg-slate-950 border border-slate-700/80 rounded-xl pl-10 pr-4 py-2.5 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-inner"
             />
           </div>
+        </div>
+      </div>
+
+      {/* Expand All / Collapse All Accordion Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-2xl px-4 py-2.5">
+        <span className="text-xs text-slate-400 font-medium">
+          Store: <strong className="text-slate-200 font-mono">stores/{resolvedSettingsStoreId}</strong>
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleSetAllSectionsExpanded(true)}
+            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <ChevronsUpDown className="w-3.5 h-3.5" />
+            <span>Expand All</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSetAllSectionsExpanded(false)}
+            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <ChevronsDownUp className="w-3.5 h-3.5" />
+            <span>Collapse All</span>
+          </button>
         </div>
       </div>
 
@@ -1037,6 +1137,18 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {/* Multi-Branch Business Group & Account / Security Overview */}
+      <div className="space-y-2.5">
+        <button
+          type="button"
+          onClick={() => setOverviewCardsOpen((v) => !v)}
+          className="w-full flex items-center justify-between px-4 py-2.5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-left cursor-pointer transition"
+        >
+          <span className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+            Account, Multi-Branch &amp; Terminal Security Overview
+          </span>
+          {overviewCardsOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+        </button>
+      {overviewCardsOpen && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Card 1: Multi-Branch ("Run more than one shop?") */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl flex flex-col justify-between gap-4">
@@ -1388,6 +1500,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           )}
         </div>
       </div>
+      )}
+      </div>
 
       {/* Store Language / Lugha Selector Card */}
       {(!searchQuery.trim() ||
@@ -1395,7 +1509,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           searchQuery.trim().toLowerCase()
         )) && (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${languageCardOpen ? 'border-b border-slate-800 pb-4' : ''}`}>
             <div className="flex items-start gap-3">
               <div className="w-11 h-11 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center shrink-0">
                 <Globe className="w-5 h-5" />
@@ -1418,24 +1532,35 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               </div>
             </div>
 
-            <select
-              aria-label={t('settings.languageLabel')}
-              value={lang}
-              onChange={(e) => {
-                const next = e.target.value as AppLanguageCode;
-                setLanguage(next);
-                triggerNotify(t('settings.savedNotice'));
-              }}
-              className="w-full sm:w-56 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer shrink-0"
-            >
-              {SUPPORTED_LANGUAGES.map((opt) => (
-                <option key={opt.code} value={opt.code}>
-                  {opt.nativeName} ({opt.label})
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2 shrink-0">
+              <select
+                aria-label={t('settings.languageLabel')}
+                value={lang}
+                onChange={(e) => {
+                  const next = e.target.value as AppLanguageCode;
+                  setLanguage(next);
+                  triggerNotify(t('settings.savedNotice'));
+                }}
+                className="w-full sm:w-56 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer shrink-0"
+              >
+                {SUPPORTED_LANGUAGES.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.nativeName} ({opt.label})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setLanguageCardOpen((v) => !v)}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer transition shrink-0"
+                aria-label={languageCardOpen ? 'Collapse language card' : 'Expand language card'}
+              >
+                {languageCardOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
+          {languageCardOpen && (
           <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
             {SUPPORTED_LANGUAGES.map((opt) => {
               const active = opt.code === lang;
@@ -1463,6 +1588,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               );
             })}
           </div>
+          )}
         </div>
       )}
 
@@ -1472,7 +1598,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           searchQuery.trim().toLowerCase()
         )) && (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${currencyCardOpen ? 'border-b border-slate-800 pb-4' : ''}`}>
             <div className="flex items-start gap-3">
               <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
                 <Coins className="w-5 h-5" />
@@ -1490,24 +1616,35 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               </div>
             </div>
 
-            <select
-              aria-label="Store Currency"
-              value={currency}
-              onChange={(e) => {
-                const next = e.target.value as StoreCurrencyCode;
-                setCurrency(next);
-                triggerNotify(`Store currency updated to ${next}`);
-              }}
-              className="w-full sm:w-64 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer shrink-0"
-            >
-              {STORE_CURRENCIES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.code} ({c.symbol}) — {c.name}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2 shrink-0">
+              <select
+                aria-label="Store Currency"
+                value={currency}
+                onChange={(e) => {
+                  const next = e.target.value as StoreCurrencyCode;
+                  setCurrency(next);
+                  triggerNotify(`Store currency updated to ${next}`);
+                }}
+                className="w-full sm:w-64 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer shrink-0"
+              >
+                {STORE_CURRENCIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code} ({c.symbol}) — {c.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setCurrencyCardOpen((v) => !v)}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer transition shrink-0"
+                aria-label={currencyCardOpen ? 'Collapse currency card' : 'Expand currency card'}
+              >
+                {currencyCardOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
+          {currencyCardOpen && (
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
             {STORE_CURRENCIES.map((c) => {
               const active = c.code === currency;
@@ -1535,6 +1672,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               );
             })}
           </div>
+          )}
         </div>
       )}
 
@@ -1545,6 +1683,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           activeStoreName={activeStoreName}
           initialFeatures={storeFeatures}
           externalSearchQuery={searchQuery}
+          externalExpanded={sectionsExpanded}
           onSaveFeatures={async (nextFeatures) => {
             if (onUpdateShopFeatures) {
               await onUpdateShopFeatures(nextFeatures);
@@ -1569,6 +1708,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           ownerPhone={ownerPhone}
           isShopOwner={canEditStoreSettings}
           externalSearchQuery={searchQuery}
+          externalExpanded={sectionsExpanded}
           onSaveCompanySettings={async (payload) => {
             await onUpdateCompanySettings(payload);
             triggerNotify('Company, Location & Online Store settings saved for this shop!');
@@ -1582,7 +1722,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         const activeBt = getBusinessTypeConfig(businessType);
         return (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+            <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${businessTypeCardOpen ? 'border-b border-slate-800 pb-4' : ''}`}>
               <div className="flex items-start gap-3">
                 <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
                   <Briefcase className="w-5 h-5" />
@@ -1601,29 +1741,41 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 </div>
               </div>
 
-              {onLoadRecommendedCategories && (
+              <div className="flex items-center gap-2 shrink-0">
+                {businessTypeCardOpen && onLoadRecommendedCategories && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = onLoadRecommendedCategories(activeBt.id);
+                      if (res && (res.addedCategoriesCount > 0 || res.addedSubcategoriesCount > 0)) {
+                        triggerNotify(
+                          `Added ${res.addedCategoriesCount} starter categories (${res.addedSubcategoriesCount} subcategories) for ${activeBt.label}. Existing products & sales untouched.`
+                        );
+                      } else {
+                        triggerNotify(
+                          `All recommended categories for ${activeBt.label} are already in your store!`
+                        );
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 shadow-lg shadow-emerald-600/20"
+                  >
+                    <Layers className="w-4 h-4" />
+                    <span>Load Recommended Categories</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    const res = onLoadRecommendedCategories(activeBt.id);
-                    if (res && (res.addedCategoriesCount > 0 || res.addedSubcategoriesCount > 0)) {
-                      triggerNotify(
-                        `Added ${res.addedCategoriesCount} starter categories (${res.addedSubcategoriesCount} subcategories) for ${activeBt.label}. Existing products & sales untouched.`
-                      );
-                    } else {
-                      triggerNotify(
-                        `All recommended categories for ${activeBt.label} are already in your store!`
-                      );
-                    }
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 shadow-lg shadow-emerald-600/20"
+                  onClick={() => setBusinessTypeCardOpen((v) => !v)}
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer transition shrink-0"
+                  aria-label={businessTypeCardOpen ? 'Collapse business type card' : 'Expand business type card'}
                 >
-                  <Layers className="w-4 h-4" />
-                  <span>Load Recommended Categories</span>
+                  {businessTypeCardOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 </button>
-              )}
+              </div>
             </div>
 
+            {businessTypeCardOpen && (
+            <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               {BUSINESS_TYPES.map((bt) => {
                 const isSelected = activeBt.id === bt.id;
@@ -1672,6 +1824,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 </span>
               )}
             </div>
+            </>
+            )}
           </div>
         );
       })()}
@@ -1679,7 +1833,17 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       {/* Settings Menu List (Owner Only) */}
       {canEditStoreSettings && (
       <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden divide-y divide-slate-800/80">
-        {filteredItems.length === 0 ? (
+        <button
+          type="button"
+          onClick={() => setSettingsListOpen((v) => !v)}
+          className="w-full px-5 py-3.5 bg-slate-950/60 hover:bg-slate-900 flex items-center justify-between text-left cursor-pointer transition"
+        >
+          <span className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+            Advanced Module Settings ({filteredItems.length})
+          </span>
+          {settingsListOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+        </button>
+        {settingsListOpen && (filteredItems.length === 0 ? (
           <div className="p-12 text-center text-slate-400 text-xs">
             No setting options matched "{searchQuery}". Try a different keyword.
           </div>
@@ -1740,7 +1904,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               </button>
             );
           })
-        )}
+        ))}
       </div>
       )}
 
@@ -1869,7 +2033,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 p-3.5 rounded-2xl">
                     <div>
                       <div className="font-bold text-slate-100 text-sm">Staff & Cashier Directory ({localStaffUsers.length})</div>
-                      <p className="text-[11px] text-slate-400">Manage worker profiles, login PINs, active roles & categorized permissions.</p>
+                      <p className="text-[11px] text-slate-400">Manage worker profiles, usernames, account types, login PINs &amp; permissions.</p>
                     </div>
                     <button
                       type="button"
@@ -1880,11 +2044,40 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     </button>
                   </div>
 
-                  <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
-                    {localStaffUsers.length === 0 ? (
-                      <div className="p-8 text-center text-slate-400 text-xs">No workers configured yet. Click "+ Add New Worker" to create one.</div>
-                    ) : (
-                      localStaffUsers.map((u) => {
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={workerSearchQuery}
+                      onChange={(e) => setWorkerSearchQuery(e.target.value)}
+                      placeholder="Search workers by name, @username, account type, role, or phone..."
+                      className="w-full bg-slate-950 border border-slate-700/80 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+
+                  <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
+                    {(() => {
+                      const q = workerSearchQuery.trim().toLowerCase();
+                      const filteredWorkers = q
+                        ? localStaffUsers.filter(
+                            (u) =>
+                              (u.name || '').toLowerCase().includes(q) ||
+                              (u.username || '').toLowerCase().includes(q) ||
+                              (u.accountType || '').toLowerCase().includes(q) ||
+                              (u.role || '').toLowerCase().includes(q) ||
+                              (u.phone || '').toLowerCase().includes(q)
+                          )
+                        : localStaffUsers;
+                      if (filteredWorkers.length === 0) {
+                        return (
+                          <div className="p-8 text-center text-slate-400 text-xs">
+                            {localStaffUsers.length === 0
+                              ? 'No workers configured yet. Click "+ Add New Worker" to create one.'
+                              : `No workers matched "${workerSearchQuery}".`}
+                          </div>
+                        );
+                      }
+                      return filteredWorkers.map((u) => {
                         const currentActiveUser = safeGetJSON<any>('pos_active_cashier', safeGetJSON<any>('pos_current_session', safeGetJSON<any>('retail_pos_active_user', null)));
                         const isOnlineActive = currentActiveUser && (currentActiveUser.id === u.id || currentActiveUser.name?.toLowerCase() === u.name?.toLowerCase());
                         const userRoles = getUserRoles(u);
@@ -1896,6 +2089,16 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                             <div>
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-bold text-slate-100 text-sm">{u.name}</span>
+                                {u.username && (
+                                  <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-sky-300">
+                                    @{u.username}
+                                  </span>
+                                )}
+                                {u.accountType && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-500/35 text-indigo-300">
+                                    {u.accountType}
+                                  </span>
+                                )}
                                 <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
                                   u.role === 'Admin' ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' :
                                   u.role === 'Manager' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' :
@@ -1960,8 +2163,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                           </div>
                         </div>
                       );
-                    })
-                  )}
+                    });
+                    })()}
                   </div>
                 </div>
               )}
@@ -2151,6 +2354,33 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 </div>
 
                 <div>
+                  <label className="block font-semibold text-slate-300 mb-1">Username (Login Handle)</label>
+                  <input
+                    type="text"
+                    value={workerUsername}
+                    onChange={(e) => setWorkerUsername(e.target.value.replace(/\s+/g, '').toLowerCase())}
+                    placeholder="E.g. grace.m"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-300 mb-1">Account Type</label>
+                  <select
+                    value={workerAccountType}
+                    onChange={(e) => setWorkerAccountType(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                  >
+                    <option value="Cashier">Cashier</option>
+                    <option value="Attendant">Attendant</option>
+                    <option value="Sales Rep">Sales Rep</option>
+                    <option value="Storekeeper">Storekeeper</option>
+                    <option value="Manager">Manager</option>
+                    <option value="Admin">Admin</option>
+                  </select>
+                </div>
+
+                <div>
                   <label className="block font-semibold text-slate-300 mb-1">Phone Number</label>
                   <input
                     type="text"
@@ -2264,6 +2494,65 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* In-app Worker Delete Confirmation Modal */}
+      {workerPendingDelete && (
+        <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-400 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-white">Remove Worker Profile?</h3>
+                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                  Are you sure you want to remove <strong className="text-slate-200">{workerPendingDelete.name}</strong> from this store&apos;s staff directory?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setWorkerPendingDelete(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteWorker}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold cursor-pointer"
+              >
+                Remove Worker
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Storage Analyzer Modal */}
+      {showStorageAnalyzerModal && (
+        <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+            <StorageAnalyzerTab
+              activeStoreId={resolvedSettingsStoreId}
+              storeName={activeStoreName}
+              counts={{
+                products: products.length,
+                sales: transactions.length,
+                customers: customers.length,
+                suppliers: suppliers.length,
+                expenses: expenses.length,
+                staff: localStaffUsers.length,
+                offers: offersCount,
+                stockAudits: stockAuditsCount,
+                badStock: badStockCount,
+              }}
+              onClose={() => setShowStorageAnalyzerModal(false)}
+            />
           </div>
         </div>
       )}

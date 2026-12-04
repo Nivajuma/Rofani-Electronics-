@@ -104,10 +104,12 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchName = u.name?.toLowerCase().includes(q);
+        const matchUsername = u.username?.toLowerCase().includes(q);
+        const matchAccountType = u.accountType?.toLowerCase().includes(q);
         const roles = getUserRoles(u);
         const matchRole = roles.some((r) => r.toLowerCase().includes(q));
         const matchEmail = u.email?.toLowerCase().includes(q);
-        return matchName || matchRole || matchEmail;
+        return matchName || matchUsername || matchAccountType || matchRole || matchEmail;
       }
       return true;
     });
@@ -819,7 +821,7 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                         <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                         <input
                           type="text"
-                          placeholder="Search worker by name or role..."
+                          placeholder="Search by name, @username, or role..."
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
                           className="w-full bg-slate-900 border border-slate-700/80 rounded-xl pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500 transition"
@@ -912,10 +914,18 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                                     {u.name.charAt(0)}
                                   </div>
                                   <div className="min-w-0">
-                                    <div className="font-bold text-xs leading-tight truncate">
-                                      {u.name}
+                                    <div className="font-bold text-xs leading-tight truncate flex items-center gap-1.5">
+                                      <span className="truncate">{u.name}</span>
+                                      {u.username && (
+                                        <span className="text-[9px] font-mono text-slate-400 shrink-0">@{u.username}</span>
+                                      )}
                                     </div>
                                     <div className="flex flex-wrap gap-1 mt-0.5">
+                                      {u.accountType && (
+                                        <span className="px-1.5 py-0.2 rounded border text-[9px] font-semibold bg-purple-500/15 text-purple-300 border-purple-500/30">
+                                          {u.accountType}
+                                        </span>
+                                      )}
                                       {userRoles.map((r) => (
                                         <span
                                           key={r}

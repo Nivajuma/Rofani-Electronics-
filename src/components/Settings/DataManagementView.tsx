@@ -42,7 +42,7 @@ import {
   Send,
   X
 } from 'lucide-react';
-import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, BusinessTypeId, ShopFeaturesConfig } from '../../types';
+import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, BusinessTypeId, ShopFeaturesConfig, StoreSubscriptionProfile } from '../../types';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
 import { detectDuplicateProducts, deduplicateProducts } from '../../utils/deduplicate';
 import { DataSnapshotModal } from './DataSnapshotModal';
@@ -50,9 +50,19 @@ import { DailyEmailBackupModal } from './DailyEmailBackupModal';
 import { getBackupSettings, saveBackupSettings } from '../../lib/gmailService';
 import { CameraPermissionsCard } from './CameraPermissionsCard';
 import { SettingsDashboardView } from './SettingsDashboardView';
+import { CompanyCustomizationPayload } from './CompanyOnlineStoreSettingsCard';
+import { isShopOwnerRole } from '../../utils/permissions';
+import { getPrintAndTaxStorageKey } from '../../utils/shopFeatures';
 import { safeGetJSON, safeSetJSON, getLocalStorageUsageStats } from '../../utils/safeStorage';
-import { findRecoverableBackups } from '../../utils/backupRecovery';
+import { findRecoverableBackups, protectLargestBackup } from '../../utils/backupRecovery';
+import { saveToIDB } from '../../utils/idbStorage';
+import { resolveTenantStorageKey } from '../../utils/tenantScope';
 import { APP_BUILD_ID, APP_VERSION_TAG } from '../../utils/appVersion';
+import {
+  firebaseConfig,
+  MANAGED_FIREBASE_PROJECT_ID,
+  MANAGED_FIRESTORE_DATABASE_ID,
+} from '../../lib/firebase';
 import {
   getIsOnline,
   useAggressiveAutoSync,
@@ -162,8 +172,15 @@ interface DataManagementViewProps {
   ) => { addedCategoriesCount: number; addedSubcategoriesCount: number } | void;
   currentUser?: User;
   isShopOwner?: boolean;
+  storeProfile?: StoreSubscriptionProfile | null;
+  isClientDemoMode?: boolean;
   storeFeatures?: ShopFeaturesConfig;
   onUpdateShopFeatures?: (features: ShopFeaturesConfig) => Promise<void> | void;
+  onUpdateCompanySettings?: (payload: CompanyCustomizationPayload) => Promise<void> | void;
+  onDeleteThisShop?: (storeId: string) => Promise<void> | void;
+  offersCount?: number;
+  stockAuditsCount?: number;
+  badStockCount?: number;
 }
 
 export const DataManagementView: React.FC<DataManagementViewProps> = ({
@@ -234,9 +251,26 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onLoadRecommendedCategories,
   currentUser,
   isShopOwner,
+  storeProfile = null,
+  isClientDemoMode = false,
   storeFeatures,
   onUpdateShopFeatures,
+  onUpdateCompanySettings,
+  onDeleteThisShop,
+  offersCount = 0,
+  stockAuditsCount = 0,
+  badStockCount = 0,
 }) => {
+  const canManageShop = isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : false);
+  const resolvedStoreScopeId = (activeStoreId || storeProfile?.id || '').trim() || 'active-store';
+  const isDefaultStoreScope =
+    !activeStoreId ||
+    resolvedStoreScopeId === 'default' ||
+    resolvedStoreScopeId === 'store-main' ||
+    resolvedStoreScopeId === 'rofani-pos' ||
+    resolvedStoreScopeId === 'active-store';
+  const scopedSettingKey = (base: string) =>
+    isDefaultStoreScope ? base : `${base}_${resolvedStoreScopeId}`;
   const { currency } = useCurrency();
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -490,14 +524,49 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     setErrorMessage(null);
     setCloudSyncFeedback(null);
     setUploadProgress({
-      label: 'Downloading & merging inventory, sales, and contacts from Cloud Firestore...',
+      label: 'Saving pre-pull local snapshot & downloading from Cloud Firestore...',
       percent: 45,
     });
     try {
+      // Save full-store pre-pull snapshot locally before any cloud pull
+      try {
+        const totalLocalRecords =
+          products.length + transactions.length + expenses.length + customers.length + allUsers.length;
+        if (totalLocalRecords > 0 || suppliers.length > 0) {
+          protectLargestBackup(products, transactions, customers, suppliers, expenses, allUsers);
+          const prePullSnapshot = {
+            timestamp: Date.now(),
+            storeId: activeStoreId || resolvedStoreScopeId || 'default',
+            productsCount: products.length,
+            salesCount: transactions.length,
+            expensesCount: expenses.length,
+            customersCount: customers.length,
+            staffCount: allUsers.length,
+            products,
+            sales: transactions,
+            transactions,
+            expenses,
+            customers,
+            staff: allUsers,
+            allUsers,
+            suppliers,
+          };
+          safeSetJSON('rofani_pos_pre_pull_backup', prePullSnapshot);
+          saveToIDB(resolveTenantStorageKey('rofani_pos_pre_pull_backup'), prePullSnapshot).catch(() => {});
+        }
+      } catch {}
+
       if (onPullFromCloud) {
         const stats = await onPullFromCloud();
         const nowTime = new Date().toLocaleTimeString();
-        if (stats && (stats.productsCount > 0 || stats.salesCount > 0 || stats.customersCount > 0)) {
+        const totalPulled =
+          (stats?.productsCount || 0) +
+          (stats?.salesCount || 0) +
+          (stats?.customersCount || 0) +
+          (stats?.suppliersCount || 0) +
+          (stats?.expensesCount || 0) +
+          (stats?.usersCount || 0);
+        if (stats && totalPulled > 0) {
           const msg = `Pulled & safely merged ${stats.productsCount || 0} products, ${stats.salesCount || 0} sales, ${stats.customersCount || 0} customers, ${stats.suppliersCount || 0} suppliers, and ${stats.expensesCount || 0} expenses. All local records preserved.`;
           setCloudSyncFeedback({
             type: 'success',
@@ -507,10 +576,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           });
           triggerNotify(msg);
         } else {
-          const msg = 'Cloud database is currently empty (0 items found). Click "Sync Local Data to Cloud" to upload your local data first.';
+          const msg = 'Cloud database returned 0 items. Pre-pull guard kept all local store records untouched. Click "Sync Local Data to Cloud" to upload your local data.';
           setCloudSyncFeedback({
             type: 'warning',
-            title: 'Cloud Database Empty (0 Items)',
+            title: 'Cloud Database Empty (0 Items) — Local Records Safe',
             details: msg,
             timestamp: nowTime,
           });
@@ -521,10 +590,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         const txs = await fetchTransactionsFromCloud();
         const nowTime = new Date().toLocaleTimeString();
         if (prods.length === 0 && txs.length === 0) {
-          const msg = 'Cloud database is currently empty (0 items found). Click "Sync Local Data to Cloud" to upload your local inventory catalog first.';
+          const msg = 'Cloud database returned 0 items. Local store records remain protected. Click "Sync Local Data to Cloud" to upload your local inventory catalog first.';
           setCloudSyncFeedback({
             type: 'warning',
-            title: 'Cloud Database Empty (0 Items)',
+            title: 'Cloud Database Empty (0 Items) — Local Records Safe',
             details: msg,
             timestamp: nowTime,
           });
@@ -539,7 +608,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           });
           triggerNotify(msg);
           if (onImportData) {
-            onImportData({ products: prods, transactions: txs });
+            onImportData({
+              ...(prods.length >= products.length && prods.length > 0 ? { products: prods } : {}),
+              ...(txs.length >= transactions.length && txs.length > 0 ? { transactions: txs } : {}),
+            });
           }
         }
       }
@@ -563,9 +635,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   const [inputMasterPin, setInputMasterPin] = useState(masterPin);
   const [showMasterPin, setShowMasterPin] = useState(false);
 
-  // Business settings state stored in local state for header/receipt customization
+  // Business settings state stored per-store for header/receipt customization
+  const storeNameStorageKey = scopedSettingKey('retail_pos_store_name');
   const [storeName, setStoreName] = useState(() => {
-    const saved = safeGetJSON<string>('retail_pos_store_name', 'Rofani POS', (val) => typeof val === 'string');
+    const saved = safeGetJSON<string>(storeNameStorageKey, activeStoreName || 'Rofani POS', (val) => typeof val === 'string');
     return isLegacyRofaniStoreBrand(saved) ? 'Rofani POS' : saved;
   });
   useEffect(() => {
@@ -575,42 +648,56 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     }
   }, [activeStoreName]);
   useEffect(() => {
-    safeSetJSON('retail_pos_store_name', storeName);
-  }, [storeName]);
+    safeSetJSON(storeNameStorageKey, storeName);
+  }, [storeName, storeNameStorageKey]);
 
+  const kraPinStorageKey = scopedSettingKey('retail_pos_kra_pin');
   const [kraPin, setKraPin] = useState(() =>
     (storeKraPin && storeKraPin.trim()) ||
-    safeGetJSON<string>('retail_pos_kra_pin', 'P051234567X', (val) => typeof val === 'string')
+    safeGetJSON<string>(kraPinStorageKey, 'P051234567X', (val) => typeof val === 'string')
   );
   useEffect(() => {
     if (storeKraPin && storeKraPin.trim()) {
       setKraPin(storeKraPin.trim().toUpperCase());
+    } else {
+      setKraPin(safeGetJSON<string>(kraPinStorageKey, 'P051234567X', (val) => typeof val === 'string'));
     }
-  }, [storeKraPin]);
+  }, [storeKraPin, kraPinStorageKey]);
   useEffect(() => {
-    safeSetJSON('retail_pos_kra_pin', kraPin);
-  }, [kraPin]);
+    safeSetJSON(kraPinStorageKey, kraPin);
+  }, [kraPin, kraPinStorageKey]);
 
+  const storePhoneStorageKey = scopedSettingKey('retail_pos_store_phone');
   const [storePhone, setStorePhone] = useState(() =>
-    safeGetJSON<string>('retail_pos_store_phone', '+254 700 000 000', (val) => typeof val === 'string')
+    (storeProfile?.phone || ownerPhone || '').trim() ||
+    safeGetJSON<string>(storePhoneStorageKey, '+254 700 000 000', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_store_phone', storePhone);
-  }, [storePhone]);
+    if (storeProfile?.phone || ownerPhone) {
+      setStorePhone((storeProfile?.phone || ownerPhone || '').trim());
+    } else {
+      setStorePhone(safeGetJSON<string>(storePhoneStorageKey, '+254 700 000 000', (val) => typeof val === 'string'));
+    }
+  }, [storeProfile?.phone, ownerPhone, storePhoneStorageKey]);
+  useEffect(() => {
+    safeSetJSON(storePhoneStorageKey, storePhone);
+  }, [storePhone, storePhoneStorageKey]);
 
+  const paybillStorageKey = scopedSettingKey('retail_pos_store_paybill');
   const [paybillTillNumber, setPaybillTillNumber] = useState(() =>
-    safeGetJSON<string>('retail_pos_store_paybill', 'Till 1833804', (val) => typeof val === 'string')
+    safeGetJSON<string>(paybillStorageKey, 'Till 1833804', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_store_paybill', paybillTillNumber);
-  }, [paybillTillNumber]);
+    safeSetJSON(paybillStorageKey, paybillTillNumber);
+  }, [paybillTillNumber, paybillStorageKey]);
 
+  const kraTaxRateStorageKey = scopedSettingKey('retail_pos_kra_tax_rate');
   const [kraTaxRate, setKraTaxRate] = useState(() =>
-    safeGetJSON<number>('retail_pos_kra_tax_rate', 1.5, (val) => typeof val === 'number')
+    safeGetJSON<number>(kraTaxRateStorageKey, 1.5, (val) => typeof val === 'number')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_kra_tax_rate', kraTaxRate);
-  }, [kraTaxRate]);
+    safeSetJSON(kraTaxRateStorageKey, kraTaxRate);
+  }, [kraTaxRate, kraTaxRateStorageKey]);
 
   const [isSavedSettings, setIsSavedSettings] = useState(false);
 
@@ -618,6 +705,14 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   const [confirmModal, setConfirmModal] = useState<'reset' | 'clear_tx' | 'clear_exp' | 'blank_pos' | null>(null);
   const [blankPosClearSales, setBlankPosClearSales] = useState(false);
   const [isSwitchingBlankPos, setIsSwitchingBlankPos] = useState(false);
+
+  // Hardened Delete This Shop Modal state
+  const [showDeleteShopModal, setShowDeleteShopModal] = useState(false);
+  const [deleteShopAuthInput, setDeleteShopAuthInput] = useState('');
+  const [deleteShopPhraseInput, setDeleteShopPhraseInput] = useState('');
+  const [deleteShopBackupDownloaded, setDeleteShopBackupDownloaded] = useState(false);
+  const [deleteShopError, setDeleteShopError] = useState<string | null>(null);
+  const [isDeletingShop, setIsDeletingShop] = useState(false);
 
   // Full Data Snapshot Modal state
   const [showSnapshotModal, setShowSnapshotModal] = useState(false);
@@ -874,22 +969,27 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
   const handleSaveStoreSettings = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageShop) {
+      setErrorMessage('Only the Shop Owner can modify business profile and tax settings.');
+      return;
+    }
     const trimmedStoreName = storeName.trim();
     const cleanStoreName =
       !trimmedStoreName || isLegacyRofaniStoreBrand(trimmedStoreName)
         ? 'Rofani POS'
         : trimmedStoreName;
     setStoreName(cleanStoreName);
-    safeSetJSON('retail_pos_store_name', cleanStoreName);
-    safeSetJSON('rofani_settings_shop_name', cleanStoreName);
+    safeSetJSON(storeNameStorageKey, cleanStoreName);
+    safeSetJSON(scopedSettingKey('rofani_settings_shop_name'), cleanStoreName);
     onUpdateStoreName?.(cleanStoreName);
 
     const cleanPin = kraPin.trim().toUpperCase();
     if (cleanPin) {
       setKraPin(cleanPin);
-      safeSetJSON('retail_pos_kra_pin', cleanPin);
-      const existingTaxSettings = safeGetJSON<Record<string, any>>('printAndTaxSettings', {});
-      safeSetJSON('printAndTaxSettings', {
+      safeSetJSON(kraPinStorageKey, cleanPin);
+      const scopedPrintKey = getPrintAndTaxStorageKey(resolvedStoreScopeId);
+      const existingTaxSettings = safeGetJSON<Record<string, any>>(scopedPrintKey, {});
+      safeSetJSON(scopedPrintKey, {
         ...existingTaxSettings,
         kraPinNumber: cleanPin,
         kraTotRate: kraTaxRate,
@@ -901,6 +1001,44 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     setIsSavedSettings(true);
     triggerNotify('Store Tax & Profile Settings updated!');
     setTimeout(() => setIsSavedSettings(false), 3000);
+  };
+
+  const handleConfirmDeleteThisShop = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageShop || isClientDemoMode || !onDeleteThisShop) return;
+
+    const authEntered = deleteShopAuthInput.trim();
+    const phraseEntered = deleteShopPhraseInput.trim().toUpperCase();
+    const cleanMasterPin = (masterPin || '1234').trim();
+    const cleanOwnerEmail = (accountEmail || '').trim().toLowerCase();
+
+    const matchesPin = Boolean(authEntered && authEntered === cleanMasterPin);
+    const matchesEmail = Boolean(cleanOwnerEmail && authEntered.toLowerCase() === cleanOwnerEmail);
+
+    if (!matchesPin && !matchesEmail) {
+      setDeleteShopError(
+        cleanOwnerEmail
+          ? `Enter your Store Master PIN or exact owner email (${accountEmail}) to verify deletion.`
+          : 'Enter your Store Master PIN to verify deletion.'
+      );
+      return;
+    }
+
+    if (phraseEntered !== 'DELETE THIS SHOP') {
+      setDeleteShopError('Type DELETE THIS SHOP in the confirmation box to proceed.');
+      return;
+    }
+
+    setIsDeletingShop(true);
+    setDeleteShopError(null);
+    try {
+      await onDeleteThisShop(resolvedStoreId);
+      setShowDeleteShopModal(false);
+    } catch (err: any) {
+      setDeleteShopError(err?.message || 'Failed to delete this store. Please try again.');
+    } finally {
+      setIsDeletingShop(false);
+    }
   };
 
   // Calculate system storage metrics
@@ -992,9 +1130,16 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         onUpdateBusinessType={onUpdateBusinessType}
         onLoadRecommendedCategories={onLoadRecommendedCategories}
         currentUser={currentUser}
-        isShopOwner={isShopOwner}
+        isShopOwner={canManageShop}
+        storeProfile={storeProfile}
+        confirmedBackupEmail={confirmedBackupEmail}
+        onConfirmBackupEmail={onConfirmBackupEmail}
         storeFeatures={storeFeatures}
         onUpdateShopFeatures={onUpdateShopFeatures}
+        onUpdateCompanySettings={onUpdateCompanySettings}
+        offersCount={offersCount}
+        stockAuditsCount={stockAuditsCount}
+        badStockCount={badStockCount}
       />
 
       <div id="data-management-section" className="p-4 sm:p-6 space-y-6 max-w-7xl mx-auto border-t border-slate-800 pt-8">
@@ -1146,56 +1291,60 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             </div>
           </button>
 
-          <button
-            type="button"
-            id="btn-email-backup-copy"
-            data-feedback="backup"
-            onClick={() => {
-              setShareFeedback(null);
-              const preferred = (confirmedBackupEmail || knownConfirmedEmail || accountEmail || '').trim();
-              if (preferred) {
-                setBackupEmailInput(preferred);
-              }
-              setIsEditingShareEmail(false);
-              setShowShareEmailModal(true);
-            }}
-            className="bg-sky-600 hover:bg-sky-500 active:scale-95 text-white p-4 rounded-xl border border-sky-400/50 shadow-lg shadow-sky-950/50 transition text-left space-y-1.5 cursor-pointer group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="p-2 rounded-lg bg-white/15">
-                <Mail className="w-5 h-5 text-white group-hover:scale-105 transition" />
+          {canManageShop && (
+            <button
+              type="button"
+              id="btn-email-backup-copy"
+              data-feedback="backup"
+              onClick={() => {
+                setShareFeedback(null);
+                const preferred = (confirmedBackupEmail || knownConfirmedEmail || accountEmail || '').trim();
+                if (preferred) {
+                  setBackupEmailInput(preferred);
+                }
+                setIsEditingShareEmail(false);
+                setShowShareEmailModal(true);
+              }}
+              className="bg-sky-600 hover:bg-sky-500 active:scale-95 text-white p-4 rounded-xl border border-sky-400/50 shadow-lg shadow-sky-950/50 transition text-left space-y-1.5 cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="p-2 rounded-lg bg-white/15">
+                  <Mail className="w-5 h-5 text-white group-hover:scale-105 transition" />
+                </div>
+                <span className="text-[10px] font-black font-mono bg-slate-950/40 px-2 py-0.5 rounded-full text-sky-100">
+                  {nativeFileShareSupported ? 'GMAIL / WHATSAPP' : 'EMAIL DRAFT'}
+                </span>
               </div>
-              <span className="text-[10px] font-black font-mono bg-slate-950/40 px-2 py-0.5 rounded-full text-sky-100">
-                {nativeFileShareSupported ? 'GMAIL / WHATSAPP' : 'EMAIL DRAFT'}
-              </span>
-            </div>
-            <div className="font-extrabold text-sm text-white">Email Backup Copy</div>
-            <div className="text-[11px] text-sky-100/90 truncate">
-              {knownConfirmedEmail
-                ? `Saved: ${knownConfirmedEmail}`
-                : 'Send backup file to Gmail, Yahoo, or WhatsApp in one tap'}
-            </div>
-          </button>
+              <div className="font-extrabold text-sm text-white">Email Backup Copy</div>
+              <div className="text-[11px] text-sky-100/90 truncate">
+                {knownConfirmedEmail
+                  ? `Saved: ${knownConfirmedEmail}`
+                  : 'Send backup file to Gmail, Yahoo, or WhatsApp in one tap'}
+              </div>
+            </button>
+          )}
 
-          <button
-            type="button"
-            id="btn-restore-from-file"
-            onClick={() => restoreFileInputRef.current?.click()}
-            className="bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 p-4 rounded-xl border border-slate-700 shadow-lg transition text-left space-y-1.5 cursor-pointer group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="p-2 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
-                <Upload className="w-5 h-5 group-hover:-translate-y-0.5 transition" />
+          {canManageShop && (
+            <button
+              type="button"
+              id="btn-restore-from-file"
+              onClick={() => restoreFileInputRef.current?.click()}
+              className="bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 p-4 rounded-xl border border-slate-700 shadow-lg transition text-left space-y-1.5 cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="p-2 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                  <Upload className="w-5 h-5 group-hover:-translate-y-0.5 transition" />
+                </div>
+                <span className="text-[10px] font-black font-mono bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 rounded-full text-amber-300 flex items-center gap-1">
+                  <Lock className="w-2.5 h-2.5" /> PIN PROTECTED
+                </span>
               </div>
-              <span className="text-[10px] font-black font-mono bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 rounded-full text-amber-300 flex items-center gap-1">
-                <Lock className="w-2.5 h-2.5" /> PIN PROTECTED
-              </span>
-            </div>
-            <div className="font-extrabold text-sm text-white">Restore from File</div>
-            <div className="text-[11px] text-slate-300">
-              Upload a saved .json backup, preview counts, and restore with Admin PIN
-            </div>
-          </button>
+              <div className="font-extrabold text-sm text-white">Restore from File</div>
+              <div className="text-[11px] text-slate-300">
+                Upload a saved .json backup, preview counts, and restore with Admin PIN
+              </div>
+            </button>
+          )}
         </div>
 
         {/* Optional CSV Summary & Advanced Backup Shortcuts */}
@@ -1217,23 +1366,27 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 </>
               )}
             </button>
+            {canManageShop && (
+              <button
+                type="button"
+                onClick={() => setShowEmailBackupModal(true)}
+                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+              >
+                <Clock className="w-4 h-4 text-sky-400" />
+                <span>Daily Scheduled Gmail Backup</span>
+              </button>
+            )}
+          </div>
+          {canManageShop && (
             <button
               type="button"
-              onClick={() => setShowEmailBackupModal(true)}
-              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+              onClick={() => setShowSnapshotModal(true)}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
             >
-              <Clock className="w-4 h-4 text-sky-400" />
-              <span>Daily Scheduled Gmail Backup</span>
+              <Lock className="w-4 h-4 text-indigo-400" />
+              <span>AES-256 Encrypted Snapshot</span>
             </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowSnapshotModal(true)}
-            className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
-          >
-            <Lock className="w-4 h-4 text-indigo-400" />
-            <span>AES-256 Encrypted Snapshot</span>
-          </button>
+          )}
         </div>
       </div>
 
@@ -1259,19 +1412,19 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       {(() => {
         const stats = getLocalStorageUsageStats();
         return (
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
-                <HardDrive className="w-5 h-5 text-blue-600" />
-                <h3 className="font-bold text-sm text-slate-800">Local Storage Health & Space Utilization</h3>
+                <HardDrive className="w-5 h-5 text-sky-400" />
+                <h3 className="font-bold text-sm text-slate-100">Local Storage Health &amp; Space Utilization</h3>
               </div>
-              <span className="text-xs font-mono font-bold bg-blue-50 text-blue-700 px-3 py-1 rounded-full border border-blue-200">
+              <span className="text-xs font-mono font-bold bg-sky-500/15 text-sky-300 px-3 py-1 rounded-full border border-sky-500/35">
                 {stats.usedKb} KB used ({stats.percentUsed}% of ~5MB limit)
               </span>
             </div>
 
             <div className="space-y-2">
-              <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden border border-slate-200">
+              <div className="w-full bg-slate-950 rounded-full h-3 overflow-hidden border border-slate-800">
                 <div
                   className={`h-full transition-all duration-500 rounded-full ${
                     stats.percentUsed > 80 ? 'bg-rose-500' : stats.percentUsed > 50 ? 'bg-amber-500' : 'bg-emerald-500'
@@ -1279,7 +1432,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                   style={{ width: `${Math.max(3, stats.percentUsed)}%` }}
                 />
               </div>
-              <div className="flex justify-between text-[11px] text-slate-500 font-mono">
+              <div className="flex justify-between text-[11px] text-slate-400 font-mono">
                 <span>0 KB</span>
                 <span>Rolling Sales Archive Active (Max 5,000 txs)</span>
                 <span>~5,000 KB (5 MB)</span>
@@ -1288,9 +1441,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-2">
               {stats.breakdown.slice(0, 4).map((item) => (
-                <div key={item.key} className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
+                <div key={item.key} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
                   <div className="text-[10px] font-mono text-slate-400 truncate" title={item.key}>{item.key}</div>
-                  <div className="text-xs font-bold text-slate-800 font-mono">{item.sizeKb} KB</div>
+                  <div className="text-xs font-bold text-slate-100 font-mono">{item.sizeKb} KB</div>
                 </div>
               ))}
             </div>
@@ -1305,7 +1458,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             <Cloud className="w-6 h-6 animate-pulse" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h3 className="font-bold text-base text-white">Live Multi-Phone Cloud Synchronization</h3>
               <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] px-2 py-0.5 rounded-full font-mono font-bold flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -1315,6 +1468,12 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             <p className="text-xs text-sky-200 mt-1 max-w-2xl">
               All inventory, prices, sales, and stock counts automatically sync in real-time across every worker's phone or computer. Share the app URL or QR code with staff to keep everyone in sync.
             </p>
+            <div className="mt-2 inline-flex flex-wrap items-center gap-2 bg-slate-950/60 border border-sky-400/25 rounded-xl px-2.5 py-1 text-[10px] font-mono text-sky-200">
+              <Database className="w-3 h-3 text-emerald-400 shrink-0" />
+              <span>Project: <strong className="text-white">{firebaseConfig.projectId || MANAGED_FIREBASE_PROJECT_ID}</strong></span>
+              <span className="text-slate-500">|</span>
+              <span>Database ID: <strong className="text-emerald-300 select-all">{firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID}</strong></span>
+            </div>
           </div>
         </div>
 
@@ -1843,111 +2002,123 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             </div>
           )}
 
-          {/* Business Profile */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3 flex-wrap">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-5 h-5 text-blue-600" />
-                <h3 className="font-bold text-sm text-slate-800">Business &amp; Optional Tax Profile</h3>
+          {/* Business Profile (Shop Owner Only) */}
+          {canManageShop ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-5 h-5 text-blue-600" />
+                  <h3 className="font-bold text-sm text-slate-800">Business &amp; Optional Tax Profile</h3>
+                </div>
+                {(() => {
+                  const bt = getBusinessTypeConfig(businessType);
+                  return (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 text-[11px] font-bold">
+                      <span>{bt.emoji}</span>
+                      <span>{bt.shortLabel}</span>
+                    </span>
+                  );
+                })()}
               </div>
-              {(() => {
-                const bt = getBusinessTypeConfig(businessType);
-                return (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 text-[11px] font-bold">
-                    <span>{bt.emoji}</span>
-                    <span>{bt.shortLabel}</span>
-                  </span>
-                );
-              })()}
-            </div>
 
-          <form onSubmit={handleSaveStoreSettings} className="space-y-3 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Business Store Name</label>
-              <input
-                type="text"
-                value={storeName}
-                onChange={(e) => setStoreName(e.target.value)}
-                placeholder="Rofani POS (leave blank for no custom shop name)"
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Business Type</label>
-              <select
-                value={businessType}
-                onChange={(e) => {
-                  const nextBt = e.target.value as BusinessTypeId;
-                  onUpdateBusinessType?.(nextBt);
-                  const cfg = getBusinessTypeConfig(nextBt);
-                  triggerNotify(`Business type updated to ${cfg.label}!`);
-                }}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                {BUSINESS_TYPES.map((bt) => (
-                  <option key={bt.id} value={bt.id}>
-                    {bt.emoji} {bt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Business Tax PIN (Optional)</label>
-              <input
-                type="text"
-                value={kraPin}
-                onChange={(e) => setKraPin(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-slate-900 font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
-                placeholder="Optional Tax PIN"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Turnover Levy Rate % (Optional)</label>
-              <div className="flex items-center gap-2">
+            <form onSubmit={handleSaveStoreSettings} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Business Store Name</label>
                 <input
-                  type="number"
-                  step="0.1"
-                  value={kraTaxRate}
-                  onChange={(e) => setKraTaxRate(parseFloat(e.target.value) || 0)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-amber-600 font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  type="text"
+                  value={storeName}
+                  onChange={(e) => setStoreName(e.target.value)}
+                  placeholder="Rofani POS (leave blank for no custom shop name)"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
-                <span className="font-bold text-slate-500">%</span>
               </div>
-              <p className="text-[10px] text-slate-400 mt-1">Optional turnover levy rate (e.g. 1.5%) when Sales Tax / Levy is enabled</p>
-            </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Store Phone / M-Pesa Contact</label>
-              <input
-                type="text"
-                value={storePhone}
-                onChange={(e) => setStorePhone(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Business Type</label>
+                <select
+                  value={businessType}
+                  onChange={(e) => {
+                    const nextBt = e.target.value as BusinessTypeId;
+                    onUpdateBusinessType?.(nextBt);
+                    const cfg = getBusinessTypeConfig(nextBt);
+                    triggerNotify(`Business type updated to ${cfg.label}!`);
+                  }}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {BUSINESS_TYPES.map((bt) => (
+                    <option key={bt.id} value={bt.id}>
+                      {bt.emoji} {bt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">M-Pesa Paybill / Till Number</label>
-              <input
-                type="text"
-                value={paybillTillNumber}
-                onChange={(e) => setPaybillTillNumber(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Business Tax PIN (Optional)</label>
+                <input
+                  type="text"
+                  value={kraPin}
+                  onChange={(e) => setKraPin(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-slate-900 font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="Optional Tax PIN"
+                />
+              </div>
 
-            <button
-              type="submit"
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 mt-2"
-            >
-              <Save className="w-4 h-4" />
-              <span>{isSavedSettings ? 'Settings Saved!' : 'Save Profile & Tax Settings'}</span>
-            </button>
-          </form>
-        </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Turnover Levy Rate % (Optional)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={kraTaxRate}
+                    onChange={(e) => setKraTaxRate(parseFloat(e.target.value) || 0)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-amber-600 font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <span className="font-bold text-slate-500">%</span>
+                </div>
+                <p className="text-[10px] text-slate-400 mt-1">Optional turnover levy rate (e.g. 1.5%) when Sales Tax / Levy is enabled</p>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Store Phone / M-Pesa Contact</label>
+                <input
+                  type="text"
+                  value={storePhone}
+                  onChange={(e) => setStorePhone(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">M-Pesa Paybill / Till Number</label>
+                <input
+                  type="text"
+                  value={paybillTillNumber}
+                  onChange={(e) => setPaybillTillNumber(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 mt-2"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSavedSettings ? 'Settings Saved!' : 'Save Profile & Tax Settings'}</span>
+              </button>
+            </form>
+          </div>
+          ) : (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm flex items-start gap-3 text-xs text-slate-300">
+              <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="font-bold text-white text-sm">Business &amp; Tax Profile Locked</h3>
+                <p className="text-slate-400 mt-1">
+                  Only the Shop Owner can modify business name, business type, tax PIN, or store contact details.
+                </p>
+              </div>
+            </div>
+          )}
 
         {/* Terminal Login PIN & Sharing Security Card */}
         <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
@@ -1960,76 +2131,85 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           </div>
 
           <div className="space-y-3.5 text-xs">
-            {/* Require PIN on Startup Toggle */}
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                  <Lock className="w-4 h-4 text-purple-600" />
-                  <span>Require Login PIN on Startup</span>
-                </div>
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={requirePinOnStartup}
-                    onChange={(e) => {
-                      onToggleRequirePinOnStartup?.(e.target.checked);
-                      triggerNotify(
-                        e.target.checked
-                          ? 'Login PIN required on app load enabled!'
-                          : 'PIN requirement on load disabled'
-                      );
-                    }}
-                    className="sr-only peer"
-                  />
-                  <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
-                </label>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                When active, anyone opening the app or sharing link must enter a security PIN before accessing your store.
-              </p>
-            </div>
-
-            {/* Store Master PIN Settings */}
-            <div className="space-y-1.5">
-              <label className="block font-semibold text-slate-700">Store Master PIN Code</label>
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1">
-                  <input
-                    type={showMasterPin ? 'text' : 'password'}
-                    maxLength={8}
-                    value={inputMasterPin}
-                    onChange={(e) => setInputMasterPin(e.target.value.replace(/[^0-9]/g, ''))}
-                    placeholder="e.g. 1234"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-mono font-bold tracking-widest text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 pr-10"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowMasterPin(!showMasterPin)}
-                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 transition"
-                  >
-                    {showMasterPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+            {canManageShop ? (
+              <>
+                {/* Require PIN on Startup Toggle */}
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <Lock className="w-4 h-4 text-purple-600" />
+                      <span>Require Login PIN on Startup</span>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={requirePinOnStartup}
+                        onChange={(e) => {
+                          onToggleRequirePinOnStartup?.(e.target.checked);
+                          triggerNotify(
+                            e.target.checked
+                              ? 'Login PIN required on app load enabled!'
+                              : 'PIN requirement on load disabled'
+                          );
+                        }}
+                        className="sr-only peer"
+                      />
+                      <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    When active, anyone opening the app or sharing link must enter a security PIN before accessing your store.
+                  </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (inputMasterPin.length < 4) {
-                      setErrorMessage('Master PIN must be at least 4 digits.');
-                      return;
-                    }
-                    onUpdateMasterPin?.(inputMasterPin);
-                    triggerNotify('Master Store PIN updated successfully.');
-                  }}
-                  className="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-xs transition shadow-sm"
-                >
-                  Save PIN
-                </button>
+                {/* Store Master PIN Settings */}
+                <div className="space-y-1.5">
+                  <label className="block font-semibold text-slate-700">Store Master PIN Code</label>
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <input
+                        type={showMasterPin ? 'text' : 'password'}
+                        maxLength={8}
+                        value={inputMasterPin}
+                        onChange={(e) => setInputMasterPin(e.target.value.replace(/[^0-9]/g, ''))}
+                        placeholder="e.g. 1234"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-mono font-bold tracking-widest text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 pr-10"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowMasterPin(!showMasterPin)}
+                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 transition"
+                      >
+                        {showMasterPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (inputMasterPin.length < 4) {
+                          setErrorMessage('Master PIN must be at least 4 digits.');
+                          return;
+                        }
+                        onUpdateMasterPin?.(inputMasterPin);
+                        triggerNotify('Master Store PIN updated successfully.');
+                      }}
+                      className="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-xs transition shadow-sm"
+                    >
+                      Save PIN
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-400">
+                    Staff can also authenticate using their own individual worker security PINs.
+                  </p>
+                </div>
+              </>
+            ) : (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+                <span>Startup PIN &amp; Store Master PIN changes are restricted to the Shop Owner.</span>
               </div>
-              <p className="text-[10px] text-slate-400">
-                Staff can also authenticate using their own individual worker security PINs.
-              </p>
-            </div>
+            )}
 
             {/* Lock Now Button */}
             {onLockNow && (
@@ -2070,8 +2250,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               Download complete backups or individual spreadsheets of your store inventory and sales history.
             </p>
 
-            {/* DAILY AUTOMATIC EMAIL BACKUP CARD */}
-            {(() => {
+            {/* DAILY AUTOMATIC EMAIL BACKUP CARD (Shop Owner Only) */}
+            {canManageShop && (() => {
               const todayIso = new Date().toISOString().slice(0, 10);
               const activeTargetEmail =
                 knownConfirmedEmail ||
@@ -2255,145 +2435,206 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             </div>
           </div>
 
-          {/* Import / Restore Database Box (Dark Mode + PIN Protected) */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4 text-slate-100">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <Upload className="w-5 h-5 text-sky-400" />
-                <h3 className="font-bold text-sm text-white">Restore Data from Backup File</h3>
-              </div>
-              <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40 flex items-center gap-1">
-                <Lock className="w-3 h-3" /> Admin PIN Required
-              </span>
-            </div>
-
-            <p className="text-xs text-slate-400">
-              Select a previously saved `.json` backup file to preview its item &amp; sales count, enter your Admin PIN, and safely merge or restore into your store (<code className="text-slate-300">stores/{resolvedStoreId}</code>).
-            </p>
-
-            <div className="border-2 border-dashed border-slate-700 hover:border-sky-500 bg-slate-950/70 hover:bg-slate-800/60 rounded-2xl p-6 text-center transition cursor-pointer relative">
-              <input
-                type="file"
-                accept=".json,application/json"
-                onChange={handleImportJSONFile}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-              />
-              <div className="flex flex-col items-center justify-center space-y-2">
-                <div className="w-11 h-11 bg-sky-500/20 text-sky-400 border border-sky-500/30 rounded-full flex items-center justify-center">
-                  <Upload className="w-5 h-5" />
+          {/* Import / Restore Database Box (Dark Mode + PIN Protected + Shop Owner Only) */}
+          {canManageShop && (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4 text-slate-100">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <Upload className="w-5 h-5 text-sky-400" />
+                  <h3 className="font-bold text-sm text-white">Restore Data from Backup File</h3>
                 </div>
-                <div>
-                  <span className="font-bold text-xs text-white block">Tap to Select or Drag &amp; Drop Backup File</span>
-                  <span className="text-[11px] text-slate-400">Supports Rofani POS `.json` store backup files</span>
+                <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40 flex items-center gap-1">
+                  <Lock className="w-3 h-3" /> Admin PIN Required
+                </span>
+              </div>
+
+              <p className="text-xs text-slate-400">
+                Select a previously saved `.json` backup file to preview its item &amp; sales count, enter your Admin PIN, and safely merge or restore into your store (<code className="text-slate-300">stores/{resolvedStoreId}</code>).
+              </p>
+
+              <div className="border-2 border-dashed border-slate-700 hover:border-sky-500 bg-slate-950/70 hover:bg-slate-800/60 rounded-2xl p-6 text-center transition cursor-pointer relative">
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportJSONFile}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                />
+                <div className="flex flex-col items-center justify-center space-y-2">
+                  <div className="w-11 h-11 bg-sky-500/20 text-sky-400 border border-sky-500/30 rounded-full flex items-center justify-center">
+                    <Upload className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <span className="font-bold text-xs text-white block">Tap to Select or Drag &amp; Drop Backup File</span>
+                    <span className="text-[11px] text-slate-400">Supports Rofani POS `.json` store backup files</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          )}
 
-          {/* System Storage & Database Purge Tools */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <HardDrive className="w-5 h-5 text-slate-700" />
-                <h3 className="font-bold text-sm text-slate-800">Data Purge & Reset Actions</h3>
+          {/* System Storage & Database Purge Tools (Shop Owner Only) */}
+          {canManageShop ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <HardDrive className="w-5 h-5 text-slate-700" />
+                  <h3 className="font-bold text-sm text-slate-800">Data Purge & Reset Actions</h3>
+                </div>
+                <span className="text-xs font-semibold text-rose-600 bg-rose-50 px-2.5 py-1 rounded-lg">
+                  Admin Caution Area
+                </span>
               </div>
-              <span className="text-xs font-semibold text-rose-600 bg-rose-50 px-2.5 py-1 rounded-lg">
-                Admin Caution Area
-              </span>
-            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
-              {onSwitchToBlankPos && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+                {onSwitchToBlankPos && (
+                  <button
+                    type="button"
+                    id="btn-switch-clean-rofani-pos"
+                    onClick={() => {
+                      setBlankPosClearSales(false);
+                      setConfirmModal('blank_pos');
+                    }}
+                    className="bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-950 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-1.5 font-bold text-xs text-sky-800">
+                      <Sparkles className="w-4 h-4 text-sky-600" /> Clean Rofani POS
+                    </div>
+                    <div className="text-[10px] text-sky-700">
+                      Remove shop name &amp; clear all {products.length} inventory items
+                    </div>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  id="btn-switch-clean-rofani-pos"
-                  onClick={() => {
-                    setBlankPosClearSales(false);
-                    setConfirmModal('blank_pos');
-                  }}
-                  className="bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-950 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
-                >
-                  <div className="flex items-center gap-1.5 font-bold text-xs text-sky-800">
-                    <Sparkles className="w-4 h-4 text-sky-600" /> Clean Rofani POS
-                  </div>
-                  <div className="text-[10px] text-sky-700">
-                    Remove shop name &amp; clear all {products.length} inventory items
-                  </div>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={async () => {
-                  const preview = deduplicateProducts(products);
-                  if (preview.removedProductsCount <= 0) {
-                    triggerNotify('✨ No repeated or duplicate items found in catalog!');
-                    return;
-                  }
-                  if (onDeduplicateProducts) {
-                    const res = await onDeduplicateProducts();
-                    const hasCounts = res !== undefined && typeof res === 'object' && res !== null;
-                    const removed = hasCounts ? res.removedProductsCount : preview.removedProductsCount;
-                    const mergedStock = hasCounts ? res.mergedStockUnitsTotal : preview.mergedStockUnitsTotal;
-                    if (removed > 0) {
-                      triggerNotify(`✨ Auto-deleted ${removed} repeated items & merged ${mergedStock} stock units into unique catalog items!`);
-                    } else {
+                  onClick={async () => {
+                    const preview = deduplicateProducts(products);
+                    if (preview.removedProductsCount <= 0) {
                       triggerNotify('✨ No repeated or duplicate items found in catalog!');
+                      return;
                     }
-                  } else {
-                    onImportData({ products: preview.cleanedProducts }, { mode: 'replace' });
-                    triggerNotify(`✨ Auto-deleted ${preview.removedProductsCount} repeated items & merged ${preview.mergedStockUnitsTotal} stock units into unique catalog items!`);
-                  }
-                }}
-                className="bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 font-bold text-xs text-indigo-800">
-                    <Sparkles className="w-4 h-4 text-indigo-600" /> Auto Delete Duplicates
+                    if (onDeduplicateProducts) {
+                      const res = await onDeduplicateProducts();
+                      const hasCounts = res !== undefined && typeof res === 'object' && res !== null;
+                      const removed = hasCounts ? res.removedProductsCount : preview.removedProductsCount;
+                      const mergedStock = hasCounts ? res.mergedStockUnitsTotal : preview.mergedStockUnitsTotal;
+                      if (removed > 0) {
+                        triggerNotify(`✨ Auto-deleted ${removed} repeated items & merged ${mergedStock} stock units into unique catalog items!`);
+                      } else {
+                        triggerNotify('✨ No repeated or duplicate items found in catalog!');
+                      }
+                    } else {
+                      onImportData({ products: preview.cleanedProducts }, { mode: 'replace' });
+                      triggerNotify(`✨ Auto-deleted ${preview.removedProductsCount} repeated items & merged ${preview.mergedStockUnitsTotal} stock units into unique catalog items!`);
+                    }
+                  }}
+                  className="bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 font-bold text-xs text-indigo-800">
+                      <Sparkles className="w-4 h-4 text-indigo-600" /> Auto Delete Duplicates
+                    </div>
+                    {detectDuplicateProducts(products).length > 0 && (
+                      <span className="bg-indigo-600 text-white font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                        {detectDuplicateProducts(products).length}
+                      </span>
+                    )}
                   </div>
-                  {detectDuplicateProducts(products).length > 0 && (
-                    <span className="bg-indigo-600 text-white font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                      {detectDuplicateProducts(products).length}
-                    </span>
-                  )}
-                </div>
-                <div className="text-[10px] text-indigo-700">Merge duplicate stock & remove repeated SKUs</div>
-              </button>
+                  <div className="text-[10px] text-indigo-700">Merge duplicate stock & remove repeated SKUs</div>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setConfirmModal('reset')}
-                className="bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 p-3.5 rounded-xl transition text-left space-y-1"
-              >
-                <div className="flex items-center gap-1.5 font-bold text-xs text-amber-800">
-                  <RefreshCw className="w-4 h-4 text-amber-600" /> Reset Sample Data
-                </div>
-                <div className="text-[10px] text-amber-700">Restore default Kenyan store items</div>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmModal('reset')}
+                  className="bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 p-3.5 rounded-xl transition text-left space-y-1"
+                >
+                  <div className="flex items-center gap-1.5 font-bold text-xs text-amber-800">
+                    <RefreshCw className="w-4 h-4 text-amber-600" /> Reset Sample Data
+                  </div>
+                  <div className="text-[10px] text-amber-700">Restore default Kenyan store items</div>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setConfirmModal('clear_tx')}
-                className="bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-900 p-3.5 rounded-xl transition text-left space-y-1"
-              >
-                <div className="flex items-center gap-1.5 font-bold text-xs text-rose-800">
-                  <Trash2 className="w-4 h-4 text-rose-600" /> Clear Sales History
-                </div>
-                <div className="text-[10px] text-rose-700">Purge {transactions.length} receipt records</div>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmModal('clear_tx')}
+                  className="bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-900 p-3.5 rounded-xl transition text-left space-y-1"
+                >
+                  <div className="flex items-center gap-1.5 font-bold text-xs text-rose-800">
+                    <Trash2 className="w-4 h-4 text-rose-600" /> Clear Sales History
+                  </div>
+                  <div className="text-[10px] text-rose-700">Purge {transactions.length} receipt records</div>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setConfirmModal('clear_exp')}
-                className="bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-900 p-3.5 rounded-xl transition text-left space-y-1"
-              >
-                <div className="flex items-center gap-1.5 font-bold text-xs text-rose-800">
-                  <Trash2 className="w-4 h-4 text-rose-600" /> Clear Expense Logs
-                </div>
-                <div className="text-[10px] text-rose-700">Purge {expenses.length} operating expenses</div>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmModal('clear_exp')}
+                  className="bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-900 p-3.5 rounded-xl transition text-left space-y-1"
+                >
+                  <div className="flex items-center gap-1.5 font-bold text-xs text-rose-800">
+                    <Trash2 className="w-4 h-4 text-rose-600" /> Clear Expense Logs
+                  </div>
+                  <div className="text-[10px] text-rose-700">Purge {expenses.length} operating expenses</div>
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl flex items-start gap-3 text-xs text-slate-300">
+              <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="font-bold text-white text-sm">Backup Restore, Data Purge &amp; Delete Shop Locked</h3>
+                <p className="text-slate-400 mt-1">
+                  Destructive data tools, JSON file restore, and email backup destination settings are strictly reserved for the Shop Owner.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Danger Zone: Delete This Shop (Strictly Owner-Only, Blocked in Client Demo Mode) */}
+          {canManageShop && onDeleteThisShop && (
+            <div className="bg-slate-900 border border-rose-500/40 rounded-2xl p-5 shadow-xl space-y-3 text-slate-100">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-extrabold text-sm text-white">Danger Zone — Delete This Shop</h3>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 text-rose-300">
+                        stores/{resolvedStoreId}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Permanently erase all inventory, sales, expenses, staff &amp; cloud settings for{' '}
+                      <strong className="text-slate-200">{resolvedStoreName}</strong> only. Other stores are unaffected.
+                    </p>
+                  </div>
+                </div>
+
+                {isClientDemoMode ? (
+                  <span className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold shrink-0">
+                    Blocked in Client Demo mode — Exit Demo first to manage a live store
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    id="btn-open-delete-this-shop"
+                    onClick={() => {
+                      setDeleteShopAuthInput('');
+                      setDeleteShopPhraseInput('');
+                      setDeleteShopBackupDownloaded(false);
+                      setDeleteShopError(null);
+                      setShowDeleteShopModal(true);
+                    }}
+                    className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-rose-900/30 transition cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Delete This Shop...</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -2515,6 +2756,163 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                   : 'Yes, Proceed'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* HARDENED DELETE THIS SHOP MODAL (Owner-Only + Two-Step Confirmation) */}
+      {showDeleteShopModal && canManageShop && !isClientDemoMode && onDeleteThisShop && (
+        <div
+          className="fixed inset-0 z-[140] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => !isDeletingShop && setShowDeleteShopModal(false)}
+        >
+          <div
+            className="relative bg-slate-900 border border-rose-500/50 rounded-2xl p-6 max-w-lg w-full shadow-2xl text-slate-100 space-y-4 my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              disabled={isDeletingShop}
+              onClick={() => setShowDeleteShopModal(false)}
+              className="absolute top-3.5 right-3.5 p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50"
+              aria-label="Close Delete Store Modal"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-start gap-3 pr-8">
+              <div className="w-11 h-11 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-base text-white">
+                  Delete This Shop (Erase All Shop Data)
+                </h3>
+                <p className="text-xs text-rose-300 font-semibold mt-0.5">
+                  Permanent action scoped strictly to <code className="text-rose-200">stores/{resolvedStoreId}</code>
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 text-xs space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">Shop Name:</span>
+                <span className="font-bold text-white">{resolvedStoreName}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">Cloud Tenant Path:</span>
+                <span className="font-mono text-rose-300">stores/{resolvedStoreId}</span>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 pt-2 border-t border-slate-800 text-center font-mono">
+                <div className="bg-slate-900 rounded-lg p-1.5 border border-slate-800">
+                  <div className="text-[9px] text-slate-400 uppercase">Items</div>
+                  <div className="font-bold text-white">{products.length}</div>
+                </div>
+                <div className="bg-slate-900 rounded-lg p-1.5 border border-slate-800">
+                  <div className="text-[9px] text-slate-400 uppercase">Sales</div>
+                  <div className="font-bold text-white">{transactions.length}</div>
+                </div>
+                <div className="bg-slate-900 rounded-lg p-1.5 border border-slate-800">
+                  <div className="text-[9px] text-slate-400 uppercase">Expenses</div>
+                  <div className="font-bold text-white">{expenses.length}</div>
+                </div>
+                <div className="bg-slate-900 rounded-lg p-1.5 border border-slate-800">
+                  <div className="text-[9px] text-slate-400 uppercase">Clients</div>
+                  <div className="font-bold text-white">{customers.length}</div>
+                </div>
+                <div className="bg-slate-900 rounded-lg p-1.5 border border-slate-800 col-span-3 sm:col-span-1">
+                  <div className="text-[9px] text-slate-400 uppercase">Staff</div>
+                  <div className="font-bold text-white">{allUsers.length}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Embedded Download Backup First Action */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div>
+                <div className="font-bold text-slate-200">Recommended: Download a full JSON backup first</div>
+                <div className="text-[11px] text-slate-400">
+                  {deleteShopBackupDownloaded
+                    ? '✓ Backup JSON downloaded to this device.'
+                    : 'Save a copy of your store records before permanently erasing them.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  handleExportFullDatabaseJSON();
+                  setDeleteShopBackupDownloaded(true);
+                }}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{deleteShopBackupDownloaded ? 'Downloaded ✓' : 'Download Backup JSON First'}</span>
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmDeleteThisShop} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">
+                  Step 1 — Verify Owner Identity (Store Master PIN{accountEmail ? ` or ${accountEmail}` : ''})
+                </label>
+                <input
+                  type="text"
+                  value={deleteShopAuthInput}
+                  onChange={(e) => {
+                    setDeleteShopAuthInput(e.target.value);
+                    if (deleteShopError) setDeleteShopError(null);
+                  }}
+                  placeholder={accountEmail ? `Enter Master PIN or ${accountEmail}` : 'Enter Store Master PIN'}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-rose-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">
+                  Step 2 — Type <code className="text-rose-300">DELETE THIS SHOP</code> to confirm permanent erasure
+                </label>
+                <input
+                  type="text"
+                  value={deleteShopPhraseInput}
+                  onChange={(e) => {
+                    setDeleteShopPhraseInput(e.target.value);
+                    if (deleteShopError) setDeleteShopError(null);
+                  }}
+                  placeholder="DELETE THIS SHOP"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono uppercase focus:outline-none focus:border-rose-500"
+                />
+              </div>
+
+              {deleteShopError && (
+                <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/50 text-rose-200 font-semibold">
+                  {deleteShopError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={isDeletingShop}
+                  onClick={() => setShowDeleteShopModal(false)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-bold transition cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isDeletingShop ||
+                    !deleteShopAuthInput.trim() ||
+                    deleteShopPhraseInput.trim().toUpperCase() !== 'DELETE THIS SHOP'
+                  }
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-45 text-white font-extrabold rounded-xl shadow-lg shadow-rose-900/30 transition cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {isDeletingShop
+                    ? 'Deleting Store...'
+                    : `Permanently Delete stores/${resolvedStoreId}`}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

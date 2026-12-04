@@ -311,6 +311,9 @@ export const POSView: React.FC<POSViewProps> = ({
   const isNonAdminCashierLocked =
     currentUser.role !== 'Admin' && (requirePinOnStartup || currentUser.role === 'Cashier');
   const canViewCostAndProfit = !isNonAdminCashierLocked;
+  const canViewTotalSales = hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
+  const canViewStockQty = hasWorkerPermission(currentUser, 'canViewStockBalance');
+  const canGiveUnlimitedDiscounts = hasWorkerPermission(currentUser, 'canGiveUnlimitedDiscounts');
 
   const [kraTaxModeSetting, setKraTaxModeSetting] = useState<'none' | 'tot' | 'vat'>(() =>
     safeGetJSON<'none' | 'tot' | 'vat'>('rofani_settings_tax_mode', 'none')
@@ -449,21 +452,12 @@ export const POSView: React.FC<POSViewProps> = ({
     initialSavedDraftRef.current?.mobileTab === 'cart' ? 'cart' : 'catalog'
   );
 
-  // Retail vs Wholesale price tier mode (only active when enableWholesalePricing is ON)
+  // Retail vs Wholesale price tier mode (always accessible on Sell screen)
   const [priceMode, setPriceMode] = useState<'retail' | 'wholesale'>(() =>
-    initialSavedDraftRef.current?.priceMode === 'wholesale' && shopFeatures.enableWholesalePricing
-      ? 'wholesale'
-      : 'retail'
+    initialSavedDraftRef.current?.priceMode === 'wholesale' ? 'wholesale' : 'retail'
   );
 
-  useEffect(() => {
-    if (!shopFeatures.enableWholesalePricing && priceMode !== 'retail') {
-      setPriceMode('retail');
-    }
-  }, [shopFeatures.enableWholesalePricing, priceMode]);
-
   const handleSwitchPriceMode = (nextMode: 'retail' | 'wholesale') => {
-    if (!shopFeatures.enableWholesalePricing) return;
     setPriceMode(nextMode);
     setCart((prev) =>
       prev.map((item) => {
@@ -820,6 +814,12 @@ export const POSView: React.FC<POSViewProps> = ({
   const [adminAuthError, setAdminAuthError] = useState<string>('');
   const [supervisorDiscountMode, setSupervisorDiscountMode] = useState<'fixed' | 'percentage'>('fixed');
   const [tempDiscountVal, setTempDiscountVal] = useState<number>(100);
+  const [pendingDiscountOverride, setPendingDiscountOverride] = useState<{
+    kind: 'item' | 'sale' | 'payment';
+    productId?: string;
+    mode: 'fixed' | 'percentage';
+    value: number;
+  } | null>(null);
 
   // Guard state for selling below buying price when shopControls.canSellBelowBuyingPrice is OFF
   const [belowCostOverrideAuthorizedBy, setBelowCostOverrideAuthorizedBy] = useState<string | null>(null);
@@ -2120,7 +2120,6 @@ export const POSView: React.FC<POSViewProps> = ({
           return updated;
         } else {
           const isWholesaleTier =
-            shopFeatures.enableWholesalePricing &&
             priceMode === 'wholesale' &&
             Number(product.wholesalePrice) > 0;
           const activeUnitPrice = isWholesaleTier
@@ -2148,7 +2147,6 @@ export const POSView: React.FC<POSViewProps> = ({
       playItemSelectAudioCue,
       enableExpiryTracking,
       globalItemDiscountPct,
-      shopFeatures.enableWholesalePricing,
       priceMode,
     ]
   );
@@ -2466,7 +2464,17 @@ export const POSView: React.FC<POSViewProps> = ({
     ) {
       handledDiscountNonceRef.current = externalQuickDiscountRequest.nonce;
       const { mode, value } = externalQuickDiscountRequest;
-      if (hasWorkerPermission(currentUser, 'canGiveDiscounts')) {
+      const pctEquivalent =
+        mode === 'percentage'
+          ? value
+          : itemsSubtotal > 0
+          ? (value / itemsSubtotal) * 100
+          : 0;
+      const needsSupervisorCapOverride =
+        !hasWorkerPermission(currentUser, 'canGiveDiscounts') ||
+        (pctEquivalent > 10 && !canGiveUnlimitedDiscounts);
+
+      if (!needsSupervisorCapOverride) {
         setDiscountMode(mode);
         setDiscountInputVal(String(value));
         const computed =
@@ -2483,6 +2491,7 @@ export const POSView: React.FC<POSViewProps> = ({
         });
         setTimeout(() => setPosNotice(null), 3500);
       } else {
+        setPendingDiscountOverride({ kind: 'sale', mode, value });
         setSupervisorDiscountMode(mode);
         setTempDiscountVal(value);
         setAdminPinInput('');
@@ -2490,7 +2499,7 @@ export const POSView: React.FC<POSViewProps> = ({
         setShowAdminDiscountAuthModal(true);
       }
     }
-  }, [externalQuickDiscountRequest, currentUser, itemsSubtotal]);
+  }, [externalQuickDiscountRequest, currentUser, itemsSubtotal, canGiveUnlimitedDiscounts]);
 
   const handledClearDiscountNonceRef = useRef<number>(0);
   useEffect(() => {
@@ -2767,28 +2776,76 @@ export const POSView: React.FC<POSViewProps> = ({
     e.preventDefault();
     setAdminAuthError('');
 
-    // Check if entered pin matches any user with discount authorization
+    const val = Math.max(0, Number(tempDiscountVal) || 0);
+    const pending = pendingDiscountOverride;
+    const targetPct = (() => {
+      if (pending?.kind === 'item') {
+        const item = cart.find((c) => c.product.id === pending.productId);
+        if (!item || item.unitPrice <= 0) return 0;
+        return supervisorDiscountMode === 'percentage' ? val : (val / item.unitPrice) * 100;
+      }
+      if (pending?.kind === 'payment') {
+        return afterDiscountAmount > 0
+          ? supervisorDiscountMode === 'percentage'
+            ? val
+            : (val / afterDiscountAmount) * 100
+          : 0;
+      }
+      return supervisorDiscountMode === 'percentage'
+        ? val
+        : itemsSubtotal > 0
+        ? (val / itemsSubtotal) * 100
+        : 0;
+    })();
+
+    const requiresUnlimited = targetPct > 10;
     const matchedSupervisor = allUsers.find(
-      (u) => hasWorkerPermission(u, 'canGiveDiscounts') && u.pin === adminPinInput.trim()
+      (u) =>
+        u.pin === adminPinInput.trim() &&
+        (requiresUnlimited
+          ? hasWorkerPermission(u, 'canGiveUnlimitedDiscounts')
+          : hasWorkerPermission(u, 'canGiveDiscounts'))
     );
 
     if (matchedSupervisor) {
       setDiscountAuthorizedBy(`${matchedSupervisor.name} (${matchedSupervisor.customRoleTitle || matchedSupervisor.role})`);
-      const val = Math.max(0, tempDiscountVal);
-      if (supervisorDiscountMode === 'percentage') {
-        setDiscountMode('percentage');
-        setDiscountInputVal(String(val));
-        const computedAmt = Math.round((val / 100) * itemsSubtotal);
-        setDiscountAmount(computedAmt);
+      if (pending?.kind === 'item' && pending.productId) {
+        const targetItem = cart.find((c) => c.product.id === pending.productId);
+        if (targetItem) {
+          const discPerUnit =
+            supervisorDiscountMode === 'percentage'
+              ? Math.round((Math.min(100, val) / 100) * targetItem.unitPrice)
+              : Math.min(targetItem.unitPrice, val);
+          handleUpdateItemDiscount(pending.productId, discPerUnit);
+        }
+        setEditingItemDiscountId(null);
+      } else if (pending?.kind === 'payment') {
+        const computedPayDisc =
+          supervisorDiscountMode === 'percentage'
+            ? Math.round((Math.min(100, val) / 100) * afterDiscountAmount)
+            : Math.min(afterDiscountAmount, val);
+        setPaymentDiscountAmount(computedPayDisc);
       } else {
-        setDiscountMode('fixed');
-        setDiscountInputVal(String(val));
-        setDiscountAmount(val);
+        if (supervisorDiscountMode === 'percentage') {
+          setDiscountMode('percentage');
+          setDiscountInputVal(String(val));
+          const computedAmt = Math.round((Math.min(100, val) / 100) * itemsSubtotal);
+          setDiscountAmount(computedAmt);
+        } else {
+          setDiscountMode('fixed');
+          setDiscountInputVal(String(val));
+          setDiscountAmount(Math.min(itemsSubtotal, val));
+        }
       }
+      setPendingDiscountOverride(null);
       setShowAdminDiscountAuthModal(false);
       setAdminPinInput('');
     } else {
-      setAdminAuthError('Invalid Security PIN! Manager or authorized staff permission required to grant discounts.');
+      setAdminAuthError(
+        requiresUnlimited
+          ? 'Invalid PIN! Supervisor with Unlimited Discount (>10%) permission required.'
+          : 'Invalid Security PIN! Manager or authorized staff permission required to grant discounts.'
+      );
     }
   };
 
@@ -2877,6 +2934,19 @@ export const POSView: React.FC<POSViewProps> = ({
           .filter((f) => f.value.length > 0)
       : [];
 
+    const normalizedPayments: PaymentBreakdown[] = activePayments
+      .map((p) => ({ ...p, amount: Number(p.amount) || 0 }))
+      .filter((p) => p.amount > 0);
+    if (appliedDeposit > 0 && !normalizedPayments.some((p) => p.method === 'wallet')) {
+      normalizedPayments.push({
+        method: 'wallet',
+        amount: appliedDeposit,
+        reference: 'Customer Wallet',
+      });
+    }
+    const primaryPaymentMethod: PaymentMethod =
+      activePayments[0]?.method || (appliedDeposit > 0 ? 'wallet' : 'cash');
+
     const newTx: Transaction = {
       id: `tx-${Date.now()}`,
       receiptNumber: receiptNo,
@@ -2897,10 +2967,8 @@ export const POSView: React.FC<POSViewProps> = ({
       balanceDue,
       paymentStatus,
       depositAppliedAmount: appliedDeposit > 0 ? appliedDeposit : undefined,
-      payments: activePayments
-        .map((p) => ({ ...p, amount: Number(p.amount) || 0 }))
-        .filter((p) => p.amount > 0),
-      paymentMethod: activePayments[0]?.method || (appliedDeposit > 0 ? 'cash' : 'cash'),
+      payments: normalizedPayments,
+      paymentMethod: primaryPaymentMethod,
       customerId: selectedCustomer.id,
       customerName: effectiveCustomerName,
       customerPhone: effectiveCustomerPhone,
@@ -3279,7 +3347,7 @@ export const POSView: React.FC<POSViewProps> = ({
                     <h4 className={`font-bold text-xs sm:text-sm leading-snug break-words truncate ${isSelected ? 'text-sky-200 font-black' : 'text-slate-100'}`}>
                       {item.product.name}
                     </h4>
-                    {shopFeatures.enableWholesalePricing && item.priceTier === 'wholesale' && (
+                    {item.priceTier === 'wholesale' && (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-950/90 text-amber-300 border border-amber-600/60 shrink-0">
                         Wholesale
                       </span>
@@ -3618,6 +3686,26 @@ export const POSView: React.FC<POSViewProps> = ({
                           type="button"
                           onClick={() => {
                             const val = parseFloat(itemDiscountInputVal) || 0;
+                            const pctVal =
+                              itemDiscountMode === 'percentage'
+                                ? val
+                                : item.unitPrice > 0
+                                ? (val / item.unitPrice) * 100
+                                : 0;
+                            if (pctVal > 10 && !canGiveUnlimitedDiscounts) {
+                              setPendingDiscountOverride({
+                                kind: 'item',
+                                productId: item.product.id,
+                                mode: itemDiscountMode,
+                                value: val,
+                              });
+                              setSupervisorDiscountMode(itemDiscountMode);
+                              setTempDiscountVal(val);
+                              setAdminPinInput('');
+                              setAdminAuthError('');
+                              setShowAdminDiscountAuthModal(true);
+                              return;
+                            }
                             let discPerUnit = 0;
                             if (itemDiscountMode === 'percentage') {
                               discPerUnit = Math.round((val / 100) * item.unitPrice);
@@ -3649,6 +3737,21 @@ export const POSView: React.FC<POSViewProps> = ({
                               key={amt}
                               type="button"
                               onClick={() => {
+                                const pctVal = item.unitPrice > 0 ? (amt / item.unitPrice) * 100 : 0;
+                                if (pctVal > 10 && !canGiveUnlimitedDiscounts) {
+                                  setPendingDiscountOverride({
+                                    kind: 'item',
+                                    productId: item.product.id,
+                                    mode: 'fixed',
+                                    value: amt,
+                                  });
+                                  setSupervisorDiscountMode('fixed');
+                                  setTempDiscountVal(amt);
+                                  setAdminPinInput('');
+                                  setAdminAuthError('');
+                                  setShowAdminDiscountAuthModal(true);
+                                  return;
+                                }
                                 setItemDiscountInputVal(String(amt));
                                 handleUpdateItemDiscount(item.product.id, Math.min(item.unitPrice, amt));
                                 setEditingItemDiscountId(null);
@@ -3664,6 +3767,20 @@ export const POSView: React.FC<POSViewProps> = ({
                               key={pct}
                               type="button"
                               onClick={() => {
+                                if (pct > 10 && !canGiveUnlimitedDiscounts) {
+                                  setPendingDiscountOverride({
+                                    kind: 'item',
+                                    productId: item.product.id,
+                                    mode: 'percentage',
+                                    value: pct,
+                                  });
+                                  setSupervisorDiscountMode('percentage');
+                                  setTempDiscountVal(pct);
+                                  setAdminPinInput('');
+                                  setAdminAuthError('');
+                                  setShowAdminDiscountAuthModal(true);
+                                  return;
+                                }
                                 setItemDiscountInputVal(String(pct));
                                 const disc = Math.round((pct / 100) * item.unitPrice);
                                 handleUpdateItemDiscount(item.product.id, disc);
@@ -3724,8 +3841,23 @@ export const POSView: React.FC<POSViewProps> = ({
                 value={discountInputVal}
                 onChange={(e) => {
                   const val = e.target.value;
-                  setDiscountInputVal(val);
                   const num = parseFloat(val) || 0;
+                  const pctEquiv =
+                    discountMode === 'percentage'
+                      ? num
+                      : itemsSubtotal > 0
+                      ? (num / itemsSubtotal) * 100
+                      : 0;
+                  if (pctEquiv > 10 && !canGiveUnlimitedDiscounts) {
+                    setPendingDiscountOverride({ kind: 'sale', mode: discountMode, value: num });
+                    setSupervisorDiscountMode(discountMode);
+                    setTempDiscountVal(num);
+                    setAdminPinInput('');
+                    setAdminAuthError('');
+                    setShowAdminDiscountAuthModal(true);
+                    return;
+                  }
+                  setDiscountInputVal(val);
                   setDiscountAmount(
                     discountMode === 'percentage'
                       ? Math.round((Math.min(100, num) / 100) * itemsSubtotal)
@@ -3839,36 +3971,121 @@ export const POSView: React.FC<POSViewProps> = ({
           </div>
         )}
 
-        {/* Payment Method & Order Note Draft Bar (Auto-Saved Per Store) */}
-        <div className="bg-slate-900 p-3 rounded-2xl border border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {/* 7 Payment Modes & Order Note Draft Bar (Auto-Saved Per Store) */}
+        <div className="bg-slate-900 p-3 rounded-2xl border border-slate-800 space-y-2.5">
           <div>
-            <label className="text-[11px] text-slate-400 font-semibold block mb-1">
-              Payment Method
-            </label>
-            <select
-              aria-label="Payment Method"
-              value={paymentEntries[0]?.method || getPreferredDefaultPaymentMethod()}
-              onChange={(e) => {
-                const nextMethod = e.target.value as PaymentMethod;
-                setHasCustomPaymentSelection(true);
-                setPaymentEntries((prev) => {
-                  if (!prev || prev.length === 0) {
-                    return [{ method: nextMethod, amount: grandTotal > 0 ? grandTotal : 0, reference: '' }];
-                  }
-                  const updated = [...prev];
-                  updated[0] = { ...updated[0], method: nextMethod };
-                  return updated;
-                });
-              }}
-              className="w-full bg-slate-950 border border-slate-800 text-slate-100 px-2.5 py-2 rounded-xl text-xs font-semibold focus:outline-none focus:border-sky-500 cursor-pointer"
-            >
-              <option value="mpesa">📱 {t('pos.mpesa')}</option>
-              <option value="cash">💵 {t('pos.cash')}</option>
-              <option value="credit_card">💳 {t('pos.creditCard')}</option>
-              <option value="cheque">📜 {t('pos.cheque')}</option>
-              <option value="upi">📲 {t('pos.bankTransfer')}</option>
-            </select>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-[11px] text-slate-400 font-semibold">
+                Payment Mode (7 Options)
+              </label>
+              <span className="text-[10px] font-mono text-sky-400 font-bold uppercase">
+                {paymentEntries.length > 1
+                  ? `Split (${paymentEntries.length})`
+                  : paymentEntries[0]?.method === 'mpesa'
+                  ? 'Mobile (M-Pesa)'
+                  : paymentEntries[0]?.method === 'credit_card'
+                  ? 'Card'
+                  : paymentEntries[0]?.method || 'Cash'}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+              {(
+                [
+                  { key: 'cash', label: 'Cash', icon: '💵' },
+                  { key: 'mpesa', label: 'Mobile', icon: '📱' },
+                  { key: 'credit_card', label: 'Card', icon: '💳' },
+                  { key: 'wallet', label: 'Wallet', icon: '👛' },
+                  { key: 'split', label: 'Split', icon: '🔀' },
+                  { key: 'credit', label: 'Credit', icon: '📝' },
+                  { key: 'cheque', label: 'Cheque', icon: '📜' },
+                ] as const
+              ).map((pm) => {
+                const isSplitActive = pm.key === 'split' && paymentEntries.length > 1;
+                const isSingleActive =
+                  pm.key !== 'split' && paymentEntries.length === 1 && paymentEntries[0]?.method === pm.key;
+                const isActive = isSplitActive || isSingleActive;
+                return (
+                  <button
+                    key={pm.key}
+                    type="button"
+                    onClick={() => {
+                      setHasCustomPaymentSelection(true);
+                      if (pm.key === 'split') {
+                        setPaymentEntries((prev) => {
+                          if (prev.length >= 2) return prev;
+                          const half = Math.floor(grandTotal / 2);
+                          return [
+                            { method: 'cash', amount: half, reference: '' },
+                            { method: 'mpesa', amount: Math.max(0, grandTotal - half), reference: '' },
+                          ];
+                        });
+                        setApplyDepositAmount(0);
+                        setShowCheckoutModal(true);
+                        return;
+                      }
+                      if (pm.key === 'wallet') {
+                        const isWalkIn =
+                          !selectedCustomer ||
+                          selectedCustomer.id === 'cust-1' ||
+                          selectedCustomer.id === 'cust-walkin' ||
+                          /walk[-\s]?in/i.test(selectedCustomer.name || '');
+                        if (isWalkIn || availableCustomerDeposit <= 0) {
+                          setPosNotice({
+                            type: 'warning',
+                            message: isWalkIn
+                              ? 'Select a registered customer with Wallet deposit credit before choosing Wallet payment.'
+                              : `${selectedCustomer.name} has ${formatMoney(0)} wallet credit available.`,
+                          });
+                          return;
+                        }
+                        const maxWallet = Math.min(availableCustomerDeposit, grandTotal);
+                        setApplyDepositAmount(maxWallet);
+                        setPaymentEntries([
+                          { method: 'wallet', amount: 0, reference: 'Customer Wallet' },
+                        ]);
+                        if (maxWallet < grandTotal) {
+                          setShowCheckoutModal(true);
+                        }
+                        return;
+                      }
+                      if (pm.key === 'credit') {
+                        const isWalkIn =
+                          !selectedCustomer ||
+                          selectedCustomer.id === 'cust-1' ||
+                          selectedCustomer.id === 'cust-walkin' ||
+                          /walk[-\s]?in/i.test(selectedCustomer.name || '');
+                        if (isWalkIn) {
+                          setPosNotice({
+                            type: 'warning',
+                            message: 'Please select or add a named customer before recording a Credit sale.',
+                          });
+                          return;
+                        }
+                        setApplyDepositAmount(0);
+                        setPaymentEntries([
+                          { method: 'credit', amount: 0, reference: 'Credit Account' },
+                        ]);
+                        return;
+                      }
+                      setApplyDepositAmount(0);
+                      setPaymentEntries([
+                        { method: pm.key, amount: grandTotal > 0 ? grandTotal : 0, reference: '' },
+                      ]);
+                    }}
+                    className={`px-1.5 py-1.5 rounded-xl border text-[10px] font-bold transition flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                      isActive
+                        ? 'bg-sky-600 border-sky-400 text-white shadow-sm'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
+                    }`}
+                  >
+                    <span className="text-xs leading-none">{pm.icon}</span>
+                    <span className="truncate max-w-full">{pm.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
           <div>
             <label className="text-[11px] text-slate-400 font-semibold block mb-1">
               Sale / Customer Note
@@ -4065,12 +4282,14 @@ export const POSView: React.FC<POSViewProps> = ({
           toggles={shopControls.homepageSummaryCards}
           transactions={transactions}
           customers={customers}
+          suppliers={suppliers}
           expenses={expenses}
           restockRecords={restockRecords}
           onlineOrders={onlineOrders}
           purchaseOrders={purchaseOrders}
           cashTransactions={cashTransactions}
           canViewProfit={canViewCostAndProfit}
+          canViewTotalSales={canViewTotalSales}
         />
       )}
 
@@ -4256,37 +4475,35 @@ export const POSView: React.FC<POSViewProps> = ({
                   <span>AI Scan to Receipt</span>
                 </button>
 
-                {/* Retail / Wholesale Price Tier Toggle (when enabled in Customize Shop Features) */}
-                {shopFeatures.enableWholesalePricing && (
-                  <div
-                    className="inline-flex items-center bg-slate-950 p-0.5 rounded-xl border border-slate-700/80 shrink-0"
-                    role="group"
-                    aria-label="Pricing mode"
+                {/* Retail / Wholesale Price Tier Toggle */}
+                <div
+                  className="inline-flex items-center bg-slate-950 p-0.5 rounded-xl border border-slate-700/80 shrink-0"
+                  role="group"
+                  aria-label="Pricing mode"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchPriceMode('retail')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                      priceMode === 'retail'
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchPriceMode('retail')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
-                        priceMode === 'retail'
-                          ? 'bg-sky-600 text-white shadow-sm'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      Retail
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchPriceMode('wholesale')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
-                        priceMode === 'wholesale'
-                          ? 'bg-amber-500 text-slate-950 shadow-sm'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      Wholesale
-                    </button>
-                  </div>
-                )}
+                    Retail
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchPriceMode('wholesale')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                      priceMode === 'wholesale'
+                        ? 'bg-amber-500 text-slate-950 shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Wholesale
+                  </button>
+                </div>
 
                 {/* Scan QR Code (Tablet/Desktop) */}
                 {enableBarcode && (
@@ -5071,7 +5288,8 @@ export const POSView: React.FC<POSViewProps> = ({
                         onAddToCart={handleAddToCart}
                         showImages={showProductImages}
                         showBarcode={enableBarcode}
-                        priceMode={shopFeatures.enableWholesalePricing ? priceMode : 'retail'}
+                        priceMode={priceMode}
+                        hideStockBalance={!canViewStockQty}
                       />
                     ))
                   )}
@@ -5149,7 +5367,8 @@ export const POSView: React.FC<POSViewProps> = ({
                       onAddToCart={handleAddToCart}
                       showImages={showProductImages}
                       showBarcode={enableBarcode}
-                      priceMode={shopFeatures.enableWholesalePricing ? priceMode : 'retail'}
+                      priceMode={priceMode}
+                      hideStockBalance={!canViewStockQty}
                     />
                   ))}
 
@@ -5401,9 +5620,97 @@ export const POSView: React.FC<POSViewProps> = ({
               <div className="space-y-3">
                 <div className="flex justify-between items-center text-xs font-semibold text-slate-300">
                   <span>{t('pos.paymentBreakdown')}</span>
-                  <button onClick={addPaymentRow} className="text-sky-400 hover:underline flex items-center gap-1">
+                  <button onClick={addPaymentRow} className="text-sky-400 hover:underline flex items-center gap-1 cursor-pointer">
                     <Plus className="w-3.5 h-3.5" /> {t('pos.addSplitMethod')}
                   </button>
+                </div>
+
+                {/* 7 Quick Payment Mode Buttons in Checkout Modal */}
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                  {(
+                    [
+                      { key: 'cash', label: 'Cash', icon: '💵' },
+                      { key: 'mpesa', label: 'Mobile', icon: '📱' },
+                      { key: 'credit_card', label: 'Card', icon: '💳' },
+                      { key: 'wallet', label: 'Wallet', icon: '👛' },
+                      { key: 'split', label: 'Split', icon: '🔀' },
+                      { key: 'credit', label: 'Credit', icon: '📝' },
+                      { key: 'cheque', label: 'Cheque', icon: '📜' },
+                    ] as const
+                  ).map((pm) => {
+                    const isSplitActive = pm.key === 'split' && paymentEntries.length > 1;
+                    const isSingleActive =
+                      pm.key !== 'split' && paymentEntries.length === 1 && paymentEntries[0]?.method === pm.key;
+                    const isActive = isSplitActive || isSingleActive;
+                    return (
+                      <button
+                        key={pm.key}
+                        type="button"
+                        onClick={() => {
+                          setHasCustomPaymentSelection(true);
+                          if (pm.key === 'split') {
+                            setPaymentEntries((prev) => {
+                              if (prev.length >= 2) return prev;
+                              const half = Math.floor(grandTotal / 2);
+                              return [
+                                { method: 'cash', amount: half, reference: '' },
+                                { method: 'mpesa', amount: Math.max(0, grandTotal - half), reference: '' },
+                              ];
+                            });
+                            setApplyDepositAmount(0);
+                            return;
+                          }
+                          if (pm.key === 'wallet') {
+                            const isWalkIn =
+                              !selectedCustomer ||
+                              selectedCustomer.id === 'cust-1' ||
+                              selectedCustomer.id === 'cust-walkin' ||
+                              /walk[-\s]?in/i.test(selectedCustomer.name || '');
+                            if (isWalkIn || availableCustomerDeposit <= 0) {
+                              setPosNotice({
+                                type: 'warning',
+                                message: isWalkIn
+                                  ? 'Select a registered customer with Wallet credit to use Wallet payment.'
+                                  : `${selectedCustomer.name} has no Wallet credit balance.`,
+                              });
+                              return;
+                            }
+                            const maxWallet = Math.min(availableCustomerDeposit, grandTotal);
+                            setApplyDepositAmount(maxWallet);
+                            setPaymentEntries([{ method: 'wallet', amount: 0, reference: 'Customer Wallet' }]);
+                            return;
+                          }
+                          if (pm.key === 'credit') {
+                            const isWalkIn =
+                              !selectedCustomer ||
+                              selectedCustomer.id === 'cust-1' ||
+                              selectedCustomer.id === 'cust-walkin' ||
+                              /walk[-\s]?in/i.test(selectedCustomer.name || '');
+                            if (isWalkIn) {
+                              setPosNotice({
+                                type: 'warning',
+                                message: 'Select or add a named customer to sell on Credit.',
+                              });
+                              return;
+                            }
+                            setApplyDepositAmount(0);
+                            setPaymentEntries([{ method: 'credit', amount: 0, reference: 'Credit Account' }]);
+                            return;
+                          }
+                          setApplyDepositAmount(0);
+                          setPaymentEntries([{ method: pm.key, amount: grandTotal, reference: '' }]);
+                        }}
+                        className={`px-1.5 py-2 rounded-xl border text-[10px] font-bold transition flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                          isActive
+                            ? 'bg-sky-600 border-sky-400 text-white shadow-sm'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
+                        }`}
+                      >
+                        <span className="text-xs leading-none">{pm.icon}</span>
+                        <span className="truncate max-w-full">{pm.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {paymentEntries.map((p, idx) => (
@@ -5414,9 +5721,11 @@ export const POSView: React.FC<POSViewProps> = ({
                         onChange={(e) => updatePaymentRow(idx, 'method', e.target.value as PaymentMethod)}
                         className="bg-slate-900 border border-slate-700 text-slate-200 text-xs p-2 rounded-lg focus:outline-none capitalize font-semibold"
                       >
-                        <option value="mpesa">📱 {t('pos.mpesa')}</option>
                         <option value="cash">💵 {t('pos.cash')}</option>
-                        <option value="credit_card">💳 {t('pos.creditCard')}</option>
+                        <option value="mpesa">📱 Mobile ({t('pos.mpesa')})</option>
+                        <option value="credit_card">💳 Card</option>
+                        <option value="wallet">👛 Wallet</option>
+                        <option value="credit">📝 Credit</option>
                         <option value="cheque">📜 {t('pos.cheque')}</option>
                         <option value="upi">📲 {t('pos.bankTransfer')}</option>
                       </select>
@@ -5426,7 +5735,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         <input
                           type="number"
                           step="1"
-                          placeholder="Amount"
+                          placeholder={p.method === 'credit' ? '0 (On Credit)' : 'Amount'}
                           value={p.amount === 0 ? '' : (p.amount ?? '')}
                           onFocus={(e) => e.target.select()}
                           onChange={(e) => updatePaymentRow(idx, 'amount', e.target.value)}
@@ -5441,8 +5750,8 @@ export const POSView: React.FC<POSViewProps> = ({
                       )}
                     </div>
 
-                    {/* Reference info for cheque / M-Pesa / UPI */}
-                    {['cheque', 'mpesa', 'upi', 'credit_card'].includes(p.method) && (
+                    {/* Reference info for cheque / M-Pesa / UPI / Card / Credit */}
+                    {['cheque', 'mpesa', 'upi', 'credit_card', 'credit'].includes(p.method) && (
                       <input
                         type="text"
                         placeholder={`Reference / M-Pesa Code / Auth # for ${p.method.toUpperCase()}`}
@@ -5491,9 +5800,20 @@ export const POSView: React.FC<POSViewProps> = ({
                         type="number"
                         min={0}
                         value={paymentDiscountAmount === 0 ? '' : paymentDiscountAmount}
-                        onChange={(e) =>
-                          setPaymentDiscountAmount(Math.max(0, parseFloat(e.target.value) || 0))
-                        }
+                        onChange={(e) => {
+                          const num = Math.max(0, parseFloat(e.target.value) || 0);
+                          const pctEquiv = afterDiscountAmount > 0 ? (num / afterDiscountAmount) * 100 : 0;
+                          if (pctEquiv > 10 && !canGiveUnlimitedDiscounts) {
+                            setPendingDiscountOverride({ kind: 'payment', mode: 'fixed', value: num });
+                            setSupervisorDiscountMode('fixed');
+                            setTempDiscountVal(num);
+                            setAdminPinInput('');
+                            setAdminAuthError('');
+                            setShowAdminDiscountAuthModal(true);
+                            return;
+                          }
+                          setPaymentDiscountAmount(num);
+                        }}
                         placeholder="0"
                         className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-amber-300 focus:outline-none focus:border-amber-500"
                       />
@@ -6117,7 +6437,9 @@ export const POSView: React.FC<POSViewProps> = ({
                   <Lock className="w-3.5 h-3.5" /> Security Policy Enforcement:
                 </p>
                 <p className="text-[11px] text-slate-300">
-                  Only store Administrators can authorize price discounts on sales. Please enter an Admin 4-Digit Security PIN.
+                  {pendingDiscountOverride
+                    ? 'Discounts above 10% require Supervisor PIN authorization from a role with Unlimited Discount permission.'
+                    : 'Only authorized supervisors can override discount restrictions on sales. Please enter an authorized PIN.'}
                 </p>
               </div>
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { OnlineOrder, OfferDeal, StoreLocation, Customer, Product } from '../../types';
 import {
   ShoppingBag,
@@ -35,6 +35,7 @@ interface OnlineOrdersManagerViewProps {
   customers?: Customer[];
   products?: Product[];
   activeStore?: StoreLocation;
+  activeCloudStoreId?: string;
   onUpdateOrderStatus: (orderId: string, status: OnlineOrder['orderStatus']) => void;
   onAddOffer: (offer: Omit<OfferDeal, 'id'>) => void;
   onToggleOffer: (offerId: string) => void;
@@ -49,6 +50,7 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
   customers = [],
   products = [],
   activeStore = stores[0],
+  activeCloudStoreId,
   onUpdateOrderStatus,
   onAddOffer,
   onToggleOffer,
@@ -59,34 +61,52 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
   const VALID_ONLINE_TABS = ['orders', 'offers', 'whatsapp'] as const;
   type OnlineTab = (typeof VALID_ONLINE_TABS)[number];
 
+  const storeScope = (activeCloudStoreId || activeStore?.id || 'default').trim() || 'default';
+  const isDefaultScope =
+    storeScope === 'default' ||
+    storeScope === 'store-main' ||
+    storeScope === 'rofani-pos' ||
+    storeScope === activeStore?.id;
+  const scopedKey = (base: string) => (isDefaultScope ? base : `${base}_${storeScope}`);
+
   const [activeTab, setActiveTab] = useState<OnlineTab>(() =>
-    safeGetJSON<OnlineTab>('retail_pos_online_active_tab', 'orders', (val) => VALID_ONLINE_TABS.includes(val))
+    safeGetJSON<OnlineTab>(scopedKey('retail_pos_online_active_tab'), 'orders', (val) => VALID_ONLINE_TABS.includes(val))
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_online_active_tab', activeTab);
-  }, [activeTab]);
+    safeSetJSON(scopedKey('retail_pos_online_active_tab'), activeTab);
+  }, [activeTab, storeScope]);
 
   // Orders filters
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_order_status_filter', 'All', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedKey('retail_pos_order_status_filter'), 'All', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_order_status_filter', orderStatusFilter);
-  }, [orderStatusFilter]);
+    safeSetJSON(scopedKey('retail_pos_order_status_filter'), orderStatusFilter);
+  }, [orderStatusFilter, storeScope]);
 
   const [orderStoreFilter, setOrderStoreFilter] = useState<string>(() =>
-    safeGetJSON<string>('retail_pos_order_store_filter', 'All', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedKey('retail_pos_order_store_filter'), 'All', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_order_store_filter', orderStoreFilter);
-  }, [orderStoreFilter]);
+    safeSetJSON(scopedKey('retail_pos_order_store_filter'), orderStoreFilter);
+  }, [orderStoreFilter, storeScope]);
 
   const [orderSearch, setOrderSearch] = useState(() =>
-    safeGetJSON<string>('retail_pos_order_search', '', (val) => typeof val === 'string')
+    safeGetJSON<string>(scopedKey('retail_pos_order_search'), '', (val) => typeof val === 'string')
   );
   useEffect(() => {
-    safeSetJSON('retail_pos_order_search', orderSearch);
-  }, [orderSearch]);
+    safeSetJSON(scopedKey('retail_pos_order_search'), orderSearch);
+  }, [orderSearch, storeScope]);
+
+  const prevScopeRef = useRef(storeScope);
+  useEffect(() => {
+    if (prevScopeRef.current === storeScope) return;
+    prevScopeRef.current = storeScope;
+    setActiveTab(safeGetJSON<OnlineTab>(scopedKey('retail_pos_online_active_tab'), 'orders', (val) => VALID_ONLINE_TABS.includes(val)));
+    setOrderStatusFilter(safeGetJSON<string>(scopedKey('retail_pos_order_status_filter'), 'All', (val) => typeof val === 'string'));
+    setOrderStoreFilter(safeGetJSON<string>(scopedKey('retail_pos_order_store_filter'), 'All', (val) => typeof val === 'string'));
+    setOrderSearch(safeGetJSON<string>(scopedKey('retail_pos_order_search'), '', (val) => typeof val === 'string'));
+  }, [storeScope]);
 
   // New Offer Form modal
   const [showOfferModal, setShowOfferModal] = useState(false);

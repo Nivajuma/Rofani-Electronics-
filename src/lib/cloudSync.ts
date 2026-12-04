@@ -18,6 +18,7 @@ import {
   db,
   auth,
   firebaseConfig,
+  MANAGED_FIRESTORE_DATABASE_ID,
   handleFirestoreError,
   OperationType,
   isQuotaExceededError,
@@ -80,6 +81,11 @@ import {
   EtimsComplianceConfig,
   BusinessTypeId,
   ShopFeaturesConfig,
+  OfferDeal,
+  StockCountAudit,
+  BadStockRecord,
+  PurchaseOrder,
+  PurchaseReturnRecord,
 } from '../types';
 
 const DEFAULT_FIRESTORE_WRITE_TIMEOUT_MS = 18000;
@@ -897,8 +903,8 @@ export async function deleteProductFromCloud(productId: string, storeId?: string
       firebaseConfig.apiKey
     ) {
       try {
-        const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
-        const endpointDbId = dbId === '(default)' ? '(default)' : encodeURIComponent(dbId);
+        const dbId = firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID;
+        const endpointDbId = encodeURIComponent(dbId);
         const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
           firebaseConfig.projectId
         )}/databases/${endpointDbId}/documents/${encodeRestDocumentPath(path)}?key=${encodeURIComponent(
@@ -1011,8 +1017,8 @@ async function fetchCollectionViaRest<T extends { id: string }>(
     throw new Error('Firebase project configuration is missing.');
   }
 
-  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const endpointDbId = dbId === '(default)' ? '(default)' : encodeURIComponent(dbId);
+  const dbId = firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID;
+  const endpointDbId = encodeURIComponent(dbId);
   const headers: Record<string, string> = {};
   if (!auth.currentUser) {
     throw new Error('Firebase Auth session not active for Cloud REST read.');
@@ -1307,8 +1313,8 @@ async function commitChunkViaRest<T extends { id: string }>(
     throw new Error('Firebase project configuration is missing for cloud sync.');
   }
 
-  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const endpointDbId = dbId === '(default)' ? '(default)' : encodeURIComponent(dbId);
+  const dbId = firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID;
+  const endpointDbId = encodeURIComponent(dbId);
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId
   )}/databases/${endpointDbId}/documents:commit?key=${encodeURIComponent(
@@ -5188,6 +5194,306 @@ export async function saveCustomerReturnToCloud(
   }
 }
 
+// ---------------- INVENTORY OFFERS, STOCK COUNT AUDITS & BAD STOCK SYNC ----------------
+
+export async function fetchInventoryLedgersFromCloud(
+  storeId?: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<{
+  offers: OfferDeal[];
+  stockAudits: StockCountAudit[];
+  badStockRecords: BadStockRecord[];
+}> {
+  const sid = resolveCloudStoreId(storeId);
+  const localOffers = readCachedLocalArray<OfferDeal>('retail_pos_offers', sid);
+  const localAudits = readCachedLocalArray<StockCountAudit>('retail_pos_stock_audits', sid);
+  const localBadStock = readCachedLocalArray<BadStockRecord>('retail_pos_bad_stock', sid);
+
+  if (
+    !options?.forceRefresh &&
+    (hasFetchedThisSession(sid, 'inventory_ledgers') ||
+      hasLocalCacheMarker(sid, 'inventory_ledgers'))
+  ) {
+    return {
+      offers: localOffers,
+      stockAudits: localAudits,
+      badStockRecords: localBadStock,
+    };
+  }
+
+  const fetchOpts: CloudFetchOptions = {
+    forceRefresh: options?.forceRefresh,
+    bypassQuotaLock: options?.bypassQuotaLock,
+    maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
+    limitCount: 150,
+  };
+
+  const [offers, stockAudits, badStockRecords] = await Promise.all([
+    fetchCachedStoreCollection<OfferDeal>(
+      'offers',
+      'retail_pos_offers',
+      'fetching store promotional offers from Cloud Firestore',
+      sid,
+      fetchOpts
+    ).catch(() => localOffers),
+    fetchCachedStoreCollection<StockCountAudit>(
+      'stock_count_audits',
+      'retail_pos_stock_audits',
+      'fetching physical stock count audits from Cloud Firestore',
+      sid,
+      fetchOpts
+    ).catch(() => localAudits),
+    fetchCachedStoreCollection<BadStockRecord>(
+      'bad_stock',
+      'retail_pos_bad_stock',
+      'fetching bad and damaged stock records from Cloud Firestore',
+      sid,
+      fetchOpts
+    ).catch(() => localBadStock),
+  ]);
+
+  markFetchedThisSession(sid, 'inventory_ledgers');
+  markLocalCachePresent(sid, 'inventory_ledgers');
+  return { offers, stockAudits, badStockRecords };
+}
+
+export async function saveOfferToCloud(offer: OfferDeal, storeId?: string): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('offers', sid)}/${offer.id}`;
+  const stamped: OfferDeal = {
+    ...offer,
+    storeId: offer.storeId || sid,
+    updatedAt: offer.updatedAt || new Date().toISOString(),
+  };
+  try {
+    const docRef = getScopedDocRef('offers', offer.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, cleanForFirestore(stamped), { merge: true }),
+      `saving offer ${offer.code || offer.id}`
+    );
+    upsertCachedCollectionItem(sid, 'offers', stamped);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function deleteOfferFromCloud(offerId: string, storeId?: string): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('offers', sid)}/${offerId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(getScopedDocRef('offers', offerId, sid)),
+      `deleting offer ${offerId}`
+    );
+    removeCachedCollectionItem(sid, 'offers', offerId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
+export async function saveStockCountAuditToCloud(
+  audit: StockCountAudit,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('stock_count_audits', sid)}/${audit.id}`;
+  const stamped: StockCountAudit = {
+    ...audit,
+    updatedAt: audit.updatedAt || new Date().toISOString(),
+  };
+  try {
+    const docRef = getScopedDocRef('stock_count_audits', audit.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, cleanForFirestore(stamped), { merge: true }),
+      `saving stock count audit ${audit.id}`
+    );
+    upsertCachedCollectionItem(sid, 'stock_count_audits', stamped);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function saveBadStockRecordToCloud(
+  record: BadStockRecord,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('bad_stock', sid)}/${record.id}`;
+  const stamped: BadStockRecord = {
+    ...record,
+    storeId: record.storeId || sid,
+    updatedAt: record.updatedAt || new Date().toISOString(),
+  };
+  try {
+    const docRef = getScopedDocRef('bad_stock', record.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, cleanForFirestore(stamped), { merge: true }),
+      `saving bad stock record ${record.productName || record.id}`
+    );
+    upsertCachedCollectionItem(sid, 'bad_stock', stamped);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function deleteBadStockRecordFromCloud(
+  recordId: string,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('bad_stock', sid)}/${recordId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(getScopedDocRef('bad_stock', recordId, sid)),
+      `deleting bad stock record ${recordId}`
+    );
+    removeCachedCollectionItem(sid, 'bad_stock', recordId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
+// ---------------- PURCHASING (PURCHASE ORDERS, BILLS & DEBIT NOTE RETURNS) SYNC ----------------
+
+export async function fetchPurchaseLedgersFromCloud(
+  storeId?: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<{
+  purchaseOrders: PurchaseOrder[];
+  purchaseReturns: PurchaseReturnRecord[];
+}> {
+  const sid = resolveCloudStoreId(storeId);
+  const localOrders = readCachedLocalArray<PurchaseOrder>('retail_pos_purchase_orders', sid);
+  const localReturns = readCachedLocalArray<PurchaseReturnRecord>('retail_pos_purchase_returns', sid);
+
+  if (
+    !options?.forceRefresh &&
+    (hasFetchedThisSession(sid, 'purchase_ledgers') ||
+      hasLocalCacheMarker(sid, 'purchase_ledgers'))
+  ) {
+    return {
+      purchaseOrders: localOrders,
+      purchaseReturns: localReturns,
+    };
+  }
+
+  const fetchOpts: CloudFetchOptions = {
+    forceRefresh: options?.forceRefresh,
+    bypassQuotaLock: options?.bypassQuotaLock,
+    maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
+    limitCount: 200,
+  };
+
+  const [purchaseOrders, purchaseReturns] = await Promise.all([
+    fetchCachedStoreCollection<PurchaseOrder>(
+      'purchase_orders',
+      'retail_pos_purchase_orders',
+      'fetching purchase orders & bills from Cloud Firestore',
+      sid,
+      fetchOpts
+    ).catch(() => localOrders),
+    fetchCachedStoreCollection<PurchaseReturnRecord>(
+      'purchase_returns',
+      'retail_pos_purchase_returns',
+      'fetching purchase return debit notes from Cloud Firestore',
+      sid,
+      fetchOpts
+    ).catch(() => localReturns),
+  ]);
+
+  markFetchedThisSession(sid, 'purchase_ledgers');
+  markLocalCachePresent(sid, 'purchase_ledgers');
+  return { purchaseOrders, purchaseReturns };
+}
+
+export async function savePurchaseOrderToCloud(
+  order: PurchaseOrder,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('purchase_orders', sid)}/${order.id}`;
+  const stamped: PurchaseOrder = {
+    ...order,
+    updatedAt: order.updatedAt || new Date().toISOString(),
+  };
+  try {
+    const docRef = getScopedDocRef('purchase_orders', order.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, cleanForFirestore(stamped), { merge: true }),
+      `saving purchase order ${order.poNumber || order.id}`
+    );
+    upsertCachedCollectionItem(sid, 'purchase_orders', stamped);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function deletePurchaseOrderFromCloud(
+  orderId: string,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('purchase_orders', sid)}/${orderId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(getScopedDocRef('purchase_orders', orderId, sid)),
+      `deleting purchase order ${orderId}`
+    );
+    removeCachedCollectionItem(sid, 'purchase_orders', orderId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
+export async function savePurchaseReturnToCloud(
+  ret: PurchaseReturnRecord,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('purchase_returns', sid)}/${ret.id}`;
+  const stamped: PurchaseReturnRecord = {
+    ...ret,
+    storeId: ret.storeId || sid,
+    updatedAt: ret.updatedAt || new Date().toISOString(),
+  };
+  try {
+    const docRef = getScopedDocRef('purchase_returns', ret.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, cleanForFirestore(stamped), { merge: true }),
+      `saving purchase return ${ret.debitNoteNumber || ret.id}`
+    );
+    upsertCachedCollectionItem(sid, 'purchase_returns', stamped);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function deletePurchaseReturnFromCloud(
+  returnId: string,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('purchase_returns', sid)}/${returnId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(getScopedDocRef('purchase_returns', returnId, sid)),
+      `deleting purchase return ${returnId}`
+    );
+    removeCachedCollectionItem(sid, 'purchase_returns', returnId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
 // ---------------- KRA ETIMS VSCU CONFIGURATION SYNC ----------------
 
 const ETIMS_CONFIG_CACHE_PREFIX = 'rofani_etims_config_cloud_';
@@ -5433,6 +5739,11 @@ const ISOLATED_STORE_SUBCOLLECTIONS = [
   'settings',
   'subscription_payments',
   'referral_rewards',
+  'offers',
+  'stock_count_audits',
+  'bad_stock',
+  'purchase_orders',
+  'purchase_returns',
 ] as const;
 
 export async function deleteIsolatedStoreFromCloud(

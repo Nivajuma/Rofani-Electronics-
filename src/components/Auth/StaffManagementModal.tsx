@@ -151,6 +151,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
 
   // New Worker Form State
   const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
+  const [accountType, setAccountType] = useState('Cashier');
   const [role, setRole] = useState<Role>('Cashier');
   const [addRoles, setAddRoles] = useState<Role[]>(['Cashier']);
   const [phone, setPhone] = useState('');
@@ -277,6 +279,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
 
   const handleOpenAddModal = () => {
     setName('');
+    setUsername('');
+    setAccountType('Cashier');
     setRole('Cashier');
     setAddRoles(['Cashier']);
     setPhone('');
@@ -319,13 +323,14 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
       return;
     }
 
-    // Check duplicate PIN
+    // Check duplicate PIN - warn clearly with non-blocking feedback if needed
     const duplicatePinUser = users.find((u) => u.pin === trimmedPin);
     if (duplicatePinUser) {
-      const confirmUse = window.confirm(
-        `Security Notice: PIN "${trimmedPin}" is already used by ${duplicatePinUser.name}. Do you want to use it anyway? (Click Cancel to generate a unique PIN)`
+      showNotification(
+        `PIN "${trimmedPin}" is already used by ${duplicatePinUser.name}. Please choose a unique PIN.`,
+        'error'
       );
-      if (!confirmUse) return;
+      return;
     }
 
     const cleanRoles = addRoles.filter((r) => r !== 'Custom');
@@ -335,9 +340,14 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
       ? cleanRoles[0]
       : role || 'Custom';
     const combinedPerms = getCombinedPermissionsForRoles(cleanRoles);
+    const derivedUsername =
+      username.trim() ||
+      name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '');
     const newUser: User = {
       id: `usr-${Date.now()}`,
       name: name.trim(),
+      username: derivedUsername || undefined,
+      accountType: accountType.trim() || resolvedPrimaryRole,
       role: resolvedPrimaryRole,
       roles: cleanRoles,
       assignedRoles: cleanRoles,
@@ -431,13 +441,15 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         const matchName = u.name?.toLowerCase().includes(q);
+        const matchUsername = u.username?.toLowerCase().includes(q);
+        const matchAccountType = u.accountType?.toLowerCase().includes(q);
         const roles = getUserRoles(u);
         const matchRole = roles.some((r) => r.toLowerCase().includes(q));
         const matchEmail = u.email?.toLowerCase().includes(q);
         const matchPhone = u.phone?.toLowerCase().includes(q);
         const matchDept = u.department?.toLowerCase().includes(q);
         const matchPin = u.pin?.includes(q);
-        if (!matchName && !matchRole && !matchEmail && !matchPhone && !matchDept && !matchPin) {
+        if (!matchName && !matchUsername && !matchAccountType && !matchRole && !matchEmail && !matchPhone && !matchDept && !matchPin) {
           return false;
         }
       }
@@ -506,7 +518,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
     }
     const updatedUser = assignAll21RolesToWorker(targetUser);
     onUpdateUser(updatedUser);
-    showNotification(`Assigned all 21 functional capability roles to ${targetUser.name}!`, 'success');
+    showNotification(`Assigned all ${PERMISSION_DEFINITIONS.length} functional capability roles to ${targetUser.name}!`, 'success');
   };
 
   const handleQuickAssignRole = (targetUser: User, newRole: Role) => {
@@ -967,8 +979,18 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                           />
                         </div>
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-extrabold text-slate-100 text-sm">{u.name}</span>
+                            {u.username && (
+                              <span className="bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-mono px-1.5 py-0.2 rounded">
+                                @{u.username}
+                              </span>
+                            )}
+                            {u.accountType && (
+                              <span className="bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold px-1.5 py-0.2 rounded">
+                                {u.accountType}
+                              </span>
+                            )}
                             {isCurrent && (
                               <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[9px] font-bold px-1.5 py-0.2 rounded font-mono">
                                 YOU (LOGGED IN)
@@ -1136,7 +1158,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             <span className="text-slate-400">Total Active Roles:</span>
                             <span className="font-mono font-bold text-emerald-300">
-                              {activeCount} / 21 Capabilities
+                              {activeCount} / {PERMISSION_DEFINITIONS.length} Capabilities
                             </span>
                           </div>
                           <button
@@ -1332,6 +1354,36 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                       <option value="Admin">Admin (Full System Access)</option>
                       <option value="Custom">Custom Permissions</option>
                     </select>
+                  </div>
+                </div>
+
+                {/* Account Type & Username */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">Account Type</label>
+                    <select
+                      value={accountType}
+                      onChange={(e) => setAccountType(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500 font-semibold"
+                    >
+                      <option value="Cashier">Cashier</option>
+                      <option value="Attendant">Attendant</option>
+                      <option value="Sales Rep">Sales Rep</option>
+                      <option value="Storekeeper">Storekeeper</option>
+                      <option value="Manager">Manager</option>
+                      <option value="Admin">Admin</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">Username (Sign-In ID)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. mary.w"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-sky-500"
+                    />
                   </div>
                 </div>
 
@@ -1610,6 +1662,36 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                   </div>
                 </div>
 
+                {/* Account Type & Username */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">Account Type</label>
+                    <select
+                      value={editingUser.accountType || editingUser.role || 'Cashier'}
+                      onChange={(e) => setEditingUser({ ...editingUser, accountType: e.target.value })}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500 font-semibold"
+                    >
+                      <option value="Cashier">Cashier</option>
+                      <option value="Attendant">Attendant</option>
+                      <option value="Sales Rep">Sales Rep</option>
+                      <option value="Storekeeper">Storekeeper</option>
+                      <option value="Manager">Manager</option>
+                      <option value="Admin">Admin</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">Username (Sign-In ID)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. mary.w"
+                      value={editingUser.username || ''}
+                      onChange={(e) => setEditingUser({ ...editingUser, username: e.target.value })}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+                </div>
+
                 {/* Redesigned Assigned Roles & Categorized Permissions */}
                 <AssignedRolesPermissionsSection
                   roles={getUserRoles(editingUser)}
@@ -1752,7 +1834,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                     <div>
                       <div className="text-xs font-bold text-slate-200">Flexible Roles & Permissions</div>
                       <div className="text-[11px] text-slate-400">
-                        {Object.values(getWorkerPermissions(editingUser)).filter(Boolean).length} / 21 granular permissions currently active
+                        {Object.values(getWorkerPermissions(editingUser)).filter(Boolean).length} / {PERMISSION_DEFINITIONS.length} granular permissions currently active
                       </div>
                     </div>
                   </div>
@@ -1766,7 +1848,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                     className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3.5 py-1.5 rounded-xl transition flex items-center gap-1.5 shadow-md shadow-emerald-600/20"
                   >
                     <Sliders className="w-3.5 h-3.5" />
-                    <span>Customize 21 Roles</span>
+                    <span>Customize {PERMISSION_DEFINITIONS.length} Roles</span>
                   </button>
                 </div>
 

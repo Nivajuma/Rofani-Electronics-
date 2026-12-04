@@ -32,6 +32,7 @@ interface ShopFeaturesPanelProps {
   onSaveFeatures: (next: ShopFeaturesConfig) => Promise<void> | void;
   onNotify?: (msg: string) => void;
   defaultExpanded?: boolean;
+  externalExpanded?: boolean | null;
 }
 
 export const ShopFeaturesPanel: React.FC<ShopFeaturesPanelProps> = ({
@@ -42,8 +43,15 @@ export const ShopFeaturesPanel: React.FC<ShopFeaturesPanelProps> = ({
   onSaveFeatures,
   onNotify,
   defaultExpanded = true,
+  externalExpanded = null,
 }) => {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
+
+  useEffect(() => {
+    if (externalExpanded !== null && externalExpanded !== undefined) {
+      setIsExpanded(externalExpanded);
+    }
+  }, [externalExpanded]);
   const [localSearch, setLocalSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<
     'All' | ShopFeatureDefinition['category']

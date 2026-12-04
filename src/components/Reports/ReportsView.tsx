@@ -72,6 +72,29 @@ import {
   exportKRATaxReportPDF,
   exportReceiptPDF,
 } from '../../utils/pdfGenerator';
+import { hasWorkerPermission } from '../../utils/permissions';
+import { ReceiptModal } from '../POS/ReceiptModal';
+
+const formatReportPaymentMethod = (method?: string): string => {
+  switch (method) {
+    case 'mpesa':
+      return 'M-Pesa';
+    case 'credit_card':
+      return 'Card';
+    case 'wallet':
+      return 'Wallet';
+    case 'credit':
+      return 'Credit';
+    case 'cheque':
+      return 'Cheque';
+    case 'upi':
+      return 'Bank Transfer';
+    case 'cash':
+      return 'Cash';
+    default:
+      return method || 'Cash';
+  }
+};
 
 interface ReportsViewProps {
   transactions: Transaction[];
@@ -82,6 +105,7 @@ interface ReportsViewProps {
   purchaseOrders?: PurchaseOrder[];
   customerReturns?: CustomerReturnRecord[];
   auditLogs?: any[];
+  currentUser?: User;
   onBack?: () => void;
   onUpdateTransaction?: (updatedTx: Transaction, updatedProducts: Product[]) => void;
   onDeleteTransaction?: (txId: string, updatedProducts: Product[]) => void;
@@ -115,6 +139,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   purchaseOrders = [],
   customerReturns = [],
   auditLogs = [],
+  currentUser,
   onBack,
   onUpdateTransaction,
   onDeleteTransaction,
@@ -136,6 +161,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [txSettings] = useTransactionSettings(activeStoreId);
   const [shopFeatures] = useShopFeatures(activeStoreId);
   const isTaxFeatureEnabled = Boolean(shopFeatures.enableTax);
+  const canViewTotalSales = !currentUser || hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
+  const canReprint = !currentUser || hasWorkerPermission(currentUser, 'canReprintReceipt');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedReport, setSelectedReport] = useState<ReportItem | null>(null);
   const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
@@ -151,6 +178,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [selectedProductAudit, setSelectedProductAudit] = useState<Product | null>(null);
   const [selectedPartyLedger, setSelectedPartyLedger] = useState<any | null>(null);
   const [selectedTransactionDetail, setSelectedTransactionDetail] = useState<Transaction | null>(null);
+  const [reprintPreviewTx, setReprintPreviewTx] = useState<Transaction | null>(null);
+  const [pendingReprintTx, setPendingReprintTx] = useState<Transaction | null>(null);
+  const [reprintPinInput, setReprintPinInput] = useState('');
+  const [reprintPinError, setReprintPinError] = useState('');
   const [selectedMetricDetail, setSelectedMetricDetail] = useState<'revenue' | 'profit' | 'discounts' | 'netprofit' | null>(null);
 
   // New Date Drill-Down States for Sales & Purchase Reports
@@ -1514,7 +1545,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="grid grid-cols-3 gap-3">
                   <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-400 font-semibold">Total Revenue</div>
-                    <div className="text-base font-extrabold text-blue-400 font-mono">{formatMoney(reportData.totalRev)}</div>
+                    <div className="text-base font-extrabold text-blue-400 font-mono">
+                      {canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden (Restricted)'}
+                    </div>
                   </div>
                   <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-400 font-semibold">Transactions Count</div>
@@ -1551,7 +1584,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             </div>
                             <div className="text-slate-300 text-center font-bold">{group.totalCount} Transactions</div>
                             <div className="text-right font-extrabold text-blue-400 flex items-center justify-end gap-2">
-                              <span>{formatMoney(group.totalRev)}</span>
+                              <span>{canViewTotalSales ? formatMoney(group.totalRev) : 'Hidden'}</span>
                               <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-0.5 transition-transform" />
                             </div>
                           </div>
@@ -1926,7 +1959,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <span className="text-[10px] text-blue-600 font-bold group-hover:underline">Tap &gt;</span>
                     </div>
                     <div className="text-base font-extrabold text-blue-600 font-mono">
-                      {formatMoney(reportData.totalRev, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {canViewTotalSales
+                        ? formatMoney(reportData.totalRev, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                        : 'Hidden (Restricted)'}
                     </div>
                     <div className="text-[10px] text-slate-400">{reportData.txCount} transactions</div>
                   </div>
@@ -2044,7 +2079,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                   </span>
                                 </div>
                                 <div className="text-[10px] text-slate-500">
-                                  {tx.customerName || 'Walk-in'} • {new Date(tx.date).toLocaleDateString()} • <span className="uppercase font-semibold">{tx.paymentMethod}</span>
+                                  {tx.customerName || 'Walk-in'} • {new Date(tx.date).toLocaleDateString()} • <span className="font-semibold">{formatReportPaymentMethod(tx.paymentMethod)}</span>
                                 </div>
                               </div>
                               <div className="flex items-center gap-3">
@@ -2304,7 +2339,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2 font-mono text-xs w-full">
               <div className="flex justify-between text-slate-600">
                 <span>Payment Mode:</span>
-                <span className="font-bold uppercase text-slate-800">{selectedTransactionDetail.paymentMethod}</span>
+                <span className="font-bold text-slate-800">{formatReportPaymentMethod(selectedTransactionDetail.paymentMethod)}</span>
               </div>
               <div className="flex justify-between text-slate-600">
                 <span>Amount Paid:</span>
@@ -2321,12 +2356,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => {
-                  triggerToast(`🖨️ Reprinting receipt ${selectedTransactionDetail.receiptNumber}...`);
+                  if (canReprint) {
+                    setReprintPreviewTx(selectedTransactionDetail);
+                  } else {
+                    setPendingReprintTx(selectedTransactionDetail);
+                    setReprintPinInput('');
+                    setReprintPinError('');
+                  }
                 }}
-                className="px-3.5 py-1.5 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
+                className={`px-3.5 py-1.5 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm ${
+                  canReprint
+                    ? 'bg-purple-600 hover:bg-purple-500 text-white'
+                    : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                }`}
+                title={canReprint ? 'Reprint or download this receipt' : 'Supervisor PIN required to reprint receipts'}
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Reprint</span>
+                {canReprint ? <Printer className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                <span>{canReprint ? 'Reprint' : 'Reprint (Locked)'}</span>
               </button>
               <button
                 onClick={() => {
@@ -2393,14 +2439,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3 font-mono w-full">
               {selectedMetricDetail === 'revenue' && (
                 <>
-                  <div className="flex justify-between"><span>Cash Collected:</span><span className="font-bold text-emerald-600">{formatMoney(reportData.totalCollected)}</span></div>
-                  <div className="flex justify-between"><span>Credit / Balance Due:</span><span className="font-bold text-amber-600">{formatMoney(reportData.totalBalance)}</span></div>
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Total Revenue:</span><span className="text-blue-600">{formatMoney(reportData.totalRev)}</span></div>
+                  <div className="flex justify-between"><span>Cash Collected:</span><span className="font-bold text-emerald-600">{canViewTotalSales ? formatMoney(reportData.totalCollected) : 'Hidden'}</span></div>
+                  <div className="flex justify-between"><span>Credit / Balance Due:</span><span className="font-bold text-amber-600">{canViewTotalSales ? formatMoney(reportData.totalBalance) : 'Hidden'}</span></div>
+                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Total Revenue:</span><span className="text-blue-600">{canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden (Restricted)'}</span></div>
                 </>
               )}
               {selectedMetricDetail === 'profit' && (
                 <>
-                  <div className="flex justify-between"><span>Total Revenue:</span><span className="font-bold text-blue-600">{formatMoney(reportData.totalRev)}</span></div>
+                  <div className="flex justify-between"><span>Total Revenue:</span><span className="font-bold text-blue-600">{canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden'}</span></div>
                   <div className="flex justify-between"><span>Cost of Goods Sold (COGS):</span><span className="font-bold text-rose-600">- {formatMoney(reportData.totalCogs)}</span></div>
                   <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Gross Profit Margin:</span><span className="text-emerald-600">{formatMoney(reportData.grossProfit)}</span></div>
                 </>
@@ -2483,7 +2529,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div>
                   <div className="text-[11px] text-slate-400 font-semibold">Total Sales for this Date</div>
                   <div className="font-extrabold text-blue-400 font-mono text-base">
-                    {formatMoney(totalDateRevenue, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {canViewTotalSales
+                      ? formatMoney(totalDateRevenue, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                      : 'Hidden (Restricted)'}
                   </div>
                 </div>
                 <div className="text-[11px] text-slate-400 font-mono">
@@ -3092,6 +3140,83 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           }
         }}
       />
+
+      {pendingReprintTx && (
+        <div className="fixed inset-0 z-[130] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-sm shadow-2xl p-5 space-y-4 text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2 text-amber-400">
+                <Lock className="w-4 h-4" />
+                <h4 className="font-bold text-sm">Supervisor Approval to Reprint</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingReprintTx(null)}
+                className="text-slate-400 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300">
+              Your role does not have receipt reprint permission. Enter a Manager/Admin PIN with reprint rights to open receipt <span className="font-mono font-bold text-white">{pendingReprintTx.receiptNumber}</span>.
+            </p>
+            <input
+              type="password"
+              value={reprintPinInput}
+              onChange={(e) => {
+                setReprintPinInput(e.target.value);
+                setReprintPinError('');
+              }}
+              placeholder="Enter Supervisor PIN..."
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-center font-mono text-sm text-white tracking-widest focus:outline-none focus:border-amber-400"
+            />
+            {reprintPinError && (
+              <div className="text-[11px] text-rose-400 font-semibold">{reprintPinError}</div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingReprintTx(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const pin = reprintPinInput.trim();
+                  const authorized =
+                    (masterPin && pin === masterPin) ||
+                    allUsers.some((u) => hasWorkerPermission(u, 'canReprintReceipt') && u.pin === pin);
+                  if (!authorized) {
+                    setReprintPinError('Invalid PIN or role lacks reprint permission.');
+                    return;
+                  }
+                  const targetTx = pendingReprintTx;
+                  setPendingReprintTx(null);
+                  setReprintPreviewTx(targetTx);
+                }}
+                className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Authorize Reprint
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reprintPreviewTx && (
+        <ReceiptModal
+          transaction={reprintPreviewTx}
+          storeName={storeName}
+          activeStoreId={activeStoreId}
+          storeKraPin={storeKraPin}
+          shopFeatures={shopFeatures}
+          canReprint={true}
+          isReprint={true}
+          onClose={() => setReprintPreviewTx(null)}
+        />
+      )}
     </div>
   );
 };

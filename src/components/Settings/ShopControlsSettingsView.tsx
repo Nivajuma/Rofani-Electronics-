@@ -190,6 +190,7 @@ export const ShopControlsSettingsView: React.FC<ShopControlsSettingsViewProps> =
     desc: string;
   }> = [
     { key: 'cashInHand', label: 'Cash in Hand', desc: 'Live cash register position for today' },
+    { key: 'toPay', label: 'To Pay', desc: 'Outstanding supplier balances & bills payable' },
     { key: 'toReceiveCredit', label: 'To Receive / Credit', desc: 'Total unpaid customer balances due' },
     { key: 'todaysSales', label: "Today's Sales", desc: 'Gross sales total and receipt count today' },
     { key: 'todaysStockIn', label: "Today's Stock-In", desc: 'Inventory restock value and units added today' },
@@ -394,6 +395,7 @@ export const ShopControlsSettingsView: React.FC<ShopControlsSettingsViewProps> =
                       ...settings,
                       homepageSummaryCards: {
                         cashInHand: true,
+                        toPay: false,
                         toReceiveCredit: false,
                         todaysSales: true,
                         todaysStockIn: false,

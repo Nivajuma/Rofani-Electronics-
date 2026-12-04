@@ -13,6 +13,7 @@ interface POSProductItemProps {
   showImages?: boolean;
   showBarcode?: boolean;
   priceMode?: 'retail' | 'wholesale';
+  hideStockBalance?: boolean;
 }
 
 const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
@@ -24,6 +25,7 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
   showImages = true,
   showBarcode = true,
   priceMode = 'retail',
+  hideStockBalance = false,
 }) => {
   const { formatMoney } = useCurrency();
   const [imgFailed, setImgFailed] = React.useState(false);
@@ -144,14 +146,16 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
       <td className="p-3 text-center font-mono tabular-nums">
         <span
           className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-            isOutOfStock
+            hideStockBalance
+              ? 'bg-slate-800 text-slate-400 border border-slate-700'
+              : isOutOfStock
               ? 'bg-red-950 text-red-400 border border-red-800'
               : isLowStock
               ? 'bg-amber-950 text-amber-400 border border-amber-800'
               : 'bg-emerald-950 text-emerald-400 border border-emerald-800'
           }`}
         >
-          {isOutOfStock ? '0 stock' : `${p.stockQuantity} ${p.unit}`}
+          {hideStockBalance ? 'Hidden' : isOutOfStock ? '0 stock' : `${p.stockQuantity} ${p.unit}`}
         </span>
       </td>
 
@@ -182,6 +186,7 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
   onAddToCart,
   showImages = true,
   priceMode = 'retail',
+  hideStockBalance = false,
 }) => {
   const { formatMoney } = useCurrency();
   const [imgFailed, setImgFailed] = React.useState(false);
@@ -299,14 +304,16 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
 
         <span
           className={`text-[10px] px-2 py-0.5 rounded-md font-bold font-mono tabular-nums shrink-0 ${
-            isOutOfStock
+            hideStockBalance
+              ? 'bg-slate-900 text-slate-400 border border-slate-700'
+              : isOutOfStock
               ? 'bg-red-950 text-red-400 border border-red-800'
               : isLowStock
               ? 'bg-amber-950 text-amber-400 border border-amber-800'
               : 'bg-emerald-950 text-emerald-400 border border-emerald-800'
           }`}
         >
-          {isOutOfStock ? '0 in stock' : `${p.stockQuantity} ${p.unit}`}
+          {hideStockBalance ? 'Hidden' : isOutOfStock ? '0 in stock' : `${p.stockQuantity} ${p.unit}`}
         </span>
       </div>
     </div>

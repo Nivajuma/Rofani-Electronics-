@@ -24,9 +24,12 @@ import {
   RotateCcw,
   Search,
   MessageCircle,
+  Lock,
+  Database,
   X
 } from 'lucide-react';
 import { INITIAL_STORES } from '../../data/initialData';
+import { firebaseConfig, MANAGED_FIRESTORE_DATABASE_ID } from '../../lib/firebase';
 
 const DEMO_STORE_IDS = ['store-main', 'store-westlands', 'store-mombasa', 'store-online'];
 
@@ -44,6 +47,7 @@ interface StoreManagerModalProps {
   onSelectActiveStore: (id: string) => void;
   onTransferStock: (transfer: Omit<StockTransferRecord, 'id' | 'createdAt' | 'transferNumber'>) => void;
   onUpdateTransferStatus: (transferId: string, status: StockTransferRecord['status']) => void;
+  isShopOwner?: boolean;
 }
 
 export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
@@ -59,7 +63,8 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
   activeStoreId,
   onSelectActiveStore,
   onTransferStock,
-  onUpdateTransferStatus
+  onUpdateTransferStatus,
+  isShopOwner = true
 }) => {
   const [activeTab, setActiveTab] = useState<'outlets' | 'transfers'>(() =>
     safeGetJSON<'outlets' | 'transfers'>('retail_pos_store_mgr_tab', 'outlets', (val) => val === 'outlets' || val === 'transfers')
@@ -172,6 +177,7 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
 
   // Start editing a store
   const handleStartEdit = (s: StoreLocation) => {
+    if (!isShopOwner) return;
     setEditingStore(s);
     setEditName(s.name);
     setEditCode(s.code);
@@ -189,6 +195,7 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
   // Submit edit store
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isShopOwner) return;
     if (!editingStore || !editName.trim()) return;
 
     const updated: StoreLocation = {
@@ -221,6 +228,7 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
   // Submit add store
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isShopOwner) return;
     if (!newStoreName.trim()) return;
 
     onAddStore({
@@ -250,13 +258,14 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
 
   // Confirm delete store
   const handleConfirmDelete = () => {
-    if (!storeToDelete) return;
+    if (!isShopOwner || !storeToDelete) return;
     onDeleteStore(storeToDelete.id);
     setStoreToDelete(null);
   };
 
   // Keep only this store and remove all other demo outlets
   const handleKeepOnlyStore = (storeToKeep: StoreLocation) => {
+    if (!isShopOwner) return;
     stores.forEach((s) => {
       if (s.id !== storeToKeep.id) {
         onDeleteStore(s.id);
@@ -384,7 +393,14 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
-                  {onResetDemoStores && (
+                  {!isShopOwner && (
+                    <span className="px-3 py-1.5 rounded-xl text-[11px] font-bold border border-amber-500/30 bg-amber-500/10 text-amber-300 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Owner Only: Branch Creation &amp; Editing Locked</span>
+                    </span>
+                  )}
+
+                  {isShopOwner && onResetDemoStores && (
                     <button
                       onClick={() => setShowResetDemoConfirm(true)}
                       className="px-3 py-1.5 rounded-xl text-xs font-bold border border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white transition flex items-center gap-1.5"
@@ -409,7 +425,7 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
               </div>
 
               {/* EDIT FORM (Visible when editingStore is set) */}
-              {editingStore && (
+              {isShopOwner && editingStore && (
                 <div className="bg-slate-950 border-2 border-indigo-500/60 p-4 sm:p-5 rounded-2xl space-y-4 shadow-xl animate-in fade-in">
                   <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                     <div className="flex items-center gap-2">
@@ -591,7 +607,7 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
               )}
 
               {/* ADD STORE FORM */}
-              {showAddForm && (
+              {isShopOwner && showAddForm && (
                 <div className="bg-slate-950 border-2 border-sky-500/60 p-4 sm:p-5 rounded-2xl space-y-4 shadow-xl animate-in fade-in">
                   <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                     <h4 className="text-sm font-black text-white flex items-center gap-2">
@@ -721,7 +737,9 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
                       Configured Outlets ({stores.length})
                     </h3>
                     <span className="text-[11px] text-slate-500">
-                      Click "Edit Details" on any outlet to rename or update info
+                      {isShopOwner
+                        ? 'Click "Edit Details" on any outlet to rename or update info'
+                        : 'Select an outlet to switch active POS terminal'}
                     </span>
                   </div>
 
@@ -737,7 +755,7 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
                       />
                     </div>
 
-                    {!showAddForm && !editingStore && (
+                    {isShopOwner && !showAddForm && !editingStore && (
                       <button
                         onClick={() => setShowAddForm(true)}
                         className="bg-sky-600 hover:bg-sky-500 text-white px-3.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition shadow-lg shadow-sky-600/20 cursor-pointer"
@@ -839,15 +857,17 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
 
                         {/* Action Buttons: Edit, Switch, Delete */}
                         <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-800/80">
-                          {/* Edit Details Button */}
-                          <button
-                            onClick={() => handleStartEdit(s)}
-                            className="text-xs px-3 py-1.5 rounded-xl font-bold bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-700/60 text-indigo-300 transition flex items-center gap-1.5 cursor-pointer shadow-sm"
-                            title={`Edit and customize ${s.name}`}
-                          >
-                            <Edit2 className="w-3.5 h-3.5 text-indigo-400" />
-                            <span>Edit Details</span>
-                          </button>
+                          {/* Edit Details Button (Shop Owner Only) */}
+                          {isShopOwner && (
+                            <button
+                              onClick={() => handleStartEdit(s)}
+                              className="text-xs px-3 py-1.5 rounded-xl font-bold bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-700/60 text-indigo-300 transition flex items-center gap-1.5 cursor-pointer shadow-sm"
+                              title={`Edit and customize ${s.name}`}
+                            >
+                              <Edit2 className="w-3.5 h-3.5 text-indigo-400" />
+                              <span>Edit Details</span>
+                            </button>
+                          )}
 
                           {/* Switch Terminal Button */}
                           <button
@@ -861,8 +881,8 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
                             {isSelected ? 'Active Terminal' : 'Switch Terminal'}
                           </button>
 
-                          {/* Delete Store (Available if > 1 stores) */}
-                          {stores.length > 1 && (
+                          {/* Delete Store (Owner Only & Available if > 1 stores) */}
+                          {isShopOwner && stores.length > 1 && (
                             <button
                               onClick={() => setStoreToDelete(s)}
                               className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-xl transition cursor-pointer"
@@ -1100,8 +1120,21 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-slate-950 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-          <span>Active Outlet: <strong className="text-white">{stores.find((s) => s.id === activeStoreId)?.name || 'All'}</strong></span>
+        <div className="p-4 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <span>
+              Active Outlet:{' '}
+              <strong className="text-white">
+                {stores.find((s) => s.id === activeStoreId)?.name || 'All'}
+              </strong>
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-emerald-500/30 text-[10px] font-mono text-emerald-300 max-w-full truncate">
+              <Database className="w-3 h-3 shrink-0 text-emerald-400" />
+              <span className="truncate">
+                DB: {firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID}
+              </span>
+            </span>
+          </div>
           <button
             onClick={onClose}
             className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-xl transition"

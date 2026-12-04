@@ -23,20 +23,24 @@ import {
 import rawConfig from '../../firebase-applet-config.json';
 import { getMappedStoreIdForUid } from '../utils/tenantScope';
 
-// Always use the provisioned Firebase project from firebase-applet-config.json
-// (ignoring stale legacy VITE_FIREBASE_* env overrides if they target a different project).
+export const MANAGED_FIREBASE_PROJECT_ID = 'gen-lang-client-0043475796';
+export const MANAGED_FIRESTORE_DATABASE_ID =
+  'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014';
+
+// Always use the provisioned AI Studio managed Firebase project & named Firestore database
+// (ignoring stale legacy VITE_FIREBASE_* env overrides if they target a different project or (default)).
 const env = (import.meta as any)?.env || {};
 const hasMatchingEnvProject =
-  !env.VITE_FIREBASE_PROJECT_ID || env.VITE_FIREBASE_PROJECT_ID === rawConfig.projectId;
+  !env.VITE_FIREBASE_PROJECT_ID || env.VITE_FIREBASE_PROJECT_ID === MANAGED_FIREBASE_PROJECT_ID;
 
 export const firebaseConfig = {
   apiKey: (hasMatchingEnvProject && (env.VITE_FIREBASE_API_KEY as string)) || rawConfig.apiKey,
   authDomain: (hasMatchingEnvProject && (env.VITE_FIREBASE_AUTH_DOMAIN as string)) || rawConfig.authDomain,
-  projectId: rawConfig.projectId,
+  projectId: MANAGED_FIREBASE_PROJECT_ID,
   storageBucket: (hasMatchingEnvProject && (env.VITE_FIREBASE_STORAGE_BUCKET as string)) || rawConfig.storageBucket,
   messagingSenderId: (hasMatchingEnvProject && (env.VITE_FIREBASE_MESSAGING_SENDER_ID as string)) || rawConfig.messagingSenderId,
   appId: (hasMatchingEnvProject && (env.VITE_FIREBASE_APP_ID as string)) || rawConfig.appId,
-  firestoreDatabaseId: (hasMatchingEnvProject && (env.VITE_FIREBASE_DATABASE_ID as string)) || (rawConfig as any).firestoreDatabaseId,
+  firestoreDatabaseId: MANAGED_FIRESTORE_DATABASE_ID,
   measurementId: rawConfig.measurementId || '',
 };
 
@@ -50,9 +54,8 @@ try {
 // Initialize Firebase App instance safely
 export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-// Initialize Firestore with memoryLocalCache (the app persists instant offline snapshots and queues
-// in localStorage + custom IndexedDB, avoiding Firestore persistentLocalCache Target ID collisions)
-// plus ignoreUndefinedProperties and experimentalAutoDetectLongPolling for mobile/proxy networks.
+// Initialize Cloud Firestore locked directly to the AI Studio managed named database
+// ("ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014") instead of "(default)".
 export const db: Firestore = (() => {
   try {
     return initializeFirestore(
@@ -62,7 +65,7 @@ export const db: Firestore = (() => {
         experimentalAutoDetectLongPolling: true,
         localCache: memoryLocalCache(),
       },
-      firebaseConfig.firestoreDatabaseId
+      'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014'
     );
   } catch {
     try {
@@ -72,11 +75,10 @@ export const db: Firestore = (() => {
           ignoreUndefinedProperties: true,
           experimentalAutoDetectLongPolling: true,
         },
-        firebaseConfig.firestoreDatabaseId
+        'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014'
       );
     } catch {
-      // If already initialized in hot reload or previous instance, fallback to getFirestore
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+      return getFirestore(app, 'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014');
     }
   }
 })();

@@ -32,7 +32,24 @@ import {
   RefreshCw,
   AlertTriangle
 } from 'lucide-react';
-import { Transaction, Product, Customer, Supplier, Expense, PurchaseOrder, User, WorkerSalaryPayout, StaffCommissionPayout, CustomerReturnRecord, StoreSubscriptionProfile } from '../../types';
+import {
+  Transaction,
+  Product,
+  Customer,
+  Supplier,
+  Expense,
+  PurchaseOrder,
+  PurchaseReturnRecord,
+  OnlineOrder,
+  CashTransaction,
+  WorkerLoan,
+  FinancingFacility,
+  User,
+  WorkerSalaryPayout,
+  StaffCommissionPayout,
+  CustomerReturnRecord,
+  StoreSubscriptionProfile,
+} from '../../types';
 import { KraTotComplianceCenter } from './KraTotComplianceCenter';
 import { DailyOverviewCard } from './DailyOverviewCard';
 import { WorkersWagesCommissionsReport } from '../Attendance/WorkersWagesCommissionsReport';
@@ -103,6 +120,11 @@ interface ReportsViewProps {
   suppliers: Supplier[];
   expenses: Expense[];
   purchaseOrders?: PurchaseOrder[];
+  purchaseReturns?: PurchaseReturnRecord[];
+  onlineOrders?: OnlineOrder[];
+  cashTransactions?: CashTransaction[];
+  workerLoans?: WorkerLoan[];
+  financingFacilities?: FinancingFacility[];
   customerReturns?: CustomerReturnRecord[];
   auditLogs?: any[];
   currentUser?: User;
@@ -137,6 +159,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   suppliers,
   expenses,
   purchaseOrders = [],
+  purchaseReturns = [],
+  onlineOrders = [],
+  cashTransactions = [],
+  workerLoans = [],
+  financingFacilities = [],
   customerReturns = [],
   auditLogs = [],
   currentUser,
@@ -445,7 +472,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   // Grouped Report Categories
   const reportGroups = [
     {
-      categoryTitle: 'Core Financial & Sales Reports',
+      categoryTitle: 'Transactions & Accounting',
       reports: [
         ...(groupBranches && groupBranches.length > 0
           ? [
@@ -457,11 +484,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               },
             ]
           : []),
-        { id: 'sale_report', title: 'Sale Report', description: 'Comprehensive gross sales, totals, and daily interactive date breakdown.' },
-        { id: 'purchase_report', title: t('reports.purchaseReport'), description: 'Stock purchases, restocking records, and daily purchase order history.' },
-        { id: 'day_book', title: 'Day Book', description: 'Chronological ledger of all cash, M-Pesa, and credit transactions.' },
+        { id: 'day_book', title: 'Day Book', description: 'Chronological ledger of all cash, M-Pesa, card, and credit transactions.' },
         { id: 'all_transactions', title: 'All Transactions', description: 'Complete itemized receipt archive with payment mode details.' },
-        { id: 'bill_wise_profit', title: 'Bill Wise Profit', description: 'Gross profit margins and COGS calculated per individual sales receipt.' },
         {
           id: 'profit_loss',
           title: 'Profit & Loss',
@@ -470,76 +494,80 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             : 'Operating revenue minus cost of goods and overhead expenses.',
         },
         { id: 'cashflow', title: 'Cashflow', description: 'Cash-in and cash-out liquidity movements across POS tills and bank accounts.' },
-        { id: 'balance_sheet', title: 'Balance Sheet', description: 'Total store assets (inventory valuation, receivables) vs liabilities.' },
-        { id: 'trial_balance', title: 'Trial Balance', description: 'Verification of debit and credit balancing across financial ledgers.' },
+        { id: 'balance_sheet', title: 'Balance Sheet', description: 'Total store assets (cash, inventory valuation, receivables) vs payables & loans.' },
+        { id: 'trial_balance', title: 'Trial Balance', description: 'Verification of debit and credit balancing across store financial ledgers.' },
+        { id: 'bank_statement', title: 'Bank Statement', description: 'M-Pesa till reconciliation, card, cheque, and electronic float settlements.' },
+        { id: 'sale_report', title: 'Sale Report', description: 'Comprehensive gross sales, totals, and daily interactive date breakdown.' },
+        { id: 'bill_wise_profit', title: 'Bill Wise Profit', description: 'Gross profit margins and COGS calculated per individual sales receipt.' },
+        {
+          id: 'workers_wages_commissions',
+          title: 'Workers Wages & Commissions Statement',
+          description: 'Filter by custom date range to view worker wages, sales commissions, and pay due.',
+        },
+      ],
+    },
+    {
+      categoryTitle: 'Item & Stock',
+      reports: [
+        { id: 'purchase_report', title: t('reports.purchaseReport'), description: 'Stock purchases, bills, debit note returns, and daily purchase order history.' },
+        { id: 'sale_purchase_by_item_category', title: 'Sale/Purchase By Item Category', description: 'Sales revenue and purchase cost breakdown grouped by product categories.' },
+        { id: 'stock_summary_by_item_category', title: 'Stock Summary By Item Category', description: 'Inventory stock quantities and valuation aggregated per category.' },
+        { id: 'item_wise_discount', title: 'Item Wise Discount', description: 'Discounts granted per product item across sales transactions.' },
+        { id: 'discount_report', title: 'Discount Report', description: 'Promotional discounts, receipt markdowns, and coupon usage across transactions.' },
+        { id: 'stock_summary_report', title: 'Stock Summary Report', description: 'Total current stock quantities, cost valuation, and unit counts.' },
+        { id: 'item_report_by_party', title: 'Item Report by Party', description: 'Track item sales and purchases filtered by customer or supplier.' },
+        { id: 'item_wise_profit_loss', title: 'Item Wise Profit & Loss', description: 'Margin breakdown per item (Selling minus Cost x Qty Sold).' },
+        { id: 'low_stock_summary_report', title: 'Low Stock Summary Report', description: 'Items currently at or below reorder alert thresholds.' },
+        { id: 'item_detail_report', title: 'Item Detail Report', description: 'Stock balance, cost price, selling price, and audit timeline per item.' },
+        { id: 'stock_detail_report', title: 'Stock Detail Report', description: 'In-depth audit trail of inventory inflows, outflows, and stock counts.' },
+        { id: 'item_batch_report', title: 'Item Batch Report', description: 'Track expiry dates, SKUs, and batch stock levels.' },
+        { id: 'item_serial_report', title: 'Item Serial Report', description: 'Barcode, SKU, and serialized inventory tracking.' },
+      ],
+    },
+    {
+      categoryTitle: 'Party / Customer & Supplier',
+      reports: [
+        { id: 'party_statement', title: 'Party Statement', description: 'Detailed account ledger for individual customer or supplier credit balances.' },
+        { id: 'all_parties_report', title: 'All Parties Report', description: 'Summary directory of all registered customers and suppliers with balances.' },
+        { id: 'party_report_items', title: 'Party Report by Items', description: 'Item purchase history grouped by customer or supplier.' },
+        { id: 'sale_purchase_party', title: 'Sale/Purchase by Party', description: 'Comparative trade volume analysis per trading partner.' },
+        { id: 'party_wp_loss', title: 'Party Wise Profit & Loss', description: 'Net gross profit generated per customer account.' },
+      ],
+    },
+    {
+      categoryTitle: 'Expenses & Tax',
+      reports: [
+        { id: 'expense_cat_report', title: 'Expense Category Report', description: 'Operating expenses grouped and totaled by expense category.' },
+        { id: 'expense_item_report', title: 'Expense Item Report', description: 'Detailed breakdown of expense line items and vendor bills.' },
+        { id: 'expense_tx_report', title: 'Expense Transaction Report', description: 'Chronological listing of all store operating expenses.' },
+        { id: 'tax_report', title: 'Tax Report', description: 'Output tax on sales, return tax adjustments, net tax payable & compliance center.' },
+        { id: 'tax_rate_report', title: 'Tax Rate Report', description: 'Sales and tax collected grouped by configured tax rate percentages.' },
         ...(isTaxFeatureEnabled
           ? [
               {
                 id: 'kra_etims_report',
-                title: 'Tax Reports & Fiscal Invoice Center',
-                description:
-                  'Configured Tax returns, tax summaries, filing exports, and optional fiscal invoice manager.',
+                title: 'KRA / eTIMS Fiscal Invoice Center',
+                description: 'Monthly TOT/VAT returns, CUIN invoices, and statutory filing exports.',
               },
             ]
           : []),
       ],
     },
     {
-      categoryTitle: 'Staff, Wages & Commissions Reports',
+      categoryTitle: 'Orders',
       reports: [
         {
-          id: 'workers_wages_commissions',
-          title: 'Workers Wages & Commissions Statement',
-          description: 'Filter by custom date range (e.g. 21st–30th) to view worker wages, sales commissions, combined pay due, share, or print.',
+          id: 'orders_report',
+          title: 'Orders Report',
+          description: 'Combined tracker for Online Store customer orders and Supplier Purchase Orders.',
         },
       ],
     },
     {
-      categoryTitle: 'Party reports',
+      categoryTitle: 'Loan Statement',
       reports: [
-        { id: 'party_statement', title: 'Party Statement', description: 'Detailed account ledger for individual customer or supplier credit balances.' },
-        { id: 'party_wp_loss', title: 'Party Wise Profit & Loss', description: 'Net profitability generated per customer account.' },
-        { id: 'all_parties_report', title: 'All Parties Report', description: 'Summary directory of all registered customers and suppliers with badge indicators.' },
-        { id: 'party_report_items', title: 'Party Report by Items', description: 'Item purchase history filtered by specific customer or supplier.' },
-        { id: 'sale_purchase_party', title: 'Sale/Purchase by Party', description: 'Comparative trade volume analysis per trading partner.' },
-      ],
-    },
-    {
-      categoryTitle: 'Item/Stock reports',
-      reports: [
-        { id: 'stock_summary_report', title: 'Stock Summary Report', description: 'Total current stock quantities, valuation, and unit stock counts.' },
-        { id: 'item_report_by_party', title: 'Item Report by Party', description: 'Track item sales and purchases filtered by specific customer or supplier.' },
-        { id: 'item_wise_profit_loss', title: 'Item Wise Profit & Loss', description: 'Detailed margin breakdown per item (Selling Price minus Cost Price x Quantity Sold).' },
-        { id: 'low_stock_summary_report', title: 'Low Stock Summary Report', description: 'Instant filter list showing items at or below reorder thresholds.' },
-        { id: 'item_detail_report', title: 'Item Detail Report', description: 'Individual movement history, current stock, cost price, and sales history for selected items.' },
-        { id: 'stock_detail_report', title: 'Stock Detail Report', description: 'In-depth audit trail of all stock adjustments, inflows, and outflows.' },
-        { id: 'sale_purchase_by_item_category', title: 'Sale/Purchase By Item Category', description: 'Volume and revenue breakdown grouped by product categories (Electronics, Boutique, Accessories).' },
-        { id: 'stock_summary_by_item_category', title: 'Stock summary By Item Category', description: 'Inventory stock balance aggregated per category.' },
-        { id: 'item_batch_report', title: 'Item Batch Report', description: 'Track expiry dates, batch manufacturing codes, and batch-wise stock levels.' },
-        { id: 'item_serial_report', title: 'Item Serial Report', description: 'Unique IMEI / Serial Number tracking for smartphones, electronics, and warranty claims.' },
-        { id: 'item_wise_discount', title: 'Item Wise Discount', description: 'Track total discounts granted per item across all sales transactions.' },
-      ],
-    },
-    {
-      categoryTitle: 'Business status',
-      reports: [
-        { id: 'bank_statement', title: 'Bank Statement', description: 'M-Pesa till reconciliation, bank transfers, and electronic float settlements.' },
-        { id: 'discount_report', title: 'Discount Report', description: 'Track promotional discounts, sale markdowns, and item-level price cuts across all transactions.' },
-      ],
-    },
-    {
-      categoryTitle: 'Expense reports',
-      reports: [
-        { id: 'expense_tx_report', title: 'Expense Transaction Report', description: 'Chronological listing of all store operating expenses and overheads.' },
-        { id: 'expense_cat_report', title: 'Expense Category Report', description: 'Expenses grouped by category (Rent, Salaries, Utilities, Restock).' },
-        { id: 'expense_item_report', title: 'Expense Item Report', description: 'Detailed breakdown of expense items and recurrent vendor bills.' },
-      ],
-    },
-    {
-      categoryTitle: 'Loan Reports',
-      reports: [
-        { id: 'loan_statement', title: 'Loan Statement', description: 'Worker salary advance loans and financing facility repayment schedules.' },
-        { id: 'loan_outstanding', title: 'Loan Outstanding Report', description: 'Active balances due on worker loans and business credit facilities.' },
+        { id: 'loan_statement', title: 'Loan Statement', description: 'Worker salary advances and business financing facility repayment schedules.' },
+        { id: 'loan_outstanding', title: 'Loan Outstanding Report', description: 'Active balances due on worker loans and financing facilities.' },
       ],
     },
   ];
@@ -562,7 +590,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const reportData = useMemo(() => {
     if (!selectedReport) return null;
 
-    // Filter transactions by date preset using local YYYY-MM-DD / explicit saleDate
     const now = new Date();
     const todayYmd = getLocalDateString(now);
     const yesterdayYmd = getYesterdayLocalDateString(now);
@@ -570,117 +597,293 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const weekStartYmd = getLocalDateString(weekStartObj);
     const currentMonthKey = todayYmd.slice(0, 7);
 
+    const isDateInRange = (rawDate?: string): boolean => {
+      if (!rawDate) return true;
+      const key = rawDate.slice(0, 10);
+      if (datePreset === 'today') return key === todayYmd;
+      if (datePreset === 'yesterday') return key === yesterdayYmd;
+      if (datePreset === 'week') return key >= weekStartYmd && key <= todayYmd;
+      if (datePreset === 'month') return key.slice(0, 7) === currentMonthKey;
+      if (datePreset === 'custom' && customStartDate && customEndDate) {
+        return key >= customStartDate && key <= customEndDate;
+      }
+      return true;
+    };
+
     const filteredTx = transactions.filter((tx) => {
       const txKey = getTransactionLocalDateKey(tx);
       if (!txKey) return false;
-      if (datePreset === 'today') {
-        return txKey === todayYmd;
-      } else if (datePreset === 'yesterday') {
-        return txKey === yesterdayYmd;
-      } else if (datePreset === 'week') {
-        return txKey >= weekStartYmd && txKey <= todayYmd;
-      } else if (datePreset === 'month') {
-        return txKey.slice(0, 7) === currentMonthKey;
-      } else if (datePreset === 'custom' && customStartDate && customEndDate) {
-        return txKey >= customStartDate && txKey <= customEndDate;
+      if (!isDateInRange(txKey)) return false;
+      if (modalSearchQuery.trim()) {
+        const q = modalSearchQuery.toLowerCase();
+        const matchesHeader =
+          (tx.receiptNumber || '').toLowerCase().includes(q) ||
+          (tx.customerName || '').toLowerCase().includes(q) ||
+          (tx.paymentMethod || '').toLowerCase().includes(q);
+        const matchesItem = (tx.items || []).some((it) =>
+          (it.product?.name || '').toLowerCase().includes(q) ||
+          (it.product?.sku || '').toLowerCase().includes(q)
+        );
+        return matchesHeader || matchesItem;
       }
       return true;
     });
 
-    const totalRev = filteredTx.reduce((sum, tx) => sum + tx.grandTotal, 0);
-    const totalCollected = filteredTx.reduce((sum, tx) => sum + tx.amountPaid, 0);
-    const totalBalance = filteredTx.reduce((sum, tx) => sum + tx.balanceDue, 0);
+    const filteredExpenses = expenses.filter((e) => {
+      if (!isDateInRange(e.date)) return false;
+      if (!modalSearchQuery.trim()) return true;
+      const q = modalSearchQuery.toLowerCase();
+      return (
+        (e.description || '').toLowerCase().includes(q) ||
+        (e.category || '').toLowerCase().includes(q)
+      );
+    });
+
+    const filteredPurchases = purchaseOrders.filter((po) => {
+      if (!isDateInRange(po.orderDate)) return false;
+      if (!modalSearchQuery.trim()) return true;
+      const q = modalSearchQuery.toLowerCase();
+      return (
+        (po.poNumber || '').toLowerCase().includes(q) ||
+        (po.billNumber || '').toLowerCase().includes(q) ||
+        (po.supplierName || '').toLowerCase().includes(q)
+      );
+    });
+
+    const filteredOnlineOrders = onlineOrders.filter((ord) => {
+      if (!isDateInRange(ord.createdAt)) return false;
+      if (!modalSearchQuery.trim()) return true;
+      const q = modalSearchQuery.toLowerCase();
+      return (
+        (ord.orderNumber || '').toLowerCase().includes(q) ||
+        (ord.customerName || '').toLowerCase().includes(q)
+      );
+    });
+
+    const totalRev = filteredTx.reduce((sum, tx) => sum + (tx.grandTotal || 0), 0);
+    const totalCollected = filteredTx.reduce((sum, tx) => sum + (tx.amountPaid || 0), 0);
+    const totalBalance = filteredTx.reduce((sum, tx) => sum + (tx.balanceDue || 0), 0);
 
     let totalCogs = 0;
     let totalItemDiscounts = 0;
+    const itemStatsMap = new Map<string, { name: string; sku: string; category: string; qtySold: number; revenue: number; cost: number; discount: number }>();
+
     filteredTx.forEach((tx) => {
-      tx.items.forEach((it) => {
-        totalCogs += (it.product.costPrice || 0) * it.quantity;
-        totalItemDiscounts += (it.discount || 0) * it.quantity;
+      totalItemDiscounts += tx.discountTotal || 0;
+      (tx.items || []).forEach((it) => {
+        const unitCost = it.product?.costPrice || 0;
+        const lineRevenue = (it.unitPrice || 0) * (it.quantity || 0);
+        const lineCost = unitCost * (it.quantity || 0);
+        const lineDiscount = (it.discount || 0) * (it.quantity || 0);
+        totalCogs += lineCost;
+        totalItemDiscounts += lineDiscount;
+
+        const pid = it.product?.id || it.product?.sku || it.product?.name || 'unknown';
+        const existing = itemStatsMap.get(pid) || {
+          name: it.product?.name || 'Product',
+          sku: it.product?.sku || '-',
+          category: it.product?.category || 'General',
+          qtySold: 0,
+          revenue: 0,
+          cost: 0,
+          discount: 0,
+        };
+        existing.qtySold += it.quantity || 0;
+        existing.revenue += lineRevenue;
+        existing.cost += lineCost;
+        existing.discount += lineDiscount;
+        itemStatsMap.set(pid, existing);
       });
-      totalItemDiscounts += (tx.discountTotal || 0);
     });
 
     const grossProfit = totalRev - totalCogs;
-    const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
-    const activeTaxRate = Number(shopFeatures.taxRatePercent) > 0 ? Number(shopFeatures.taxRatePercent) : 1.5;
-    const kraTot = isTaxFeatureEnabled ? totalRev * (activeTaxRate / 100) : 0;
+    const totalExpenses = filteredExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+    const activeTaxRate = Number(shopFeatures.taxRatePercent) > 0 ? Number(shopFeatures.taxRatePercent) : 0;
+    const recordedTaxTotal = filteredTx.reduce((sum, tx) => sum + (tx.taxTotal || 0), 0);
+    const kraTot = recordedTaxTotal > 0 ? recordedTaxTotal : isTaxFeatureEnabled ? totalRev * (activeTaxRate / 100) : 0;
+    const netProfit = totalRev === 0 && totalExpenses === 0 ? 0 : grossProfit - totalExpenses - kraTot;
 
-    // Net Profit safeguard: If totalRev == 0, netProfit is 0 (preventing negative expense math)
-    const netProfit = totalRev === 0 ? 0 : grossProfit - totalExpenses - kraTot;
-
-    // Group transactions by date for Sales Report
+    // Group sales by date
     const salesByDateMap = new Map<string, Transaction[]>();
-    filteredTx.forEach(tx => {
+    filteredTx.forEach((tx) => {
       const dStr = getTransactionLocalDateKey(tx);
       const list = salesByDateMap.get(dStr) || [];
       list.push(tx);
       salesByDateMap.set(dStr, list);
     });
-    const salesByDateArray = Array.from(salesByDateMap.entries()).map(([dateStr, txs]) => ({
-      dateStr,
-      transactions: txs,
-      totalCount: txs.length,
-      totalRev: txs.reduce((s, t) => s + t.grandTotal, 0)
-    })).sort((a, b) => b.dateStr.localeCompare(a.dateStr));
+    const salesByDateArray = Array.from(salesByDateMap.entries())
+      .map(([dateStr, txs]) => ({
+        dateStr,
+        transactions: txs,
+        totalCount: txs.length,
+        totalRev: txs.reduce((s, t) => s + (t.grandTotal || 0), 0),
+      }))
+      .sort((a, b) => b.dateStr.localeCompare(a.dateStr));
 
-    // Group purchase orders by date for Purchase Report
-    const samplePurchaseOrders = purchaseOrders.length > 0 ? purchaseOrders : [
-      { id: 'po-1', poNumber: 'PO-2026-001', supplierId: 's1', supplierName: 'Techpoint Distributors', orderDate: new Date().toISOString(), expectedDeliveryDate: new Date().toISOString(), status: 'Received' as const, items: [{ productId: 'p1', productName: 'iPhone 15 Pro', quantityOrdered: 10, quantityReceived: 10, unitCost: 110000, totalCost: 1100000 }], totalCost: 1100000, createdAt: new Date().toISOString() },
-      { id: 'po-2', poNumber: 'PO-2026-002', supplierId: 's2', supplierName: 'Samsung Kenya Ltd', orderDate: new Date(Date.now() - 86400000).toISOString(), expectedDeliveryDate: new Date().toISOString(), status: 'Received' as const, items: [{ productId: 'p2', productName: 'Galaxy S24 Ultra', quantityOrdered: 5, quantityReceived: 5, unitCost: 125000, totalCost: 625000 }], totalCost: 625000, createdAt: new Date(Date.now() - 86400000).toISOString() }
-    ];
-
+    // Group purchase orders by date (real store records only, no mock fallback)
     const purchasesByDateMap = new Map<string, PurchaseOrder[]>();
-    samplePurchaseOrders.forEach(po => {
-      const dStr = new Date(po.orderDate).toISOString().split('T')[0];
+    filteredPurchases.forEach((po) => {
+      const parsedD = new Date(po.orderDate);
+      const dStr = Number.isNaN(parsedD.getTime()) ? String(po.orderDate).slice(0, 10) : parsedD.toISOString().split('T')[0];
       const list = purchasesByDateMap.get(dStr) || [];
       list.push(po);
       purchasesByDateMap.set(dStr, list);
     });
-    const purchasesByDateArray = Array.from(purchasesByDateMap.entries()).map(([dateStr, pos]) => ({
-      dateStr,
-      orders: pos,
-      totalCount: pos.length,
-      totalCost: pos.reduce((s, o) => s + o.totalCost, 0)
-    })).sort((a, b) => b.dateStr.localeCompare(a.dateStr));
+    const purchasesByDateArray = Array.from(purchasesByDateMap.entries())
+      .map(([dateStr, pos]) => ({
+        dateStr,
+        orders: pos,
+        totalCount: pos.length,
+        totalCost: pos.reduce((s, o) => s + (o.totalCost || 0), 0),
+      }))
+      .sort((a, b) => b.dateStr.localeCompare(a.dateStr));
 
-    // Filtered products for item/stock reports
+    // Filtered products
     const filteredProducts = products.filter((p) => {
+      if (selectedReport.id === 'low_stock_summary_report' && p.stockQuantity > (p.minStockAlert || 5)) {
+        return false;
+      }
       if (!modalSearchQuery.trim()) return true;
       const q = modalSearchQuery.toLowerCase();
-      return p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.barcode.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q) ||
+        (p.barcode || '').toLowerCase().includes(q) ||
+        (p.category || '').toLowerCase().includes(q)
+      );
     });
 
-    // Filtered customers & suppliers
+    // Real customer & supplier volumes
     const allParties = [
-      ...customers.map(c => ({ ...c, partyType: 'Customer' as const, totalSales: totalRev, currentBalanceDue: c.currentBalanceDue || 0 })),
-      ...suppliers.map(s => ({ ...s, partyType: 'Supplier' as const, totalSales: 0, currentBalanceDue: s.currentBalanceDue || 5000 }))
-    ].filter(p => {
+      ...customers.map((c) => {
+        const custVolume = transactions
+          .filter((tx) => tx.customerId === c.id || (c.name && tx.customerName === c.name))
+          .reduce((s, tx) => s + (tx.grandTotal || 0), 0);
+        return {
+          ...c,
+          partyType: 'Customer' as const,
+          totalSales: custVolume,
+          currentBalanceDue: c.currentBalanceDue || 0,
+        };
+      }),
+      ...suppliers.map((s) => {
+        const supVolume = purchaseOrders
+          .filter((po) => po.supplierId === s.id || po.supplierName === s.name)
+          .reduce((sum, po) => sum + (po.totalCost || 0), 0);
+        return {
+          ...s,
+          partyType: 'Supplier' as const,
+          totalSales: supVolume || s.totalSuppliedValue || 0,
+          currentBalanceDue: s.currentBalanceDue || 0,
+        };
+      }),
+    ].filter((p) => {
       if (!modalSearchQuery.trim()) return true;
       const q = modalSearchQuery.toLowerCase();
-      return p.name.toLowerCase().includes(q) || p.phone.toLowerCase().includes(q);
+      return (p.name || '').toLowerCase().includes(q) || (p.phone || '').toLowerCase().includes(q);
     });
 
-    // Filtered expenses
-    const filteredExpenses = expenses.filter(e => {
-      if (!modalSearchQuery.trim()) return true;
-      const q = modalSearchQuery.toLowerCase();
-      return e.description.toLowerCase().includes(q) || e.category.toLowerCase().includes(q);
-    });
-
-    // Category breakdown
-    const categoryMap = new Map<string, { count: number; value: number; sales: number }>();
-    products.forEach(p => {
+    // Category aggregation (real sales, purchase value & stock valuation per category)
+    const categoryMap = new Map<string, { count: number; value: number; sales: number; purchases: number; discounts: number }>();
+    products.forEach((p) => {
       const cat = p.category || 'General';
-      const existing = categoryMap.get(cat) || { count: 0, value: 0, sales: 0 };
+      const existing = categoryMap.get(cat) || { count: 0, value: 0, sales: 0, purchases: 0, discounts: 0 };
       existing.count += 1;
-      existing.value += p.stockQuantity * (p.costPrice || p.sellingPrice);
+      existing.value += (p.stockQuantity || 0) * (p.costPrice || p.sellingPrice || 0);
       categoryMap.set(cat, existing);
+    });
+    Array.from(itemStatsMap.values()).forEach((st) => {
+      const cat = st.category || 'General';
+      const existing = categoryMap.get(cat) || { count: 0, value: 0, sales: 0, purchases: 0, discounts: 0 };
+      existing.sales += st.revenue;
+      existing.discounts += st.discount;
+      categoryMap.set(cat, existing);
+    });
+    filteredPurchases.forEach((po) => {
+      (po.items || []).forEach((it) => {
+        const prod = products.find((p) => p.id === it.productId);
+        const cat = prod?.category || 'General';
+        const existing = categoryMap.get(cat) || { count: 0, value: 0, sales: 0, purchases: 0, discounts: 0 };
+        existing.purchases += it.totalCost || 0;
+        categoryMap.set(cat, existing);
+      });
     });
     const categoryArray = Array.from(categoryMap.entries()).map(([category, data]) => ({
       category,
-      ...data
+      ...data,
     }));
+
+    // Expense category aggregation
+    const expCatMap = new Map<string, { category: string; count: number; total: number }>();
+    filteredExpenses.forEach((e) => {
+      const cat = e.category || 'Uncategorized';
+      const existing = expCatMap.get(cat) || { category: cat, count: 0, total: 0 };
+      existing.count += 1;
+      existing.total += e.amount || 0;
+      expCatMap.set(cat, existing);
+    });
+    const expenseCategoryBreakdown = Array.from(expCatMap.values()).sort((a, b) => b.total - a.total);
+
+    // Loan rows from real workerLoans + financingFacilities
+    const loanRows = [
+      ...workerLoans.map((l) => ({
+        id: l.id,
+        name: l.workerName,
+        accountRef: `${l.loanNumber || l.purpose} • ${String(l.issueDate || '').slice(0, 10)}`,
+        principal: l.principalAmount || 0,
+        interestTerms: `${(l.repayments || []).length} repayment(s)`,
+        paid: l.totalRepaid || 0,
+        balance: l.balanceDue || 0,
+        status: l.status,
+      })),
+      ...financingFacilities.map((f) => ({
+        id: f.id,
+        name: f.name || f.facilityNumber,
+        accountRef: f.lenderOrGroupName,
+        principal: f.principalAmount || 0,
+        interestTerms: f.interestRatePercentage ? `${f.interestRatePercentage}%` : f.repaymentFrequency || 'Term Loan',
+        paid: f.totalRepaid || 0,
+        balance: f.balanceRemaining || 0,
+        status: f.status,
+      })),
+    ];
+
+    // Real electronic / bank / cashflow movements
+    const bankTxRows = [
+      ...filteredTx
+        .filter((tx) => tx.paymentMethod !== 'cash')
+        .map((tx) => ({
+          id: tx.id,
+          date: getTransactionLocalDateKey(tx),
+          ref: tx.receiptNumber,
+          party: tx.customerName || 'Walk-in',
+          channel: formatReportPaymentMethod(tx.paymentMethod),
+          inflow: tx.amountPaid,
+          outflow: 0,
+        })),
+      ...filteredExpenses
+        .filter((e) => e.paymentMethod && e.paymentMethod !== 'cash')
+        .map((e) => ({
+          id: e.id,
+          date: e.date.slice(0, 10),
+          ref: e.receiptNo || e.category,
+          party: e.description,
+          channel: formatReportPaymentMethod(e.paymentMethod),
+          inflow: 0,
+          outflow: e.amount,
+        })),
+      ...cashTransactions
+        .filter((c) => isDateInRange(c.date) && c.paymentMethod !== 'cash')
+        .map((c) => ({
+          id: c.id,
+          date: c.date.slice(0, 10),
+          ref: c.referenceNo,
+          party: c.sourceDestination,
+          channel: formatReportPaymentMethod(c.paymentMethod),
+          inflow: c.type === 'CASH_IN' ? c.amount : 0,
+          outflow: c.type === 'CASH_OUT' ? c.amount : 0,
+        })),
+    ].sort((a, b) => b.date.localeCompare(a.date));
 
     return {
       txCount: filteredTx.length,
@@ -695,13 +898,41 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       transactions: filteredTx,
       salesByDate: salesByDateArray,
       purchasesByDate: purchasesByDateArray,
+      filteredPurchases,
+      filteredOnlineOrders,
       products: filteredProducts,
       parties: allParties,
       expenses: filteredExpenses,
+      expenseCategoryBreakdown,
       categories: categoryArray,
+      itemStats: Array.from(itemStatsMap.values()).sort((a, b) => b.revenue - a.revenue),
+      loanRows,
+      bankTxRows,
       totalItemDiscounts,
+      activeTaxRate,
+      purchaseReturns,
+      cashTransactions: cashTransactions.filter((c) => isDateInRange(c.date)),
     };
-  }, [selectedReport, datePreset, customStartDate, customEndDate, transactions, expenses, products, customers, suppliers, purchaseOrders, modalSearchQuery, isTaxFeatureEnabled, shopFeatures.taxRatePercent]);
+  }, [
+    selectedReport,
+    datePreset,
+    customStartDate,
+    customEndDate,
+    transactions,
+    expenses,
+    products,
+    customers,
+    suppliers,
+    purchaseOrders,
+    purchaseReturns,
+    onlineOrders,
+    cashTransactions,
+    workerLoans,
+    financingFacilities,
+    modalSearchQuery,
+    isTaxFeatureEnabled,
+    shopFeatures.taxRatePercent,
+  ]);
 
   const buildPeriodLabel = () => {
     if (datePreset === 'custom' && customStartDate && customEndDate) {
@@ -716,10 +947,108 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const id = selectedReport.id;
       const periodLabel = buildPeriodLabel();
       try {
-        if (id === 'profit_loss' || id === 'balance_sheet' || id === 'trial_balance') {
+        if (id === 'profit_loss') {
           exportProfitReportPDF(reportData.transactions, reportData.expenses, periodLabel, {
             enableTax: isTaxFeatureEnabled,
             taxRatePercent: shopFeatures.taxRatePercent,
+          });
+        } else if (id === 'balance_sheet' || id === 'trial_balance') {
+          const invVal = reportData.products.reduce((s, p) => s + p.stockQuantity * (p.costPrice || p.sellingPrice), 0);
+          const receivables = customers.reduce((s, c) => s + (c.currentBalanceDue || 0), 0);
+          const payables = suppliers.reduce((s, sup) => s + (sup.currentBalanceDue || 0), 0);
+          const loanBal = reportData.loanRows.reduce((s, r) => s + (r.balance || 0), 0);
+          const cashNet = reportData.totalCollected - reportData.totalExpenses;
+          const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+          doc.setFontSize(14);
+          doc.text(`${storeName || 'Rofani POS'} - ${selectedReport.title}`, 14, 16);
+          doc.setFontSize(10);
+          doc.text(`Period: ${periodLabel} | Generated: ${new Date().toLocaleDateString()}`, 14, 23);
+          autoTable(doc, {
+            startY: 28,
+            head: [['Account / Ledger Line', 'Side / Type', `Amount (${symbol})`]],
+            body: [
+              ['Inventory Valuation (Cost)', 'Asset / Debit', Number(invVal).toLocaleString()],
+              ['Customer Receivables Due', 'Asset / Debit', Number(receivables).toLocaleString()],
+              ['Net Period Cash Position', 'Asset / Debit', Number(cashNet).toLocaleString()],
+              ['Gross Sales Revenue', 'Credit', Number(reportData.totalRev).toLocaleString()],
+              ['Cost of Goods Sold (COGS)', 'Debit', Number(reportData.totalCogs).toLocaleString()],
+              ['Operating Expenses', 'Debit', Number(reportData.totalExpenses).toLocaleString()],
+              ['Supplier Payables Due', 'Liability / Credit', Number(payables).toLocaleString()],
+              ['Loans / Financing Outstanding', 'Liability / Credit', Number(loanBal).toLocaleString()],
+              ['Net Assets / Equity Position', 'Balance', Number(invVal + receivables + cashNet - payables - loanBal).toLocaleString()],
+            ],
+          });
+          doc.save(`${selectedReport.id}_${new Date().toISOString().slice(0, 10)}.pdf`);
+        } else if (id === 'cashflow' || id === 'bank_statement') {
+          const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+          doc.setFontSize(14);
+          doc.text(`${storeName || 'Rofani POS'} - ${selectedReport.title}`, 14, 16);
+          doc.setFontSize(10);
+          doc.text(`Period: ${periodLabel}`, 14, 23);
+          if (id === 'bank_statement') {
+            autoTable(doc, {
+              startY: 28,
+              head: [['Date', 'Channel', 'Reference', 'Party', `Amount (${symbol})`]],
+              body: reportData.bankTxRows.map((r) => [
+                r.date,
+                r.channel,
+                r.ref,
+                r.party,
+                r.inflow > 0 ? `+${r.inflow.toLocaleString()}` : `-${r.outflow.toLocaleString()}`,
+              ]),
+            });
+          } else {
+            const extraIn = reportData.cashTransactions.filter((c) => c.type === 'CASH_IN').reduce((s, c) => s + c.amount, 0);
+            const extraOut = reportData.cashTransactions.filter((c) => c.type === 'CASH_OUT').reduce((s, c) => s + c.amount, 0);
+            autoTable(doc, {
+              startY: 28,
+              head: [['Cashflow Line', `Amount (${symbol})`]],
+              body: [
+                ['POS Sales Collections', `+${reportData.totalCollected.toLocaleString()}`],
+                ['Manual Cash-In / Deposits', `+${extraIn.toLocaleString()}`],
+                ['Operating Expenses', `-${reportData.totalExpenses.toLocaleString()}`],
+                ['Supplier & Cash-Out Payouts', `-${extraOut.toLocaleString()}`],
+                ['Net Cashflow', (reportData.totalCollected + extraIn - reportData.totalExpenses - extraOut).toLocaleString()],
+              ],
+            });
+          }
+          doc.save(`${selectedReport.id}_${new Date().toISOString().slice(0, 10)}.pdf`);
+        } else if (id === 'orders_report') {
+          const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+          doc.setFontSize(14);
+          doc.text(`${storeName || 'Rofani POS'} - Orders Report`, 14, 16);
+          doc.setFontSize(10);
+          doc.text(`Online Orders: ${reportData.filteredOnlineOrders.length} | Supplier POs/Bills: ${reportData.filteredPurchases.length}`, 14, 23);
+          autoTable(doc, {
+            startY: 28,
+            head: [['Order #', 'Type', 'Party', 'Status', `Total (${symbol})`]],
+            body: [
+              ...reportData.filteredOnlineOrders.map((o) => [o.orderNumber, 'Customer Order', o.customerName, o.orderStatus, Number(o.grandTotal || 0).toLocaleString()]),
+              ...reportData.filteredPurchases.map((p) => [p.billNumber || p.poNumber, p.recordType === 'bill' ? 'Purchase Bill' : 'Supplier PO', p.supplierName, p.status, Number(p.totalCost || 0).toLocaleString()]),
+            ],
+          });
+          doc.save(`Orders_Report_${new Date().toISOString().slice(0, 10)}.pdf`);
+        } else if (id.includes('loan')) {
+          const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+          doc.setFontSize(14);
+          doc.text(`${storeName || 'Rofani POS'} - ${selectedReport.title}`, 14, 16);
+          autoTable(doc, {
+            startY: 24,
+            head: [['Worker / Lender', 'Ref', `Principal (${symbol})`, 'Terms', `Paid (${symbol})`, `Balance (${symbol})`]],
+            body: reportData.loanRows.map((r) => [
+              r.name,
+              r.accountRef,
+              Number(r.principal || 0).toLocaleString(),
+              r.interestTerms,
+              Number(r.paid || 0).toLocaleString(),
+              Number(r.balance || 0).toLocaleString(),
+            ]),
+          });
+          doc.save(`${selectedReport.id}_${new Date().toISOString().slice(0, 10)}.pdf`);
+        } else if (id === 'tax_report' || id === 'tax_rate_report') {
+          exportKRATaxReportPDF(reportData.transactions, periodLabel, {
+            storeName: storeName || 'Rofani POS',
+            kraPin: storeKraPin,
           });
         } else if (id === 'sale_report' || id === 'day_book' || id === 'all_transactions' || id === 'bill_wise_profit') {
           exportSalesReportPDF(reportData.transactions, periodLabel, {
@@ -743,14 +1072,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           );
           autoTable(doc, {
             startY: 28,
-            head: [['Date', 'Category', 'Description', 'Method', `Amount (${symbol})`]],
-            body: reportData.expenses.map((e) => [
-              e.date,
-              e.category,
-              e.description,
-              (e.paymentMethod || 'cash').toUpperCase(),
-              Number(e.amount || 0).toLocaleString(),
-            ]),
+            head: id === 'expense_cat_report' ? [['Expense Category', 'Entries', `Total (${symbol})`]] : [['Date', 'Category', 'Description', 'Method', `Amount (${symbol})`]],
+            body: id === 'expense_cat_report'
+              ? reportData.expenseCategoryBreakdown.map((c) => [c.category, String(c.count), Number(c.total || 0).toLocaleString()])
+              : reportData.expenses.map((e) => [
+                  e.date,
+                  e.category,
+                  e.description,
+                  (e.paymentMethod || 'cash').toUpperCase(),
+                  Number(e.amount || 0).toLocaleString(),
+                ]),
           });
           doc.save(`${selectedReport.id}_${new Date().toISOString().slice(0, 10)}.pdf`);
         } else if (id === 'purchase_report') {
@@ -763,7 +1094,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           const poRows = reportData.purchasesByDate.flatMap((g) =>
             g.orders.map((po) => [
               g.dateStr,
-              po.poNumber,
+              po.billNumber || po.poNumber,
               po.supplierName,
               po.status,
               Number(po.totalCost || 0).toLocaleString(),
@@ -771,7 +1102,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           );
           autoTable(doc, {
             startY: 28,
-            head: [['Date', 'PO #', 'Supplier', 'Status', `Total (${symbol})`]],
+            head: [['Date', 'PO / Bill #', 'Supplier', 'Status', `Total (${symbol})`]],
             body: poRows,
           });
           doc.save(`Purchase_Report_${new Date().toISOString().slice(0, 10)}.pdf`);
@@ -853,18 +1184,76 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
       let csvRows: string[] = [];
 
-      if (id.includes('expense')) {
+      if (id === 'expense_cat_report') {
+        csvRows = [
+          ['Category', 'Entries Count', `Total Amount (${symbol})`].join(','),
+          ...reportData.expenseCategoryBreakdown.map((c) => [esc(c.category), c.count, c.total].join(',')),
+        ];
+      } else if (id.includes('expense')) {
         csvRows = [
           ['Date', 'Category', 'Description', 'Payment Method', 'Recorded By', `Amount (${symbol})`].join(','),
           ...reportData.expenses.map((e) =>
             [esc(e.date), esc(e.category), esc(e.description), esc(e.paymentMethod), esc(e.recordedBy), e.amount].join(',')
           ),
         ];
+      } else if (id === 'orders_report') {
+        csvRows = [
+          ['Order Number', 'Type', 'Party', 'Date', 'Status', `Total (${symbol})`].join(','),
+          ...reportData.filteredOnlineOrders.map((o) =>
+            [esc(o.orderNumber), 'Customer Order', esc(o.customerName), esc(o.createdAt), esc(o.orderStatus), o.grandTotal || 0].join(',')
+          ),
+          ...reportData.filteredPurchases.map((p) =>
+            [esc(p.billNumber || p.poNumber), p.recordType === 'bill' ? 'Purchase Bill' : 'Supplier PO', esc(p.supplierName), esc(p.orderDate), esc(p.status), p.totalCost || 0].join(',')
+          ),
+        ];
+      } else if (id.includes('loan')) {
+        csvRows = [
+          ['Worker / Lender', 'Reference', `Principal (${symbol})`, 'Terms', `Repaid (${symbol})`, `Balance Due (${symbol})`].join(','),
+          ...reportData.loanRows.map((r) =>
+            [esc(r.name), esc(r.accountRef), r.principal, esc(r.interestTerms), r.paid, r.balance].join(',')
+          ),
+        ];
+      } else if (id === 'bank_statement') {
+        csvRows = [
+          ['Date', 'Channel', 'Reference', 'Party / Description', `Inflow (${symbol})`, `Outflow (${symbol})`].join(','),
+          ...reportData.bankTxRows.map((r) =>
+            [esc(r.date), esc(r.channel), esc(r.ref), esc(r.party), r.inflow, r.outflow].join(',')
+          ),
+        ];
+      } else if (id === 'cashflow') {
+        const extraIn = reportData.cashTransactions.filter((c) => c.type === 'CASH_IN').reduce((s, c) => s + c.amount, 0);
+        const extraOut = reportData.cashTransactions.filter((c) => c.type === 'CASH_OUT').reduce((s, c) => s + c.amount, 0);
+        csvRows = [
+          ['Cashflow Line', `Amount (${symbol})`].join(','),
+          ['POS Sales Collections', reportData.totalCollected].join(','),
+          ['Manual Cash-In / Deposits', extraIn].join(','),
+          ['Operating Expenses', -reportData.totalExpenses].join(','),
+          ['Supplier & Cash-Out Payouts', -extraOut].join(','),
+          ['Net Cashflow', reportData.totalCollected + extraIn - reportData.totalExpenses - extraOut].join(','),
+        ];
+      } else if (id === 'balance_sheet' || id === 'trial_balance') {
+        const invVal = reportData.products.reduce((s, p) => s + p.stockQuantity * (p.costPrice || p.sellingPrice), 0);
+        const receivables = customers.reduce((s, c) => s + (c.currentBalanceDue || 0), 0);
+        const payables = suppliers.reduce((s, sup) => s + (sup.currentBalanceDue || 0), 0);
+        const loanBal = reportData.loanRows.reduce((s, r) => s + (r.balance || 0), 0);
+        const cashNet = reportData.totalCollected - reportData.totalExpenses;
+        csvRows = [
+          ['Account / Ledger Line', 'Side / Type', `Amount (${symbol})`].join(','),
+          ['Inventory Valuation (Cost)', 'Asset / Debit', invVal].join(','),
+          ['Customer Receivables Due', 'Asset / Debit', receivables].join(','),
+          ['Net Period Cash Position', 'Asset / Debit', cashNet].join(','),
+          ['Gross Sales Revenue', 'Credit', reportData.totalRev].join(','),
+          ['Cost of Goods Sold (COGS)', 'Debit', reportData.totalCogs].join(','),
+          ['Operating Expenses', 'Debit', reportData.totalExpenses].join(','),
+          ['Supplier Payables Due', 'Liability / Credit', payables].join(','),
+          ['Loans / Financing Outstanding', 'Liability / Credit', loanBal].join(','),
+          ['Net Assets / Equity Position', 'Balance', invVal + receivables + cashNet - payables - loanBal].join(','),
+        ];
       } else if (id === 'purchase_report') {
         csvRows = [
-          ['Date', 'PO Number', 'Supplier', 'Status', `Total Cost (${symbol})`].join(','),
+          ['Date', 'PO / Bill Number', 'Supplier', 'Status', `Total Cost (${symbol})`].join(','),
           ...reportData.purchasesByDate.flatMap((g) =>
-            g.orders.map((po) => [esc(g.dateStr), esc(po.poNumber), esc(po.supplierName), esc(po.status), po.totalCost].join(','))
+            g.orders.map((po) => [esc(g.dateStr), esc(po.billNumber || po.poNumber), esc(po.supplierName), esc(po.status), po.totalCost].join(','))
           ),
         ];
       } else if (id.includes('party') || id === 'all_parties_report') {
@@ -927,6 +1316,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const summaryLine =
         id === 'multi_branch_combined' && multiBranchReport
           ? `Combined Sales: ${formatMoney(Number(multiBranchReport.totals.salesTotal || 0))}\nNet Profit: ${formatMoney(Number(multiBranchReport.totals.netProfit || 0))}\nBranches: ${multiBranchReport.branches.length}`
+          : id === 'orders_report'
+          ? `Online Orders: ${reportData.filteredOnlineOrders.length}\nSupplier POs/Bills: ${reportData.filteredPurchases.length}`
+          : id.includes('loan')
+          ? `Loan Facilities: ${reportData.loanRows.length}\nOutstanding Balance: ${formatMoney(reportData.loanRows.reduce((s, r) => s + (r.balance || 0), 0))}`
+          : id === 'tax_report' || id === 'tax_rate_report'
+          ? `Taxable Revenue: ${formatMoney(reportData.totalRev)}\nTax Payable (${reportData.activeTaxRate}%): ${formatMoney(reportData.kraTot)}`
+          : id === 'cashflow'
+          ? `POS Collections: ${formatMoney(reportData.totalCollected)}\nExpenses: ${formatMoney(reportData.totalExpenses)}\nNet Cashflow: ${formatMoney(reportData.totalCollected - reportData.totalExpenses)}`
           : id.includes('expense')
           ? `Total Expenses: ${formatMoney(reportData.totalExpenses)} (${reportData.expenses.length} entries)`
           : id === 'purchase_report'
@@ -1705,60 +2102,271 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             )}
 
-            {/* 4. LOAN & FINANCIAL STATUS REPORTS */}
+            {/* 4. LOAN, CASHFLOW & BANK STATEMENT REPORTS */}
             {(selectedReport.id.includes('loan') || selectedReport.id === 'bank_statement' || selectedReport.id === 'cashflow') && (
               <div className="w-full space-y-4">
-                <div className="grid grid-cols-4 gap-3">
+                {selectedReport.id.includes('loan') ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                        <div className="text-[11px] text-slate-500 font-semibold">Total Principal</div>
+                        <div className="text-sm font-extrabold text-slate-800 font-mono">
+                          {formatMoney(reportData.loanRows.reduce((s, r) => s + (r.principal || 0), 0))}
+                        </div>
+                      </div>
+                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                        <div className="text-[11px] text-slate-500 font-semibold">Repayments Made</div>
+                        <div className="text-sm font-extrabold text-emerald-600 font-mono">
+                          {formatMoney(reportData.loanRows.reduce((s, r) => s + (r.paid || 0), 0))}
+                        </div>
+                      </div>
+                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                        <div className="text-[11px] text-slate-500 font-semibold">Outstanding Balance Due</div>
+                        <div className="text-sm font-extrabold text-rose-600 font-mono">
+                          {formatMoney(reportData.loanRows.reduce((s, r) => s + (r.balance || 0), 0))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                      <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-6 gap-2 min-w-[720px]">
+                        <span>Worker / Lender</span>
+                        <span>Facility / Ref</span>
+                        <span>Principal</span>
+                        <span>Terms</span>
+                        <span>Repaid</span>
+                        <span className="text-right">Balance Due</span>
+                      </div>
+                      <div className="w-full overflow-x-auto">
+                        <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[720px]">
+                          {reportData.loanRows.length === 0 ? (
+                            <div className="p-8 text-center text-slate-500 text-xs">
+                              No worker loans or financing facilities recorded for this store.
+                            </div>
+                          ) : (
+                            reportData.loanRows.map((item) => (
+                              <div key={item.id} className="p-3 grid grid-cols-6 gap-2 items-center hover:bg-slate-100 transition font-mono text-xs w-full">
+                                <span className="font-bold text-slate-800 font-sans">{item.name}</span>
+                                <span className="text-slate-600">{item.accountRef}</span>
+                                <span>{formatMoney(item.principal)}</span>
+                                <span className="text-slate-600">{item.interestTerms}</span>
+                                <span className="text-emerald-600">{formatMoney(item.paid)}</span>
+                                <span className="text-right font-extrabold text-rose-600">{formatMoney(item.balance)}</span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : selectedReport.id === 'bank_statement' ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                        <div className="text-[11px] text-slate-500 font-semibold">Electronic Inflows (M-Pesa / Card / Bank)</div>
+                        <div className="text-sm font-extrabold text-emerald-600 font-mono">
+                          {formatMoney(reportData.bankTxRows.reduce((s, r) => s + r.inflow, 0))}
+                        </div>
+                      </div>
+                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                        <div className="text-[11px] text-slate-500 font-semibold">Electronic Outflows</div>
+                        <div className="text-sm font-extrabold text-rose-600 font-mono">
+                          {formatMoney(reportData.bankTxRows.reduce((s, r) => s + r.outflow, 0))}
+                        </div>
+                      </div>
+                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                        <div className="text-[11px] text-slate-500 font-semibold">Net Electronic Float</div>
+                        <div className="text-sm font-extrabold text-blue-600 font-mono">
+                          {formatMoney(
+                            reportData.bankTxRows.reduce((s, r) => s + r.inflow - r.outflow, 0)
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                      <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[650px]">
+                        <span>Date</span>
+                        <span>Channel</span>
+                        <span>Reference</span>
+                        <span>Party / Description</span>
+                        <span className="text-right">In / Out</span>
+                      </div>
+                      <div className="w-full overflow-x-auto">
+                        <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[650px]">
+                          {reportData.bankTxRows.length === 0 ? (
+                            <div className="p-8 text-center text-slate-500 text-xs">No M-Pesa, card, or bank movements recorded for this period.</div>
+                          ) : (
+                            reportData.bankTxRows.map((row) => (
+                              <div key={row.id} className="p-3 grid grid-cols-5 gap-2 items-center font-mono text-xs">
+                                <span className="text-slate-600">{row.date}</span>
+                                <span className="font-semibold text-blue-700">{row.channel}</span>
+                                <span className="text-slate-700">{row.ref}</span>
+                                <span className="font-sans text-slate-800 truncate">{row.party}</span>
+                                <span className={`text-right font-bold ${row.inflow > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                  {row.inflow > 0 ? `+${formatMoney(row.inflow)}` : `-${formatMoney(row.outflow)}`}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  /* Cashflow Statement */
+                  (() => {
+                    const extraCashIn = reportData.cashTransactions.filter((c) => c.type === 'CASH_IN').reduce((s, c) => s + c.amount, 0);
+                    const extraCashOut = reportData.cashTransactions.filter((c) => c.type === 'CASH_OUT').reduce((s, c) => s + c.amount, 0);
+                    const totalIn = reportData.totalCollected + extraCashIn;
+                    const totalOut = reportData.totalExpenses + extraCashOut;
+                    const netCash = totalIn - totalOut;
+                    return (
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                            <div className="text-[11px] text-slate-500 font-semibold">Total Cash Inflows</div>
+                            <div className="text-base font-extrabold text-emerald-600 font-mono">{formatMoney(totalIn)}</div>
+                          </div>
+                          <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                            <div className="text-[11px] text-slate-500 font-semibold">Total Cash Outflows</div>
+                            <div className="text-base font-extrabold text-rose-600 font-mono">{formatMoney(totalOut)}</div>
+                          </div>
+                          <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                            <div className="text-[11px] text-slate-500 font-semibold">Net Cashflow</div>
+                            <div className={`text-base font-extrabold font-mono ${netCash >= 0 ? 'text-blue-600' : 'text-rose-600'}`}>{formatMoney(netCash)}</div>
+                          </div>
+                        </div>
+                        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2 font-mono text-xs">
+                          <div className="flex justify-between"><span>POS Sales Collections:</span><span className="font-bold text-emerald-600">+{formatMoney(reportData.totalCollected)}</span></div>
+                          <div className="flex justify-between"><span>Manual Cash-In / Deposits:</span><span className="font-bold text-emerald-600">+{formatMoney(extraCashIn)}</span></div>
+                          <div className="flex justify-between"><span>Operating Expenses:</span><span className="font-bold text-rose-600">-{formatMoney(reportData.totalExpenses)}</span></div>
+                          <div className="flex justify-between"><span>Supplier &amp; Cash-Out Payouts:</span><span className="font-bold text-rose-600">-{formatMoney(extraCashOut)}</span></div>
+                          <div className="flex justify-between border-t border-slate-200 pt-2 font-bold text-sm">
+                            <span>Net Closing Cash Position:</span>
+                            <span className={netCash >= 0 ? 'text-blue-600' : 'text-rose-600'}>{formatMoney(netCash)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()
+                )}
+              </div>
+            )}
+
+            {/* ORDERS REPORT (Online Orders + Supplier POs) */}
+            {selectedReport.id === 'orders_report' && (
+              <div className="w-full space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Lender / Account Name</div>
-                    <div className="text-sm font-extrabold text-blue-600">Equity & M-Pesa Till</div>
+                    <div className="text-[11px] text-slate-500 font-semibold">Customer Online Orders</div>
+                    <div className="text-base font-extrabold text-blue-600 font-mono">
+                      {reportData.filteredOnlineOrders.length} ({formatMoney(reportData.filteredOnlineOrders.reduce((s, o) => s + (o.grandTotal || 0), 0))})
+                    </div>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Principal / Opening</div>
-                    <div className="text-sm font-extrabold text-slate-800 font-mono">{formatMoney(150000)}</div>
+                    <div className="text-[11px] text-slate-500 font-semibold">Supplier Purchase Orders</div>
+                    <div className="text-base font-extrabold text-purple-600 font-mono">
+                      {reportData.filteredPurchases.length} ({formatMoney(reportData.filteredPurchases.reduce((s, o) => s + (o.totalCost || 0), 0))})
+                    </div>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Payments Made</div>
-                    <div className="text-sm font-extrabold text-emerald-600 font-mono">{formatMoney(95000)}</div>
-                  </div>
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Net Balance Due</div>
-                    <div className="text-sm font-extrabold text-rose-600 font-mono">{formatMoney(55000)}</div>
+                    <div className="text-[11px] text-slate-500 font-semibold">Pending Fulfillment</div>
+                    <div className="text-base font-extrabold text-amber-600 font-mono">
+                      {reportData.filteredOnlineOrders.filter((o) => o.orderStatus === 'Pending' || o.orderStatus === 'Confirmed').length +
+                        reportData.filteredPurchases.filter((p) => p.status === 'Pending').length}{' '}
+                      Orders
+                    </div>
                   </div>
                 </div>
-
                 <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
-                  <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-6 gap-2 min-w-[750px]">
-                    <span>Lender / Bank Name</span>
-                    <span>Account Number</span>
-                    <span>Principal Balance</span>
-                    <span>Interest / Terms</span>
-                    <span>Payments Made</span>
-                    <span className="text-right">Net Balance Due</span>
+                  <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[650px]">
+                    <span>Order #</span>
+                    <span>Type</span>
+                    <span>Party</span>
+                    <span>Status</span>
+                    <span className="text-right">Total</span>
                   </div>
-                  <div className="w-full overflow-x-auto">
-                    <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[750px]">
-                      {[
-                        { name: 'Equity Bank Facility', acc: 'ACC-992838', principal: 110000, interest: '14.5% p.a.', paid: 70000, balance: 40000 },
-                        { name: 'Worker Salary Advance Pool', acc: 'EMP-ADV-01', principal: 40000, interest: '0% (Advance)', paid: 25000, balance: 15000 }
-                      ].map((item, idx) => (
-                        <div key={idx} className="p-3 grid grid-cols-6 gap-2 items-center hover:bg-slate-100 transition font-mono text-xs w-full">
-                          <span className="font-bold text-slate-800 font-sans">{item.name}</span>
-                          <span className="text-slate-600">{item.acc}</span>
-                          <span>{formatMoney(item.principal)}</span>
-                          <span className="text-slate-600">{item.interest}</span>
-                          <span className="text-emerald-600">{formatMoney(item.paid)}</span>
-                          <span className="text-right font-extrabold text-rose-600">{formatMoney(item.balance)}</span>
-                        </div>
-                      ))}
-                    </div>
+                  <div className="divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[650px]">
+                    {reportData.filteredOnlineOrders.length === 0 && reportData.filteredPurchases.length === 0 ? (
+                      <div className="p-8 text-center text-slate-500 text-xs">No customer or supplier orders recorded in this date range.</div>
+                    ) : (
+                      <>
+                        {reportData.filteredOnlineOrders.map((ord) => (
+                          <div key={ord.id} className="p-3 grid grid-cols-5 gap-2 items-center font-mono text-xs">
+                            <span className="font-bold text-blue-700">{ord.orderNumber}</span>
+                            <span className="font-sans text-slate-600">Customer Order</span>
+                            <span className="font-sans text-slate-800 font-semibold">{ord.customerName}</span>
+                            <span className="text-amber-700 font-bold">{ord.orderStatus}</span>
+                            <span className="text-right font-bold text-emerald-700">{formatMoney(ord.grandTotal || 0)}</span>
+                          </div>
+                        ))}
+                        {reportData.filteredPurchases.map((po) => (
+                          <div key={po.id} className="p-3 grid grid-cols-5 gap-2 items-center font-mono text-xs">
+                            <span className="font-bold text-purple-700">{po.billNumber || po.poNumber}</span>
+                            <span className="font-sans text-slate-600">{po.recordType === 'bill' ? 'Purchase Bill' : 'Supplier PO'}</span>
+                            <span className="font-sans text-slate-800 font-semibold">{po.supplierName}</span>
+                            <span className="text-slate-700 font-bold">{po.status}</span>
+                            <span className="text-right font-bold text-slate-800">{formatMoney(po.totalCost || 0)}</span>
+                          </div>
+                        ))}
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
             )}
 
+            {/* TAX REPORT & TAX RATE REPORT */}
+            {(selectedReport.id === 'tax_report' || selectedReport.id === 'tax_rate_report') && (
+              <div className="w-full space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                    <div className="text-[11px] text-slate-500 font-semibold">Tax Status</div>
+                    <div className="text-sm font-extrabold text-slate-800">
+                      {isTaxFeatureEnabled ? `Active (${reportData.activeTaxRate}%)` : 'Disabled in Settings'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                    <div className="text-[11px] text-slate-500 font-semibold">Taxable Sales Volume</div>
+                    <div className="text-sm font-extrabold text-blue-600 font-mono">{formatMoney(reportData.totalRev)}</div>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                    <div className="text-[11px] text-slate-500 font-semibold">Returns Tax Credit</div>
+                    <div className="text-sm font-extrabold text-amber-600 font-mono">
+                      -{formatMoney(
+                        isTaxFeatureEnabled
+                          ? customerReturns.reduce((s, r) => s + (r.totalRefundAmount || 0), 0) * (reportData.activeTaxRate / 100)
+                          : 0
+                      )}
+                    </div>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                    <div className="text-[11px] text-slate-500 font-semibold">Net Tax Payable</div>
+                    <div className="text-sm font-extrabold text-emerald-600 font-mono">{formatMoney(reportData.kraTot)}</div>
+                  </div>
+                </div>
+                <KraTotComplianceCenter
+                  transactions={transactions}
+                  customerReturns={customerReturns}
+                  storeName={storeName}
+                  storeKraPin={storeKraPin}
+                  activeStoreId={activeStoreId}
+                  onUpdateTransaction={(updatedTx) => {
+                    if (onUpdateTransaction) {
+                      onUpdateTransaction(updatedTx, products);
+                    }
+                  }}
+                />
+              </div>
+            )}
+
             {/* 5. ITEM & INVENTORY REPORTS */}
-            {(selectedReport.id.includes('stock') || selectedReport.id.includes('item_detail') || selectedReport.id === 'stock_summary_report' || selectedReport.id === 'low_stock_summary_report' || selectedReport.id === 'item_detail_report' || selectedReport.id === 'stock_detail_report') && (
+            {(selectedReport.id === 'stock_summary_report' ||
+              selectedReport.id === 'low_stock_summary_report' ||
+              selectedReport.id === 'item_detail_report' ||
+              selectedReport.id === 'stock_detail_report' ||
+              selectedReport.id === 'item_report_by_party' ||
+              selectedReport.id === 'item_wise_profit_loss') && (
               <div className="w-full space-y-4">
                 <div className="grid grid-cols-3 gap-3">
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
@@ -1768,92 +2376,123 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-500 font-semibold">Low Stock Items</div>
                     <div className="text-base font-extrabold text-amber-600 font-mono">
-                      {reportData.products.filter(p => p.stockQuantity <= (p.minStockAlert || 5)).length} Items
+                      {reportData.products.filter((p) => p.stockQuantity <= (p.minStockAlert || 5)).length} Items
                     </div>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-500 font-semibold">Total Stock Valuation</div>
                     <div className="text-base font-extrabold text-purple-600 font-mono">
-                      {formatMoney(reportData.products.reduce((s, p) => s + (p.stockQuantity * (p.costPrice || p.sellingPrice)), 0))}
+                      {formatMoney(reportData.products.reduce((s, p) => s + p.stockQuantity * (p.costPrice || p.sellingPrice), 0))}
                     </div>
                   </div>
                 </div>
 
-                <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
-                  <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-7 gap-2 min-w-[850px]">
-                    <span>Item Name</span>
-                    <span>SKU</span>
-                    <span>Barcode</span>
-                    <span>Category</span>
-                    <span className="text-center">Stock Qty</span>
-                    <span className="text-right">Unit Cost / Price</span>
-                    <span className="text-right">Total Valuation</span>
-                  </div>
-                  <div className="w-full overflow-x-auto">
-                    <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[850px]">
-                      {reportData.products.map((p, idx) => (
-                        <div
-                          key={p.id}
-                          onClick={() => setSelectedProductAudit(p)}
-                          className="p-3 grid grid-cols-7 gap-2 items-center hover:bg-slate-100 active:bg-slate-200 transition cursor-pointer group font-mono text-xs w-full"
-                        >
-                          <span className="font-bold text-slate-800 font-sans group-hover:text-blue-600 flex items-center gap-1">
-                            <span>{p.name}</span>
-                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 opacity-0 group-hover:opacity-100 transition" />
-                          </span>
-                          <span className="text-slate-600">{p.sku}</span>
-                          <span className="text-slate-600">{p.barcode || 'N/A'}</span>
-                          <span>
-                            <span className="bg-blue-100 text-blue-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
-                              {p.category}
-                            </span>
-                          </span>
-                          <span className="text-center font-bold text-blue-600">{p.stockQuantity} {p.unit}</span>
-                          <span className="text-right">{formatMoney(p.costPrice || 0)} / {p.sellingPrice.toLocaleString()}</span>
-                          <span className="text-right font-extrabold text-purple-600">
-                            {formatMoney(p.stockQuantity * (p.costPrice || p.sellingPrice))}
-                          </span>
-                        </div>
-                      ))}
+                {selectedReport.id === 'item_wise_profit_loss' ? (
+                  <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                    <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[650px]">
+                      <span>Item Name</span>
+                      <span className="text-center">Qty Sold</span>
+                      <span className="text-right">Revenue</span>
+                      <span className="text-right">COGS</span>
+                      <span className="text-right">Gross Profit</span>
+                    </div>
+                    <div className="divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[650px]">
+                      {reportData.itemStats.length === 0 ? (
+                        <div className="p-8 text-center text-slate-500 text-xs">No sold items in selected date range.</div>
+                      ) : (
+                        reportData.itemStats.map((it, idx) => (
+                          <div key={idx} className="p-3 grid grid-cols-5 gap-2 items-center font-mono text-xs">
+                            <span className="font-sans font-bold text-slate-800">{it.name}</span>
+                            <span className="text-center font-bold text-blue-600">{it.qtySold}</span>
+                            <span className="text-right text-slate-800">{formatMoney(it.revenue)}</span>
+                            <span className="text-right text-rose-600">{formatMoney(it.cost)}</span>
+                            <span className="text-right font-bold text-emerald-600">{formatMoney(it.revenue - it.cost)}</span>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                    <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-7 gap-2 min-w-[850px]">
+                      <span>Item Name</span>
+                      <span>SKU</span>
+                      <span>Barcode</span>
+                      <span>Category</span>
+                      <span className="text-center">Stock Qty</span>
+                      <span className="text-right">Unit Cost / Price</span>
+                      <span className="text-right">Total Valuation</span>
+                    </div>
+                    <div className="w-full overflow-x-auto">
+                      <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[850px]">
+                        {reportData.products.map((p) => (
+                          <div
+                            key={p.id}
+                            onClick={() => setSelectedProductAudit(p)}
+                            className="p-3 grid grid-cols-7 gap-2 items-center hover:bg-slate-100 active:bg-slate-200 transition cursor-pointer group font-mono text-xs w-full"
+                          >
+                            <span className="font-bold text-slate-800 font-sans group-hover:text-blue-600 flex items-center gap-1">
+                              <span>{p.name}</span>
+                              <ChevronRight className="w-3.5 h-3.5 text-slate-400 opacity-0 group-hover:opacity-100 transition" />
+                            </span>
+                            <span className="text-slate-600">{p.sku}</span>
+                            <span className="text-slate-600">{p.barcode || 'N/A'}</span>
+                            <span>
+                              <span className="bg-blue-100 text-blue-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                {p.category}
+                              </span>
+                            </span>
+                            <span className="text-center font-bold text-blue-600">{p.stockQuantity} {p.unit}</span>
+                            <span className="text-right">{formatMoney(p.costPrice || 0)} / {p.sellingPrice.toLocaleString()}</span>
+                            <span className="text-right font-extrabold text-purple-600">
+                              {formatMoney(p.stockQuantity * (p.costPrice || p.sellingPrice))}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* 6. BATCH & SERIAL REPORTS */}
+            {/* 6. BATCH & SERIAL REPORTS (Real catalog fields) */}
             {(selectedReport.id === 'item_batch_report' || selectedReport.id === 'item_serial_report') && (
               <div className="w-full space-y-4">
                 <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
                   <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[700px]">
                     <span>Item Name</span>
-                    <span>Serial Number / IMEI</span>
-                    <span>Batch Number</span>
-                    <span>Manufacturing Date</span>
+                    <span>Barcode / Serial</span>
+                    <span>SKU / Code</span>
+                    <span>Stock Qty</span>
                     <span>Expiry Date</span>
                   </div>
                   <div className="w-full overflow-x-auto">
                     <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[700px]">
-                      {reportData.products.slice(0, 12).map((p, idx) => (
-                        <div
-                          key={p.id}
-                          onClick={() => setSelectedProductAudit(p)}
-                          className="p-3 grid grid-cols-5 gap-2 items-center hover:bg-slate-100 active:bg-slate-200 transition cursor-pointer group font-mono text-xs w-full"
-                        >
-                          <span className="font-bold text-slate-800 font-sans group-hover:text-blue-600">{p.name}</span>
-                          <span className="font-bold text-purple-700">IMEI-358920{idx + 1004}</span>
-                          <span className="text-slate-700">BATCH-2026-X{idx + 1}</span>
-                          <span className="text-slate-600">10/01/2026</span>
-                          <span className="text-slate-600 font-bold text-emerald-700">31/12/2027</span>
-                        </div>
-                      ))}
+                      {reportData.products.length === 0 ? (
+                        <div className="p-8 text-center text-slate-500 text-xs">No inventory items available.</div>
+                      ) : (
+                        reportData.products.map((p) => (
+                          <div
+                            key={p.id}
+                            onClick={() => setSelectedProductAudit(p)}
+                            className="p-3 grid grid-cols-5 gap-2 items-center hover:bg-slate-100 active:bg-slate-200 transition cursor-pointer group font-mono text-xs w-full"
+                          >
+                            <span className="font-bold text-slate-800 font-sans group-hover:text-blue-600">{p.name}</span>
+                            <span className="font-bold text-purple-700">{p.barcode || p.id.slice(0, 12)}</span>
+                            <span className="text-slate-700">{p.sku}</span>
+                            <span className="text-slate-700 font-bold">{p.stockQuantity} {p.unit}</span>
+                            <span className="text-slate-600 font-bold text-emerald-700">{p.expiryDate || 'N/A'}</span>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* 7. DISCOUNT & CATEGORY REPORTS */}
+            {/* 7. DISCOUNT & CATEGORY REPORTS (Real per-category and per-item stats) */}
             {(selectedReport.id === 'item_wise_discount' || selectedReport.id === 'discount_report' || selectedReport.id.includes('category')) && (
               <div className="w-full space-y-4">
                 <div className="grid grid-cols-3 gap-3">
@@ -1866,37 +2505,68 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <div className="text-base font-extrabold text-slate-800 font-mono">{reportData.categories.length} Categories</div>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Promotional Markdown Rate</div>
-                    <div className="text-base font-extrabold text-emerald-600 font-mono">1.8% of Gross</div>
-                  </div>
-                </div>
-
-                <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
-                  <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[700px]">
-                    <span>Category Name</span>
-                    <span>Items Count</span>
-                    <span>Discount Granted</span>
-                    <span>Total Sales</span>
-                    <span className="text-right">Category Valuation</span>
-                  </div>
-                  <div className="w-full overflow-x-auto">
-                    <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[700px]">
-                      {reportData.categories.map((cat, idx) => (
-                        <div key={idx} className="p-3 grid grid-cols-5 gap-2 items-center hover:bg-slate-100 transition font-mono text-xs w-full">
-                          <span className="font-bold text-slate-800 font-sans">{cat.category}</span>
-                          <span className="text-blue-600 font-bold">{cat.count} Items</span>
-                          <span className="text-amber-600">{formatMoney(Math.round(reportData.totalItemDiscounts / Math.max(1, reportData.categories.length)))}</span>
-                          <span className="text-emerald-600 font-bold">{formatMoney(Math.round(reportData.totalRev / Math.max(1, reportData.categories.length)))}</span>
-                          <span className="text-right font-extrabold text-purple-600">{formatMoney(cat.value)}</span>
-                        </div>
-                      ))}
+                    <div className="text-[11px] text-slate-500 font-semibold">Discount Rate vs Revenue</div>
+                    <div className="text-base font-extrabold text-emerald-600 font-mono">
+                      {reportData.totalRev > 0
+                        ? `${((reportData.totalItemDiscounts / (reportData.totalRev + reportData.totalItemDiscounts)) * 100).toFixed(1)}%`
+                        : '0.0%'}
                     </div>
                   </div>
                 </div>
+
+                {selectedReport.id === 'item_wise_discount' ? (
+                  <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                    <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-4 gap-2 min-w-[600px]">
+                      <span>Item Name</span>
+                      <span className="text-center">Qty Sold</span>
+                      <span className="text-right">Gross Revenue</span>
+                      <span className="text-right">Discount Given</span>
+                    </div>
+                    <div className="divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[600px]">
+                      {reportData.itemStats.filter((i) => i.discount > 0).length === 0 ? (
+                        <div className="p-8 text-center text-slate-500 text-xs">No item discounts recorded in this date range.</div>
+                      ) : (
+                        reportData.itemStats
+                          .filter((i) => i.discount > 0)
+                          .map((it, idx) => (
+                            <div key={idx} className="p-3 grid grid-cols-4 gap-2 items-center font-mono text-xs">
+                              <span className="font-sans font-bold text-slate-800">{it.name}</span>
+                              <span className="text-center">{it.qtySold}</span>
+                              <span className="text-right">{formatMoney(it.revenue)}</span>
+                              <span className="text-right font-bold text-amber-600">{formatMoney(it.discount)}</span>
+                            </div>
+                          ))
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                    <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[700px]">
+                      <span>Category Name</span>
+                      <span>Items Count</span>
+                      <span>Category Sales</span>
+                      <span>Purchases Value</span>
+                      <span className="text-right">Stock Valuation</span>
+                    </div>
+                    <div className="w-full overflow-x-auto">
+                      <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[700px]">
+                        {reportData.categories.map((cat, idx) => (
+                          <div key={idx} className="p-3 grid grid-cols-5 gap-2 items-center hover:bg-slate-100 transition font-mono text-xs w-full">
+                            <span className="font-bold text-slate-800 font-sans">{cat.category}</span>
+                            <span className="text-blue-600 font-bold">{cat.count} Items</span>
+                            <span className="text-emerald-600 font-bold">{formatMoney(cat.sales)}</span>
+                            <span className="text-amber-600">{formatMoney(cat.purchases)}</span>
+                            <span className="text-right font-extrabold text-purple-600">{formatMoney(cat.value)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* 8. EXPENSE REPORTS */}
+            {/* 8. EXPENSE REPORTS (Category breakdown vs Transaction/Item list) */}
             {selectedReport.id.includes('expense') && (
               <div className="w-full space-y-4">
                 <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl flex items-center justify-between">
@@ -1904,39 +2574,74 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <div className="text-[11px] text-slate-500 font-semibold">Total Operating Expenses</div>
                     <div className="text-base font-extrabold text-rose-600 font-mono">{formatMoney(reportData.totalExpenses)}</div>
                   </div>
-                  <div className="text-right text-[11px] text-slate-400">Tracked across recurrent vendor bills & utilities</div>
+                  <div className="text-right text-[11px] text-slate-500 font-mono">
+                    {reportData.expenses.length} entry(ies) across {reportData.expenseCategoryBreakdown.length} categories
+                  </div>
                 </div>
 
-                <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
-                  <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-4 gap-2 min-w-[600px]">
-                    <span>Expense Title</span>
-                    <span>Category</span>
-                    <span>Date</span>
-                    <span className="text-right">Amount ({symbol})</span>
-                  </div>
-                  <div className="w-full overflow-x-auto">
-                    <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[600px]">
-                      {reportData.expenses.map((e, idx) => (
-                        <div key={idx} className="p-3 grid grid-cols-4 gap-2 items-center hover:bg-slate-100 transition font-mono text-xs w-full">
-                          <span className="font-bold text-slate-800 font-sans">{e.description}</span>
-                          <span>
-                            <span className="bg-purple-100 text-purple-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
-                              {e.category}
-                            </span>
-                          </span>
-                          <span className="text-slate-600">{new Date(e.date).toLocaleDateString()}</span>
-                          <span className="text-right font-bold text-rose-600">{formatMoney(e.amount)}</span>
-                        </div>
-                      ))}
+                {selectedReport.id === 'expense_cat_report' ? (
+                  <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                    <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-3 gap-2">
+                      <span>Expense Category</span>
+                      <span className="text-center">Entries Count</span>
+                      <span className="text-right">Total Spent ({symbol})</span>
+                    </div>
+                    <div className="divide-y divide-slate-200 max-h-80 overflow-y-auto">
+                      {reportData.expenseCategoryBreakdown.length === 0 ? (
+                        <div className="p-8 text-center text-slate-500 text-xs">No expenses logged in this period.</div>
+                      ) : (
+                        reportData.expenseCategoryBreakdown.map((cat, idx) => (
+                          <div key={idx} className="p-3 grid grid-cols-3 gap-2 items-center font-mono text-xs">
+                            <span className="font-sans font-bold text-slate-800">{cat.category}</span>
+                            <span className="text-center text-slate-600">{cat.count}</span>
+                            <span className="text-right font-bold text-rose-600">{formatMoney(cat.total)}</span>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                    <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-4 gap-2 min-w-[600px]">
+                      <span>Expense Title</span>
+                      <span>Category</span>
+                      <span>Date</span>
+                      <span className="text-right">Amount ({symbol})</span>
+                    </div>
+                    <div className="w-full overflow-x-auto">
+                      <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[600px]">
+                        {reportData.expenses.length === 0 ? (
+                          <div className="p-8 text-center text-slate-500 text-xs">No expense records in this date range.</div>
+                        ) : (
+                          reportData.expenses.map((e, idx) => (
+                            <div key={idx} className="p-3 grid grid-cols-4 gap-2 items-center hover:bg-slate-100 transition font-mono text-xs w-full">
+                              <span className="font-bold text-slate-800 font-sans">{e.description}</span>
+                              <span>
+                                <span className="bg-purple-100 text-purple-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                  {e.category}
+                                </span>
+                              </span>
+                              <span className="text-slate-600">{new Date(e.date).toLocaleDateString()}</span>
+                              <span className="text-right font-bold text-rose-600">{formatMoney(e.amount)}</span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* 9. OTHER CORE FINANCIAL REPORTS */}
+            {/* 9. OTHER CORE FINANCIAL REPORTS (Day Book, All Transactions, Profit & Loss, Bill Wise Profit, Balance Sheet, Trial Balance) */}
             {selectedReport.id !== 'sale_report' &&
              selectedReport.id !== 'purchase_report' &&
+             selectedReport.id !== 'orders_report' &&
+             selectedReport.id !== 'tax_report' &&
+             selectedReport.id !== 'tax_rate_report' &&
+             selectedReport.id !== 'kra_etims_report' &&
+             selectedReport.id !== 'workers_wages_commissions' &&
+             selectedReport.id !== 'multi_branch_combined' &&
              !selectedReport.id.includes('loan') &&
              !selectedReport.id.includes('party') &&
              selectedReport.id !== 'all_parties_report' &&
@@ -1944,6 +2649,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
              selectedReport.id !== 'cashflow' &&
              selectedReport.id !== 'item_batch_report' &&
              selectedReport.id !== 'item_serial_report' &&
+             selectedReport.id !== 'stock_summary_report' &&
+             selectedReport.id !== 'low_stock_summary_report' &&
+             selectedReport.id !== 'item_detail_report' &&
+             selectedReport.id !== 'stock_detail_report' &&
+             selectedReport.id !== 'item_report_by_party' &&
+             selectedReport.id !== 'item_wise_profit_loss' &&
              !selectedReport.id.includes('expense') &&
              !selectedReport.id.includes('category') &&
              selectedReport.id !== 'item_wise_discount' &&
@@ -2010,6 +2721,46 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {(selectedReport.id === 'balance_sheet' || selectedReport.id === 'trial_balance') && (() => {
+                  const invVal = reportData.products.reduce((s, p) => s + p.stockQuantity * (p.costPrice || p.sellingPrice), 0);
+                  const receivables = customers.reduce((s, c) => s + (c.currentBalanceDue || 0), 0);
+                  const payables = suppliers.reduce((s, sup) => s + (sup.currentBalanceDue || 0), 0);
+                  const loanBal = reportData.loanRows.reduce((s, r) => s + (r.balance || 0), 0);
+                  const cashNet = reportData.totalCollected - reportData.totalExpenses;
+                  const totalAssets = invVal + receivables + cashNet;
+                  const totalLiabilities = payables + loanBal;
+                  const netEquity = totalAssets - totalLiabilities;
+                  const ledgerRows = [
+                    { account: 'Inventory Stock Valuation (Cost)', side: 'Asset / Debit', amount: invVal, tone: 'text-emerald-700' },
+                    { account: 'Accounts Receivable (Customer Credit)', side: 'Asset / Debit', amount: receivables, tone: 'text-blue-700' },
+                    { account: 'Net Operating Cash (Period)', side: 'Asset / Debit', amount: cashNet, tone: cashNet >= 0 ? 'text-emerald-700' : 'text-rose-700' },
+                    { account: 'Gross Sales Revenue', side: 'Credit', amount: reportData.totalRev, tone: 'text-blue-700' },
+                    { account: 'Cost of Goods Sold (COGS)', side: 'Debit', amount: reportData.totalCogs, tone: 'text-slate-700' },
+                    { account: 'Operating Expenses', side: 'Debit', amount: reportData.totalExpenses, tone: 'text-rose-700' },
+                    { account: 'Accounts Payable (Suppliers)', side: 'Liability / Credit', amount: payables, tone: 'text-amber-700' },
+                    { account: 'Loans & Financing Outstanding', side: 'Liability / Credit', amount: loanBal, tone: 'text-rose-700' },
+                    { account: 'Net Equity / Owner Balance', side: 'Equity', amount: netEquity, tone: netEquity >= 0 ? 'text-emerald-700 font-extrabold' : 'text-rose-700 font-extrabold' },
+                  ];
+                  return (
+                    <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                      <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-3 gap-2">
+                        <span>Account / Ledger Line</span>
+                        <span>Classification</span>
+                        <span className="text-right">Balance ({symbol})</span>
+                      </div>
+                      <div className="divide-y divide-slate-200">
+                        {ledgerRows.map((row) => (
+                          <div key={row.account} className="p-3 grid grid-cols-3 gap-2 items-center text-xs">
+                            <span className="font-semibold text-slate-800">{row.account}</span>
+                            <span className="text-slate-500 font-mono text-[11px]">{row.side}</span>
+                            <span className={`text-right font-mono font-bold ${row.tone}`}>{formatMoney(row.amount)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Data Preview Table */}
                 <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
@@ -2256,7 +3007,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="space-y-2">
               <div className="font-bold text-slate-800 flex items-center gap-1.5">
                 <Receipt className="w-4 h-4 text-slate-500" />
-                <span>Account Ledger & Transaction History</span>
+                <span>Account Ledger &amp; Transaction History</span>
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2 text-xs w-full">
                 <div className="flex justify-between border-b pb-2 font-bold text-slate-700">
@@ -2264,14 +3015,58 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <span>Status</span>
                   <span className="text-right">Amount</span>
                 </div>
-                <div className="flex justify-between items-center font-mono">
-                  <div>
-                    <span className="font-bold text-slate-800">TX-2026-001</span>
-                    <p className="text-[10px] text-slate-500">Store Counter Checkout</p>
-                  </div>
-                  <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded">Settled</span>
-                  <span className="text-right font-bold text-blue-600">{formatMoney(15400)}</span>
-                </div>
+                {(() => {
+                  const isCust = selectedPartyLedger.partyType === 'Customer';
+                  const partyRows = isCust
+                    ? transactions
+                        .filter(
+                          (tx) =>
+                            tx.customerId === selectedPartyLedger.id ||
+                            tx.customerName === selectedPartyLedger.name
+                        )
+                        .slice(0, 25)
+                        .map((tx) => ({
+                          id: tx.id,
+                          ref: tx.receiptNumber,
+                          sub: formatTransactionDateDisplay(tx, false),
+                          status: tx.paymentStatus || (tx.balanceDue > 0 ? 'Partial' : 'Settled'),
+                          amount: tx.grandTotal,
+                        }))
+                    : purchaseOrders
+                        .filter(
+                          (po) =>
+                            po.supplierId === selectedPartyLedger.id ||
+                            po.supplierName === selectedPartyLedger.name
+                        )
+                        .slice(0, 25)
+                        .map((po) => ({
+                          id: po.id,
+                          ref: po.billNumber || po.poNumber,
+                          sub: po.orderDate,
+                          status: po.status,
+                          amount: po.totalCost,
+                        }));
+
+                  if (partyRows.length === 0) {
+                    return (
+                      <div className="py-4 text-center text-slate-500">
+                        No transactions recorded for {selectedPartyLedger.name}.
+                      </div>
+                    );
+                  }
+                  return partyRows.map((row) => (
+                    <div key={row.id} className="flex justify-between items-center font-mono py-1.5 border-b border-slate-100 last:border-0">
+                      <div>
+                        <span className="font-bold text-slate-800">{row.ref}</span>
+                        <p className="text-[10px] text-slate-500">{row.sub}</p>
+                      </div>
+                      <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded">
+                        {row.status}
+                      </span>
+                      <span className="text-right font-bold text-blue-600">{formatMoney(row.amount)}</span>
+                    </div>
+                  ));
+                })()}
               </div>
             </div>
           </div>

@@ -198,12 +198,33 @@ const IGNORED_DIFF_KEYS = new Set([
   'syncedAt',
   'timestamp',
   '_deleted',
+  'storeId',
+  'synced',
+  'isSynced',
+  'offlineSynced',
+  'localUpdatedAt',
+  'deviceUpdatedAt',
+  'saleDate',
+  'profitMargin',
 ]);
 
+const NEAR_MATCH_TIMESTAMP_WINDOW_MS = 1500;
+
 function stableNormalize(val: any): any {
-  if (val === undefined || val === null || val === '') return null;
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return null;
+    return Math.round(val * 10000) / 10000;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed === '' ? null : trimmed;
+  }
   if (Array.isArray(val)) {
-    return val.map((v) => stableNormalize(v));
+    const normalizedItems = val
+      .map((v) => stableNormalize(v))
+      .filter((v) => v !== undefined);
+    return normalizedItems.length === 0 ? null : normalizedItems;
   }
   if (typeof val === 'object') {
     const out: Record<string, any> = {};
@@ -213,7 +234,7 @@ function stableNormalize(val: any): any {
         out[key] = normalized;
       }
     }
-    return out;
+    return Object.keys(out).length === 0 ? null : out;
   }
   return val;
 }
@@ -222,6 +243,134 @@ function deepEqualNormalized(a: any, b: any): boolean {
   const na = stableNormalize(a);
   const nb = stableNormalize(b);
   return JSON.stringify(na) === JSON.stringify(nb);
+}
+
+function isKeyRedundantAliasOrDefault(
+  recordType: SyncConflictRecordType,
+  key: string,
+  localRecord: Record<string, any>,
+  remoteRecord: Record<string, any>
+): boolean {
+  if (recordType === 'product') {
+    if (key === 'buyingPrice') {
+      const localMatches = deepEqualNormalized(localRecord?.buyingPrice, localRecord?.costPrice);
+      const remoteMatches =
+        remoteRecord?.buyingPrice === undefined ||
+        remoteRecord?.buyingPrice === null ||
+        deepEqualNormalized(remoteRecord?.buyingPrice, remoteRecord?.costPrice);
+      if (localMatches && remoteMatches) return true;
+    }
+    if (key === 'stock') {
+      const localMatches = deepEqualNormalized(localRecord?.stock, localRecord?.stockQuantity);
+      const remoteMatches =
+        remoteRecord?.stock === undefined ||
+        remoteRecord?.stock === null ||
+        deepEqualNormalized(remoteRecord?.stock, remoteRecord?.stockQuantity);
+      if (localMatches && remoteMatches) return true;
+    }
+    if (
+      key === 'unit' &&
+      (stableNormalize(localRecord?.unit) ?? 'pcs') === (stableNormalize(remoteRecord?.unit) ?? 'pcs')
+    ) {
+      return true;
+    }
+    if (
+      key === 'category' &&
+      (stableNormalize(localRecord?.category) ?? 'General') ===
+        (stableNormalize(remoteRecord?.category) ?? 'General')
+    ) {
+      return true;
+    }
+    if (
+      key === 'minStockAlert' &&
+      (stableNormalize(localRecord?.minStockAlert) ?? 5) ===
+        (stableNormalize(remoteRecord?.minStockAlert) ?? 5)
+    ) {
+      return true;
+    }
+  }
+
+  if (recordType === 'transaction') {
+    if (key === 'total' || key === 'totalAmount') {
+      const lBase = localRecord?.grandTotal;
+      const rBase = remoteRecord?.grandTotal;
+      const lOk = localRecord?.[key] === undefined || deepEqualNormalized(localRecord?.[key], lBase);
+      const rOk = remoteRecord?.[key] === undefined || deepEqualNormalized(remoteRecord?.[key], rBase);
+      if (lOk && rOk) return true;
+    }
+    if (
+      key === 'returnStatus' &&
+      (stableNormalize(localRecord?.returnStatus) ?? 'None') ===
+        (stableNormalize(remoteRecord?.returnStatus) ?? 'None')
+    ) {
+      return true;
+    }
+    if (
+      key === 'returnedAmount' &&
+      (stableNormalize(localRecord?.returnedAmount) ?? 0) ===
+        (stableNormalize(remoteRecord?.returnedAmount) ?? 0)
+    ) {
+      return true;
+    }
+    if (key === 'cashierId' && (stableNormalize(localRecord?.cashierId) === null || stableNormalize(remoteRecord?.cashierId) === null)) {
+      return true;
+    }
+  }
+
+  if (recordType === 'user') {
+    if (key === 'assignedRoles') {
+      const lOk = localRecord?.assignedRoles === undefined || deepEqualNormalized(localRecord?.assignedRoles, localRecord?.roles);
+      const rOk = remoteRecord?.assignedRoles === undefined || deepEqualNormalized(remoteRecord?.assignedRoles, remoteRecord?.roles);
+      if (lOk && rOk) return true;
+    }
+    if (
+      key === 'status' &&
+      (stableNormalize(localRecord?.status) ?? 'active') ===
+        (stableNormalize(remoteRecord?.status) ?? 'active')
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isDiffSetObviouslyNonConflicting(diffs: ConflictFieldDiff[]): boolean {
+  if (diffs.length === 0) return true;
+
+  // 1. Additive-only differences: every differing field is empty on one side and populated on the other
+  const isStrictlyAdditive = diffs.every((d) => {
+    const l = stableNormalize(d.localValue);
+    const r = stableNormalize(d.remoteValue);
+    return l === null || r === null;
+  });
+  if (isStrictlyAdditive) return true;
+
+  // 2. Non-critical metadata-only differences (e.g., notes, subcategory, unit formatting, paymentTerms)
+  const hasAnyCriticalDiff = diffs.some((d) => Boolean(d.isCritical));
+  if (!hasAnyCriticalDiff) return true;
+
+  return false;
+}
+
+function enrichRecordFields<T extends Record<string, any>>(
+  primary: T,
+  secondary: T,
+  recordType: SyncConflictRecordType
+): T {
+  const merged: Record<string, any> = { ...primary };
+  for (const [k, secVal] of Object.entries(secondary || {})) {
+    if (k === '_deleted') continue;
+    const primNorm = stableNormalize(merged[k]);
+    const secNorm = stableNormalize(secVal);
+    if (primNorm === null && secNorm !== null) {
+      merged[k] = secVal;
+    }
+  }
+  if (recordType === 'product' && !merged.imageUrl && secondary?.imageUrl) {
+    merged.imageUrl = secondary.imageUrl;
+  }
+  return merged as T;
 }
 
 function formatFieldLabel(key: string): string {
@@ -298,25 +447,29 @@ export function computeRecordDiffs(
   const allComparableFields: ConflictFieldDiff[] = [];
 
   for (const key of allKeys) {
-    const localVal = localRecord?.[key];
+    if (isKeyRedundantAliasOrDefault(recordType, key, localRecord, remoteRecord)) {
+      continue;
+    }
+
+    let localVal = localRecord?.[key];
     let remoteVal = remoteRecord?.[key];
 
-    // Cloud sync intentionally strips >12KB base64 images before uploading; preserve local image without triggering a false conflict
-    if (
-      recordType === 'product' &&
-      key === 'imageUrl' &&
-      (!remoteVal || remoteVal === '') &&
-      typeof localVal === 'string' &&
-      localVal.startsWith('data:image/')
-    ) {
-      remoteVal = localVal;
+    // Cloud sync intentionally strips >12KB base64 images before uploading; preserve non-empty image without triggering a false conflict
+    if (recordType === 'product' && key === 'imageUrl') {
+      const localImg = typeof localVal === 'string' ? localVal.trim() : '';
+      const remoteImg = typeof remoteVal === 'string' ? remoteVal.trim() : '';
+      if (localImg && !remoteImg) {
+        remoteVal = localVal;
+      } else if (remoteImg && !localImg) {
+        localVal = remoteVal;
+      }
     }
 
     const formattedLocal = formatFieldLabel(key) ? formatConflictValue(key, localVal) : '';
     const formattedRemote = formatConflictValue(key, remoteVal);
     const numericDelta =
       typeof localVal === 'number' && typeof remoteVal === 'number'
-        ? localVal - remoteVal
+        ? Math.round((localVal - remoteVal) * 10000) / 10000
         : undefined;
 
     const entry: ConflictFieldDiff = {
@@ -441,11 +594,7 @@ export function mergeRecordsWithConflictDetection<T extends { id: string }>({
       const pendingTs = getRecordTimestampInfo(recordType, pendingItem).ms;
       const existingTs = getRecordTimestampInfo(recordType, existing).ms;
       if (pendingTs >= existingTs) {
-        const mergedPending: any = { ...pendingItem };
-        if (recordType === 'product' && !mergedPending.imageUrl && (existing as any).imageUrl) {
-          mergedPending.imageUrl = (existing as any).imageUrl;
-        }
-        map.set(id, mergedPending);
+        map.set(id, enrichRecordFields(pendingItem, existing, recordType));
       }
     });
   }
@@ -463,66 +612,132 @@ export function mergeRecordsWithConflictDetection<T extends { id: string }>({
     const pendingItem = pendingMap?.get(remoteItem.id);
     const pendingTs = pendingItem ? getRecordTimestampInfo(recordType, pendingItem) : { ms: 0, iso: '' };
 
-    // Exact millisecond timestamp tie between local edit and remote server update
-    if (localTs.ms > 0 && remoteTs.ms > 0 && localTs.ms === remoteTs.ms) {
+    const timeDiffMs = Math.abs(localTs.ms - remoteTs.ms);
+    const isExactOrNearTie =
+      localTs.ms > 0 &&
+      remoteTs.ms > 0 &&
+      (localTs.ms === remoteTs.ms || timeDiffMs <= NEAR_MATCH_TIMESTAMP_WINDOW_MS);
+
+    if (isExactOrNearTie) {
       const { diffs, allComparableFields } = computeRecordDiffs(recordType, local, remoteItem);
-      if (diffs.length > 0) {
-        const fingerprint = buildConflictFingerprint(
-          recordType,
-          remoteItem.id,
-          remoteTs.ms,
-          diffs
-        );
-        if (!resolvedFingerprints?.has(fingerprint)) {
-          const display = getRecordDisplayInfo(recordType, local);
-          conflicts.push({
-            id: `${recordType}:${remoteItem.id}:${remoteTs.ms}`,
-            fingerprint,
-            recordType,
-            recordId: remoteItem.id,
-            recordLabel: display.label,
-            recordSublabel: display.sublabel,
-            sharedTimestampMs: remoteTs.ms,
-            sharedTimestampIso: remoteTs.iso || localTs.iso,
-            detectedAt: new Date().toISOString(),
-            sourceLabel,
-            localRecord: local,
-            remoteRecord:
-              recordType === 'product' && !(remoteItem as any).imageUrl && (local as any).imageUrl
-                ? ({ ...remoteItem, imageUrl: (local as any).imageUrl } as T)
-                : remoteItem,
-            diffs,
-            allComparableFields,
-          });
-        }
+
+      // Auto-resolve whenever there are zero substantive diffs OR diffs are purely additive / non-critical metadata
+      if (diffs.length === 0 || isDiffSetObviouslyNonConflicting(diffs)) {
+        const preferRemote =
+          remoteTs.ms > localTs.ms && (!pendingItem || remoteTs.ms > pendingTs.ms);
+        const primary = preferRemote ? remoteItem : local;
+        const secondary = preferRemote ? local : remoteItem;
+        map.set(remoteItem.id, enrichRecordFields(primary, secondary, recordType));
+        return;
       }
 
-      // Preserve local imageUrl if remote stripped oversized base64
-      if (recordType === 'product' && !(local as any).imageUrl && (remoteItem as any).imageUrl) {
-        map.set(remoteItem.id, {
-          ...local,
-          imageUrl: (remoteItem as any).imageUrl,
-        } as T);
+      // Genuine critical conflict at matching or near-matching timestamps
+      const sharedMs = Math.max(localTs.ms, remoteTs.ms);
+      const fingerprint = buildConflictFingerprint(
+        recordType,
+        remoteItem.id,
+        sharedMs,
+        diffs
+      );
+      if (!resolvedFingerprints?.has(fingerprint)) {
+        const display = getRecordDisplayInfo(recordType, local);
+        conflicts.push({
+          id: `${recordType}:${remoteItem.id}:${sharedMs}`,
+          fingerprint,
+          recordType,
+          recordId: remoteItem.id,
+          recordLabel: display.label,
+          recordSublabel: display.sublabel,
+          sharedTimestampMs: sharedMs,
+          sharedTimestampIso: remoteTs.iso || localTs.iso,
+          detectedAt: new Date().toISOString(),
+          sourceLabel,
+          localRecord: local,
+          remoteRecord:
+            recordType === 'product' && !(remoteItem as any).imageUrl && (local as any).imageUrl
+              ? ({ ...remoteItem, imageUrl: (local as any).imageUrl } as T)
+              : remoteItem,
+          diffs,
+          allComparableFields,
+        });
       }
+
+      map.set(remoteItem.id, enrichRecordFields(local, remoteItem, recordType));
       return;
     }
 
     // Standard timestamp resolution: strictly newer (`>`) wins, never clobbering newer pending writes
     if (remoteTs.ms > localTs.ms && (!pendingItem || remoteTs.ms > pendingTs.ms)) {
-      const nextRemote: any = { ...remoteItem };
-      if (recordType === 'product' && !nextRemote.imageUrl && (local as any).imageUrl) {
-        nextRemote.imageUrl = (local as any).imageUrl;
-      }
-      map.set(remoteItem.id, nextRemote);
-    } else if (recordType === 'product' && !(local as any).imageUrl && (remoteItem as any).imageUrl) {
-      map.set(remoteItem.id, {
-        ...local,
-        imageUrl: (remoteItem as any).imageUrl,
-      } as T);
+      map.set(remoteItem.id, enrichRecordFields(remoteItem, local, recordType));
+    } else {
+      map.set(remoteItem.id, enrichRecordFields(local, remoteItem, recordType));
     }
   });
 
   return { merged: Array.from(map.values()), conflicts };
+}
+
+/**
+ * Merges two local record lists (e.g., in-memory state + localStorage + IndexedDB)
+ * preferring strictly newest timestamps while preserving un-deleted records & non-empty metadata.
+ * When timestamps tie, `secondaryRecords` (e.g., IndexedDB) fills missing entries/fields without clobbering newer edits.
+ */
+export function mergeLocalSnapshotsPreferringNewest<T extends { id: string }>(
+  recordType: SyncConflictRecordType,
+  primaryRecords: T[],
+  secondaryRecords: T[],
+  options?: {
+    deletedIds?: Set<string>;
+    pendingMap?: Map<string, T>;
+    preferSecondaryOnTie?: boolean;
+  }
+): T[] {
+  const map = new Map<string, T>();
+  const deletedIds = options?.deletedIds;
+  const preferSecondaryOnTie = Boolean(options?.preferSecondaryOnTie);
+
+  (primaryRecords || []).forEach((item) => {
+    if (item && item.id && !deletedIds?.has(item.id)) {
+      map.set(item.id, item);
+    }
+  });
+
+  (secondaryRecords || []).forEach((candidate) => {
+    if (!candidate || !candidate.id || deletedIds?.has(candidate.id)) return;
+    const existing = map.get(candidate.id);
+    if (!existing) {
+      map.set(candidate.id, candidate);
+      return;
+    }
+    const existingTs = getRecordTimestampInfo(recordType, existing).ms;
+    const candidateTs = getRecordTimestampInfo(recordType, candidate).ms;
+
+    if (candidateTs > existingTs) {
+      map.set(candidate.id, enrichRecordFields(candidate, existing, recordType));
+    } else if (candidateTs === existingTs && preferSecondaryOnTie) {
+      map.set(candidate.id, enrichRecordFields(candidate, existing, recordType));
+    } else {
+      map.set(candidate.id, enrichRecordFields(existing, candidate, recordType));
+    }
+  });
+
+  if (options?.pendingMap) {
+    options.pendingMap.forEach((pendingItem, id) => {
+      if (deletedIds?.has(id)) return;
+      const existing = map.get(id);
+      if (!existing) {
+        map.set(id, pendingItem);
+        return;
+      }
+      const existingTs = getRecordTimestampInfo(recordType, existing).ms;
+      const pendingTs = getRecordTimestampInfo(recordType, pendingItem).ms;
+      if (pendingTs >= existingTs) {
+        map.set(id, enrichRecordFields(pendingItem, existing, recordType));
+      }
+    });
+  }
+
+  return Array.from(map.values());
 }
 
 export function formatPreciseTimestamp(isoOrMs: string | number): {

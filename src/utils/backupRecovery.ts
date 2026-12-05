@@ -199,16 +199,27 @@ export function protectLargestBackup(
   currentExpenses: Expense[],
   currentUsers: User[]
 ): void {
-  if (!currentProducts || currentProducts.length === 0) return;
+  const totalCurrent =
+    (currentProducts?.length || 0) +
+    (currentSales?.length || 0) +
+    (currentCustomers?.length || 0) +
+    (currentExpenses?.length || 0);
+  if (totalCurrent === 0) return;
 
   try {
     const existing = safeGetJSON<any>('rofani_pos_largest_backup', null);
-    const existingCount = existing?.productsCount || existing?.products?.length || 0;
+    const existingProds = existing?.productsCount || existing?.products?.length || 0;
+    const existingSales = existing?.salesCount || existing?.transactions?.length || existing?.sales?.length || 0;
+    const curProds = currentProducts?.length || 0;
+    const curSales = currentSales?.length || 0;
 
-    if (currentProducts.length >= existingCount) {
+    if (curProds > existingProds || (curProds === existingProds && curSales >= existingSales)) {
       const payload = {
         timestamp: Date.now(),
-        productsCount: currentProducts.length,
+        productsCount: curProds,
+        salesCount: curSales,
+        customersCount: currentCustomers?.length || 0,
+        expensesCount: currentExpenses?.length || 0,
         products: currentProducts,
         transactions: currentSales,
         customers: currentCustomers,

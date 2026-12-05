@@ -347,13 +347,30 @@ export function safeSetJSON(key: string, value: any): boolean {
   // Always mirror mission-critical business collections and backups directly into persistent IndexedDB!
   // IndexedDB has hundreds of megabytes of capacity and NEVER fails due to 5MB localStorage limits.
   // This guarantees zero data loss when Chrome sleeps, hibernates, or discards background tabs.
-  if (
+  const isCoreCollectionKey =
     key === 'retail_pos_products' ||
     key === 'retail_pos_transactions' ||
+    key === 'pos_store_sales' ||
     key === 'retail_pos_customers' ||
     key === 'retail_pos_suppliers' ||
     key === 'retail_pos_expenses' ||
     key === 'retail_pos_users' ||
+    key === 'pos_store_staff_users' ||
+    key === 'retail_pos_purchase_orders' ||
+    key === 'retail_pos_purchase_returns' ||
+    key === 'retail_pos_categories_v2' ||
+    key === 'retail_pos_stores' ||
+    key === 'retail_pos_cash_transactions' ||
+    key === 'retail_pos_restock_records' ||
+    key === 'retail_pos_customer_deposits' ||
+    key === 'retail_pos_customer_complaints' ||
+    key === 'retail_pos_customer_returns' ||
+    key === 'retail_pos_offers' ||
+    key === 'retail_pos_stock_audits' ||
+    key === 'retail_pos_bad_stock';
+
+  if (
+    isCoreCollectionKey ||
     key.startsWith('retail_pos_active_sale_draft') ||
     key.startsWith('retail_pos_quick_add_item_draft') ||
     key === 'retail_pos_active_cart' ||
@@ -361,6 +378,13 @@ export function safeSetJSON(key: string, value: any): boolean {
   ) {
     try {
       saveToIDB(resolvedKey, value);
+      if (isCoreCollectionKey && Array.isArray(value) && value.length > 0) {
+        const hasDataFlagKey = resolveTenantStorageKey('rofani_pos_store_has_data', activeScope);
+        saveToIDB(hasDataFlagKey, true);
+        try {
+          localStorage.setItem(hasDataFlagKey, 'true');
+        } catch {}
+      }
     } catch {}
   }
 

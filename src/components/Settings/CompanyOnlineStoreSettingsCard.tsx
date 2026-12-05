@@ -54,6 +54,7 @@ interface CompanyOnlineStoreSettingsCardProps {
   isShopOwner?: boolean;
   externalSearchQuery?: string;
   externalExpanded?: boolean | null;
+  hideIdentityFields?: boolean;
   onSaveCompanySettings: (payload: CompanyCustomizationPayload) => Promise<void> | void;
   onOpenEmailBackupModal?: () => void;
 }
@@ -69,6 +70,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
   isShopOwner = true,
   externalSearchQuery = '',
   externalExpanded = null,
+  hideIdentityFields = true,
   onSaveCompanySettings,
   onOpenEmailBackupModal,
 }) => {
@@ -402,8 +404,8 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
       };
 
       await onSaveCompanySettings({
-        storeName: form.storeName.trim() || undefined,
-        phone: form.phone.trim() || undefined,
+        storeName: hideIdentityFields ? undefined : form.storeName.trim() || undefined,
+        phone: hideIdentityFields ? undefined : form.phone.trim() || undefined,
         locationPin,
         isSupplier: Boolean(form.isSupplier),
         supplierOrderingEnabled: Boolean(form.isSupplier && form.supplierOrderingEnabled),
@@ -545,30 +547,34 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-400 mb-1">
-                Shop / Company Name
-              </label>
-              <input
-                type="text"
-                value={form.storeName}
-                onChange={(e) => updateField('storeName', e.target.value)}
-                placeholder="e.g. Rofani General Store"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-semibold focus:outline-none focus:border-sky-500"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-400 mb-1">
-                Store Phone Number
-              </label>
-              <input
-                type="text"
-                value={form.phone}
-                onChange={(e) => updateField('phone', e.target.value)}
-                placeholder="e.g. +254 712 345 678"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-sky-500"
-              />
-            </div>
+            {!hideIdentityFields && (
+              <>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                    Shop / Company Name
+                  </label>
+                  <input
+                    type="text"
+                    value={form.storeName}
+                    onChange={(e) => updateField('storeName', e.target.value)}
+                    placeholder="e.g. Rofani General Store"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-semibold focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                    Store Phone Number
+                  </label>
+                  <input
+                    type="text"
+                    value={form.phone}
+                    onChange={(e) => updateField('phone', e.target.value)}
+                    placeholder="e.g. +254 712 345 678"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+              </>
+            )}
             <div>
               <label className="block text-[11px] font-bold text-slate-400 mb-1">
                 Country

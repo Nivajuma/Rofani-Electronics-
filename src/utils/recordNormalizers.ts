@@ -68,7 +68,6 @@ function toPaymentMethod(value: unknown, fallback: PaymentMethod = 'cash'): Paym
 export function normalizeProductRecord(raw: any): Product | null {
   if (!raw || typeof raw !== 'object') return null;
 
-  const fallbackIso = new Date().toISOString();
   const id =
     typeof raw.id === 'string' && raw.id.trim()
       ? raw.id.trim()
@@ -98,6 +97,13 @@ export function normalizeProductRecord(raw: any): Product | null {
     normalizedStoreStock = entries;
   }
 
+  const normalizedCreatedAt =
+    typeof raw.createdAt === 'string' && raw.createdAt.trim() ? raw.createdAt.trim() : '';
+  const normalizedUpdatedAt =
+    typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
+      ? raw.updatedAt.trim()
+      : normalizedCreatedAt;
+
   return {
     ...raw,
     id,
@@ -122,16 +128,8 @@ export function normalizeProductRecord(raw: any): Product | null {
     supplierName: typeof raw.supplierName === 'string' ? raw.supplierName : '',
     imageUrl: typeof raw.imageUrl === 'string' ? raw.imageUrl : '',
     ...(normalizedStoreStock ? { storeStock: normalizedStoreStock } : {}),
-    createdAt:
-      typeof raw.createdAt === 'string' && raw.createdAt.trim()
-        ? raw.createdAt
-        : fallbackIso,
-    updatedAt:
-      typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
-        ? raw.updatedAt
-        : typeof raw.createdAt === 'string' && raw.createdAt.trim()
-        ? raw.createdAt
-        : fallbackIso,
+    createdAt: normalizedCreatedAt,
+    updatedAt: normalizedUpdatedAt,
   };
 }
 

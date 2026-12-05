@@ -1,11 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Settings,
   Search,
   Building2,
   CreditCard,
   Printer,
-  Percent,
   Users,
   Bell,
   UserCheck,
@@ -17,14 +16,11 @@ import {
   Check,
   ShieldCheck,
   Sliders,
-  DollarSign,
-  FileText,
   Sparkles,
   Trash2,
   KeyRound,
   RefreshCw,
   Database,
-  Clock,
   QrCode,
   Eye,
   EyeOff,
@@ -45,6 +41,19 @@ import {
   ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
+  Upload,
+  Image as ImageIcon,
+  ReceiptText,
+  Palette,
+  Sun,
+  Moon,
+  Monitor,
+  LayoutGrid,
+  ZoomIn,
+  Smartphone,
+  PanelLeft,
+  PanelLeftClose,
+  Maximize2,
 } from 'lucide-react';
 import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, Role, WorkerPermissions, BusinessTypeId, ShopFeaturesConfig, StoreSubscriptionProfile } from '../../types';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
@@ -52,7 +61,7 @@ import { AppLanguageCode, SUPPORTED_LANGUAGES, useI18n } from '../../utils/i18n'
 import { StoreCurrencyCode, STORE_CURRENCIES, useCurrency } from '../../utils/currency';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { saveUserToCloud, deleteUserFromCloud, isLegacyRofaniStoreBrand } from '../../lib/cloudSync';
-import { getLastBackupMeta, formatLastBackupTimestamp, LastBackupMeta } from '../../utils/storeBackup';
+import { optimizeImageFile } from '../../utils/imageOptimizer';
 import { findDuplicateWorker } from '../../utils/deduplicate';
 import { APP_BUILD_ID, APP_VERSION_TAG } from '../../utils/appVersion';
 import { ItemSettingsView } from './ItemSettingsView';
@@ -63,7 +72,12 @@ import { ShopControlsSettingsView } from './ShopControlsSettingsView';
 import { ShopFeaturesPanel } from './ShopFeaturesPanel';
 import { CompanyOnlineStoreSettingsCard, CompanyCustomizationPayload } from './CompanyOnlineStoreSettingsCard';
 import { StorageAnalyzerTab } from './StorageAnalyzerTab';
-import { syncShopFeaturesToModuleSettings } from '../../utils/shopFeatures';
+import {
+  getPrintAndTaxStorageKey,
+  loadShopFeatures,
+  normalizeShopFeatures,
+  syncShopFeaturesToModuleSettings,
+} from '../../utils/shopFeatures';
 import { AssignedRolesPermissionsSection } from '../Auth/AssignedRolesPermissionsSection';
 import {
   DEFAULT_EMPTY_PERMISSIONS,
@@ -116,6 +130,11 @@ interface SettingsDashboardViewProps {
   onOpenExpenseCategoryManager?: () => void;
   storeKraPin?: string;
   onUpdateStoreKraPin?: (kraPin: string) => Promise<void> | void;
+  onUpdateStoreName?: (storeName: string) => void;
+  storePhoneValue?: string;
+  onUpdateStorePhone?: (phone: string) => void;
+  paybillTillNumber?: string;
+  onUpdatePaybillTillNumber?: (paybill: string) => void;
   onOpenShopQrShare?: () => void;
   onPreview9PmSummary?: () => void;
   accountEmail?: string;
@@ -144,11 +163,14 @@ interface SettingsDashboardViewProps {
   offersCount?: number;
   stockAuditsCount?: number;
   badStockCount?: number;
+  cameraPermissionsSlot?: React.ReactNode;
+  dataSyncSection?: React.ReactNode;
+  dataSyncSectionBadge?: string;
+  openDataSectionSignal?: number;
 }
 
 type SettingCategoryKey =
   | 'general'
-  | 'data'
   | 'transaction'
   | 'shop_controls'
   | 'print_tax'
@@ -156,8 +178,7 @@ type SettingCategoryKey =
   | 'reminders'
   | 'party'
   | 'inventory'
-  | 'expense_categories'
-  | 'currency';
+  | 'expense_categories';
 
 export const PERMISSION_CATEGORIES = [
   {
@@ -384,11 +405,15 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   onChangeDisplayTheme,
   fontScale = 'normal',
   onChangeFontScale,
+  isSidebarCollapsed = false,
+  onToggleSidebar,
   onOpenCloudSync,
   onTriggerSync,
   onOpenDataManagement,
   onExportFullBackup,
   onOpenEmailBackup,
+  deviceFormat = 'computer',
+  onChangeDeviceFormat,
   requirePinOnStartup = true,
   onToggleRequirePinOnStartup,
   masterPin = '1234',
@@ -399,6 +424,11 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   onOpenExpenseCategoryManager,
   storeKraPin,
   onUpdateStoreKraPin,
+  onUpdateStoreName,
+  storePhoneValue,
+  onUpdateStorePhone,
+  paybillTillNumber = '',
+  onUpdatePaybillTillNumber,
   onOpenShopQrShare,
   onPreview9PmSummary,
   accountEmail = '',
@@ -425,6 +455,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   offersCount = 0,
   stockAuditsCount = 0,
   badStockCount = 0,
+  cameraPermissionsSlot,
+  dataSyncSection,
+  dataSyncSectionBadge,
+  openDataSectionSignal = 0,
 }) => {
   const canEditStoreSettings = isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : false);
   const resolvedSettingsStoreId = (activeStoreId || storeProfile?.id || 'default').trim() || 'default';
@@ -438,24 +472,21 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSubPanel, setActiveSubPanel] = useState<SettingCategoryKey | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
-  const [lastBackupMeta, setLastBackupMeta] = useState<LastBackupMeta | null>(() => getLastBackupMeta());
   const [showStorageAnalyzerModal, setShowStorageAnalyzerModal] = useState(false);
 
-  // Global Expand All / Collapse All state & section accordions
+  // 4 Unified Collapsible Sections + Global Expand All / Collapse All
   const [sectionsExpanded, setSectionsExpanded] = useState<boolean | null>(true);
-  const [overviewCardsOpen, setOverviewCardsOpen] = useState(true);
-  const [languageCardOpen, setLanguageCardOpen] = useState(true);
-  const [currencyCardOpen, setCurrencyCardOpen] = useState(true);
-  const [businessTypeCardOpen, setBusinessTypeCardOpen] = useState(true);
-  const [settingsListOpen, setSettingsListOpen] = useState(true);
+  const [sectionIdentityOpen, setSectionIdentityOpen] = useState(true);
+  const [sectionLocaleOpen, setSectionLocaleOpen] = useState(true);
+  const [sectionFeaturesOpen, setSectionFeaturesOpen] = useState(true);
+  const [sectionDataOpen, setSectionDataOpen] = useState(true);
 
   const handleSetAllSectionsExpanded = (expand: boolean) => {
     setSectionsExpanded(expand);
-    setOverviewCardsOpen(expand);
-    setLanguageCardOpen(expand);
-    setCurrencyCardOpen(expand);
-    setBusinessTypeCardOpen(expand);
-    setSettingsListOpen(expand);
+    setSectionIdentityOpen(expand);
+    setSectionLocaleOpen(expand);
+    setSectionFeaturesOpen(expand);
+    setSectionDataOpen(expand);
   };
 
   useEffect(() => {
@@ -463,6 +494,51 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       handleSetAllSectionsExpanded(true);
     }
   }, [searchQuery]);
+
+  useEffect(() => {
+    if (openDataSectionSignal > 0) {
+      setSectionDataOpen(true);
+    }
+  }, [openDataSectionSignal]);
+
+  // Unified Section 1 Shop Identity & Branding local draft inputs
+  const [identityShopName, setIdentityShopName] = useState(() =>
+    isLegacyRofaniStoreBrand(activeStoreName) ? 'Rofani POS' : activeStoreName || 'Rofani POS'
+  );
+  const [identityPhone, setIdentityPhone] = useState(
+    () => (storePhoneValue || storeProfile?.phone || ownerPhone || '').trim()
+  );
+  const [identityPaybill, setIdentityPaybill] = useState(() => paybillTillNumber || '');
+  const [identityKraPin, setIdentityKraPin] = useState(() => (storeKraPin || '').trim());
+  const [identitySaving, setIdentitySaving] = useState(false);
+  const [identityLogoError, setIdentityLogoError] = useState<string | null>(null);
+  const identityLogoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setIdentityShopName(
+      isLegacyRofaniStoreBrand(activeStoreName) ? 'Rofani POS' : activeStoreName || 'Rofani POS'
+    );
+  }, [activeStoreName]);
+
+  useEffect(() => {
+    setIdentityPhone((storePhoneValue || storeProfile?.phone || ownerPhone || '').trim());
+  }, [storePhoneValue, storeProfile?.phone, ownerPhone]);
+
+  useEffect(() => {
+    setIdentityPaybill(paybillTillNumber || '');
+  }, [paybillTillNumber]);
+
+  useEffect(() => {
+    setIdentityKraPin((storeKraPin || '').trim());
+  }, [storeKraPin]);
+
+  const resolvedFeatures = useMemo(
+    () =>
+      storeFeatures
+        ? normalizeShopFeatures(storeFeatures)
+        : loadShopFeatures(resolvedSettingsStoreId),
+    [storeFeatures, resolvedSettingsStoreId]
+  );
 
   // Account & Security Card state
   const [isPasswordFormOpen, setIsPasswordFormOpen] = useState(false);
@@ -475,15 +551,6 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
   const [isUpdatingBiometric, setIsUpdatingBiometric] = useState(false);
-
-  useEffect(() => {
-    const onBackupRecorded = (e: Event) => {
-      const detail = (e as CustomEvent<LastBackupMeta>).detail;
-      setLastBackupMeta(detail || getLastBackupMeta());
-    };
-    window.addEventListener('rofani:backup-recorded', onBackupRecorded);
-    return () => window.removeEventListener('rofani:backup-recorded', onBackupRecorded);
-  }, []);
 
   const triggerNotify = (msg: string) => {
     setSuccessToast(msg);
@@ -915,27 +982,150 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     restockAlertsKey,
   ]);
 
-  const { currency, currencyConfig, symbol, setCurrency, formatMoney } = useCurrency();
-  const primaryCurrency = `${currencyConfig.code} (${currencyConfig.symbol})`;
+  const { currency, currencyConfig, setCurrency, formatMoney } = useCurrency();
+  const { symbol } = currencyConfig;
 
   const { lang, langConfig, dir, t, setLanguage } = useI18n();
+
+  const handleUploadIdentityLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIdentityLogoError(null);
+    try {
+      const optimized = await optimizeImageFile(file, 320, 0.78);
+      const nextFeatures = normalizeShopFeatures({
+        ...resolvedFeatures,
+        receiptShopLogoUrl: optimized,
+      });
+      if (onUpdateShopFeatures) {
+        await onUpdateShopFeatures(nextFeatures);
+      } else {
+        syncShopFeaturesToModuleSettings(nextFeatures, resolvedSettingsStoreId);
+      }
+      triggerNotify('Receipt logo uploaded and saved for this store!');
+    } catch {
+      setIdentityLogoError('Could not process that logo image. Please try a PNG or JPG.');
+    }
+  };
+
+  const handleRemoveIdentityLogo = async () => {
+    const nextFeatures = normalizeShopFeatures({
+      ...resolvedFeatures,
+      receiptShopLogoUrl: '',
+    });
+    if (onUpdateShopFeatures) {
+      await onUpdateShopFeatures(nextFeatures);
+    } else {
+      syncShopFeaturesToModuleSettings(nextFeatures, resolvedSettingsStoreId);
+    }
+    triggerNotify('Receipt logo removed.');
+  };
+
+  const handleSaveIdentityAndBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditStoreSettings) return;
+    setIdentitySaving(true);
+    try {
+      const trimmedName = identityShopName.trim();
+      const cleanName =
+        !trimmedName || isLegacyRofaniStoreBrand(trimmedName) ? 'Rofani POS' : trimmedName;
+      setIdentityShopName(cleanName);
+      setShopName(cleanName);
+      safeSetJSON(shopNameKey, cleanName);
+      safeSetJSON(scopedKey('retail_pos_store_name'), cleanName);
+      onUpdateStoreName?.(cleanName);
+
+      const cleanPhone = identityPhone.trim();
+      setStorePhone(cleanPhone);
+      safeSetJSON(phoneKey, cleanPhone);
+      safeSetJSON(scopedKey('retail_pos_store_phone'), cleanPhone);
+      onUpdateStorePhone?.(cleanPhone);
+
+      const cleanPaybill = identityPaybill.trim();
+      safeSetJSON(scopedKey('retail_pos_store_paybill'), cleanPaybill);
+      onUpdatePaybillTillNumber?.(cleanPaybill);
+
+      const cleanPin = identityKraPin.trim().toUpperCase();
+      setIdentityKraPin(cleanPin);
+      safeSetJSON(scopedKey('retail_pos_kra_pin'), cleanPin);
+      const scopedPrintKey = getPrintAndTaxStorageKey(resolvedSettingsStoreId);
+      const existingPrintTax = safeGetJSON<Record<string, any>>(scopedPrintKey, {});
+      safeSetJSON(scopedPrintKey, {
+        ...existingPrintTax,
+        ...(cleanPin ? { kraPinNumber: cleanPin } : {}),
+      });
+      if (cleanPin && onUpdateStoreKraPin) {
+        await onUpdateStoreKraPin(cleanPin);
+      }
+
+      if (onUpdateCompanySettings) {
+        const locPin = storeProfile?.locationPin;
+        const notif = storeProfile?.notificationPreferences;
+        const online = storeProfile?.onlineStoreSettings;
+        await onUpdateCompanySettings({
+          storeName: cleanName,
+          phone: cleanPhone || undefined,
+          locationPin: {
+            address: locPin?.address || storeProfile?.branchAddress || '',
+            city: locPin?.city || storeProfile?.branchCity || 'Nairobi',
+            country: locPin?.country || 'Kenya',
+            landmarkNote: locPin?.landmarkNote,
+            latitude: typeof locPin?.latitude === 'number' ? locPin.latitude : null,
+            longitude: typeof locPin?.longitude === 'number' ? locPin.longitude : null,
+            googleMapsUrl: locPin?.googleMapsUrl,
+            updatedAt: new Date().toISOString(),
+          },
+          isSupplier: Boolean(storeProfile?.isSupplier),
+          supplierOrderingEnabled: Boolean(storeProfile?.supplierOrderingEnabled),
+          supplierMinOrderAmount: Number(storeProfile?.supplierMinOrderAmount) || 0,
+          supplierOrderNote: storeProfile?.supplierOrderNote || '',
+          notificationPreferences: {
+            lowStockThreshold: notif?.lowStockThreshold ?? lowStockThreshold,
+            enableRestockAlerts: notif?.enableRestockAlerts ?? enableRestockAlerts,
+            alertOnSaleEditDelete: notif?.alertOnSaleEditDelete ?? true,
+            alertOnAnySale: notif?.alertOnAnySale ?? false,
+            enable9PmDailySummary: notif?.enable9PmDailySummary ?? true,
+            updatedAt: new Date().toISOString(),
+          },
+          backupEmail: storeProfile?.backupEmail || confirmedBackupEmail || undefined,
+          emailAutoBackupEnabled: storeProfile?.emailAutoBackupEnabled,
+          onlineStoreSettings: {
+            enabled: online ? Boolean(online.enabled) : true,
+            storefrontName: online?.storefrontName || cleanName,
+            tagline:
+              online?.tagline ||
+              'Order quality products online with instant M-Pesa delivery or store pickup.',
+            whatsappPhone: online?.whatsappPhone || cleanPhone || '',
+            enableDelivery: online ? Boolean(online.enableDelivery) : true,
+            deliveryFee: typeof online?.deliveryFee === 'number' ? online.deliveryFee : 300,
+            freeDeliveryThreshold:
+              typeof online?.freeDeliveryThreshold === 'number'
+                ? online.freeDeliveryThreshold
+                : 3000,
+            enableStorePickup: online ? Boolean(online.enableStorePickup) : true,
+            acceptMpesa: online ? Boolean(online.acceptMpesa) : true,
+            acceptCard: online ? Boolean(online.acceptCard) : true,
+            acceptCashOnDelivery: online ? Boolean(online.acceptCashOnDelivery) : true,
+            updatedAt: new Date().toISOString(),
+          },
+        });
+      }
+
+      triggerNotify('Shop Identity & Branding saved for this store!');
+    } finally {
+      setIdentitySaving(false);
+    }
+  };
 
   const settingsMenuItems = [
     {
       id: 'general' as SettingCategoryKey,
       icon: Building2,
       color: 'text-blue-400 bg-blue-500/10 border-blue-500/30',
-      title: 'General',
-      description: 'App Language, Currency, Theme, Register PIN, Multifirm & Data Backup Settings.',
-      keywords: ['shop', 'name', 'branch', 'location', 'footer', 'contact', 'phone', 'general', 'theme', 'pin', 'backup', 'data']
-    },
-    {
-      id: 'data' as SettingCategoryKey,
-      icon: Database,
-      color: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/30',
-      title: 'Data Settings, Sync & Backups',
-      description: 'Cloud Sync, Aggressive Auto-Sync, JSON/CSV export & restore, snapshot recovery, and store profile.',
-      keywords: ['data', 'sync', 'cloud', 'backup', 'auto-sync', 'aggressive', 'export', 'import', 'restore', 'json', 'csv']
+      title: 'Formatting, Layout & Document Modules',
+      description: 'Decimal places, date format, unsaved warning, multifirm transfers & quotation/delivery notes.',
+      keywords: ['decimal', 'date format', 'multifirm', 'quotation', 'estimate', 'proforma', 'delivery note', 'stock transfer']
     },
     {
       id: 'transaction' as SettingCategoryKey,
@@ -1000,14 +1190,6 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       title: 'Expense Categories',
       description: 'Add, edit, or remove custom operating expense categories saved per store.',
       keywords: ['expense', 'expenses', 'category', 'categories', 'rent', 'utilities', 'salaries', 'wages', 'transport', 'restock', 'maintenance']
-    },
-    {
-      id: 'currency' as SettingCategoryKey,
-      icon: Coins,
-      color: 'text-yellow-400 bg-yellow-500/10 border-yellow-500/30',
-      title: 'Store Currency & Formatting',
-      description: `Primary currency (${currency} / ${symbol}) and decimal display rules.`,
-      keywords: ['currency', 'ksh', 'kes', 'usd', 'eur', 'gbp', 'ugx', 'tzs', 'rwf', 'etb', 'ngn', 'zar', 'aed', 'cny', 'inr', 'money', 'format']
     }
   ];
 
@@ -1136,776 +1318,1137 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         </div>
       )}
 
-      {/* Multi-Branch Business Group & Account / Security Overview */}
-      <div className="space-y-2.5">
+      {/* ===================================================================== */}
+      {/* SECTION 1: SHOP IDENTITY & BRANDING (Collapsible)                     */}
+      {/* ===================================================================== */}
+      <section className="bg-slate-900/50 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
         <button
           type="button"
-          onClick={() => setOverviewCardsOpen((v) => !v)}
-          className="w-full flex items-center justify-between px-4 py-2.5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-left cursor-pointer transition"
+          id="section-header-identity"
+          onClick={() => setSectionIdentityOpen((v) => !v)}
+          className="w-full px-5 py-4 bg-slate-900 hover:bg-slate-800/80 flex items-center justify-between gap-3 text-left cursor-pointer transition border-b border-slate-800/80"
         >
-          <span className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
-            Account, Multi-Branch &amp; Terminal Security Overview
-          </span>
-          {overviewCardsOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/35 text-sky-400 flex items-center justify-center shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-extrabold text-sm sm:text-base text-white">
+                  1. Shop Identity &amp; Branding
+                </h3>
+                <span className="px-2.5 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[11px] font-bold truncate max-w-[200px]">
+                  {identityShopName || activeStoreName}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Shop Name, Phone/Till, Receipt Logo, KRA PIN, Address/GPS Pin, Storefront &amp; Account Security
+              </p>
+            </div>
+          </div>
+          {sectionIdentityOpen ? (
+            <ChevronUp className="w-5 h-5 text-slate-400 shrink-0" />
+          ) : (
+            <ChevronDown className="w-5 h-5 text-slate-400 shrink-0" />
+          )}
         </button>
-      {overviewCardsOpen && (
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Card 1: Multi-Branch ("Run more than one shop?") */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-                  <GitBranch className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="font-bold text-sm text-white truncate">
-                    {isMultiBranch ? (businessGroupName || activeStoreName) : 'Run more than one shop?'}
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    {isMultiBranch
-                      ? `${branchCount} ${branchCount === 1 ? 'branch' : 'branches'} • Isolated stock & combined profit`
-                      : 'Multi-Branch Business Group'}
-                  </p>
-                </div>
-              </div>
-              {isMultiBranch && (
-                <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300 shrink-0">
-                  Active
-                </span>
-              )}
-            </div>
 
-            <ul className="space-y-1.5 text-[11px] text-slate-300">
-              <li className="flex items-center gap-2">
-                <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <span>Switch branches inside the app with isolated stock</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <span>Combined branch sales, wages, profit &amp; variance alerts</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <span>KSh 250/mo extra branch licensing &amp; cross-branch staff access</span>
-              </li>
-            </ul>
-          </div>
-
-          <button
-            type="button"
-            id="btn-settings-multi-branch"
-            onClick={() => {
-              if (onOpenMultiBranch) {
-                onOpenMultiBranch();
-              } else if (onOpenStoreManager) {
-                onOpenStoreManager();
-              }
-            }}
-            className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-sky-600/20"
-          >
-            {isMultiBranch ? (
-              <>
-                <ArrowRightLeft className="w-4 h-4" />
-                <span>Switch Branch &amp; Group Report</span>
-              </>
-            ) : (
-              <>
-                <GitBranch className="w-4 h-4" />
-                <span>Upgrade to Multi-Branch</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {/* Card 2: Account Summary + Collapsible Change Password / Admin PIN */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
-                  <Building2 className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Account</div>
-                  <h3 className="font-bold text-sm text-white truncate">
-                    {activeStoreName}
-                  </h3>
-                  {ownerDisplayName && (
-                    <p className="text-[11px] text-slate-300 truncate">Owner: {ownerDisplayName}</p>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3 space-y-1.5 text-[11px]">
-              <div className="flex items-center gap-2 text-slate-300">
-                <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span className="truncate font-mono">{ownerPhone || storePhone || 'No phone saved'}</span>
-              </div>
-              <div className="flex items-center gap-2 text-slate-300">
-                <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span className="truncate">{accountEmail || 'Local / Offline Mode'}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2.5">
-            {canEditStoreSettings ? (
-              <button
-                type="button"
-                id="btn-toggle-change-password"
-                onClick={() => {
-                  setIsPasswordFormOpen((prev) => !prev);
-                  setPasswordError(null);
-                }}
-                className="w-full py-2.5 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs flex items-center justify-between transition cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-amber-400" />
-                  <span>Change Password / Admin PIN</span>
-                </span>
-                <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${isPasswordFormOpen ? 'rotate-180' : ''}`} />
-              </button>
-            ) : (
-              <div className="w-full py-2.5 px-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-400 text-[11px] flex items-center gap-2">
-                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>Admin PIN &amp; Password locked to Shop Owner</span>
-              </div>
-            )}
-
-            {canEditStoreSettings && isPasswordFormOpen && (
+        {sectionIdentityOpen && (
+          <div className="p-4 sm:p-5 space-y-5">
+            {/* 1A. Core Shop Profile, Tax PIN & Receipt Logo */}
+            {canEditStoreSettings && (
               <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setPasswordError(null);
-                  const adminUser =
-                    localStaffUsers.find((u) => u.role === 'Admin' || (u.roles || []).includes('Admin')) ||
-                    localStaffUsers[0];
-                  const expectedCurrent = masterPin || adminUser?.pin || '1234';
-                  const trimmedCurrent = currentPinInput.trim();
-                  const trimmedNew = newPinInput.trim();
-                  const trimmedConfirm = confirmPinInput.trim();
-
-                  if (!trimmedCurrent) {
-                    setPasswordError('Enter your current Password or Admin PIN.');
-                    return;
-                  }
-                  if (trimmedCurrent !== expectedCurrent && trimmedCurrent !== adminUser?.pin) {
-                    setPasswordError('Current Password / Admin PIN does not match.');
-                    return;
-                  }
-                  if (trimmedNew.length < 4) {
-                    setPasswordError('New Password / PIN must be at least 4 characters.');
-                    return;
-                  }
-                  if (trimmedNew !== trimmedConfirm) {
-                    setPasswordError('New Password / PIN and confirmation do not match.');
-                    return;
-                  }
-
-                  setIsUpdatingPassword(true);
-                  try {
-                    if (onChangePasswordOrPin) {
-                      await onChangePasswordOrPin({ currentPin: trimmedCurrent, newPin: trimmedNew });
-                    } else {
-                      safeSetJSON('rofani_app_pin', trimmedNew);
-                      safeSetJSON('retail_pos_master_pin', trimmedNew);
-                      onUpdateMasterPin?.(trimmedNew);
-                    }
-                    setCurrentPinInput('');
-                    setNewPinInput('');
-                    setConfirmPinInput('');
-                    setIsPasswordFormOpen(false);
-                    triggerNotify('Password / Admin PIN updated successfully!');
-                  } catch (err: any) {
-                    setPasswordError(err?.message || 'Failed to update Password / Admin PIN.');
-                  } finally {
-                    setIsUpdatingPassword(false);
-                  }
-                }}
-                className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5 text-xs"
+                onSubmit={handleSaveIdentityAndBranding}
+                className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4"
               >
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Current Password/PIN
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showCurrentPin ? 'text' : 'password'}
-                      value={currentPinInput}
-                      onChange={(e) => setCurrentPinInput(e.target.value)}
-                      placeholder="Current PIN or password"
-                      className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-3 pr-9 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowCurrentPin((v) => !v)}
-                      aria-label={showCurrentPin ? 'Hide current password' : 'Show current password'}
-                      className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 cursor-pointer"
-                    >
-                      {showCurrentPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    New Password/PIN (min 4 characters)
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showNewPin ? 'text' : 'password'}
-                      value={newPinInput}
-                      onChange={(e) => setNewPinInput(e.target.value)}
-                      placeholder="Min 4 characters"
-                      className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-3 pr-9 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPin((v) => !v)}
-                      aria-label={showNewPin ? 'Hide new password' : 'Show new password'}
-                      className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 cursor-pointer"
-                    >
-                      {showNewPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Confirm New Password/PIN
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showConfirmPin ? 'text' : 'password'}
-                      value={confirmPinInput}
-                      onChange={(e) => setConfirmPinInput(e.target.value)}
-                      placeholder="Re-enter new password/PIN"
-                      className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-3 pr-9 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPin((v) => !v)}
-                      aria-label={showConfirmPin ? 'Hide confirm password' : 'Show confirm password'}
-                      className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 cursor-pointer"
-                    >
-                      {showConfirmPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                {passwordError && (
-                  <div className="bg-rose-950/80 border border-rose-500/40 text-rose-200 text-[11px] px-2.5 py-2 rounded-lg flex items-center gap-1.5">
-                    <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                    <span>{passwordError}</span>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={isUpdatingPassword}
-                  className="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white font-bold text-xs transition cursor-pointer"
-                >
-                  {isUpdatingPassword ? 'Updating...' : 'Update Password'}
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-
-        {/* Card 3: Security (PIN + Biometric / Fingerprint Unlock) */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
-                <Fingerprint className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Security</div>
-                <h3 className="font-bold text-sm text-white">PIN &amp; Biometric Unlock</h3>
-              </div>
-            </div>
-
-            {canEditStoreSettings ? (
-              <>
-                <div className="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="font-bold text-xs text-slate-100">
-                      PIN + Biometric / Fingerprint Unlock
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
-                      Use device fingerprint/passkey with automatic 4-digit Admin PIN fallback
-                    </p>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(biometricUnlockEnabled)}
-                      disabled={isUpdatingBiometric}
-                      onChange={async (e) => {
-                        const nextVal = e.target.checked;
-                        setIsUpdatingBiometric(true);
-                        try {
-                          if (onToggleBiometricUnlock) {
-                            await onToggleBiometricUnlock(nextVal);
-                          } else {
-                            onToggleRequirePinOnStartup?.(nextVal || requirePinOnStartup);
-                          }
-                          triggerNotify(
-                            nextVal
-                              ? 'PIN + Biometric Fingerprint Unlock enabled!'
-                              : 'Biometric Fingerprint Unlock disabled (Admin PIN remains active).'
-                          );
-                        } finally {
-                          setIsUpdatingBiometric(false);
-                        }
-                      }}
-                      className="sr-only peer"
-                    />
-                    <div className="w-10 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
-                  </label>
-                </div>
-
-                <div className="bg-slate-800/40 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between text-[11px]">
-                  <span className="text-slate-300">Require PIN on Startup</span>
-                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(requirePinOnStartup)}
-                      onChange={(e) => onToggleRequirePinOnStartup?.(e.target.checked)}
-                      className="sr-only peer"
-                    />
-                    <div className="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500"></div>
-                  </label>
-                </div>
-              </>
-            ) : (
-              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-[11px] text-slate-400 flex items-center gap-2">
-                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>Startup PIN &amp; Biometric settings are managed by the Shop Owner.</span>
-              </div>
-            )}
-          </div>
-
-          {onLockNow && (
-            <button
-              type="button"
-              onClick={onLockNow}
-              className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
-            >
-              <Lock className="w-4 h-4 text-amber-400" />
-              <span>Lock Register Now</span>
-            </button>
-          )}
-        </div>
-      </div>
-      )}
-      </div>
-
-      {/* Store Language / Lugha Selector Card */}
-      {(!searchQuery.trim() ||
-        'language lugha kiswahili french arabic portuguese spanish german chinese hindi rtl english'.includes(
-          searchQuery.trim().toLowerCase()
-        )) && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-          <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${languageCardOpen ? 'border-b border-slate-800 pb-4' : ''}`}>
-            <div className="flex items-start gap-3">
-              <div className="w-11 h-11 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center shrink-0">
-                <Globe className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="font-bold text-sm text-white">{t('settings.languageLabel')}</h3>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 text-[11px] font-bold">
-                    {langConfig.nativeName} ({langConfig.code.toUpperCase()})
-                  </span>
-                  {langConfig.dir === 'rtl' && (
-                    <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
-                      RTL
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {t('settings.languageHint')}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <select
-                aria-label={t('settings.languageLabel')}
-                value={lang}
-                onChange={(e) => {
-                  const next = e.target.value as AppLanguageCode;
-                  setLanguage(next);
-                  triggerNotify(t('settings.savedNotice'));
-                }}
-                className="w-full sm:w-56 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer shrink-0"
-              >
-                {SUPPORTED_LANGUAGES.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {opt.nativeName} ({opt.label})
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setLanguageCardOpen((v) => !v)}
-                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer transition shrink-0"
-                aria-label={languageCardOpen ? 'Collapse language card' : 'Expand language card'}
-              >
-                {languageCardOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          {languageCardOpen && (
-          <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
-            {SUPPORTED_LANGUAGES.map((opt) => {
-              const active = opt.code === lang;
-              return (
-                <button
-                  key={opt.code}
-                  type="button"
-                  onClick={() => {
-                    if (opt.code === lang) return;
-                    setLanguage(opt.code);
-                    triggerNotify(`${opt.nativeName} (${opt.label}) — ${t('settings.savedNotice')}`);
-                  }}
-                  className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex flex-col gap-0.5 ${
-                    active
-                      ? 'bg-indigo-500/20 border-indigo-400 text-white shadow-sm'
-                      : 'bg-slate-800/70 border-slate-700/80 text-slate-300 hover:border-slate-500 hover:bg-slate-800'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-bold text-white truncate">{opt.nativeName}</span>
-                    {active && <Check className="w-3 h-3 text-indigo-300 shrink-0" />}
-                  </div>
-                  <span className="text-[10px] text-slate-400 truncate">{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-          )}
-        </div>
-      )}
-
-      {/* Store Currency Selector Card */}
-      {canEditStoreSettings && (!searchQuery.trim() ||
-        'store currency kes ksh usd eur gbp ugx tzs rwf etb ngn zar aed cny inr money'.includes(
-          searchQuery.trim().toLowerCase()
-        )) && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-          <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${currencyCardOpen ? 'border-b border-slate-800 pb-4' : ''}`}>
-            <div className="flex items-start gap-3">
-              <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
-                <Coins className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="font-bold text-sm text-white">Store Currency</h3>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[11px] font-bold font-mono">
-                    {currencyConfig.code} ({currencyConfig.symbol})
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Applies across POS prices, receipts, stock-ins, expenses, payroll &amp; reports (Example: {formatMoney(1500)}). Subscription billing remains in KES.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <select
-                aria-label="Store Currency"
-                value={currency}
-                onChange={(e) => {
-                  const next = e.target.value as StoreCurrencyCode;
-                  setCurrency(next);
-                  triggerNotify(`Store currency updated to ${next}`);
-                }}
-                className="w-full sm:w-64 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer shrink-0"
-              >
-                {STORE_CURRENCIES.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.code} ({c.symbol}) — {c.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setCurrencyCardOpen((v) => !v)}
-                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer transition shrink-0"
-                aria-label={currencyCardOpen ? 'Collapse currency card' : 'Expand currency card'}
-              >
-                {currencyCardOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          {currencyCardOpen && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-            {STORE_CURRENCIES.map((c) => {
-              const active = c.code === currency;
-              return (
-                <button
-                  key={c.code}
-                  type="button"
-                  onClick={() => {
-                    if (c.code === currency) return;
-                    setCurrency(c.code);
-                    triggerNotify(`Store currency updated to ${c.code} (${c.symbol})`);
-                  }}
-                  className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex flex-col gap-0.5 ${
-                    active
-                      ? 'bg-amber-500/20 border-amber-400 text-white shadow-sm'
-                      : 'bg-slate-800/70 border-slate-700/80 text-slate-300 hover:border-slate-500 hover:bg-slate-800'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-extrabold font-mono text-amber-300">{c.code} ({c.symbol})</span>
-                    {active && <Check className="w-3 h-3 text-amber-300 shrink-0" />}
-                  </div>
-                  <span className="text-[10px] text-slate-400 truncate">{c.name}</span>
-                </button>
-              );
-            })}
-          </div>
-          )}
-        </div>
-      )}
-
-      {/* Owner-Only Self-Service Customize Shop Features & Modules Panel */}
-      {canEditStoreSettings && (
-        <ShopFeaturesPanel
-          activeStoreId={resolvedSettingsStoreId}
-          activeStoreName={activeStoreName}
-          initialFeatures={storeFeatures}
-          externalSearchQuery={searchQuery}
-          externalExpanded={sectionsExpanded}
-          onSaveFeatures={async (nextFeatures) => {
-            if (onUpdateShopFeatures) {
-              await onUpdateShopFeatures(nextFeatures);
-            } else {
-              syncShopFeaturesToModuleSettings(nextFeatures, resolvedSettingsStoreId);
-            }
-            triggerNotify('Shop features updated for this store!');
-          }}
-          onNotify={(msg) => triggerNotify(msg)}
-        />
-      )}
-
-      {/* Owner-Only Company Customization: Location Pin, Supplier Mode, Notifications & Online Storefront */}
-      {canEditStoreSettings && onUpdateCompanySettings && (
-        <CompanyOnlineStoreSettingsCard
-          activeStoreId={resolvedSettingsStoreId}
-          activeStoreName={activeStoreName}
-          storeProfile={storeProfile}
-          activeStoreLocation={stores.find((s) => s.id === activeStoreId) || stores[0]}
-          confirmedBackupEmail={confirmedBackupEmail}
-          accountEmail={accountEmail}
-          ownerPhone={ownerPhone}
-          isShopOwner={canEditStoreSettings}
-          externalSearchQuery={searchQuery}
-          externalExpanded={sectionsExpanded}
-          onSaveCompanySettings={async (payload) => {
-            await onUpdateCompanySettings(payload);
-            triggerNotify('Company, Location & Online Store settings saved for this shop!');
-          }}
-          onOpenEmailBackupModal={onOpenEmailBackup}
-        />
-      )}
-
-      {/* Business Type & Smart Starter Categories Card */}
-      {canEditStoreSettings && (() => {
-        const activeBt = getBusinessTypeConfig(businessType);
-        return (
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-            <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${businessTypeCardOpen ? 'border-b border-slate-800 pb-4' : ''}`}>
-              <div className="flex items-start gap-3">
-                <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-                  <Briefcase className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-bold text-sm text-white">Business Type &amp; Starter Setup</h3>
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold">
-                      <span>{activeBt.emoji}</span>
-                      <span>{activeBt.label}</span>
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Tailors item field hints &amp; starter categories without ever removing existing products, sales, or features.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                {businessTypeCardOpen && onLoadRecommendedCategories && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const res = onLoadRecommendedCategories(activeBt.id);
-                      if (res && (res.addedCategoriesCount > 0 || res.addedSubcategoriesCount > 0)) {
-                        triggerNotify(
-                          `Added ${res.addedCategoriesCount} starter categories (${res.addedSubcategoriesCount} subcategories) for ${activeBt.label}. Existing products & sales untouched.`
-                        );
-                      } else {
-                        triggerNotify(
-                          `All recommended categories for ${activeBt.label} are already in your store!`
-                        );
-                      }
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 shadow-lg shadow-emerald-600/20"
-                  >
-                    <Layers className="w-4 h-4" />
-                    <span>Load Recommended Categories</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setBusinessTypeCardOpen((v) => !v)}
-                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer transition shrink-0"
-                  aria-label={businessTypeCardOpen ? 'Collapse business type card' : 'Expand business type card'}
-                >
-                  {businessTypeCardOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {businessTypeCardOpen && (
-            <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {BUSINESS_TYPES.map((bt) => {
-                const isSelected = activeBt.id === bt.id;
-                return (
-                  <button
-                    key={bt.id}
-                    type="button"
-                    onClick={async () => {
-                      if (bt.id === activeBt.id) return;
-                      if (onUpdateBusinessType) {
-                        await onUpdateBusinessType(bt.id);
-                      }
-                      triggerNotify(
-                        `Business type updated to ${bt.label}. Tap "Load Recommended Categories" anytime to add starter categories.`
-                      );
-                    }}
-                    className={`text-left p-3 rounded-xl border transition cursor-pointer flex items-start gap-2.5 ${
-                      isSelected
-                        ? 'bg-sky-500/15 border-sky-400 text-white shadow-sm'
-                        : 'bg-slate-800/70 border-slate-700/80 text-slate-300 hover:border-slate-500 hover:bg-slate-800'
-                    }`}
-                  >
-                    <span className="text-lg leading-none mt-0.5 shrink-0">{bt.emoji}</span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-bold text-xs text-white truncate">{bt.label}</span>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
-                      </div>
-                      <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
-                        {bt.subtitle}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+                  <div className="flex items-center gap-2.5">
+                    <ReceiptText className="w-5 h-5 text-emerald-400 shrink-0" />
+                    <div>
+                      <h4 className="font-bold text-sm text-white">
+                        Shop Name, Contact, KRA PIN &amp; Receipt Logo
+                      </h4>
+                      <p className="text-[11px] text-slate-400">
+                        Printed on thermal/PDF receipts and customer storefront headers
                       </p>
                     </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={identitySaving}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/20 transition cursor-pointer shrink-0"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{identitySaving ? 'Saving...' : 'Save Identity & Branding'}</span>
                   </button>
-                );
-              })}
-            </div>
+                </div>
 
-            <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-              <span className="text-slate-300">
-                <strong className="text-sky-300">Item Helper Tip:</strong> {activeBt.itemHints.helperBanner}
-              </span>
-              {activeBt.suggestExpiryTracking && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold shrink-0">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Expiry Tracking Recommended
-                </span>
-              )}
-            </div>
-            </>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      Shop Name
+                    </label>
+                    <input
+                      type="text"
+                      value={identityShopName}
+                      onChange={(e) => setIdentityShopName(e.target.value)}
+                      placeholder="Rofani POS"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-semibold focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      Phone / M-Pesa Contact
+                    </label>
+                    <input
+                      type="text"
+                      value={identityPhone}
+                      onChange={(e) => setIdentityPhone(e.target.value)}
+                      placeholder="+254 712 345 678"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      M-Pesa Paybill / Till
+                    </label>
+                    <input
+                      type="text"
+                      value={identityPaybill}
+                      onChange={(e) => setIdentityPaybill(e.target.value)}
+                      placeholder="e.g. Till 1833804"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      KRA PIN (Optional Tax PIN)
+                    </label>
+                    <input
+                      type="text"
+                      value={identityKraPin}
+                      onChange={(e) => setIdentityKraPin(e.target.value)}
+                      placeholder="P051234567X"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono font-bold uppercase focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Receipt Logo Uploader */}
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {resolvedFeatures.receiptShopLogoUrl ? (
+                      <img
+                        src={resolvedFeatures.receiptShopLogoUrl}
+                        alt="Receipt Logo Preview"
+                        className="w-11 h-11 rounded-lg object-contain bg-white p-1 shrink-0 border border-slate-700"
+                      />
+                    ) : (
+                      <div className="w-11 h-11 rounded-lg bg-slate-900 border border-slate-800 text-slate-500 flex items-center justify-center shrink-0">
+                        <ImageIcon className="w-5 h-5" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-200">Receipt Logo</div>
+                      <p className="text-[11px] text-slate-400">
+                        {resolvedFeatures.receiptShopLogoUrl
+                          ? 'Active — printed at the top of customer receipts and invoices.'
+                          : 'Optional PNG/JPG logo for thermal & PDF customer receipts.'}
+                      </p>
+                      {identityLogoError && (
+                        <p className="text-[11px] text-rose-400 font-semibold mt-0.5">{identityLogoError}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      ref={identityLogoInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleUploadIdentityLogo}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => identityLogoInputRef.current?.click()}
+                      className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{resolvedFeatures.receiptShopLogoUrl ? 'Change Logo' : 'Upload Logo'}</span>
+                    </button>
+                    {resolvedFeatures.receiptShopLogoUrl && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveIdentityLogo}
+                        className="px-2.5 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900 border border-rose-700/60 text-rose-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                        title="Remove receipt logo"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </form>
             )}
-          </div>
-        );
-      })()}
 
-      {/* Settings Menu List (Owner Only) */}
-      {canEditStoreSettings && (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden divide-y divide-slate-800/80">
+            {/* 1B. Address/Location Pin, Supplier Mode, Alerts & Online Storefront */}
+            {canEditStoreSettings && onUpdateCompanySettings && (
+              <CompanyOnlineStoreSettingsCard
+                activeStoreId={resolvedSettingsStoreId}
+                activeStoreName={activeStoreName}
+                storeProfile={storeProfile}
+                activeStoreLocation={stores.find((s) => s.id === activeStoreId) || stores[0]}
+                confirmedBackupEmail={confirmedBackupEmail}
+                accountEmail={accountEmail}
+                ownerPhone={ownerPhone}
+                isShopOwner={canEditStoreSettings}
+                externalSearchQuery={searchQuery}
+                externalExpanded={sectionsExpanded}
+                hideIdentityFields
+                onSaveCompanySettings={async (payload) => {
+                  await onUpdateCompanySettings(payload);
+                  triggerNotify('Location, Supplier, Alerts & Online Store settings saved for this shop!');
+                }}
+                onOpenEmailBackupModal={onOpenEmailBackup}
+              />
+            )}
+
+            {/* 1C. Business Type & Smart Starter Categories Card */}
+            {canEditStoreSettings && (() => {
+              const activeBt = getBusinessTypeConfig(businessType);
+              return (
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                        <Briefcase className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h4 className="font-bold text-sm text-white">Business Type &amp; Starter Setup</h4>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold">
+                            <span>{activeBt.emoji}</span>
+                            <span>{activeBt.label}</span>
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Tailors item field hints &amp; starter categories without removing existing products, sales, or features.
+                        </p>
+                      </div>
+                    </div>
+
+                    {onLoadRecommendedCategories && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = onLoadRecommendedCategories(activeBt.id);
+                          if (res && (res.addedCategoriesCount > 0 || res.addedSubcategoriesCount > 0)) {
+                            triggerNotify(
+                              `Added ${res.addedCategoriesCount} starter categories (${res.addedSubcategoriesCount} subcategories) for ${activeBt.label}. Existing products & sales untouched.`
+                            );
+                          } else {
+                            triggerNotify(
+                              `All recommended categories for ${activeBt.label} are already in your store!`
+                            );
+                          }
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 shadow-lg shadow-emerald-600/20"
+                      >
+                        <Layers className="w-4 h-4" />
+                        <span>Load Recommended Categories</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {BUSINESS_TYPES.map((bt) => {
+                      const isSelected = activeBt.id === bt.id;
+                      return (
+                        <button
+                          key={bt.id}
+                          type="button"
+                          onClick={async () => {
+                            if (bt.id === activeBt.id) return;
+                            if (onUpdateBusinessType) {
+                              await onUpdateBusinessType(bt.id);
+                            }
+                            triggerNotify(
+                              `Business type updated to ${bt.label}. Tap "Load Recommended Categories" anytime to add starter categories.`
+                            );
+                          }}
+                          className={`text-left p-3 rounded-xl border transition cursor-pointer flex items-start gap-2.5 ${
+                            isSelected
+                              ? 'bg-sky-500/15 border-sky-400 text-white shadow-sm'
+                              : 'bg-slate-800/70 border-slate-700/80 text-slate-300 hover:border-slate-500 hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="text-lg leading-none mt-0.5 shrink-0">{bt.emoji}</span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-bold text-xs text-white truncate">{bt.label}</span>
+                              {isSelected && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                            </div>
+                            <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                              {bt.subtitle}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-300">
+                      <strong className="text-sky-300">Item Helper Tip:</strong> {activeBt.itemHints.helperBanner}
+                    </span>
+                    {activeBt.suggestExpiryTracking && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold shrink-0">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Expiry Tracking Recommended
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 1D. Account, Multi-Branch & Terminal Security Overview */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* Card 1: Multi-Branch */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-col justify-between gap-4">
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                        <GitBranch className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="font-bold text-sm text-white truncate">
+                          {isMultiBranch ? (businessGroupName || activeStoreName) : 'Run more than one shop?'}
+                        </h4>
+                        <p className="text-[11px] text-slate-400">
+                          {isMultiBranch
+                            ? `${branchCount} ${branchCount === 1 ? 'branch' : 'branches'} • Isolated stock & combined profit`
+                            : 'Multi-Branch Business Group'}
+                        </p>
+                      </div>
+                    </div>
+                    {isMultiBranch && (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300 shrink-0">
+                        Active
+                      </span>
+                    )}
+                  </div>
+
+                  <ul className="space-y-1.5 text-[11px] text-slate-300">
+                    <li className="flex items-center gap-2">
+                      <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span>Switch branches inside the app with isolated stock</span>
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span>Combined branch sales, wages, profit &amp; variance alerts</span>
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span>KSh 250/mo extra branch licensing &amp; cross-branch staff access</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <button
+                  type="button"
+                  id="btn-settings-multi-branch"
+                  onClick={() => {
+                    if (onOpenMultiBranch) {
+                      onOpenMultiBranch();
+                    } else if (onOpenStoreManager) {
+                      onOpenStoreManager();
+                    }
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-sky-600/20"
+                >
+                  {isMultiBranch ? (
+                    <>
+                      <ArrowRightLeft className="w-4 h-4" />
+                      <span>Switch Branch &amp; Group Report</span>
+                    </>
+                  ) : (
+                    <>
+                      <GitBranch className="w-4 h-4" />
+                      <span>Upgrade to Multi-Branch</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Card 2: Account Summary + Change Password / Admin PIN */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-col justify-between gap-4">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                        <Building2 className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Account</div>
+                        <h4 className="font-bold text-sm text-white truncate">
+                          {activeStoreName}
+                        </h4>
+                        {ownerDisplayName && (
+                          <p className="text-[11px] text-slate-300 truncate">Owner: {ownerDisplayName}</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3 space-y-1.5 text-[11px]">
+                    <div className="flex items-center gap-2 text-slate-300">
+                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="truncate font-mono">{ownerPhone || storePhone || 'No phone saved'}</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-slate-300">
+                      <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="truncate">{accountEmail || 'Local / Offline Mode'}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {canEditStoreSettings ? (
+                    <button
+                      type="button"
+                      id="btn-toggle-change-password"
+                      onClick={() => {
+                        setIsPasswordFormOpen((prev) => !prev);
+                        setPasswordError(null);
+                      }}
+                      className="w-full py-2.5 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs flex items-center justify-between transition cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <KeyRound className="w-4 h-4 text-amber-400" />
+                        <span>Change Password / Admin PIN</span>
+                      </span>
+                      <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${isPasswordFormOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                  ) : (
+                    <div className="w-full py-2.5 px-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-400 text-[11px] flex items-center gap-2">
+                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>Admin PIN &amp; Password locked to Shop Owner</span>
+                    </div>
+                  )}
+
+                  {canEditStoreSettings && isPasswordFormOpen && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setPasswordError(null);
+                        const adminUser =
+                          localStaffUsers.find((u) => u.role === 'Admin' || (u.roles || []).includes('Admin')) ||
+                          localStaffUsers[0];
+                        const expectedCurrent = masterPin || adminUser?.pin || '1234';
+                        const trimmedCurrent = currentPinInput.trim();
+                        const trimmedNew = newPinInput.trim();
+                        const trimmedConfirm = confirmPinInput.trim();
+
+                        if (!trimmedCurrent) {
+                          setPasswordError('Enter your current Password or Admin PIN.');
+                          return;
+                        }
+                        if (trimmedCurrent !== expectedCurrent && trimmedCurrent !== adminUser?.pin) {
+                          setPasswordError('Current Password / Admin PIN does not match.');
+                          return;
+                        }
+                        if (trimmedNew.length < 4) {
+                          setPasswordError('New Password / PIN must be at least 4 characters.');
+                          return;
+                        }
+                        if (trimmedNew !== trimmedConfirm) {
+                          setPasswordError('New Password / PIN and confirmation do not match.');
+                          return;
+                        }
+
+                        setIsUpdatingPassword(true);
+                        try {
+                          if (onChangePasswordOrPin) {
+                            await onChangePasswordOrPin({ currentPin: trimmedCurrent, newPin: trimmedNew });
+                          } else {
+                            safeSetJSON('rofani_app_pin', trimmedNew);
+                            safeSetJSON('retail_pos_master_pin', trimmedNew);
+                            onUpdateMasterPin?.(trimmedNew);
+                          }
+                          setCurrentPinInput('');
+                          setNewPinInput('');
+                          setConfirmPinInput('');
+                          setIsPasswordFormOpen(false);
+                          triggerNotify('Password / Admin PIN updated successfully!');
+                        } catch (err: any) {
+                          setPasswordError(err?.message || 'Failed to update Password / Admin PIN.');
+                        } finally {
+                          setIsUpdatingPassword(false);
+                        }
+                      }}
+                      className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5 text-xs"
+                    >
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Current Password/PIN
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showCurrentPin ? 'text' : 'password'}
+                            value={currentPinInput}
+                            onChange={(e) => setCurrentPinInput(e.target.value)}
+                            placeholder="Current PIN or password"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-3 pr-9 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowCurrentPin((v) => !v)}
+                            aria-label={showCurrentPin ? 'Hide current password' : 'Show current password'}
+                            className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                          >
+                            {showCurrentPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          New Password/PIN (min 4 characters)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showNewPin ? 'text' : 'password'}
+                            value={newPinInput}
+                            onChange={(e) => setNewPinInput(e.target.value)}
+                            placeholder="Min 4 characters"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-3 pr-9 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowNewPin((v) => !v)}
+                            aria-label={showNewPin ? 'Hide new password' : 'Show new password'}
+                            className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                          >
+                            {showNewPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Confirm New Password/PIN
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showConfirmPin ? 'text' : 'password'}
+                            value={confirmPinInput}
+                            onChange={(e) => setConfirmPinInput(e.target.value)}
+                            placeholder="Re-enter new password/PIN"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-3 pr-9 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowConfirmPin((v) => !v)}
+                            aria-label={showConfirmPin ? 'Hide confirm password' : 'Show confirm password'}
+                            className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                          >
+                            {showConfirmPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {passwordError && (
+                        <div className="bg-rose-950/80 border border-rose-500/40 text-rose-200 text-[11px] px-2.5 py-2 rounded-lg flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                          <span>{passwordError}</span>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={isUpdatingPassword}
+                        className="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white font-bold text-xs transition cursor-pointer"
+                      >
+                        {isUpdatingPassword ? 'Updating...' : 'Update Password'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              </div>
+
+              {/* Card 3: Security (PIN + Biometric Unlock) */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-col justify-between gap-4">
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
+                      <Fingerprint className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Security</div>
+                      <h4 className="font-bold text-sm text-white">PIN &amp; Biometric Unlock</h4>
+                    </div>
+                  </div>
+
+                  {canEditStoreSettings ? (
+                    <>
+                      <div className="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-bold text-xs text-slate-100">
+                            PIN + Biometric / Fingerprint Unlock
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-0.5">
+                            Use device fingerprint/passkey with automatic 4-digit Admin PIN fallback
+                          </p>
+                        </div>
+                        <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(biometricUnlockEnabled)}
+                            disabled={isUpdatingBiometric}
+                            onChange={async (e) => {
+                              const nextVal = e.target.checked;
+                              setIsUpdatingBiometric(true);
+                              try {
+                                if (onToggleBiometricUnlock) {
+                                  await onToggleBiometricUnlock(nextVal);
+                                } else {
+                                  onToggleRequirePinOnStartup?.(nextVal || requirePinOnStartup);
+                                }
+                                triggerNotify(
+                                  nextVal
+                                    ? 'PIN + Biometric Fingerprint Unlock enabled!'
+                                    : 'Biometric Fingerprint Unlock disabled (Admin PIN remains active).'
+                                );
+                              } finally {
+                                setIsUpdatingBiometric(false);
+                              }
+                            }}
+                            className="sr-only peer"
+                          />
+                          <div className="w-10 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                        </label>
+                      </div>
+
+                      <div className="bg-slate-800/40 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between text-[11px]">
+                        <span className="text-slate-300">Require PIN on Startup</span>
+                        <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(requirePinOnStartup)}
+                            onChange={(e) => onToggleRequirePinOnStartup?.(e.target.checked)}
+                            className="sr-only peer"
+                          />
+                          <div className="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500"></div>
+                        </label>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-[11px] text-slate-400 flex items-center gap-2">
+                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>Startup PIN &amp; Biometric settings are managed by the Shop Owner.</span>
+                    </div>
+                  )}
+                </div>
+
+                {onLockNow && (
+                  <button
+                    type="button"
+                    id="btn-settings-lock-terminal"
+                    onClick={onLockNow}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Lock className="w-4 h-4 text-amber-400" />
+                    <span>Lock Register Now</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ===================================================================== */}
+      {/* SECTION 2: LANGUAGE & CURRENCY (Collapsible, Single Button Grid Each) */}
+      {/* ===================================================================== */}
+      <section className="bg-slate-900/50 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
         <button
           type="button"
-          onClick={() => setSettingsListOpen((v) => !v)}
-          className="w-full px-5 py-3.5 bg-slate-950/60 hover:bg-slate-900 flex items-center justify-between text-left cursor-pointer transition"
+          id="section-header-locale"
+          onClick={() => setSectionLocaleOpen((v) => !v)}
+          className="w-full px-5 py-4 bg-slate-900 hover:bg-slate-800/80 flex items-center justify-between gap-3 text-left cursor-pointer transition border-b border-slate-800/80"
         >
-          <span className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
-            Advanced Module Settings ({filteredItems.length})
-          </span>
-          {settingsListOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
-        </button>
-        {settingsListOpen && (filteredItems.length === 0 ? (
-          <div className="p-12 text-center text-slate-400 text-xs">
-            No setting options matched "{searchQuery}". Try a different keyword.
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/35 text-indigo-400 flex items-center justify-center shrink-0">
+              <Globe className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-extrabold text-sm sm:text-base text-white">
+                  2. Language &amp; Currency
+                </h3>
+                <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 text-[11px] font-bold">
+                  {langConfig.nativeName} • {currencyConfig.code} ({currencyConfig.symbol})
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Choose interface language and store-wide display currency
+              </p>
+            </div>
           </div>
-        ) : (
-          filteredItems.map((item) => {
-            const IconComponent = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (item.id === 'data' && onOpenDataManagement) {
-                    onOpenDataManagement();
-                  } else if (item.id === 'expense_categories' && onOpenExpenseCategoryManager) {
-                    onOpenExpenseCategoryManager();
-                  } else {
-                    setActiveSubPanel(item.id);
-                  }
-                }}
-                className="w-full text-left p-4 sm:p-5 flex items-center justify-between hover:bg-slate-800/60 transition group cursor-pointer"
-              >
-                <div className="flex items-center gap-4">
-                  <div className={`w-11 h-11 rounded-xl flex items-center justify-center border shrink-0 transition group-hover:scale-105 ${item.color}`}>
-                    <IconComponent className="w-5 h-5" />
+          {sectionLocaleOpen ? (
+            <ChevronUp className="w-5 h-5 text-slate-400 shrink-0" />
+          ) : (
+            <ChevronDown className="w-5 h-5 text-slate-400 shrink-0" />
+          )}
+        </button>
+
+        {sectionLocaleOpen && (
+          <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* 2A. Language / Lugha — Single Dropdown Selector */}
+            {(!searchQuery.trim() ||
+              'language lugha kiswahili french arabic portuguese spanish german chinese hindi rtl english'.includes(
+                searchQuery.trim().toLowerCase()
+              )) && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
+                <div className="flex items-start gap-3 border-b border-slate-800 pb-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center shrink-0">
+                    <Globe className="w-5 h-5" />
                   </div>
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="font-bold text-sm text-slate-100 group-hover:text-blue-400 transition">
-                        {item.title}
-                      </h3>
-                      {item.id === 'data' && (
-                        <span
-                          className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                            lastBackupMeta
-                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                              : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                          }`}
-                        >
-                          <Clock className="w-2.5 h-2.5" />
-                          <span>
-                            Last Backup:{' '}
-                            {lastBackupMeta
-                              ? formatLastBackupTimestamp(lastBackupMeta.timestamp)
-                              : 'Not Yet Backed Up'}
-                          </span>
+                      <h4 className="font-bold text-sm text-white">{t('settings.languageLabel')}</h4>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 text-[11px] font-bold">
+                        {langConfig.nativeName} ({langConfig.code.toUpperCase()})
+                      </span>
+                      {langConfig.dir === 'rtl' && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                          RTL
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-400 mt-0.5 line-clamp-1">
-                      {item.description}
+                    <p className="text-xs text-slate-400 mt-0.5">{t('settings.languageHint')}</p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="select-store-language"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-400"
+                  >
+                    Select Language
+                  </label>
+                  <div className="relative">
+                    <select
+                      id="select-store-language"
+                      value={lang}
+                      onChange={(e) => {
+                        const nextCode = e.target.value as AppLanguageCode;
+                        const opt = SUPPORTED_LANGUAGES.find((item) => item.code === nextCode);
+                        if (!opt || opt.code === lang) return;
+                        setLanguage(opt.code);
+                        triggerNotify(`${opt.nativeName} (${opt.label}) — ${t('settings.savedNotice')}`);
+                      }}
+                      className="w-full appearance-none bg-slate-950 border border-slate-700 hover:border-indigo-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 text-white text-sm font-bold rounded-xl pl-4 pr-11 py-3 transition cursor-pointer"
+                    >
+                      {SUPPORTED_LANGUAGES.map((opt) => (
+                        <option key={opt.code} value={opt.code} className="bg-slate-900 text-white">
+                          {opt.nativeName} — {opt.label} ({opt.code.toUpperCase()})
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-5 h-5 text-indigo-400 pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2" />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 2B. Store Currency — Single Dropdown Selector */}
+            {canEditStoreSettings && (!searchQuery.trim() ||
+              'store currency kes ksh usd eur gbp ugx tzs rwf etb ngn zar aed cny inr money'.includes(
+                searchQuery.trim().toLowerCase()
+              )) && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
+                <div className="flex items-start gap-3 border-b border-slate-800 pb-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
+                    <Coins className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className="font-bold text-sm text-white">Store Currency</h4>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[11px] font-bold font-mono">
+                        {currencyConfig.code} ({currencyConfig.symbol})
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Applies across POS prices, receipts, stock-ins, expenses, payroll &amp; reports (Example: {formatMoney(1500)}). Subscription billing remains in KES.
                     </p>
                   </div>
                 </div>
 
-                <div className="w-8 h-8 rounded-lg bg-slate-800/80 text-slate-400 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition shrink-0">
-                  <ChevronRight className="w-4 h-4" />
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="select-store-currency"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-400"
+                  >
+                    Select Currency
+                  </label>
+                  <div className="relative">
+                    <select
+                      id="select-store-currency"
+                      value={currency}
+                      onChange={(e) => {
+                        const nextCode = e.target.value as StoreCurrencyCode;
+                        const c = STORE_CURRENCIES.find((item) => item.code === nextCode);
+                        if (!c || c.code === currency) return;
+                        setCurrency(c.code);
+                        triggerNotify(`Store currency updated to ${c.code} (${c.symbol})`);
+                      }}
+                      className="w-full appearance-none bg-slate-950 border border-slate-700 hover:border-amber-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 text-white text-sm font-bold rounded-xl pl-4 pr-11 py-3 transition cursor-pointer"
+                    >
+                      {STORE_CURRENCIES.map((c) => (
+                        <option key={c.code} value={c.code} className="bg-slate-900 text-white">
+                          {c.code} ({c.symbol}) — {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-5 h-5 text-amber-400 pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2" />
+                  </div>
                 </div>
-              </button>
-            );
-          })
-        ))}
-      </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* ===================================================================== */}
+      {/* SECTION 3: SHOP FEATURE SWITCHES (Collapsible)                        */}
+      {/* ===================================================================== */}
+      <section className="bg-slate-900/50 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+        <button
+          type="button"
+          id="section-header-features"
+          onClick={() => setSectionFeaturesOpen((v) => !v)}
+          className="w-full px-5 py-4 bg-slate-900 hover:bg-slate-800/80 flex items-center justify-between gap-3 text-left cursor-pointer transition border-b border-slate-800/80"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center shrink-0">
+              <Sliders className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-extrabold text-sm sm:text-base text-white">
+                  3. Shop Feature Switches
+                </h3>
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold">
+                  Tax {resolvedFeatures.enableTax ? `ON (${resolvedFeatures.taxRatePercent}%)` : 'OFF'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Tax, Wholesale Pricing, Expiries, Product Images, Barcode Scanner, Receipts, Appearance &amp; Advanced Modules
+              </p>
+            </div>
+          </div>
+          {sectionFeaturesOpen ? (
+            <ChevronUp className="w-5 h-5 text-slate-400 shrink-0" />
+          ) : (
+            <ChevronDown className="w-5 h-5 text-slate-400 shrink-0" />
+          )}
+        </button>
+
+        {sectionFeaturesOpen && (
+          <div className="p-4 sm:p-5 space-y-5">
+            {/* 3A. Owner-Only Self-Service Customize Shop Features & Modules Panel */}
+            {canEditStoreSettings && (
+              <ShopFeaturesPanel
+                activeStoreId={resolvedSettingsStoreId}
+                activeStoreName={activeStoreName}
+                initialFeatures={storeFeatures}
+                externalSearchQuery={searchQuery}
+                externalExpanded={sectionsExpanded}
+                onSaveFeatures={async (nextFeatures) => {
+                  if (onUpdateShopFeatures) {
+                    await onUpdateShopFeatures(nextFeatures);
+                  } else {
+                    syncShopFeaturesToModuleSettings(nextFeatures, resolvedSettingsStoreId);
+                  }
+                  triggerNotify('Shop features updated for this store!');
+                }}
+                onNotify={(msg) => triggerNotify(msg)}
+              />
+            )}
+
+            {/* 3B. Display Theme / Layout + Camera Barcode Permissions (Dark Mode) */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
+                <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+                  <Palette className="w-4 h-4 text-purple-400" />
+                  <h4 className="font-bold text-sm text-white">Display Appearance &amp; View Mode</h4>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-[11px] font-bold text-slate-400">Display Theme</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeDisplayTheme?.('light');
+                        triggerNotify('Display theme changed to Light Mode');
+                      }}
+                      className={`p-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                        displayTheme === 'light'
+                          ? 'bg-sky-600/25 border-sky-400 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <Sun className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Light</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeDisplayTheme?.('dark');
+                        triggerNotify('Display theme changed to Dark Slate');
+                      }}
+                      className={`p-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                        displayTheme === 'dark'
+                          ? 'bg-sky-600/25 border-sky-400 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <Moon className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Dark Slate</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeDisplayTheme?.('contrast');
+                        triggerNotify('Display theme changed to High Contrast');
+                      }}
+                      className={`p-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                        displayTheme === 'contrast'
+                          ? 'bg-sky-600/25 border-sky-400 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <Monitor className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Contrast</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold text-slate-400">Text &amp; Button Size</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeFontScale?.('normal');
+                          triggerNotify('UI font density set to Standard');
+                        }}
+                        className={`p-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition ${
+                          fontScale === 'normal'
+                            ? 'bg-blue-600 border-blue-500 text-white'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5" />
+                        <span>Standard</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeFontScale?.('large');
+                          triggerNotify('UI font density set to Touch Large');
+                        }}
+                        className={`p-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition ${
+                          fontScale === 'large'
+                            ? 'bg-blue-600 border-blue-500 text-white'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                        <span>Large (+15%)</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold text-slate-400">Screen Layout</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        id="btn-settings-switch-to-computer"
+                        onClick={() => {
+                          onChangeDeviceFormat?.('computer');
+                          triggerNotify('Switched to Desktop / PC View');
+                        }}
+                        className={`p-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition ${
+                          deviceFormat === 'computer'
+                            ? 'bg-blue-600 border-blue-500 text-white'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <Monitor className="w-3.5 h-3.5" />
+                        <span>Desktop</span>
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-settings-switch-to-phone"
+                        onClick={() => {
+                          onChangeDeviceFormat?.('phone');
+                          triggerNotify('Switched to Mobile Phone View');
+                        }}
+                        className={`p-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition ${
+                          deviceFormat === 'phone'
+                            ? 'bg-blue-600 border-blue-500 text-white'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <Smartphone className="w-3.5 h-3.5" />
+                        <span>Mobile</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {onToggleSidebar && (
+                    <button
+                      type="button"
+                      onClick={onToggleSidebar}
+                      className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      {isSidebarCollapsed ? <PanelLeft className="w-3.5 h-3.5 text-sky-400" /> : <PanelLeftClose className="w-3.5 h-3.5 text-slate-400" />}
+                      <span>{isSidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!document.fullscreenElement) {
+                        document.documentElement.requestFullscreen().catch(() => {});
+                      } else if (document.exitFullscreen) {
+                        document.exitFullscreen();
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Toggle Fullscreen</span>
+                  </button>
+                </div>
+              </div>
+
+              {cameraPermissionsSlot}
+            </div>
+
+            {/* 3C. Advanced Module Settings List (Owner Only, Zero Duplicate Currency/Data Rows) */}
+            {canEditStoreSettings && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-lg overflow-hidden divide-y divide-slate-800/80">
+                <div className="px-5 py-3 bg-slate-950/60 flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                    Advanced Module Settings ({filteredItems.length})
+                  </span>
+                </div>
+                {filteredItems.length === 0 ? (
+                  <div className="p-10 text-center text-slate-400 text-xs">
+                    No setting options matched &ldquo;{searchQuery}&rdquo;. Try a different keyword.
+                  </div>
+                ) : (
+                  filteredItems.map((item) => {
+                    const IconComponent = item.icon;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          if (item.id === 'expense_categories' && onOpenExpenseCategoryManager) {
+                            onOpenExpenseCategoryManager();
+                          } else {
+                            setActiveSubPanel(item.id);
+                          }
+                        }}
+                        className="w-full text-left p-4 sm:p-5 flex items-center justify-between hover:bg-slate-800/60 transition group cursor-pointer"
+                      >
+                        <div className="flex items-center gap-4">
+                          <div className={`w-11 h-11 rounded-xl flex items-center justify-center border shrink-0 transition group-hover:scale-105 ${item.color}`}>
+                            <IconComponent className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <h4 className="font-bold text-sm text-slate-100 group-hover:text-blue-400 transition">
+                              {item.title}
+                            </h4>
+                            <p className="text-xs text-slate-400 mt-0.5 line-clamp-1">
+                              {item.description}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="w-8 h-8 rounded-lg bg-slate-800/80 text-slate-400 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition shrink-0">
+                          <ChevronRight className="w-4 h-4" />
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* ===================================================================== */}
+      {/* SECTION 4: DATA, SYNC & BACKUPS (Collapsible)                         */}
+      {/* ===================================================================== */}
+      {dataSyncSection && (
+        <section className="bg-slate-900/50 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+          <button
+            type="button"
+            id="section-header-data"
+            onClick={() => setSectionDataOpen((v) => !v)}
+            className="w-full px-5 py-4 bg-slate-900 hover:bg-slate-800/80 flex items-center justify-between gap-3 text-left cursor-pointer transition border-b border-slate-800/80"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-500/35 text-cyan-400 flex items-center justify-center shrink-0">
+                <Database className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-extrabold text-sm sm:text-base text-white">
+                    4. Data, Sync &amp; Backups
+                  </h3>
+                  {dataSyncSectionBadge && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 text-[11px] font-mono font-bold">
+                      {dataSyncSectionBadge}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Connected Firestore Database ID, Live Sync, Phone/Email Backups, Restore &amp; Store Reset
+                </p>
+              </div>
+            </div>
+            {sectionDataOpen ? (
+              <ChevronUp className="w-5 h-5 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-5 h-5 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {sectionDataOpen && (
+            <div className="p-4 sm:p-5">
+              {dataSyncSection}
+            </div>
+          )}
+        </section>
       )}
 
       {canEditStoreSettings && activeSubPanel === 'inventory' && (
@@ -1994,7 +2537,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {/* Sub-Panel Modal Overlay */}
-      {canEditStoreSettings && activeSubPanel && activeSubPanel !== 'inventory' && activeSubPanel !== 'general' && activeSubPanel !== 'print_tax' && activeSubPanel !== 'data' && activeSubPanel !== 'transaction' && activeSubPanel !== 'shop_controls' && (
+      {canEditStoreSettings && activeSubPanel && activeSubPanel !== 'inventory' && activeSubPanel !== 'general' && activeSubPanel !== 'print_tax' && activeSubPanel !== 'transaction' && activeSubPanel !== 'shop_controls' && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
             {/* Modal Header */}
@@ -2008,7 +2551,6 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     {(activeSubPanel as string) === 'users' && '👥 User Management & Granular Permissions'}
                     {(activeSubPanel as string) === 'reminders' && '🔔 Reminders & Low Stock Alerts'}
                     {(activeSubPanel as string) === 'party' && '🤝 Party & Customer Management'}
-                    {(activeSubPanel as string) === 'currency' && '🪙 Multi-Currency & Formatting'}
                   </h3>
                   <p className="text-xs text-slate-400">Configure parameters and save changes instantly</p>
                 </div>
@@ -2223,41 +2765,6 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                       onChange={(e) => setDefaultCreditLimit(parseFloat(e.target.value) || 0)}
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-indigo-400 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
-                  </div>
-                </div>
-              )}
-
-
-
-              {activeSubPanel === 'currency' && (
-                <div className="space-y-4">
-                  <div>
-                    <label className="block font-semibold text-slate-200 mb-1">Store Currency &amp; Formatting</label>
-                    <select
-                      value={currency}
-                      onChange={(e) => {
-                        const next = e.target.value as StoreCurrencyCode;
-                        setCurrency(next);
-                        triggerNotify(`Store currency switched to ${next}`);
-                      }}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-yellow-400 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-yellow-500"
-                    >
-                      {STORE_CURRENCIES.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.code} ({c.symbol}) — {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl space-y-1">
-                    <p className="text-[11px] text-slate-300">
-                      All POS receipts, product prices, expenses, and reports will format in{' '}
-                      <strong className="text-amber-300 font-mono">{primaryCurrency}</strong> (e.g.{' '}
-                      <span className="font-mono text-emerald-300">{formatMoney(1500)}</span>).
-                    </p>
-                    <p className="text-[10px] text-slate-400">
-                      Platform subscription billing (TILL: 1833804) remains in KES.
-                    </p>
                   </div>
                 </div>
               )}

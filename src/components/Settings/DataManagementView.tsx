@@ -11,25 +11,11 @@ import {
   AlertTriangle,
   HardDrive,
   Clock,
-  Save,
   ShieldCheck,
-  Building2,
   Receipt,
-  FileJson,
-  Palette,
-  Sun,
-  Moon,
-  Monitor,
-  LayoutGrid,
-  ZoomIn,
-  PanelLeft,
-  PanelLeftClose,
-  Maximize2,
-  ExternalLink,
   Sparkles,
   Cloud,
   Share2,
-  Smartphone,
   Lock,
   KeyRound,
   Eye,
@@ -42,8 +28,29 @@ import {
   Send,
   X
 } from 'lucide-react';
-import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, BusinessTypeId, ShopFeaturesConfig, StoreSubscriptionProfile } from '../../types';
-import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
+import {
+  Product,
+  Customer,
+  Supplier,
+  Transaction,
+  Expense,
+  AttendanceRecord,
+  User,
+  StoreLocation,
+  BusinessTypeId,
+  ShopFeaturesConfig,
+  StoreSubscriptionProfile,
+  PurchaseOrder,
+  PurchaseReturnRecord,
+  CashTransaction,
+  OnlineOrder,
+  OfferDeal,
+  StockCountAudit,
+  BadStockRecord,
+  WorkerLoan,
+  FinancingFacility,
+} from '../../types';
+import { DEFAULT_BUSINESS_TYPE } from '../../utils/businessTypes';
 import { detectDuplicateProducts, deduplicateProducts } from '../../utils/deduplicate';
 import { DataSnapshotModal } from './DataSnapshotModal';
 import { DailyEmailBackupModal } from './DailyEmailBackupModal';
@@ -52,7 +59,6 @@ import { CameraPermissionsCard } from './CameraPermissionsCard';
 import { SettingsDashboardView } from './SettingsDashboardView';
 import { CompanyCustomizationPayload } from './CompanyOnlineStoreSettingsCard';
 import { isShopOwnerRole } from '../../utils/permissions';
-import { getPrintAndTaxStorageKey } from '../../utils/shopFeatures';
 import { safeGetJSON, safeSetJSON, getLocalStorageUsageStats } from '../../utils/safeStorage';
 import { findRecoverableBackups, protectLargestBackup } from '../../utils/backupRecovery';
 import { saveToIDB } from '../../utils/idbStorage';
@@ -181,6 +187,15 @@ interface DataManagementViewProps {
   offersCount?: number;
   stockAuditsCount?: number;
   badStockCount?: number;
+  purchaseOrders?: PurchaseOrder[];
+  purchaseReturns?: PurchaseReturnRecord[];
+  cashTransactions?: CashTransaction[];
+  onlineOrders?: OnlineOrder[];
+  offers?: OfferDeal[];
+  stockAudits?: StockCountAudit[];
+  badStockRecords?: BadStockRecord[];
+  workerLoans?: WorkerLoan[];
+  financingFacilities?: FinancingFacility[];
 }
 
 export const DataManagementView: React.FC<DataManagementViewProps> = ({
@@ -260,6 +275,15 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   offersCount = 0,
   stockAuditsCount = 0,
   badStockCount = 0,
+  purchaseOrders = [],
+  purchaseReturns = [],
+  cashTransactions = [],
+  onlineOrders = [],
+  offers = [],
+  stockAudits = [],
+  badStockRecords = [],
+  workerLoans = [],
+  financingFacilities = [],
 }) => {
   const canManageShop = isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : false);
   const resolvedStoreScopeId = (activeStoreId || storeProfile?.id || '').trim() || 'active-store';
@@ -631,9 +655,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     }
   };
 
-  // Store Master PIN edit state
-  const [inputMasterPin, setInputMasterPin] = useState(masterPin);
-  const [showMasterPin, setShowMasterPin] = useState(false);
+  const [openDataSectionSignal, setOpenDataSectionSignal] = useState(0);
 
   // Business settings state stored per-store for header/receipt customization
   const storeNameStorageKey = scopedSettingKey('retail_pos_store_name');
@@ -699,7 +721,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     safeSetJSON(kraTaxRateStorageKey, kraTaxRate);
   }, [kraTaxRate, kraTaxRateStorageKey]);
 
-  const [isSavedSettings, setIsSavedSettings] = useState(false);
+
 
   // Confirm dialogs state
   const [confirmModal, setConfirmModal] = useState<'reset' | 'clear_tx' | 'clear_exp' | 'blank_pos' | null>(null);
@@ -748,6 +770,15 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       attendanceRecords,
       allUsers,
       stores,
+      purchaseOrders,
+      purchaseReturns,
+      cashTransactions,
+      onlineOrders,
+      offers,
+      stockAudits,
+      badStockRecords,
+      workerLoans,
+      financingFacilities,
     });
 
   // 1. Export entire active store database to timestamped JSON
@@ -967,41 +998,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     }
   };
 
-  const handleSaveStoreSettings = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canManageShop) {
-      setErrorMessage('Only the Shop Owner can modify business profile and tax settings.');
-      return;
-    }
-    const trimmedStoreName = storeName.trim();
-    const cleanStoreName =
-      !trimmedStoreName || isLegacyRofaniStoreBrand(trimmedStoreName)
-        ? 'Rofani POS'
-        : trimmedStoreName;
-    setStoreName(cleanStoreName);
-    safeSetJSON(storeNameStorageKey, cleanStoreName);
-    safeSetJSON(scopedSettingKey('rofani_settings_shop_name'), cleanStoreName);
-    onUpdateStoreName?.(cleanStoreName);
 
-    const cleanPin = kraPin.trim().toUpperCase();
-    if (cleanPin) {
-      setKraPin(cleanPin);
-      safeSetJSON(kraPinStorageKey, cleanPin);
-      const scopedPrintKey = getPrintAndTaxStorageKey(resolvedStoreScopeId);
-      const existingTaxSettings = safeGetJSON<Record<string, any>>(scopedPrintKey, {});
-      safeSetJSON(scopedPrintKey, {
-        ...existingTaxSettings,
-        kraPinNumber: cleanPin,
-        kraTotRate: kraTaxRate,
-      });
-      if (onUpdateStoreKraPin) {
-        Promise.resolve(onUpdateStoreKraPin(cleanPin)).catch(() => {});
-      }
-    }
-    setIsSavedSettings(true);
-    triggerNotify('Store Tax & Profile Settings updated!');
-    setTimeout(() => setIsSavedSettings(false), 3000);
-  };
 
   const handleConfirmDeleteThisShop = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1055,341 +1052,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     JSON.stringify({ products, transactions, customers, suppliers, expenses, attendanceRecords }).length / 1024
   );
 
-  return (
-    <div className="space-y-8">
-      {/* Modern List-Style Settings Dashboard Menu */}
-      <SettingsDashboardView
-        products={products}
-        categories={categories}
-        customers={customers}
-        suppliers={suppliers}
-        transactions={transactions}
-        expenses={expenses}
-        attendanceRecords={attendanceRecords}
-        allUsers={allUsers}
-        onAddUser={onAddUser}
-        onUpdateUser={onUpdateUser}
-        onDeleteUser={onDeleteUser}
-        stores={stores}
-        activeStoreId={resolvedStoreId}
-        activeStoreName={resolvedStoreName}
-        onOpenStoreManager={onOpenStoreManager}
-        onImportData={onImportData}
-        displayTheme={displayTheme}
-        onChangeDisplayTheme={onChangeDisplayTheme}
-        fontScale={fontScale}
-        onChangeFontScale={onChangeFontScale}
-        isSidebarCollapsed={isSidebarCollapsed}
-        onToggleSidebar={onToggleSidebar}
-        onOpenCloudSync={onOpenCloudSync}
-        onTriggerSync={onTriggerSync}
-        onOpenDataManagement={() => {
-          const el = document.getElementById('local-email-backup-center') || document.getElementById('data-management-section');
-          if (el) {
-            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }
-        }}
-        onExportFullBackup={handleExportFullDatabaseJSON}
-        onOpenEmailBackup={() => {
-          setShareFeedback(null);
-          setShowShareEmailModal(true);
-        }}
-        storeKraPin={kraPin}
-        onUpdateStoreKraPin={async (nextPin) => {
-          const cleanPin = nextPin.trim().toUpperCase();
-          if (cleanPin) {
-            setKraPin(cleanPin);
-            if (onUpdateStoreKraPin) {
-              await onUpdateStoreKraPin(cleanPin);
-            }
-          }
-        }}
-        onOpenShopQrShare={onOpenShopQrShare}
-        onPreview9PmSummary={onPreview9PmSummary}
-        deviceFormat={deviceFormat}
-        onChangeDeviceFormat={onChangeDeviceFormat}
-        requirePinOnStartup={requirePinOnStartup}
-        onToggleRequirePinOnStartup={onToggleRequirePinOnStartup}
-        masterPin={masterPin}
-        onUpdateMasterPin={onUpdateMasterPin}
-        onLockNow={onLockNow}
-        onOpenAuditLogs={onOpenAuditLogs}
-        onOpenCategoryManager={onOpenCategoryManager}
-        onOpenExpenseCategoryManager={onOpenExpenseCategoryManager}
-        accountEmail={accountEmail}
-        ownerPhone={ownerPhone || storePhone}
-        ownerDisplayName={ownerDisplayName}
-        isMultiBranch={isMultiBranch}
-        businessGroupName={businessGroupName}
-        branchCount={branchCount}
-        onOpenMultiBranch={onOpenMultiBranch}
-        biometricUnlockEnabled={biometricUnlockEnabled}
-        onToggleBiometricUnlock={onToggleBiometricUnlock}
-        onChangePasswordOrPin={onChangePasswordOrPin}
-        businessType={businessType}
-        onUpdateBusinessType={onUpdateBusinessType}
-        onLoadRecommendedCategories={onLoadRecommendedCategories}
-        currentUser={currentUser}
-        isShopOwner={canManageShop}
-        storeProfile={storeProfile}
-        confirmedBackupEmail={confirmedBackupEmail}
-        onConfirmBackupEmail={onConfirmBackupEmail}
-        storeFeatures={storeFeatures}
-        onUpdateShopFeatures={onUpdateShopFeatures}
-        onUpdateCompanySettings={onUpdateCompanySettings}
-        offersCount={offersCount}
-        stockAuditsCount={stockAuditsCount}
-        badStockCount={badStockCount}
-      />
-
-      <div id="data-management-section" className="p-4 sm:p-6 space-y-6 max-w-7xl mx-auto border-t border-slate-800 pt-8">
-      {/* Top Banner */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 text-white flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 bg-blue-600/20 text-blue-400 rounded-xl flex items-center justify-center border border-blue-500/30">
-            <Database className="w-6 h-6" />
-          </div>
-          <div>
-            <h2 className="font-bold text-lg text-slate-100">Data Settings, Sync &amp; Backups</h2>
-            <p className="text-xs text-slate-400">
-              One-tap local phone backup, email &amp; WhatsApp share, PIN-protected file restore, and Cloud Firestore sync
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <span
-            className={`text-xs px-3 py-1.5 rounded-xl font-mono flex items-center gap-1.5 font-semibold border ${
-              lastBackupMeta
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-            }`}
-          >
-            <Clock className="w-3.5 h-3.5" />
-            <span>
-              Last Backup:{' '}
-              {lastBackupMeta
-                ? `${formatLastBackupTimestamp(lastBackupMeta.timestamp)} (${formatBackupMethodLabel(lastBackupMeta.method)})`
-                : 'Never'}
-            </span>
-          </span>
-          <span className="bg-slate-800 border border-slate-700 text-slate-200 text-xs px-3 py-1.5 rounded-xl font-mono flex items-center gap-1.5 font-semibold">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" /> {totalDbRecords} Records
-          </span>
-          <span
-            className="bg-slate-800 border border-slate-700 text-slate-300 text-xs px-2.5 py-1.5 rounded-xl font-mono font-semibold"
-            title={APP_BUILD_ID ? `Build ${APP_BUILD_ID}` : APP_VERSION_TAG}
-          >
-            {APP_VERSION_TAG}
-          </span>
-        </div>
-      </div>
-
-      {/* Prominent Local Device & Email Backup Center */}
-      <div
-        id="local-email-backup-center"
-        className="bg-slate-900 border border-slate-800 rounded-2xl p-5 text-slate-100 shadow-xl space-y-4"
-      >
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-4">
-          <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 flex items-center justify-center shrink-0">
-              <HardDrive className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="font-extrabold text-base text-white">Local Device &amp; Email Backup</h3>
-                <span className="text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-slate-800 text-sky-300 border border-slate-700">
-                  Store: {resolvedStoreName}
-                </span>
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Package your complete store snapshot ({products.length} products, {categories.length} categories, {transactions.length} sales, {customers.length} customers &amp; settings) into <code className="text-slate-300">{getStoreBackupFileName(resolvedStoreName, 'json')}</code>.
-              </p>
-            </div>
-          </div>
-
-          <div
-            className={`px-3 py-2 rounded-xl border text-xs font-mono flex items-center gap-2 shrink-0 ${
-              lastBackupMeta
-                ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
-                : 'bg-slate-800/80 border-slate-700 text-slate-300'
-            }`}
-          >
-            <Clock className={`w-4 h-4 shrink-0 ${lastBackupMeta ? 'text-emerald-400' : 'text-amber-400'}`} />
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
-                Last Backup Date &amp; Time
-              </div>
-              <div className="font-bold text-xs">
-                {lastBackupMeta
-                  ? `${formatLastBackupTimestamp(lastBackupMeta.timestamp)} • ${formatBackupMethodLabel(lastBackupMeta.method)}`
-                  : 'No backup created yet'}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Store Scope Snapshot Pills */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Products</div>
-            <div className="text-base font-black font-mono text-sky-400 mt-0.5">{products.length}</div>
-          </div>
-          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Categories</div>
-            <div className="text-base font-black font-mono text-indigo-400 mt-0.5">{categories.length}</div>
-          </div>
-          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Sales Receipts</div>
-            <div className="text-base font-black font-mono text-emerald-400 mt-0.5">{transactions.length}</div>
-          </div>
-          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Customers</div>
-            <div className="text-base font-black font-mono text-purple-400 mt-0.5">{customers.length}</div>
-          </div>
-          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3 col-span-2 sm:col-span-1">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Store Scope</div>
-            <div className="text-xs font-mono font-bold text-slate-200 mt-1 truncate" title={`stores/${resolvedStoreId}`}>
-              stores/{resolvedStoreId.slice(0, 12)}{resolvedStoreId.length > 12 ? '…' : ''}
-            </div>
-          </div>
-        </div>
-
-        {/* Hidden file input shared by Restore from File button */}
-        <input
-          ref={restoreFileInputRef}
-          type="file"
-          accept=".json,application/json"
-          onChange={handleImportJSONFile}
-          className="hidden"
-        />
-
-        {/* 3 Primary Actions: Download Local, Email/Share Copy, Restore from File */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <button
-            type="button"
-            id="btn-download-backup-phone"
-            data-feedback="backup"
-            disabled={isExportBusy}
-            aria-busy={isActionActive('backup-json')}
-            onClick={handleExportFullDatabaseJSON}
-            className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-60 text-white p-4 rounded-xl border border-emerald-400/50 shadow-lg shadow-emerald-950/50 transition text-left space-y-1.5 cursor-pointer disabled:cursor-not-allowed group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="p-2 rounded-lg bg-white/15">
-                <Download className="w-5 h-5 text-white group-hover:translate-y-0.5 transition" />
-              </div>
-              <span className="text-[10px] font-black font-mono bg-slate-950/40 px-2 py-0.5 rounded-full text-emerald-100">
-                .JSON SNAPSHOT
-              </span>
-            </div>
-            <div className="font-extrabold text-sm text-white">
-              {isActionActive('backup-json') ? <DownProgressLabel text="JSON..." /> : 'Download Backup to Phone'}
-            </div>
-            <div className="text-[11px] text-emerald-100/90">
-              Save complete store backup directly to Downloads (~{estimatedStorageKb} KB)
-            </div>
-          </button>
-
-          {canManageShop && (
-            <button
-              type="button"
-              id="btn-email-backup-copy"
-              data-feedback="backup"
-              onClick={() => {
-                setShareFeedback(null);
-                const preferred = (confirmedBackupEmail || knownConfirmedEmail || accountEmail || '').trim();
-                if (preferred) {
-                  setBackupEmailInput(preferred);
-                }
-                setIsEditingShareEmail(false);
-                setShowShareEmailModal(true);
-              }}
-              className="bg-sky-600 hover:bg-sky-500 active:scale-95 text-white p-4 rounded-xl border border-sky-400/50 shadow-lg shadow-sky-950/50 transition text-left space-y-1.5 cursor-pointer group"
-            >
-              <div className="flex items-center justify-between">
-                <div className="p-2 rounded-lg bg-white/15">
-                  <Mail className="w-5 h-5 text-white group-hover:scale-105 transition" />
-                </div>
-                <span className="text-[10px] font-black font-mono bg-slate-950/40 px-2 py-0.5 rounded-full text-sky-100">
-                  {nativeFileShareSupported ? 'GMAIL / WHATSAPP' : 'EMAIL DRAFT'}
-                </span>
-              </div>
-              <div className="font-extrabold text-sm text-white">Email Backup Copy</div>
-              <div className="text-[11px] text-sky-100/90 truncate">
-                {knownConfirmedEmail
-                  ? `Saved: ${knownConfirmedEmail}`
-                  : 'Send backup file to Gmail, Yahoo, or WhatsApp in one tap'}
-              </div>
-            </button>
-          )}
-
-          {canManageShop && (
-            <button
-              type="button"
-              id="btn-restore-from-file"
-              onClick={() => restoreFileInputRef.current?.click()}
-              className="bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 p-4 rounded-xl border border-slate-700 shadow-lg transition text-left space-y-1.5 cursor-pointer group"
-            >
-              <div className="flex items-center justify-between">
-                <div className="p-2 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
-                  <Upload className="w-5 h-5 group-hover:-translate-y-0.5 transition" />
-                </div>
-                <span className="text-[10px] font-black font-mono bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 rounded-full text-amber-300 flex items-center gap-1">
-                  <Lock className="w-2.5 h-2.5" /> PIN PROTECTED
-                </span>
-              </div>
-              <div className="font-extrabold text-sm text-white">Restore from File</div>
-              <div className="text-[11px] text-slate-300">
-                Upload a saved .json backup, preview counts, and restore with Admin PIN
-              </div>
-            </button>
-          )}
-        </div>
-
-        {/* Optional CSV Summary & Advanced Backup Shortcuts */}
-        <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleExportStoreSummaryCSV}
-              disabled={isExportBusy}
-              aria-busy={isActionActive('summary-csv')}
-              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer disabled:cursor-not-allowed"
-            >
-              {isActionActive('summary-csv') ? (
-                <DownProgressLabel text="Excel..." />
-              ) : (
-                <>
-                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-                  <span>Download CSV Summary (Products &amp; Sales)</span>
-                </>
-              )}
-            </button>
-            {canManageShop && (
-              <button
-                type="button"
-                onClick={() => setShowEmailBackupModal(true)}
-                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
-              >
-                <Clock className="w-4 h-4 text-sky-400" />
-                <span>Daily Scheduled Gmail Backup</span>
-              </button>
-            )}
-          </div>
-          {canManageShop && (
-            <button
-              type="button"
-              onClick={() => setShowSnapshotModal(true)}
-              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
-            >
-              <Lock className="w-4 h-4 text-indigo-400" />
-              <span>AES-256 Encrypted Snapshot</span>
-            </button>
-          )}
-        </div>
-      </div>
-
+  const dataSyncSectionContent = (
+    <div id="data-management-section" className="space-y-5">
       {/* Success / Error Toast Alerts (Fixed Floating Toast + Inline Banner) */}
       {successMessage && (
         <>
@@ -1408,50 +1072,23 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         </>
       )}
 
-      {/* Storage Health & Usage Indicator Card */}
-      {(() => {
-        const stats = getLocalStorageUsageStats();
-        return (
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <HardDrive className="w-5 h-5 text-sky-400" />
-                <h3 className="font-bold text-sm text-slate-100">Local Storage Health &amp; Space Utilization</h3>
-              </div>
-              <span className="text-xs font-mono font-bold bg-sky-500/15 text-sky-300 px-3 py-1 rounded-full border border-sky-500/35">
-                {stats.usedKb} KB used ({stats.percentUsed}% of ~5MB limit)
-              </span>
-            </div>
-
-            <div className="space-y-2">
-              <div className="w-full bg-slate-950 rounded-full h-3 overflow-hidden border border-slate-800">
-                <div
-                  className={`h-full transition-all duration-500 rounded-full ${
-                    stats.percentUsed > 80 ? 'bg-rose-500' : stats.percentUsed > 50 ? 'bg-amber-500' : 'bg-emerald-500'
-                  }`}
-                  style={{ width: `${Math.max(3, stats.percentUsed)}%` }}
-                />
-              </div>
-              <div className="flex justify-between text-[11px] text-slate-400 font-mono">
-                <span>0 KB</span>
-                <span>Rolling Sales Archive Active (Max 5,000 txs)</span>
-                <span>~5,000 KB (5 MB)</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-2">
-              {stats.breakdown.slice(0, 4).map((item) => (
-                <div key={item.key} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
-                  <div className="text-[10px] font-mono text-slate-400 truncate" title={item.key}>{item.key}</div>
-                  <div className="text-xs font-bold text-slate-100 font-mono">{item.sizeKb} KB</div>
-                </div>
-              ))}
-            </div>
+      {errorMessage && (
+        <div className="bg-rose-900/60 border border-rose-500/50 text-rose-200 text-xs p-3.5 rounded-xl flex items-center justify-between font-medium">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{errorMessage}</span>
           </div>
-        );
-      })()}
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-400 hover:text-white text-xs cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
-      {/* Real-Time Cloud Synchronization & Worker Phone Sharing Highlight Card */}
+      {/* Real-Time Cloud Synchronization & Database ID Card */}
       <div className="bg-gradient-to-r from-sky-900/90 via-blue-900/90 to-indigo-900/90 border border-sky-500/40 rounded-2xl p-5 text-white shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5">
           <div className="w-12 h-12 bg-sky-500/20 text-sky-300 rounded-xl flex items-center justify-center border border-sky-400/40 shrink-0">
@@ -1466,7 +1103,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               </span>
             </div>
             <p className="text-xs text-sky-200 mt-1 max-w-2xl">
-              All inventory, prices, sales, and stock counts automatically sync in real-time across every worker's phone or computer. Share the app URL or QR code with staff to keep everyone in sync.
+              All inventory, prices, sales, and stock counts automatically sync in real-time across every worker&apos;s phone or computer. Share the app URL or QR code with staff to keep everyone in sync.
             </p>
             <div className="mt-2 inline-flex flex-wrap items-center gap-2 bg-slate-950/60 border border-sky-400/25 rounded-xl px-2.5 py-1 text-[10px] font-mono text-sky-200">
               <Database className="w-3 h-3 text-emerald-400 shrink-0" />
@@ -1481,15 +1118,15 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           <button
             type="button"
             onClick={onOpenCloudSync}
-            className="px-4 py-2.5 bg-sky-500 hover:bg-sky-400 active:scale-95 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-2 shadow-md transition shrink-0"
+            className="px-4 py-2.5 bg-sky-500 hover:bg-sky-400 active:scale-95 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-2 shadow-md transition shrink-0 cursor-pointer"
           >
             <Share2 className="w-4 h-4" />
-            <span>Open Sync & Share Hub</span>
+            <span>Open Sync &amp; Share Hub</span>
           </button>
         )}
       </div>
 
-      {/* One-Tap Migration Tool ("Sync Local Data to Cloud") */}
+      {/* Cloud Firestore Upload / Pull, Sync History & Aggressive Auto-Sync */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 text-white shadow-xl space-y-4">
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
@@ -1498,7 +1135,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="font-bold text-sm text-slate-100">Upload Local Data to Cloud Firestore</h3>
+                <h3 className="font-bold text-sm text-slate-100">Upload &amp; Pull Cloud Firestore</h3>
                 {lastSyncedTime && (
                   <span className="inline-flex items-center gap-1 bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono px-2 py-0.5 rounded-full">
                     <Clock className="w-3 h-3" /> Last synced: {lastSyncedTime}
@@ -1506,7 +1143,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Instantly push all {products.length} products, sales, customers, suppliers, and expenses into Cloud Firestore in fast 25-item batches.
+                Push all {products.length} products, sales, customers, suppliers, and expenses into Cloud Firestore or safely pull updates with pre-pull snapshot protection.
               </p>
             </div>
           </div>
@@ -1602,11 +1239,13 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                     <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                       {successOps} Succeeded
                     </span>
-                    <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-                      failedOps > 0
-                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
-                        : 'bg-slate-800 text-slate-400 border-slate-700'
-                    }`}>
+                    <span
+                      className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+                        failedOps > 0
+                          ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                          : 'bg-slate-800 text-slate-400 border-slate-700'
+                      }`}
+                    >
                       {failedOps} Failed
                     </span>
                   </div>
@@ -1698,7 +1337,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         </div>
       </div>
 
-      {/* EMERGENCY RECOVERY CARD: Detects if any larger local snapshot exists (e.g. 500+ items vs current 29) */}
+      {/* EMERGENCY RECOVERY CARD */}
       {(() => {
         const backups = findRecoverableBackups();
         if (backups.length === 0) return null;
@@ -1725,7 +1364,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               </div>
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h4 className="font-extrabold text-sm text-white">Emergency Catalog Rollback & Snapshots</h4>
+                  <h4 className="font-extrabold text-sm text-white">Emergency Catalog Rollback &amp; Snapshots</h4>
                   {hasMoreThanCurrent ? (
                     <span className="bg-amber-500 text-slate-950 text-[10px] px-2.5 py-0.5 rounded-full font-black uppercase tracking-wide animate-pulse">
                       {largest.productsCount} Items Recoverable
@@ -1770,873 +1409,630 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         );
       })()}
 
-      {errorMessage && (
-        <div className="bg-rose-900/60 border border-rose-500/50 text-rose-200 text-xs p-3.5 rounded-xl flex items-center justify-between font-medium">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>{errorMessage}</span>
-          </div>
-          <button onClick={() => setErrorMessage(null)} className="text-rose-400 hover:text-white text-xs">
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Persistent Camera & Barcode Auto-Permission Settings */}
-      <CameraPermissionsCard />
-
-      {/* Main Grid: Settings & Backup Tools */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: Display Appearance & Business Profile */}
-        <div className="lg:col-span-1 space-y-6">
-          {/* Display & Appearance Controls */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-            <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-              <Palette className="w-5 h-5 text-purple-600" />
-              <h3 className="font-bold text-sm text-slate-800">Display Appearance & Layout</h3>
+      {/* UNIFIED LOCAL DEVICE, EMAIL, EXPORT & RESTORE CENTER */}
+      <div
+        id="local-email-backup-center"
+        className="bg-slate-900 border border-slate-800 rounded-2xl p-5 text-slate-100 shadow-xl space-y-4"
+      >
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 flex items-center justify-center shrink-0">
+              <HardDrive className="w-5 h-5" />
             </div>
-
-            {/* Theme Mode Selector */}
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-slate-700">Display Theme Mode</label>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeDisplayTheme?.('light');
-                    triggerNotify('Display theme changed to Light Mode');
-                  }}
-                  className={`flex flex-col items-center justify-center p-2.5 rounded-xl border text-xs font-semibold transition gap-1.5 ${
-                    displayTheme === 'light'
-                      ? 'bg-blue-50 border-blue-600 text-blue-700 font-bold shadow-sm'
-                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                  }`}
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-extrabold text-base text-white">Local Device, Email &amp; Export Backup Center</h3>
+                <span className="text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-slate-800 text-sky-300 border border-slate-700">
+                  Store: {resolvedStoreName}
+                </span>
+                <span
+                  className="bg-slate-800 border border-slate-700 text-slate-300 text-[10px] px-2 py-0.5 rounded-full font-mono font-semibold"
+                  title={APP_BUILD_ID ? `Build ${APP_BUILD_ID}` : APP_VERSION_TAG}
                 >
-                  <Sun className="w-4 h-4 text-amber-500" />
-                  <span>Light</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeDisplayTheme?.('dark');
-                    triggerNotify('Display theme changed to Dark Mode');
-                  }}
-                  className={`flex flex-col items-center justify-center p-2.5 rounded-xl border text-xs font-semibold transition gap-1.5 ${
-                    displayTheme === 'dark'
-                      ? 'bg-slate-900 border-slate-800 text-white font-bold shadow-sm'
-                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <Moon className="w-4 h-4 text-sky-400" />
-                  <span>Dark Slate</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeDisplayTheme?.('contrast');
-                    triggerNotify('Display theme changed to High Contrast');
-                  }}
-                  className={`flex flex-col items-center justify-center p-2.5 rounded-xl border text-xs font-semibold transition gap-1.5 ${
-                    displayTheme === 'contrast'
-                      ? 'bg-indigo-950 border-indigo-600 text-amber-300 font-bold shadow-sm'
-                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <Monitor className="w-4 h-4 text-amber-400" />
-                  <span>Contrast</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Font / Touch Scale */}
-            <div className="space-y-2 pt-2 border-t border-slate-100">
-              <label className="block text-xs font-semibold text-slate-700">UI & Font Density</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeFontScale?.('normal');
-                    triggerNotify('UI font density set to Standard');
-                  }}
-                  className={`p-2.5 rounded-xl border text-xs font-semibold transition flex items-center justify-center gap-1.5 ${
-                    fontScale === 'normal'
-                      ? 'bg-blue-600 text-white border-blue-600 font-bold shadow-sm'
-                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                  <span>Standard (100%)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeFontScale?.('large');
-                    triggerNotify('UI font density set to Touch Friendly / Large');
-                  }}
-                  className={`p-2.5 rounded-xl border text-xs font-semibold transition flex items-center justify-center gap-1.5 ${
-                    fontScale === 'large'
-                      ? 'bg-blue-600 text-white border-blue-600 font-bold shadow-sm'
-                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                  <span>Touch Large (+15%)</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Display Layout / Format: Full Version vs Mobile Frame */}
-            <div className="space-y-2 pt-2 border-t border-slate-100">
-              <label className="block text-xs font-semibold text-slate-700">Display Layout & View Mode</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  id="btn-settings-switch-to-computer"
-                  onClick={() => {
-                    onChangeDeviceFormat?.('computer');
-                    triggerNotify('Switched to Full Version (Computer / Desktop)');
-                  }}
-                  className={`p-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    deviceFormat === 'computer'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <Monitor className="w-4 h-4 text-blue-300" />
-                  <span>Full PC View</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="btn-settings-switch-to-phone"
-                  onClick={() => {
-                    onChangeDeviceFormat?.('phone');
-                    triggerNotify('Switched to Mobile Phone Format');
-                  }}
-                  className={`p-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    deviceFormat === 'phone'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <Smartphone className="w-4 h-4 text-emerald-400" />
-                  <span>Mobile Phone View</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Layout Canvas Actions */}
-            <div className="space-y-2 pt-2 border-t border-slate-100">
-              <label className="block text-xs font-semibold text-slate-700">Display Layout Shortcuts</label>
-              <div className="space-y-1.5 text-xs">
-                {onToggleSidebar && (
-                  <button
-                    type="button"
-                    onClick={onToggleSidebar}
-                    className="w-full bg-slate-50 hover:bg-slate-100 border border-slate-200 p-2.5 rounded-xl flex items-center justify-between text-slate-800 font-semibold transition"
-                  >
-                    <div className="flex items-center gap-2">
-                      {isSidebarCollapsed ? <PanelLeft className="w-4 h-4 text-blue-600" /> : <PanelLeftClose className="w-4 h-4 text-slate-500" />}
-                      <span>{isSidebarCollapsed ? 'Expand Navigation Sidebar' : 'Collapse Sidebar for Full Workspace'}</span>
-                    </div>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!document.fullscreenElement) {
-                      document.documentElement.requestFullscreen().catch(() => {});
-                    } else if (document.exitFullscreen) {
-                      document.exitFullscreen();
-                    }
-                  }}
-                  className="w-full bg-slate-50 hover:bg-slate-100 border border-slate-200 p-2.5 rounded-xl flex items-center justify-between text-slate-800 font-semibold transition"
-                >
-                  <div className="flex items-center gap-2">
-                    <Maximize2 className="w-4 h-4 text-blue-600" />
-                    <span>Toggle Fullscreen Display Mode</span>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => window.open(window.location.href, '_blank')}
-                  className="w-full bg-slate-50 hover:bg-slate-100 border border-slate-200 p-2.5 rounded-xl flex items-center justify-between text-slate-800 font-semibold transition"
-                >
-                  <div className="flex items-center gap-2">
-                    <ExternalLink className="w-4 h-4 text-emerald-600" />
-                    <span>Open in Full Unframed Window Tab</span>
-                  </div>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Store Branches & Multi-Outlet Settings Card */}
-          {onOpenStoreManager && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <Building2 className="w-5 h-5 text-indigo-600" />
-                  <h3 className="font-bold text-sm text-slate-800">Store Branches & Multi-Outlet Settings</h3>
-                </div>
-                <span className="text-xs bg-indigo-50 text-indigo-700 px-2.5 py-0.5 rounded-full font-bold">
-                  {stores?.length || 4} Outlets
+                  {APP_VERSION_TAG}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Edit store branch names, street address, manager assignments, customize demo outlets, and manage inter-branch stock transfers.
+              <p className="text-xs text-slate-400 mt-0.5">
+                Package your complete store snapshot (~{estimatedStorageKb} KB) into <code className="text-slate-300">{getStoreBackupFileName(resolvedStoreName, 'json')}</code>, export CSV spreadsheets, or restore with PIN protection.
               </p>
-              <button
-                type="button"
-                onClick={onOpenStoreManager}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs transition flex items-center gap-2 shadow-sm cursor-pointer"
-              >
-                <Building2 className="w-4 h-4" />
-                <span>Open Branch & Store Editor</span>
-              </button>
             </div>
-          )}
-
-          {/* Business Profile (Shop Owner Only) */}
-          {canManageShop ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <Building2 className="w-5 h-5 text-blue-600" />
-                  <h3 className="font-bold text-sm text-slate-800">Business &amp; Optional Tax Profile</h3>
-                </div>
-                {(() => {
-                  const bt = getBusinessTypeConfig(businessType);
-                  return (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 text-[11px] font-bold">
-                      <span>{bt.emoji}</span>
-                      <span>{bt.shortLabel}</span>
-                    </span>
-                  );
-                })()}
-              </div>
-
-            <form onSubmit={handleSaveStoreSettings} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Business Store Name</label>
-                <input
-                  type="text"
-                  value={storeName}
-                  onChange={(e) => setStoreName(e.target.value)}
-                  placeholder="Rofani POS (leave blank for no custom shop name)"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Business Type</label>
-                <select
-                  value={businessType}
-                  onChange={(e) => {
-                    const nextBt = e.target.value as BusinessTypeId;
-                    onUpdateBusinessType?.(nextBt);
-                    const cfg = getBusinessTypeConfig(nextBt);
-                    triggerNotify(`Business type updated to ${cfg.label}!`);
-                  }}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  {BUSINESS_TYPES.map((bt) => (
-                    <option key={bt.id} value={bt.id}>
-                      {bt.emoji} {bt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Business Tax PIN (Optional)</label>
-                <input
-                  type="text"
-                  value={kraPin}
-                  onChange={(e) => setKraPin(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-slate-900 font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="Optional Tax PIN"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Turnover Levy Rate % (Optional)</label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={kraTaxRate}
-                    onChange={(e) => setKraTaxRate(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-amber-600 font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                  <span className="font-bold text-slate-500">%</span>
-                </div>
-                <p className="text-[10px] text-slate-400 mt-1">Optional turnover levy rate (e.g. 1.5%) when Sales Tax / Levy is enabled</p>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Store Phone / M-Pesa Contact</label>
-                <input
-                  type="text"
-                  value={storePhone}
-                  onChange={(e) => setStorePhone(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">M-Pesa Paybill / Till Number</label>
-                <input
-                  type="text"
-                  value={paybillTillNumber}
-                  onChange={(e) => setPaybillTillNumber(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 mt-2"
-              >
-                <Save className="w-4 h-4" />
-                <span>{isSavedSettings ? 'Settings Saved!' : 'Save Profile & Tax Settings'}</span>
-              </button>
-            </form>
           </div>
-          ) : (
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm flex items-start gap-3 text-xs text-slate-300">
-              <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <div>
-                <h3 className="font-bold text-white text-sm">Business &amp; Tax Profile Locked</h3>
-                <p className="text-slate-400 mt-1">
-                  Only the Shop Owner can modify business name, business type, tax PIN, or store contact details.
-                </p>
-              </div>
-            </div>
-          )}
 
-        {/* Terminal Login PIN & Sharing Security Card */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-            <ShieldCheck className="w-5 h-5 text-purple-600" />
+          <div
+            className={`px-3 py-2 rounded-xl border text-xs font-mono flex items-center gap-2 shrink-0 ${
+              lastBackupMeta
+                ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                : 'bg-slate-800/80 border-slate-700 text-slate-300'
+            }`}
+          >
+            <Clock className={`w-4 h-4 shrink-0 ${lastBackupMeta ? 'text-emerald-400' : 'text-amber-400'}`} />
             <div>
-              <h3 className="font-bold text-sm text-slate-800">Login PIN & Sharing Security</h3>
-              <p className="text-[11px] text-slate-400">Lock app with PIN before sharing with workers</p>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                Last Backup Date &amp; Time
+              </div>
+              <div className="font-bold text-xs">
+                {lastBackupMeta
+                  ? `${formatLastBackupTimestamp(lastBackupMeta.timestamp)} • ${formatBackupMethodLabel(lastBackupMeta.method)}`
+                  : 'No backup created yet'}
+              </div>
             </div>
-          </div>
-
-          <div className="space-y-3.5 text-xs">
-            {canManageShop ? (
-              <>
-                {/* Require PIN on Startup Toggle */}
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                      <Lock className="w-4 h-4 text-purple-600" />
-                      <span>Require Login PIN on Startup</span>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={requirePinOnStartup}
-                        onChange={(e) => {
-                          onToggleRequirePinOnStartup?.(e.target.checked);
-                          triggerNotify(
-                            e.target.checked
-                              ? 'Login PIN required on app load enabled!'
-                              : 'PIN requirement on load disabled'
-                          );
-                        }}
-                        className="sr-only peer"
-                      />
-                      <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
-                    </label>
-                  </div>
-                  <p className="text-[11px] text-slate-500 leading-relaxed">
-                    When active, anyone opening the app or sharing link must enter a security PIN before accessing your store.
-                  </p>
-                </div>
-
-                {/* Store Master PIN Settings */}
-                <div className="space-y-1.5">
-                  <label className="block font-semibold text-slate-700">Store Master PIN Code</label>
-                  <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <input
-                        type={showMasterPin ? 'text' : 'password'}
-                        maxLength={8}
-                        value={inputMasterPin}
-                        onChange={(e) => setInputMasterPin(e.target.value.replace(/[^0-9]/g, ''))}
-                        placeholder="e.g. 1234"
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-900 font-mono font-bold tracking-widest text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 pr-10"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowMasterPin(!showMasterPin)}
-                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 transition"
-                      >
-                        {showMasterPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (inputMasterPin.length < 4) {
-                          setErrorMessage('Master PIN must be at least 4 digits.');
-                          return;
-                        }
-                        onUpdateMasterPin?.(inputMasterPin);
-                        triggerNotify('Master Store PIN updated successfully.');
-                      }}
-                      className="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-xs transition shadow-sm"
-                    >
-                      Save PIN
-                    </button>
-                  </div>
-                  <p className="text-[10px] text-slate-400">
-                    Staff can also authenticate using their own individual worker security PINs.
-                  </p>
-                </div>
-              </>
-            ) : (
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600 flex items-center gap-2">
-                <Lock className="w-4 h-4 text-amber-500 shrink-0" />
-                <span>Startup PIN &amp; Store Master PIN changes are restricted to the Shop Owner.</span>
-              </div>
-            )}
-
-            {/* Lock Now Button */}
-            {onLockNow && (
-              <div className="pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  id="btn-settings-lock-terminal"
-                  onClick={onLockNow}
-                  className="w-full py-2.5 px-3 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-95 cursor-pointer"
-                >
-                  <Lock className="w-4 h-4" />
-                  <span>Lock Terminal Now (Before Sharing)</span>
-                </button>
-                <p className="text-[10px] text-slate-400 text-center mt-1.5">
-                  Locks the screen instantly so you can pass your phone or computer safely.
-                </p>
-              </div>
-            )}
           </div>
         </div>
-      </div>
 
-        {/* Middle Column: Export & Import Center (Dark Mode) */}
-        <div className="lg:col-span-2 space-y-6">
-          {/* Backup & Export Box */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4 text-slate-100">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <Download className="w-5 h-5 text-emerald-400" />
-                <h3 className="font-bold text-sm text-white">Export &amp; Backup Database</h3>
+        {/* Store Scope Snapshot Pills */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Products</div>
+            <div className="text-base font-black font-mono text-sky-400 mt-0.5">{products.length}</div>
+          </div>
+          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Categories</div>
+            <div className="text-base font-black font-mono text-indigo-400 mt-0.5">{categories.length}</div>
+          </div>
+          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Sales Receipts</div>
+            <div className="text-base font-black font-mono text-emerald-400 mt-0.5">{transactions.length}</div>
+          </div>
+          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Customers</div>
+            <div className="text-base font-black font-mono text-purple-400 mt-0.5">{customers.length}</div>
+          </div>
+          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3 col-span-2 sm:col-span-1">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Store Scope</div>
+            <div className="text-xs font-mono font-bold text-slate-200 mt-1 truncate" title={`stores/${resolvedStoreId}`}>
+              stores/{resolvedStoreId.slice(0, 12)}{resolvedStoreId.length > 12 ? '…' : ''}
+            </div>
+          </div>
+        </div>
+
+        {/* Hidden file input shared by Restore from File button */}
+        <input
+          ref={restoreFileInputRef}
+          type="file"
+          accept=".json,application/json"
+          onChange={handleImportJSONFile}
+          className="hidden"
+        />
+
+        {/* 4 Core Actions: Auto Backup, Backup to Phone, Backup to E-mail, Restore Backup */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {canManageShop && (
+            <button
+              type="button"
+              id="btn-auto-backup-config"
+              onClick={() => setShowEmailBackupModal(true)}
+              className="bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white p-4 rounded-xl border border-indigo-400/50 shadow-lg shadow-indigo-950/50 transition text-left space-y-1.5 cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="p-2 rounded-lg bg-white/15">
+                  <Clock className="w-5 h-5 text-white group-hover:scale-105 transition" />
+                </div>
+                <span
+                  className={`text-[10px] font-black font-mono px-2 py-0.5 rounded-full ${
+                    backupSettingsState.enabled
+                      ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                      : 'bg-slate-950/40 text-indigo-100'
+                  }`}
+                >
+                  {backupSettingsState.enabled ? 'ACTIVE 9 PM' : 'SCHEDULE'}
+                </span>
               </div>
-              <span className="text-[11px] font-mono text-slate-300 bg-slate-800 border border-slate-700 px-2.5 py-1 rounded-lg">
-                ~{estimatedStorageKb} KB
+              <div className="font-extrabold text-sm text-white">Auto Backup</div>
+              <div className="text-[11px] text-indigo-100/90 truncate">
+                {backupSettingsState.enabled && knownConfirmedEmail
+                  ? `Scheduled daily → ${knownConfirmedEmail}`
+                  : 'Schedule automatic daily backups'}
+              </div>
+            </button>
+          )}
+
+          <button
+            type="button"
+            id="btn-download-backup-phone"
+            data-feedback="backup"
+            disabled={isExportBusy}
+            aria-busy={isActionActive('backup-json')}
+            onClick={handleExportFullDatabaseJSON}
+            className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-60 text-white p-4 rounded-xl border border-emerald-400/50 shadow-lg shadow-emerald-950/50 transition text-left space-y-1.5 cursor-pointer disabled:cursor-not-allowed group"
+          >
+            <div className="flex items-center justify-between">
+              <div className="p-2 rounded-lg bg-white/15">
+                <Download className="w-5 h-5 text-white group-hover:translate-y-0.5 transition" />
+              </div>
+              <span className="text-[10px] font-black font-mono bg-slate-950/40 px-2 py-0.5 rounded-full text-emerald-100">
+                .JSON FILE
               </span>
             </div>
+            <div className="font-extrabold text-sm text-white">
+              {isActionActive('backup-json') ? <DownProgressLabel text="JSON..." /> : 'Backup to Phone'}
+            </div>
+            <div className="text-[11px] text-emerald-100/90">
+              Save complete store backup directly to Downloads (~{estimatedStorageKb} KB)
+            </div>
+          </button>
 
-            <p className="text-xs text-slate-400">
-              Download complete backups or individual spreadsheets of your store inventory and sales history.
-            </p>
-
-            {/* DAILY AUTOMATIC EMAIL BACKUP CARD (Shop Owner Only) */}
-            {canManageShop && (() => {
-              const todayIso = new Date().toISOString().slice(0, 10);
-              const activeTargetEmail =
-                knownConfirmedEmail ||
-                (typeof backupSettingsState.recipientEmail === 'string'
-                  ? backupSettingsState.recipientEmail.trim()
-                  : '') ||
-                accountEmail;
-              const hasTargetEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(activeTargetEmail || '');
-              const isAutoOn = backupSettingsState.enabled;
-              let subtleStatus = 'Configure a trusted email for automatic evening snapshots.';
-              if (isAutoOn && hasTargetEmail) {
-                if (backupSettingsState.lastSentDate === todayIso) {
-                  subtleStatus = `✓ Today's backup sent silently to ${activeTargetEmail}`;
-                } else if (backupSettingsState.lastQueuedDate === todayIso) {
-                  subtleStatus = `✓ Auto-backup armed • Today's snapshot queued quietly (${backupSettingsState.scheduledHour}:00)`;
-                } else if (backupSettingsState.lastSentDate) {
-                  subtleStatus = `✓ Auto-backup active (last sent ${backupSettingsState.lastSentDate}) • Runs quietly at ${backupSettingsState.scheduledHour}:00`;
-                } else {
-                  subtleStatus = `✓ Trusted email saved • Runs quietly in background at ${backupSettingsState.scheduledHour}:00`;
+          {canManageShop && (
+            <button
+              type="button"
+              id="btn-email-backup-copy"
+              data-feedback="backup"
+              onClick={() => {
+                setShareFeedback(null);
+                const preferred = (confirmedBackupEmail || knownConfirmedEmail || accountEmail || '').trim();
+                if (preferred) {
+                  setBackupEmailInput(preferred);
                 }
-              } else if (!isAutoOn) {
-                subtleStatus = 'Daily automatic email backup is paused. Open settings to re-enable.';
-              }
-              return (
-                <div className="bg-gradient-to-r from-sky-950 via-slate-900 to-indigo-950 border-2 border-sky-500/60 rounded-2xl p-4.5 text-white shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-11 h-11 bg-sky-500/20 border border-sky-400/40 rounded-xl flex items-center justify-center text-sky-300 shrink-0 shadow-inner">
-                      <Mail className="w-5 h-5 text-sky-400" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="font-extrabold text-sm text-white">Daily Automatic Email Backup</h4>
-                        <span
-                          className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold flex items-center gap-1 border ${
-                            isAutoOn && hasTargetEmail
-                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                              : isAutoOn
-                              ? 'bg-amber-500/20 text-amber-300 border-amber-400/40'
-                              : 'bg-slate-800 text-slate-300 border-slate-700'
-                          }`}
-                        >
-                          {isAutoOn && hasTargetEmail
-                            ? `● Auto ON • ${activeTargetEmail}`
-                            : isAutoOn
-                            ? '○ Needs Backup Email'
-                            : '○ Auto Paused'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-300 mt-0.5">
-                        Automated daily database snapshot with complete JSON database, products CSV, and financial summary.
-                      </p>
-                      <p className="text-[11px] text-emerald-300/90 font-medium mt-1">
-                        {subtleStatus}
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    id="btn-open-email-backup-modal"
-                    data-feedback="backup"
-                    onClick={() => setShowEmailBackupModal(true)}
-                    className="px-4 py-2.5 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-sky-600/30 ring-2 ring-sky-400/40 transition shrink-0 active:scale-95 cursor-pointer"
-                  >
-                    <Mail className="w-4 h-4" />
-                    <span>Backup Settings</span>
-                  </button>
+                setIsEditingShareEmail(false);
+                setShowShareEmailModal(true);
+              }}
+              className="bg-sky-600 hover:bg-sky-500 active:scale-95 text-white p-4 rounded-xl border border-sky-400/50 shadow-lg shadow-sky-950/50 transition text-left space-y-1.5 cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="p-2 rounded-lg bg-white/15">
+                  <Mail className="w-5 h-5 text-white group-hover:scale-105 transition" />
                 </div>
-              );
-            })()}
-
-            {/* FULL ENCRYPTED DATA SNAPSHOT CARD */}
-            <div className="bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-950 border border-indigo-500/50 rounded-2xl p-4.5 text-white shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5">
-                <div className="w-11 h-11 bg-indigo-500/20 border border-indigo-400/40 rounded-xl flex items-center justify-center text-indigo-300 shrink-0 shadow-inner">
-                  <Lock className="w-5 h-5 text-sky-300" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h4 className="font-extrabold text-sm text-white">Download Encrypted Data Snapshot</h4>
-                    <span className="bg-sky-500/20 text-sky-200 border border-sky-400/40 text-[10px] px-2 py-0.5 rounded-full font-mono font-bold">
-                      AES-256 / Unified CSV
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-300 mt-0.5">
-                    Export all collections ({products.length} products, {transactions.length} sales, {customers.length} customers) into a password-encrypted JSON or unified CSV file.
-                  </p>
-                </div>
+                <span className="text-[10px] font-black font-mono bg-slate-950/40 px-2 py-0.5 rounded-full text-sky-100">
+                  {nativeFileShareSupported ? 'GMAIL / SHARE' : 'EMAIL DRAFT'}
+                </span>
               </div>
+              <div className="font-extrabold text-sm text-white">Backup to E-mail</div>
+              <div className="text-[11px] text-sky-100/90 truncate">
+                {knownConfirmedEmail
+                  ? `Saved: ${knownConfirmedEmail}`
+                  : 'Send backup file to Gmail, Yahoo, or WhatsApp'}
+              </div>
+            </button>
+          )}
 
+          {canManageShop && (
+            <button
+              type="button"
+              id="btn-restore-from-file"
+              onClick={() => restoreFileInputRef.current?.click()}
+              className="bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 p-4 rounded-xl border border-slate-700 shadow-lg transition text-left space-y-1.5 cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="p-2 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                  <Upload className="w-5 h-5 group-hover:-translate-y-0.5 transition" />
+                </div>
+                <span className="text-[10px] font-black font-mono bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 rounded-full text-amber-300 flex items-center gap-1">
+                  <Lock className="w-2.5 h-2.5" /> PIN GUARD
+                </span>
+              </div>
+              <div className="font-extrabold text-sm text-white">Restore Backup</div>
+              <div className="text-[11px] text-slate-300">
+                Upload a saved .json backup, preview counts, and restore with Admin PIN
+              </div>
+            </button>
+          )}
+        </div>
+
+        {/* Spreadsheets, Encrypted Snapshot & Audit Log Exports */}
+        <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportStoreSummaryCSV}
+              disabled={isExportBusy}
+              aria-busy={isActionActive('summary-csv')}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer disabled:cursor-not-allowed"
+            >
+              {isActionActive('summary-csv') ? (
+                <DownProgressLabel text="Excel..." />
+              ) : (
+                <>
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                  <span>Summary CSV</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('products-csv')}
+              onClick={handleExportProductsCSV}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer disabled:cursor-not-allowed"
+            >
+              {isActionActive('products-csv') ? (
+                <DownProgressLabel text="Excel..." />
+              ) : (
+                <>
+                  <FileSpreadsheet className="w-4 h-4 text-sky-400" />
+                  <span>Products CSV ({products.length})</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('transactions-csv')}
+              onClick={handleExportTransactionsCSV}
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer disabled:cursor-not-allowed"
+            >
+              {isActionActive('transactions-csv') ? (
+                <DownProgressLabel text="Excel..." />
+              ) : (
+                <>
+                  <Receipt className="w-4 h-4 text-amber-400" />
+                  <span>Sales CSV ({transactions.length})</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {canManageShop && (
               <button
                 type="button"
                 id="btn-open-full-data-snapshot"
                 data-feedback="backup"
                 onClick={() => setShowSnapshotModal(true)}
-                className="px-4 py-2.5 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-indigo-600/30 ring-2 ring-indigo-400/40 transition shrink-0 active:scale-95 cursor-pointer"
+                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
               >
-                <Download className="w-4 h-4" />
-                <span>Encrypted Snapshot</span>
+                <Lock className="w-4 h-4 text-indigo-400" />
+                <span>AES-256 Encrypted Snapshot</span>
               </button>
-            </div>
+            )}
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {onOpenAuditLogs && (
               <button
                 type="button"
-                id="btn-full-system-backup-json"
-                data-feedback="backup"
-                disabled={isExportBusy}
-                aria-busy={isActionActive('backup-json')}
-                onClick={handleExportFullDatabaseJSON}
-                className="bg-gradient-to-br from-emerald-600 via-teal-600 to-sky-600 hover:from-emerald-500 hover:via-teal-500 hover:to-sky-500 disabled:opacity-60 text-white p-3.5 rounded-xl transition text-left space-y-1.5 shadow-lg shadow-emerald-900/30 border border-emerald-400/60 group cursor-pointer disabled:cursor-not-allowed active:scale-95"
+                onClick={onOpenAuditLogs}
+                className="px-3.5 py-2 bg-purple-950/60 hover:bg-purple-900/60 text-purple-200 border border-purple-500/40 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
               >
-                <div className="flex items-center justify-between">
-                  <div className="p-1.5 bg-white/15 rounded-lg">
-                    <FileJson className="w-5 h-5 text-amber-200 group-hover:scale-110 transition" />
-                  </div>
-                  <span className="text-[10px] font-black font-mono bg-amber-300 text-slate-950 px-2 py-0.5 rounded-full shadow-sm">
-                    FULL BACKUP • JSON
-                  </span>
-                </div>
-                <div className="font-extrabold text-xs text-white">
-                  {isActionActive('backup-json') ? <DownProgressLabel text="JSON..." /> : 'Download Backup to Phone'}
-                </div>
-                <div className="text-[10px] text-emerald-100">Products, Categories, Sales, Customers &amp; Settings</div>
+                <ShieldCheck className="w-4 h-4 text-purple-300" />
+                <span>Worker Audit Logs</span>
               </button>
+            )}
+          </div>
+        </div>
 
-              <button
-                type="button"
-                disabled={isExportBusy}
-                aria-busy={isActionActive('products-csv')}
-                onClick={handleExportProductsCSV}
-                className="bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-100 p-3.5 rounded-xl border border-slate-700 transition text-left space-y-1.5 group cursor-pointer disabled:cursor-not-allowed"
-              >
-                <div className="flex items-center justify-between">
-                  <FileSpreadsheet className="w-5 h-5 text-emerald-400 group-hover:scale-110 transition" />
-                  <span className="text-[10px] font-mono text-slate-400">CSV</span>
-                </div>
-                <div className="font-bold text-xs text-white">
-                  {isActionActive('products-csv') ? <DownProgressLabel text="Excel..." /> : 'Products Inventory CSV'}
-                </div>
-                <div className="text-[10px] text-slate-400">{products.length} SKU items list</div>
-              </button>
-
-              <button
-                type="button"
-                disabled={isExportBusy}
-                aria-busy={isActionActive('transactions-csv')}
-                onClick={handleExportTransactionsCSV}
-                className="bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-100 p-3.5 rounded-xl border border-slate-700 transition text-left space-y-1.5 group cursor-pointer disabled:cursor-not-allowed"
-              >
-                <div className="flex items-center justify-between">
-                  <Receipt className="w-5 h-5 text-sky-400 group-hover:scale-110 transition" />
-                  <span className="text-[10px] font-mono text-slate-400">CSV</span>
-                </div>
-                <div className="font-bold text-xs text-white">
-                  {isActionActive('transactions-csv') ? <DownProgressLabel text="Excel..." /> : 'Sales Transactions CSV'}
-                </div>
-                <div className="text-[10px] text-slate-400">{transactions.length} receipts history</div>
-              </button>
-
-              {onOpenAuditLogs && (
-                <button
-                  type="button"
-                  onClick={onOpenAuditLogs}
-                  className="bg-purple-950/50 hover:bg-purple-900/50 text-purple-100 p-3.5 rounded-xl border border-purple-500/40 transition text-left space-y-1.5 group md:col-span-3 flex items-center justify-between cursor-pointer"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="p-2 bg-purple-500/20 text-purple-300 rounded-lg group-hover:scale-110 transition">
-                      <ShieldCheck className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="font-bold text-xs text-white">Worker Role Authorization Audit Trail</div>
-                      <div className="text-[10px] text-purple-200/80">Inspect full audit ledger of worker roles authorizing sensitive actions (expense deletions, catalog edits)</div>
-                    </div>
-                  </div>
-                  <span className="px-3.5 py-1.5 bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs rounded-xl shadow-sm transition shrink-0">
-                    View Audit Logs →
-                  </span>
-                </button>
-              )}
+        {/* Owner-Only Drag & Drop JSON Restore Dropzone */}
+        {canManageShop && (
+          <div className="border-2 border-dashed border-slate-700 hover:border-sky-500 bg-slate-950/70 hover:bg-slate-800/60 rounded-2xl p-4 text-center transition cursor-pointer relative">
+            <input
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportJSONFile}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            />
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5">
+              <div className="w-9 h-9 bg-sky-500/20 text-sky-400 border border-sky-500/30 rounded-full flex items-center justify-center shrink-0">
+                <Upload className="w-4 h-4" />
+              </div>
+              <div className="text-left">
+                <span className="font-bold text-xs text-white block">
+                  Drag &amp; Drop or Tap to Restore a Rofani POS `.json` Backup
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  Admin PIN required • Scoped safely to stores/{resolvedStoreId}
+                </span>
+              </div>
             </div>
           </div>
+        )}
+      </div>
 
-          {/* Import / Restore Database Box (Dark Mode + PIN Protected + Shop Owner Only) */}
-          {canManageShop && (
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4 text-slate-100">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <div className="flex items-center gap-2">
-                  <Upload className="w-5 h-5 text-sky-400" />
-                  <h3 className="font-bold text-sm text-white">Restore Data from Backup File</h3>
-                </div>
-                <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40 flex items-center gap-1">
-                  <Lock className="w-3 h-3" /> Admin PIN Required
-                </span>
+      {/* Storage Health & Usage Indicator Card */}
+      {(() => {
+        const stats = getLocalStorageUsageStats();
+        return (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <HardDrive className="w-5 h-5 text-sky-400" />
+                <h3 className="font-bold text-sm text-slate-100">Local Storage Health &amp; Space Utilization</h3>
               </div>
+              <span className="text-xs font-mono font-bold bg-sky-500/15 text-sky-300 px-3 py-1 rounded-full border border-sky-500/35">
+                {stats.usedKb} KB used ({stats.percentUsed}% of ~5MB limit)
+              </span>
+            </div>
 
-              <p className="text-xs text-slate-400">
-                Select a previously saved `.json` backup file to preview its item &amp; sales count, enter your Admin PIN, and safely merge or restore into your store (<code className="text-slate-300">stores/{resolvedStoreId}</code>).
-              </p>
-
-              <div className="border-2 border-dashed border-slate-700 hover:border-sky-500 bg-slate-950/70 hover:bg-slate-800/60 rounded-2xl p-6 text-center transition cursor-pointer relative">
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={handleImportJSONFile}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            <div className="space-y-2">
+              <div className="w-full bg-slate-950 rounded-full h-3 overflow-hidden border border-slate-800">
+                <div
+                  className={`h-full transition-all duration-500 rounded-full ${
+                    stats.percentUsed > 80 ? 'bg-rose-500' : stats.percentUsed > 50 ? 'bg-amber-500' : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${Math.max(3, stats.percentUsed)}%` }}
                 />
-                <div className="flex flex-col items-center justify-center space-y-2">
-                  <div className="w-11 h-11 bg-sky-500/20 text-sky-400 border border-sky-500/30 rounded-full flex items-center justify-center">
-                    <Upload className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <span className="font-bold text-xs text-white block">Tap to Select or Drag &amp; Drop Backup File</span>
-                    <span className="text-[11px] text-slate-400">Supports Rofani POS `.json` store backup files</span>
-                  </div>
-                </div>
+              </div>
+              <div className="flex justify-between text-[11px] text-slate-400 font-mono">
+                <span>0 KB</span>
+                <span>Rolling Sales Archive Active (Max 5,000 txs)</span>
+                <span>~5,000 KB (5 MB)</span>
               </div>
             </div>
-          )}
 
-          {/* System Storage & Database Purge Tools (Shop Owner Only) */}
-          {canManageShop ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <HardDrive className="w-5 h-5 text-slate-700" />
-                  <h3 className="font-bold text-sm text-slate-800">Data Purge & Reset Actions</h3>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-2">
+              {stats.breakdown.slice(0, 4).map((item) => (
+                <div key={item.key} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
+                  <div className="text-[10px] font-mono text-slate-400 truncate" title={item.key}>{item.key}</div>
+                  <div className="text-xs font-bold text-slate-100 font-mono">{item.sizeKb} KB</div>
                 </div>
-                <span className="text-xs font-semibold text-rose-600 bg-rose-50 px-2.5 py-1 rounded-lg">
-                  Admin Caution Area
-                </span>
-              </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
-                {onSwitchToBlankPos && (
-                  <button
-                    type="button"
-                    id="btn-switch-clean-rofani-pos"
-                    onClick={() => {
-                      setBlankPosClearSales(false);
-                      setConfirmModal('blank_pos');
-                    }}
-                    className="bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-950 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-1.5 font-bold text-xs text-sky-800">
-                      <Sparkles className="w-4 h-4 text-sky-600" /> Clean Rofani POS
-                    </div>
-                    <div className="text-[10px] text-sky-700">
-                      Remove shop name &amp; clear all {products.length} inventory items
-                    </div>
-                  </button>
+      {/* Dark-Mode Data Purge & Reset Actions (Shop Owner Only) */}
+      {canManageShop ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="flex items-center gap-2">
+              <HardDrive className="w-5 h-5 text-slate-300" />
+              <h3 className="font-bold text-sm text-white">Data Purge &amp; Reset Actions</h3>
+            </div>
+            <span className="text-xs font-semibold text-rose-300 bg-rose-500/15 border border-rose-500/35 px-2.5 py-1 rounded-lg">
+              Admin Caution Area
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+            {onSwitchToBlankPos && (
+              <button
+                type="button"
+                id="btn-switch-clean-rofani-pos"
+                onClick={() => {
+                  setBlankPosClearSales(false);
+                  setConfirmModal('blank_pos');
+                }}
+                className="bg-sky-950/50 hover:bg-sky-900/50 border border-sky-500/35 text-sky-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
+              >
+                <div className="flex items-center gap-1.5 font-bold text-xs text-sky-300">
+                  <Sparkles className="w-4 h-4 text-sky-400" /> Clean Rofani POS
+                </div>
+                <div className="text-[10px] text-slate-300">
+                  Remove shop name &amp; clear all {products.length} inventory items
+                </div>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={async () => {
+                const preview = deduplicateProducts(products);
+                if (preview.removedProductsCount <= 0) {
+                  triggerNotify('✨ No repeated or duplicate items found in catalog!');
+                  return;
+                }
+                if (onDeduplicateProducts) {
+                  const res = await onDeduplicateProducts();
+                  const hasCounts = res !== undefined && typeof res === 'object' && res !== null;
+                  const removed = hasCounts ? res.removedProductsCount : preview.removedProductsCount;
+                  const mergedStock = hasCounts ? res.mergedStockUnitsTotal : preview.mergedStockUnitsTotal;
+                  if (removed > 0) {
+                    triggerNotify(`✨ Auto-deleted ${removed} repeated items & merged ${mergedStock} stock units into unique catalog items!`);
+                  } else {
+                    triggerNotify('✨ No repeated or duplicate items found in catalog!');
+                  }
+                } else {
+                  onImportData({ products: preview.cleanedProducts }, { mode: 'replace' });
+                  triggerNotify(`✨ Auto-deleted ${preview.removedProductsCount} repeated items & merged ${preview.mergedStockUnitsTotal} stock units into unique catalog items!`);
+                }
+              }}
+              className="bg-indigo-950/50 hover:bg-indigo-900/50 border border-indigo-500/35 text-indigo-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 font-bold text-xs text-indigo-300">
+                  <Sparkles className="w-4 h-4 text-indigo-400" /> Auto Delete Duplicates
+                </div>
+                {detectDuplicateProducts(products).length > 0 && (
+                  <span className="bg-indigo-500 text-white font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                    {detectDuplicateProducts(products).length}
+                  </span>
                 )}
-
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const preview = deduplicateProducts(products);
-                    if (preview.removedProductsCount <= 0) {
-                      triggerNotify('✨ No repeated or duplicate items found in catalog!');
-                      return;
-                    }
-                    if (onDeduplicateProducts) {
-                      const res = await onDeduplicateProducts();
-                      const hasCounts = res !== undefined && typeof res === 'object' && res !== null;
-                      const removed = hasCounts ? res.removedProductsCount : preview.removedProductsCount;
-                      const mergedStock = hasCounts ? res.mergedStockUnitsTotal : preview.mergedStockUnitsTotal;
-                      if (removed > 0) {
-                        triggerNotify(`✨ Auto-deleted ${removed} repeated items & merged ${mergedStock} stock units into unique catalog items!`);
-                      } else {
-                        triggerNotify('✨ No repeated or duplicate items found in catalog!');
-                      }
-                    } else {
-                      onImportData({ products: preview.cleanedProducts }, { mode: 'replace' });
-                      triggerNotify(`✨ Auto-deleted ${preview.removedProductsCount} repeated items & merged ${preview.mergedStockUnitsTotal} stock units into unique catalog items!`);
-                    }
-                  }}
-                  className="bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 font-bold text-xs text-indigo-800">
-                      <Sparkles className="w-4 h-4 text-indigo-600" /> Auto Delete Duplicates
-                    </div>
-                    {detectDuplicateProducts(products).length > 0 && (
-                      <span className="bg-indigo-600 text-white font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                        {detectDuplicateProducts(products).length}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[10px] text-indigo-700">Merge duplicate stock & remove repeated SKUs</div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setConfirmModal('reset')}
-                  className="bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 p-3.5 rounded-xl transition text-left space-y-1"
-                >
-                  <div className="flex items-center gap-1.5 font-bold text-xs text-amber-800">
-                    <RefreshCw className="w-4 h-4 text-amber-600" /> Reset Sample Data
-                  </div>
-                  <div className="text-[10px] text-amber-700">Restore default Kenyan store items</div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setConfirmModal('clear_tx')}
-                  className="bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-900 p-3.5 rounded-xl transition text-left space-y-1"
-                >
-                  <div className="flex items-center gap-1.5 font-bold text-xs text-rose-800">
-                    <Trash2 className="w-4 h-4 text-rose-600" /> Clear Sales History
-                  </div>
-                  <div className="text-[10px] text-rose-700">Purge {transactions.length} receipt records</div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setConfirmModal('clear_exp')}
-                  className="bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-900 p-3.5 rounded-xl transition text-left space-y-1"
-                >
-                  <div className="flex items-center gap-1.5 font-bold text-xs text-rose-800">
-                    <Trash2 className="w-4 h-4 text-rose-600" /> Clear Expense Logs
-                  </div>
-                  <div className="text-[10px] text-rose-700">Purge {expenses.length} operating expenses</div>
-                </button>
               </div>
-            </div>
-          ) : (
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl flex items-start gap-3 text-xs text-slate-300">
-              <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-[10px] text-slate-300">Merge duplicate stock &amp; remove repeated SKUs</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setConfirmModal('reset')}
+              className="bg-amber-950/40 hover:bg-amber-900/40 border border-amber-500/35 text-amber-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
+            >
+              <div className="flex items-center gap-1.5 font-bold text-xs text-amber-300">
+                <RefreshCw className="w-4 h-4 text-amber-400" /> Reset Sample Data
+              </div>
+              <div className="text-[10px] text-slate-300">Restore default Kenyan store items</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setConfirmModal('clear_tx')}
+              className="bg-rose-950/40 hover:bg-rose-900/40 border border-rose-500/35 text-rose-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
+            >
+              <div className="flex items-center gap-1.5 font-bold text-xs text-rose-300">
+                <Trash2 className="w-4 h-4 text-rose-400" /> Clear Sales History
+              </div>
+              <div className="text-[10px] text-slate-300">Purge {transactions.length} receipt records</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setConfirmModal('clear_exp')}
+              className="bg-rose-950/40 hover:bg-rose-900/40 border border-rose-500/35 text-rose-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
+            >
+              <div className="flex items-center gap-1.5 font-bold text-xs text-rose-300">
+                <Trash2 className="w-4 h-4 text-rose-400" /> Clear Expense Logs
+              </div>
+              <div className="text-[10px] text-slate-300">Purge {expenses.length} operating expenses</div>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl flex items-start gap-3 text-xs text-slate-300">
+          <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <h3 className="font-bold text-white text-sm">Backup Restore, Data Purge &amp; Delete Shop Locked</h3>
+            <p className="text-slate-400 mt-1">
+              Destructive data tools, JSON file restore, and email backup destination settings are strictly reserved for the Shop Owner.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Danger Zone: Delete This Shop (Strictly Owner-Only, Blocked in Client Demo Mode) */}
+      {canManageShop && onDeleteThisShop && (
+        <div className="bg-slate-900 border border-rose-500/40 rounded-2xl p-5 shadow-xl space-y-3 text-slate-100">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
               <div>
-                <h3 className="font-bold text-white text-sm">Backup Restore, Data Purge &amp; Delete Shop Locked</h3>
-                <p className="text-slate-400 mt-1">
-                  Destructive data tools, JSON file restore, and email backup destination settings are strictly reserved for the Shop Owner.
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-extrabold text-sm text-white">Danger Zone — Delete This Shop</h3>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 text-rose-300">
+                    stores/{resolvedStoreId}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Permanently erase all inventory, sales, expenses, staff &amp; cloud settings for{' '}
+                  <strong className="text-slate-200">{resolvedStoreName}</strong> only. Other stores are unaffected.
                 </p>
               </div>
             </div>
-          )}
 
-          {/* Danger Zone: Delete This Shop (Strictly Owner-Only, Blocked in Client Demo Mode) */}
-          {canManageShop && onDeleteThisShop && (
-            <div className="bg-slate-900 border border-rose-500/40 rounded-2xl p-5 shadow-xl space-y-3 text-slate-100">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 flex items-center justify-center shrink-0">
-                    <AlertTriangle className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="font-extrabold text-sm text-white">Danger Zone — Delete This Shop</h3>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 text-rose-300">
-                        stores/{resolvedStoreId}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Permanently erase all inventory, sales, expenses, staff &amp; cloud settings for{' '}
-                      <strong className="text-slate-200">{resolvedStoreName}</strong> only. Other stores are unaffected.
-                    </p>
-                  </div>
-                </div>
-
-                {isClientDemoMode ? (
-                  <span className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold shrink-0">
-                    Blocked in Client Demo mode — Exit Demo first to manage a live store
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    id="btn-open-delete-this-shop"
-                    onClick={() => {
-                      setDeleteShopAuthInput('');
-                      setDeleteShopPhraseInput('');
-                      setDeleteShopBackupDownloaded(false);
-                      setDeleteShopError(null);
-                      setShowDeleteShopModal(true);
-                    }}
-                    className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-rose-900/30 transition cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>Delete This Shop...</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
+            {isClientDemoMode ? (
+              <span className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold shrink-0">
+                Blocked in Client Demo mode — Exit Demo first to manage a live store
+              </span>
+            ) : (
+              <button
+                type="button"
+                id="btn-open-delete-this-shop"
+                onClick={() => {
+                  setDeleteShopAuthInput('');
+                  setDeleteShopPhraseInput('');
+                  setDeleteShopBackupDownloaded(false);
+                  setDeleteShopError(null);
+                  setShowDeleteShopModal(true);
+                }}
+                className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-rose-900/30 transition cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Delete This Shop...</span>
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div>
+      <SettingsDashboardView
+        products={products}
+        categories={categories}
+        customers={customers}
+        suppliers={suppliers}
+        transactions={transactions}
+        expenses={expenses}
+        attendanceRecords={attendanceRecords}
+        allUsers={allUsers}
+        onAddUser={onAddUser}
+        onUpdateUser={onUpdateUser}
+        onDeleteUser={onDeleteUser}
+        stores={stores}
+        activeStoreId={resolvedStoreId}
+        activeStoreName={resolvedStoreName}
+        onOpenStoreManager={onOpenStoreManager}
+        onImportData={onImportData}
+        displayTheme={displayTheme}
+        onChangeDisplayTheme={onChangeDisplayTheme}
+        fontScale={fontScale}
+        onChangeFontScale={onChangeFontScale}
+        isSidebarCollapsed={isSidebarCollapsed}
+        onToggleSidebar={onToggleSidebar}
+        onOpenCloudSync={onOpenCloudSync}
+        onTriggerSync={onTriggerSync}
+        onOpenDataManagement={() => {
+          setOpenDataSectionSignal((n) => n + 1);
+          setTimeout(() => {
+            const el =
+              document.getElementById('data-management-section') ||
+              document.getElementById('local-email-backup-center');
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+          }, 80);
+        }}
+        onExportFullBackup={handleExportFullDatabaseJSON}
+        onOpenEmailBackup={() => {
+          setShareFeedback(null);
+          setShowShareEmailModal(true);
+        }}
+        storeKraPin={kraPin}
+        onUpdateStoreKraPin={async (nextPin) => {
+          const cleanPin = nextPin.trim().toUpperCase();
+          if (cleanPin) {
+            setKraPin(cleanPin);
+            if (onUpdateStoreKraPin) {
+              await onUpdateStoreKraPin(cleanPin);
+            }
+          }
+        }}
+        onUpdateStoreName={(nextName) => {
+          setStoreName(nextName);
+          safeSetJSON(storeNameStorageKey, nextName);
+          onUpdateStoreName?.(nextName);
+        }}
+        storePhoneValue={storePhone}
+        onUpdateStorePhone={(nextPhone) => {
+          setStorePhone(nextPhone);
+          safeSetJSON(storePhoneStorageKey, nextPhone);
+        }}
+        paybillTillNumber={paybillTillNumber}
+        onUpdatePaybillTillNumber={(nextPaybill) => {
+          setPaybillTillNumber(nextPaybill);
+          safeSetJSON(paybillStorageKey, nextPaybill);
+        }}
+        onOpenShopQrShare={onOpenShopQrShare}
+        onPreview9PmSummary={onPreview9PmSummary}
+        deviceFormat={deviceFormat}
+        onChangeDeviceFormat={onChangeDeviceFormat}
+        requirePinOnStartup={requirePinOnStartup}
+        onToggleRequirePinOnStartup={onToggleRequirePinOnStartup}
+        masterPin={masterPin}
+        onUpdateMasterPin={onUpdateMasterPin}
+        onLockNow={onLockNow}
+        onOpenAuditLogs={onOpenAuditLogs}
+        onOpenCategoryManager={onOpenCategoryManager}
+        onOpenExpenseCategoryManager={onOpenExpenseCategoryManager}
+        accountEmail={accountEmail}
+        ownerPhone={ownerPhone || storePhone}
+        ownerDisplayName={ownerDisplayName}
+        isMultiBranch={isMultiBranch}
+        businessGroupName={businessGroupName}
+        branchCount={branchCount}
+        onOpenMultiBranch={onOpenMultiBranch}
+        biometricUnlockEnabled={biometricUnlockEnabled}
+        onToggleBiometricUnlock={onToggleBiometricUnlock}
+        onChangePasswordOrPin={onChangePasswordOrPin}
+        businessType={businessType}
+        onUpdateBusinessType={onUpdateBusinessType}
+        onLoadRecommendedCategories={onLoadRecommendedCategories}
+        currentUser={currentUser}
+        isShopOwner={canManageShop}
+        storeProfile={storeProfile}
+        confirmedBackupEmail={confirmedBackupEmail}
+        onConfirmBackupEmail={onConfirmBackupEmail}
+        storeFeatures={storeFeatures}
+        onUpdateShopFeatures={onUpdateShopFeatures}
+        onUpdateCompanySettings={onUpdateCompanySettings}
+        offersCount={offersCount}
+        stockAuditsCount={stockAuditsCount}
+        badStockCount={badStockCount}
+        cameraPermissionsSlot={<CameraPermissionsCard />}
+        dataSyncSection={dataSyncSectionContent}
+        dataSyncSectionBadge={`${totalDbRecords} Records`}
+        openDataSectionSignal={openDataSectionSignal}
+      />
 
       {/* Confirmation Modal */}
       {confirmModal && (
@@ -3560,6 +2956,5 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         );
       })()}
     </div>
-  </div>
-);
+  );
 };

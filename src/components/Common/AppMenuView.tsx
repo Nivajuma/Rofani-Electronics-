@@ -68,6 +68,7 @@ import {
 } from '../../utils/supportConfig';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from './ExportShareBar';
+import { APP_VERSION_TAG } from '../../utils/appVersion';
 
 export interface AppMenuViewProps {
   onSelectTab: (tab: TabKey) => void;
@@ -75,6 +76,9 @@ export interface AppMenuViewProps {
   onOpenStoreManager?: () => void;
   onOpenInstallModal?: () => void;
   onOpenEmailBackup?: () => void;
+  onDownloadBackupPhone?: () => void;
+  onRestoreBackupFile?: () => void;
+  onOpenWhatsAppTemplates?: () => void;
   onOpenStockAlerts?: () => void;
   onOpenAiAssistant?: () => void;
   onOpenBarcodePrinter?: () => void;
@@ -117,6 +121,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onOpenCloudSync,
   onOpenStoreManager,
   onOpenEmailBackup,
+  onDownloadBackupPhone,
+  onRestoreBackupFile,
+  onOpenWhatsAppTemplates,
   onOpenStockAlerts,
   onOpenAiAssistant,
   onOpenBarcodePrinter,
@@ -785,12 +792,29 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               <div className="bg-[#0f172a]/70 border-t border-slate-700/60 divide-y divide-slate-800/80 pl-11 pr-4">
                 <button
                   type="button"
-                  onClick={handleManualSync}
+                  onClick={() => {
+                    if (onOpenEmailBackup) onOpenEmailBackup();
+                    else onSelectTab('settings');
+                  }}
                   className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
                 >
                   <span className="font-medium flex items-center gap-2">
-                    <RefreshCw className={`w-3.5 h-3.5 text-sky-400 ${isManualSyncing ? 'animate-spin' : ''}`} />
-                    Cloud Firestore Backup
+                    <RefreshCw className="w-3.5 h-3.5 text-indigo-400" />
+                    Auto Backup (Daily Gmail Schedule)
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-slate-500" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onDownloadBackupPhone) onDownloadBackupPhone();
+                    else onSelectTab('settings');
+                  }}
+                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                >
+                  <span className="font-medium flex items-center gap-2">
+                    <Database className="w-3.5 h-3.5 text-emerald-400" />
+                    Backup to Phone (.JSON)
                   </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
@@ -803,25 +827,34 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
                 >
                   <span className="font-medium flex items-center gap-2">
-                    <Mail className="w-3.5 h-3.5 text-emerald-400" />
-                    Daily Email Backup
+                    <Mail className="w-3.5 h-3.5 text-sky-400" />
+                    Backup to E-mail
                   </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSelectTab('settings')}
+                  onClick={() => {
+                    if (onRestoreBackupFile) onRestoreBackupFile();
+                    else onSelectTab('settings');
+                  }}
                   className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
                 >
-                  <span className="font-medium">Export JSON / CSV Backup</span>
+                  <span className="font-medium flex items-center gap-2">
+                    <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                    Restore Backup
+                  </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSelectTab('settings')}
+                  onClick={handleManualSync}
                   className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
                 >
-                  <span className="font-medium">Restore Data</span>
+                  <span className="font-medium flex items-center gap-2">
+                    <Cloud className={`w-3.5 h-3.5 text-sky-400 ${isManualSyncing ? 'animate-spin' : ''}`} />
+                    Cloud Firestore Sync
+                  </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
               </div>
@@ -1107,10 +1140,16 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               <div className="bg-[#0f172a]/70 border-t border-slate-700/60 divide-y divide-slate-800/80 pl-11 pr-4">
                 <button
                   type="button"
-                  onClick={() => onSelectTab('reports')}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                  onClick={() => {
+                    if (onOpenWhatsAppTemplates) onOpenWhatsAppTemplates();
+                    else onSelectTab('reports');
+                  }}
+                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-emerald-300 hover:text-emerald-200 transition cursor-pointer"
                 >
-                  <span className="font-medium">WhatsApp Receipts</span>
+                  <span className="font-semibold flex items-center gap-2">
+                    <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
+                    WhatsApp Share Templates
+                  </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
                 <button
@@ -1342,7 +1381,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
 
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 px-4 py-3.5 flex items-center justify-between">
           <span className="text-[13px] font-semibold text-slate-200">App Version</span>
-          <span className="text-[13px] font-mono tabular-nums font-bold text-[#38bdf8]">4.2.0</span>
+          <span className="text-[13px] font-mono tabular-nums font-bold text-[#38bdf8]">{APP_VERSION_TAG}</span>
         </section>
 
         <div className="pt-2 pb-4 flex flex-col items-center text-center space-y-3">

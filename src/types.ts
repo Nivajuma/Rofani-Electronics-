@@ -387,6 +387,7 @@ export interface PurchaseOrder {
   receivedBy?: string;
   createdAt: string;
   updatedAt?: string;
+  storeId?: string;
 }
 
 export interface PurchaseReturnItem {
@@ -698,6 +699,7 @@ export type CashInCategory =
   | 'Customer Deposit'
   | 'Asset Sale'
   | 'Refund Received'
+  | 'Supplier Purchase Return Refund'
   | 'Other Cash In';
 
 export type CashOutCategory =

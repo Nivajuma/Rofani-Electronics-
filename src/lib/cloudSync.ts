@@ -1429,7 +1429,7 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
 
   const sid = resolveCloudStoreId(storeId);
   const scopedColPath = getScopedCollectionPath(subCollectionName, sid);
-  const CHUNK_SIZE = subCollectionName === 'products' ? 10 : 20;
+  const CHUNK_SIZE = 150;
   const totalBatches = Math.ceil(items.length / CHUNK_SIZE);
   let totalUploaded = 0;
   let lastError: unknown = null;

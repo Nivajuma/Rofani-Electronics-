@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { DollarSign, Plus, Calendar, Tag, CreditCard, Trash2, X, TrendingDown, RefreshCw, Clock, Repeat, Sparkles, AlertTriangle, CheckCircle2, ShieldAlert, Settings2 } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { DollarSign, Plus, Calendar, Tag, CreditCard, Trash2, X, TrendingDown, RefreshCw, Clock, Repeat, Sparkles, AlertTriangle, CheckCircle2, ShieldAlert, Settings2, Mic, MicOff } from 'lucide-react';
 import { Expense, PaymentMethod, User, RecurringFrequency } from '../../types';
 import { detectDuplicateExpenses, deduplicateExpenses, processDueRecurringExpenses, computeNextDueDate } from '../../utils/deduplicate';
 import { hasWorkerPermission } from '../../utils/permissions';
@@ -143,6 +143,138 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   })();
   const [expenseDate, setExpenseDate] = useState<string>(localTodayYmd);
   const [selectedWorkerId, setSelectedWorkerId] = useState<string>('');
+
+  // Voice Expense Entry state (Web Speech API)
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
+  const [voiceTranscript, setVoiceTranscript] = useState('');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const speechRecognitionRef = useRef<any>(null);
+
+  const stopVoiceRecognition = () => {
+    try {
+      speechRecognitionRef.current?.stop?.();
+    } catch {}
+    speechRecognitionRef.current = null;
+    setIsListeningVoice(false);
+  };
+
+  useEffect(() => {
+    if (!showModal) {
+      stopVoiceRecognition();
+    }
+    return () => {
+      stopVoiceRecognition();
+    };
+  }, [showModal]);
+
+  const applySpokenExpenseTranscript = (transcript: string) => {
+    const clean = transcript.trim();
+    if (!clean) return;
+
+    const amtMatch = clean.match(/(?:ksh|kes|shs?|usd|\$)?\s*(\d[\d,]*(?:\.\d+)?)/i);
+    if (amtMatch?.[1]) {
+      const numeric = amtMatch[1].replace(/,/g, '');
+      if (Number(numeric) > 0) {
+        setAmount(numeric);
+      }
+    }
+
+    if (/\b(?:m-?pesa|mpesa|till|paybill)\b/i.test(clean)) {
+      setPaymentMethod('mpesa');
+    } else if (/\b(?:card|visa|mastercard|swipe)\b/i.test(clean)) {
+      setPaymentMethod('credit_card');
+    } else if (/\b(?:cheque|check|bank)\b/i.test(clean)) {
+      setPaymentMethod('cheque');
+    } else if (/\bupi\b/i.test(clean)) {
+      setPaymentMethod('upi');
+    } else if (/\bcash\b/i.test(clean)) {
+      setPaymentMethod('cash');
+    }
+
+    const lower = clean.toLowerCase();
+    const matchedExisting = allFilterCategories.find((cat) => lower.includes(cat.toLowerCase()));
+    if (matchedExisting) {
+      setCategory(matchedExisting);
+    } else if (/\b(?:electricity|power|token|kplc|water|internet|wifi|fibre)\b/i.test(clean)) {
+      const util = allFilterCategories.find((c) => /utilit/i.test(c)) || 'Utilities';
+      setCategory(util);
+    } else if (/\b(?:rent|lease)\b/i.test(clean)) {
+      const rentCat = allFilterCategories.find((c) => /rent/i.test(c)) || 'Rent';
+      setCategory(rentCat);
+    } else if (/\b(?:salary|salaries|wage|wages|staff|worker|allowance)\b/i.test(clean)) {
+      const salCat = allFilterCategories.find((c) => /salar|wage/i.test(c)) || 'Salaries';
+      setCategory(salCat);
+    } else if (/\b(?:transport|fuel|boda|rider|delivery|petrol|diesel|fare)\b/i.test(clean)) {
+      const transCat = allFilterCategories.find((c) => /transport/i.test(c)) || 'Transport';
+      setCategory(transCat);
+    }
+
+    const cleanedDesc = clean
+      .replace(/^(?:log|add|record|new)\s+(?:an?\s+)?expense\s*(?:for|of)?\s*/i, '')
+      .trim();
+    setDescription(cleanedDesc.charAt(0).toUpperCase() + cleanedDesc.slice(1));
+  };
+
+  const handleToggleVoiceExpense = () => {
+    setVoiceError(null);
+    if (isListeningVoice) {
+      stopVoiceRecognition();
+      return;
+    }
+
+    const SpeechRecCtor =
+      typeof window !== 'undefined' &&
+      ((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+    if (!SpeechRecCtor) {
+      setVoiceError(
+        'Voice input is unavailable in this browser. Type your expense below or open in Chrome/Edge mobile.'
+      );
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecCtor();
+      recognition.lang = 'en-US';
+      recognition.interimResults = true;
+      recognition.continuous = false;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = () => {
+        setIsListeningVoice(true);
+        setVoiceTranscript('');
+      };
+      recognition.onresult = (event: any) => {
+        const parts: string[] = [];
+        for (let i = 0; i < event.results.length; i += 1) {
+          parts.push(event.results[i][0]?.transcript || '');
+        }
+        const combined = parts.join(' ').trim();
+        setVoiceTranscript(combined);
+        const latest = event.results[event.results.length - 1];
+        if (latest?.isFinal && combined) {
+          applySpokenExpenseTranscript(combined);
+        }
+      };
+      recognition.onerror = (event: any) => {
+        if (event?.error === 'not-allowed') {
+          setVoiceError('Microphone permission denied. Allow microphone access or enter expense manually.');
+        } else if (event?.error !== 'aborted') {
+          setVoiceError('Could not capture voice cleanly. Please try speaking again or type manually.');
+        }
+        setIsListeningVoice(false);
+      };
+      recognition.onend = () => {
+        setIsListeningVoice(false);
+        speechRecognitionRef.current = null;
+      };
+
+      speechRecognitionRef.current = recognition;
+      recognition.start();
+    } catch {
+      setVoiceError('Could not start microphone voice capture on this device.');
+      setIsListeningVoice(false);
+    }
+  };
 
   const todayStr = localTodayYmd;
 
@@ -917,6 +1049,60 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               <button onClick={() => setShowModal(false)} className="p-1 text-slate-400 hover:text-white">
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            {/* Voice Expense Entry Bar */}
+            <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-sky-300 flex items-center gap-1.5">
+                    <Mic className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>Voice Expense Entry</span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    Say e.g. &quot;Electricity tokens 1500 M-Pesa&quot;
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  id="btn-voice-expense-mic"
+                  onClick={handleToggleVoiceExpense}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+                    isListeningVoice
+                      ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse shadow-lg shadow-rose-900/40'
+                      : 'bg-sky-600 hover:bg-sky-500 text-white shadow-sm'
+                  }`}
+                >
+                  {isListeningVoice ? (
+                    <>
+                      <MicOff className="w-3.5 h-3.5" />
+                      <span>Listening...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>Speak</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              {voiceTranscript && (
+                <div className="text-[11px] font-mono bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-emerald-300 flex items-center justify-between gap-2">
+                  <span className="truncate">&ldquo;{voiceTranscript}&rdquo;</span>
+                  <button
+                    type="button"
+                    onClick={() => applySpokenExpenseTranscript(voiceTranscript)}
+                    className="text-[10px] font-sans font-bold text-sky-400 hover:text-sky-300 shrink-0 cursor-pointer"
+                  >
+                    Apply
+                  </button>
+                </div>
+              )}
+              {voiceError && (
+                <div className="text-[11px] text-amber-300 bg-amber-950/60 border border-amber-500/40 rounded-lg px-2.5 py-1.5">
+                  {voiceError}
+                </div>
+              )}
             </div>
 
             <form onSubmit={handleCreateExpense} className="space-y-3 text-xs">

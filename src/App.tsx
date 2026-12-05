@@ -85,6 +85,7 @@ import {
   SensitiveActionLog,
   SensitiveActionType,
   PurchaseOrder,
+  PurchaseReturnRecord,
   StoreSubscriptionProfile,
   DigitalBusinessCard,
   CustomerDepositRecord,
@@ -162,6 +163,7 @@ import { StoreOnboardingModal } from './components/Auth/StoreOnboardingModal';
 import { SubscriptionPlansModal } from './components/Subscription/SubscriptionPlansModal';
 import { SuperAdminSubscribersModal } from './components/Admin/SuperAdminSubscribersModal';
 import { SuggestFeatureModal } from './components/Common/SuggestFeatureModal';
+import { WhatsAppTemplatesModal } from './components/Common/WhatsAppTemplatesModal';
 import { CompanyCustomizationPayload } from './components/Settings/CompanyOnlineStoreSettingsCard';
 import {
   DigitalBusinessCardModal,
@@ -272,6 +274,11 @@ import {
   fetchStoreSettingsBundleFromCloud,
   fetchSecondaryCustomerLedgersFromCloud,
   fetchInventoryLedgersFromCloud,
+  fetchPurchaseLedgersFromCloud,
+  savePurchaseOrderToCloud,
+  deletePurchaseOrderFromCloud,
+  savePurchaseReturnToCloud,
+  deletePurchaseReturnFromCloud,
   saveOfferToCloud,
   deleteOfferFromCloud,
   saveStockCountAuditToCloud,
@@ -406,6 +413,8 @@ import { NetworkStatusBadge } from './components/Network/NetworkStatusBadge';
 import {
   getIsOnline,
   addPendingSyncItem,
+  addPendingSyncItemsBatch,
+  clearPendingSyncItemsBatch,
   getPendingSyncQueue,
   getPendingSyncCount,
   removePendingSyncItem,
@@ -418,9 +427,15 @@ import {
   SyncConflict,
   ConflictResolutionChoice,
   mergeRecordsWithConflictDetection,
+  mergeLocalSnapshotsPreferringNewest,
 } from './utils/syncConflicts';
 import { findRecoverableBackups, protectLargestBackup, getBackupDataByKey } from './utils/backupRecovery';
-import { recordLastBackupMeta } from './utils/storeBackup';
+import {
+  buildCompleteStoreBackupPayload,
+  getStoreBackupFileName,
+  recordLastBackupMeta,
+  triggerBrowserDownload,
+} from './utils/storeBackup';
 import { isSoundEnabled, setSoundEnabled, subscribeToSoundPref, playButtonSound, playLowStockAlertSound } from './utils/uiFeedback';
 import { saveToIDB, getFromIDB } from './utils/idbStorage';
 import {
@@ -500,6 +515,28 @@ function haveUserListsChanged(a: User[], b: User[]): boolean {
   }
   return false;
 }
+
+function haveIdTimestampListsChanged<T extends { id: string; updatedAt?: string }>(a: T[], b: T[]): boolean {
+  if (a === b) return false;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return true;
+  const mapA = new Map<string, T>();
+  for (const item of a) {
+    if (item?.id) mapA.set(item.id, item);
+  }
+  if (mapA.size !== b.length) return true;
+  for (const itemB of b) {
+    const itemA = itemB?.id ? mapA.get(itemB.id) : undefined;
+    if (!itemA || itemA.updatedAt !== itemB.updatedAt) {
+      return true;
+    }
+    if (JSON.stringify(itemA) !== JSON.stringify(itemB)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const RESOLVED_CONFLICT_FPS_STORAGE_KEY = 'rofani_pos_resolved_conflict_fps';
 
 const DELETED_PRODUCTS_STORAGE_KEY = 'retail_pos_deleted_products';
 
@@ -790,19 +827,19 @@ export default function App() {
     window.open(window.location.href, '_blank');
   };
 
-  // Role, Worker Users & PIN Security State with safe lazy initialization & immediate tenant-scoped sync
+  // Role, Worker Users & PIN Security State with safe lazy initialization & strict no-seed overwrite protection
   const [allUsers, setAllUsersState] = useState<User[]>(() => {
     try {
       const activeScope = getActiveTenantStoreId();
-      const fallbackUsers =
-        activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID
-          ? INITIAL_USERS
-          : [];
+      const isDemoScope =
+        activeScope === CLIENT_DEMO_STORE_ID ||
+        activeScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+      const fallbackUsers = isDemoScope ? INITIAL_USERS : [];
       const primary = readTenantStorageRaw('retail_pos_users');
       const secondary = readTenantStorageRaw('pos_store_staff_users');
       const saved = primary || secondary;
       const rawUsers = saved ? JSON.parse(saved) : fallbackUsers;
-      const migrated = normalizeUsersList(rawUsers);
+      const migrated = normalizeUsersList(Array.isArray(rawUsers) ? rawUsers : fallbackUsers);
 
       const hasAdmin = migrated.some((u: any) => hasRole(u, 'Admin'));
       if (!hasAdmin && migrated.length > 0) {
@@ -815,17 +852,14 @@ export default function App() {
           pin: migrated[targetIdx].pin || '1234',
           permissions: { ...DEFAULT_ROLE_WORKER_PERMISSIONS['Admin'] },
         };
-        try {
-          safeSetJSON('retail_pos_users', migrated);
-          safeSetJSON('pos_store_staff_users', migrated);
-        } catch {}
       }
       return migrated;
     } catch {
       const activeScope = getActiveTenantStoreId();
-      return activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID
-        ? INITIAL_USERS
-        : [];
+      const isDemoScope =
+        activeScope === CLIENT_DEMO_STORE_ID ||
+        activeScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+      return isDemoScope ? INITIAL_USERS : [];
     }
   });
 
@@ -840,8 +874,9 @@ export default function App() {
 
   const [currentUser, setCurrentUser] = useState<User>(() => {
     const activeScope = getActiveTenantStoreId();
-    const isOwnerOrDemo =
-      activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID;
+    const isDemoScope =
+      activeScope === CLIENT_DEMO_STORE_ID ||
+      activeScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
     const fallbackGuestUser: User = {
       id: 'usr-guest',
       name: 'Store Account',
@@ -853,7 +888,7 @@ export default function App() {
     };
     const rawCurrent = safeGetJSON<User>(
       'retail_pos_active_user',
-      isOwnerOrDemo ? INITIAL_USERS[0] : fallbackGuestUser
+      isDemoScope ? INITIAL_USERS[0] : fallbackGuestUser
     );
     return normalizeUserRecord(rawCurrent) || fallbackGuestUser;
   });
@@ -1142,9 +1177,15 @@ export default function App() {
 
     setActiveTenantStoreId(targetScope);
     setSyncConflicts([]);
-    resolvedConflictFingerprintsRef.current.clear();
+    try {
+      const persistedFps = safeGetJSON<string[]>(RESOLVED_CONFLICT_FPS_STORAGE_KEY, []);
+      resolvedConflictFingerprintsRef.current = new Set(Array.isArray(persistedFps) ? persistedFps : []);
+    } catch {
+      resolvedConflictFingerprintsRef.current.clear();
+    }
     userMutatedProductsRef.current = false;
     hasHydratedProductsFromIdbRef.current = false;
+    hasHydratedCoreFromIdbRef.current = false;
     setIsIdbProductsHydrated(false);
 
     if (isUnauthScope) {
@@ -1165,6 +1206,7 @@ export default function App() {
       setCashTransactions([]);
       setRestockRecords([]);
       setPurchaseOrdersState([]);
+      setPurchaseReturnsState([]);
       setCommissionPayouts([]);
       setSalaryPayouts([]);
       setWorkerLoans([]);
@@ -1193,11 +1235,12 @@ export default function App() {
       setGroupBranches([]);
       setStoreProfile(null);
       setOwnerRecoveryEmail('');
+      hasHydratedCoreFromIdbRef.current = true;
       setIsIdbProductsHydrated(true);
       return;
     }
 
-    const loadArr = <T,>(key: string, ownerFallback: T[]): T[] => {
+    const loadArr = <T,>(key: string, demoFallback: T[]): T[] => {
       try {
         const raw = readTenantStorageRaw(key, targetScope);
         if (raw) {
@@ -1205,16 +1248,30 @@ export default function App() {
           if (Array.isArray(parsed)) return parsed as T[];
         }
       } catch {}
-      return isOwnerScope || isDemoScope ? ownerFallback : [];
+      // Only isolated Demo sandboxes may seed starter arrays; live stores never fall back to old seed records
+      return isDemoScope ? demoFallback : [];
     };
 
-    const isBlankMode =
-      !isDemoScope &&
-      (safeGetJSON<boolean>('rofani_pos_blank_mode', false) ||
-        Boolean(profileOverride?.skipLegacySeed));
+    const loadDualArr = <T,>(primaryKey: string, secondaryKey: string, demoFallback: T[]): T[] => {
+      const p1 = loadArr<T>(primaryKey, []);
+      const p2 = loadArr<T>(secondaryKey, []);
+      if (p1.length > 0 && p2.length > 0) {
+        const map = new Map<string, any>();
+        (p1 as any[]).forEach((x) => {
+          if (x?.id) map.set(x.id, x);
+        });
+        (p2 as any[]).forEach((x) => {
+          if (x?.id && !map.has(x.id)) map.set(x.id, x);
+        });
+        return Array.from(map.values()) as T[];
+      }
+      if (p1.length > 0) return p1;
+      if (p2.length > 0) return p2;
+      return isDemoScope ? demoFallback : [];
+    };
 
     const nextProducts = mergeProductListsByTimestamp(
-      normalizeProductsList(loadArr<Product>('retail_pos_products', isBlankMode ? [] : INITIAL_PRODUCTS)),
+      normalizeProductsList(loadArr<Product>('retail_pos_products', INITIAL_PRODUCTS)),
       [],
       getDeletedProductIds(),
       getPendingProductMap()
@@ -1222,36 +1279,14 @@ export default function App() {
     productsRef.current = nextProducts;
     setProductsState(nextProducts);
 
-    if (isDemoScope) {
-      hasHydratedProductsFromIdbRef.current = true;
-      setIsIdbProductsHydrated(true);
-    } else {
-      getFromIDB(resolveTenantStorageKey('retail_pos_products', targetScope))
-        .then((idbProds) => {
-          if (Array.isArray(idbProds) && idbProds.length > 0 && getActiveTenantStoreId() === targetScope) {
-            const merged = mergeProductListsByTimestamp(
-              productsRef.current,
-              normalizeProductsList(idbProds),
-              getDeletedProductIds(),
-              getPendingProductMap()
-            );
-            productsRef.current = merged;
-            setProductsState(merged);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          hasHydratedProductsFromIdbRef.current = true;
-          setIsIdbProductsHydrated(true);
-        });
-    }
-
     const nextSales = normalizeTransactionsList(
-      loadArr<Transaction>(
+      loadDualArr<Transaction>(
         'retail_pos_transactions',
-        isDemoScope ? buildFreshDemoTransactions() : INITIAL_TRANSACTIONS
+        'pos_store_sales',
+        buildFreshDemoTransactions()
       )
     );
+    nextSales.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     transactionsRef.current = nextSales;
     setTransactionsState(nextSales);
 
@@ -1262,19 +1297,19 @@ export default function App() {
     setCustomerDeposits(
       loadArr<CustomerDepositRecord>(
         'retail_pos_customer_deposits',
-        isDemoScope ? buildFreshDemoCustomerDeposits() : []
+        buildFreshDemoCustomerDeposits()
       )
     );
     setCustomerComplaints(
       loadArr<CustomerComplaint>(
         'retail_pos_customer_complaints',
-        isDemoScope ? buildFreshDemoCustomerComplaints() : []
+        buildFreshDemoCustomerComplaints()
       )
     );
     setCustomerReturns(
       loadArr<CustomerReturnRecord>(
         'retail_pos_customer_returns',
-        isDemoScope ? buildFreshDemoCustomerReturns() : []
+        buildFreshDemoCustomerReturns()
       )
     );
 
@@ -1285,7 +1320,7 @@ export default function App() {
     const nextExpenses = normalizeExpensesList(
       loadArr<Expense>(
         'retail_pos_expenses',
-        isDemoScope ? buildFreshDemoExpenses() : INITIAL_EXPENSES
+        buildFreshDemoExpenses()
       )
     );
     expensesRef.current = nextExpenses;
@@ -1294,12 +1329,15 @@ export default function App() {
     setAttendanceRecords(
       loadArr<AttendanceRecord>(
         'retail_pos_attendance',
-        isDemoScope ? buildFreshDemoAttendance() : INITIAL_ATTENDANCE
+        buildFreshDemoAttendance()
       )
     );
     setCashTransactions(loadArr<CashTransaction>('retail_pos_cash_transactions', INITIAL_CASH_TRANSACTIONS));
     setRestockRecords(loadArr<RestockRecord>('retail_pos_restock_records', INITIAL_RESTOCK_RECORDS));
-    setPurchaseOrdersState(loadArr<PurchaseOrder>('retail_pos_purchase_orders', INITIAL_PURCHASE_ORDERS));
+    const nextPurchaseOrders = loadArr<PurchaseOrder>('retail_pos_purchase_orders', INITIAL_PURCHASE_ORDERS);
+    purchaseOrdersRef.current = nextPurchaseOrders;
+    setPurchaseOrdersState(nextPurchaseOrders);
+    setPurchaseReturnsState(loadArr<PurchaseReturnRecord>('retail_pos_purchase_returns', []));
     setCommissionPayouts(loadArr<StaffCommissionPayout>('retail_pos_commission_payouts', INITIAL_COMMISSION_PAYOUTS));
     setSalaryPayouts(loadArr<WorkerSalaryPayout>('retail_pos_salary_payouts', []));
     setWorkerLoans(loadArr<WorkerLoan>('retail_pos_worker_loans', INITIAL_WORKER_LOANS));
@@ -1316,37 +1354,27 @@ export default function App() {
       safeGetJSON('retail_pos_recovery_email', isOwnerScope ? 'NivaJuma@gmail.com' : '')
     );
 
-    const fallbackUsers: User[] =
-      isOwnerScope || isDemoScope
-        ? INITIAL_USERS
-        : [
-            {
-              id: 'usr-owner',
-              name:
-                auth.currentUser?.displayName ||
-                profileOverride?.storeName ||
-                auth.currentUser?.email?.split('@')[0] ||
-                'Store Owner',
-              role: 'Admin',
-              roles: ['Admin'],
-              email: auth.currentUser?.email || '',
-              pin: '1234',
-              status: 'active',
-            },
-          ];
-
-    const loadedUsers = normalizeUsersList(loadArr<User>('retail_pos_users', fallbackUsers));
-    const nextUsers = loadedUsers.length > 0 ? loadedUsers : normalizeUsersList(fallbackUsers);
-    allUsersRef.current = nextUsers;
-    setAllUsersState(nextUsers);
+    const loadedUsers = normalizeUsersList(
+      loadDualArr<User>('retail_pos_users', 'pos_store_staff_users', INITIAL_USERS)
+    );
+    allUsersRef.current = loadedUsers;
+    setAllUsersState(loadedUsers);
 
     const savedActiveUser = normalizeUserRecord(safeGetJSON<User | null>('retail_pos_active_user', null));
     const nextActiveUser =
-      savedActiveUser && nextUsers.some((u) => u.id === savedActiveUser.id)
+      savedActiveUser && (loadedUsers.length === 0 || loadedUsers.some((u) => u.id === savedActiveUser.id))
         ? savedActiveUser
-        : nextUsers[0];
+        : loadedUsers[0];
     if (nextActiveUser) {
       setCurrentUser(nextActiveUser);
+    }
+
+    if (isDemoScope) {
+      hasHydratedProductsFromIdbRef.current = true;
+      hasHydratedCoreFromIdbRef.current = true;
+      setIsIdbProductsHydrated(true);
+    } else {
+      hydrateAllCollectionsFromIDB(targetScope, true);
     }
 
     const defaultPinReq = isOwnerScope && !isDemoScope ? true : false;
@@ -1970,7 +1998,16 @@ export default function App() {
 
   const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
   const [isConflictModalOpen, setIsConflictModalOpen] = useState<boolean>(false);
-  const resolvedConflictFingerprintsRef = useRef<Set<string>>(new Set());
+  const resolvedConflictFingerprintsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const saved = safeGetJSON<string[]>(RESOLVED_CONFLICT_FPS_STORAGE_KEY, []);
+        return new Set(Array.isArray(saved) ? saved : []);
+      } catch {
+        return new Set<string>();
+      }
+    })()
+  );
 
   const enqueueSyncConflicts = (incoming: SyncConflict[], autoOpen: boolean = true) => {
     if (!incoming || incoming.length === 0) return;
@@ -2000,6 +2037,7 @@ export default function App() {
   const [lowStockPushAlerts, setLowStockPushAlerts] = useState<LowStockPushAlert[]>([]);
   const [showCategoryManagerModal, setShowCategoryManagerModal] = useState<boolean>(false);
   const [showExpenseCategoryManagerModal, setShowExpenseCategoryManagerModal] = useState<boolean>(false);
+  const [showWhatsAppTemplatesModal, setShowWhatsAppTemplatesModal] = useState<boolean>(false);
   const [soundEffectsEnabled, setSoundEffectsEnabled] = useState<boolean>(() => isSoundEnabled());
 
   useEffect(() => {
@@ -2018,28 +2056,30 @@ export default function App() {
   };
 
   const hasHydratedProductsFromIdbRef = useRef(false);
+  const hasHydratedCoreFromIdbRef = useRef(false);
   const userMutatedProductsRef = useRef(false);
+  const idbHydrationInFlightRef = useRef(false);
 
-  // Application Persistent Collections State with safe lazy initialization & tenant isolation
+  // Application Persistent Collections State with safe lazy initialization & strict no-seed overwrite protection
   const [products, setProductsState] = useState<Product[]>(() => {
     try {
       const deletedIds = getDeletedProductIds();
       const pendingMap = getPendingProductMap();
       const activeScope = getActiveTenantStoreId();
-      const isOwnerOrDemo =
-        activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID;
-      const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
-      const fallback = isOwnerOrDemo && !isBlankMode ? INITIAL_PRODUCTS : [];
+      const isDemoScope =
+        activeScope === CLIENT_DEMO_STORE_ID ||
+        activeScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+      const fallback = isDemoScope ? INITIAL_PRODUCTS : [];
       const saved = readTenantStorageRaw('retail_pos_products');
       const parsed = saved ? JSON.parse(saved) : fallback;
       const baseList = normalizeProductsList(Array.isArray(parsed) ? parsed : fallback);
       return mergeProductListsByTimestamp(baseList, [], deletedIds, pendingMap);
     } catch {
       const activeScope = getActiveTenantStoreId();
-      const isOwnerOrDemo =
-        activeScope === OWNER_PRIMARY_STORE_ID || activeScope === CLIENT_DEMO_STORE_ID;
-      const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
-      return isOwnerOrDemo && !isBlankMode ? normalizeProductsList(INITIAL_PRODUCTS) : [];
+      const isDemoScope =
+        activeScope === CLIENT_DEMO_STORE_ID ||
+        activeScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+      return isDemoScope ? normalizeProductsList(INITIAL_PRODUCTS) : [];
     }
   });
 
@@ -2053,68 +2093,302 @@ export default function App() {
     });
   };
 
-  // Proactive IndexedDB Hydration on Startup and Resume from Sleep Mode
-  // Merges by item ID and newest `updatedAt` timestamp so neither newly added items nor recent edits are ever lost
+  // Unified Full-Collection IndexedDB & LocalStorage Hydration (never overwrites newer IDB state on load or phone sleep wake)
+  const hydrateAllCollectionsFromIDB = useCallback(async (explicitScope?: string, force = false) => {
+    const activeScope = explicitScope || getActiveTenantStoreId();
+    if (!activeScope || activeScope === UNAUTHENTICATED_SCOPE_ID) {
+      hasHydratedProductsFromIdbRef.current = true;
+      hasHydratedCoreFromIdbRef.current = true;
+      setIsIdbProductsHydrated(true);
+      return;
+    }
+
+    if (idbHydrationInFlightRef.current && !force) return;
+    idbHydrationInFlightRef.current = true;
+
+    try {
+      const [
+        idbProducts,
+        idbSalesPrimary,
+        idbSalesSecondary,
+        idbExpenses,
+        idbCustomers,
+        idbSuppliers,
+        idbUsersPrimary,
+        idbUsersSecondary,
+        idbPurchaseOrders,
+        idbLastSnapshot,
+        idbAutoBackup,
+      ] = await Promise.all([
+        getFromIDB(resolveTenantStorageKey('retail_pos_products', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_transactions', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('pos_store_sales', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_expenses', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_customers', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_suppliers', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_users', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('pos_store_staff_users', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_purchase_orders', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('rofani_pos_last_snapshot', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('rofani_pos_auto_backup', activeScope)).catch(() => null),
+      ]);
+
+      if (getActiveTenantStoreId() !== activeScope) return;
+
+      const parseLocalArray = (key: string): any[] => {
+        try {
+          const raw = readTenantStorageRaw(key, activeScope);
+          if (!raw) return [];
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      };
+
+      const latestSnapshot =
+        idbLastSnapshot &&
+        idbAutoBackup &&
+        Number(idbAutoBackup?.timestamp || 0) > Number(idbLastSnapshot?.timestamp || 0)
+          ? idbAutoBackup
+          : idbLastSnapshot || idbAutoBackup || null;
+
+      // 1. Products (State + localStorage + IDB + fallback IDB snapshot)
+      const deletedProdIds = getDeletedProductIds();
+      const pendingProdMap = getPendingProductMap();
+      const localProds = normalizeProductsList(parseLocalArray('retail_pos_products'));
+      const rawIdbProds =
+        Array.isArray(idbProducts) && idbProducts.length > 0
+          ? idbProducts
+          : Array.isArray(latestSnapshot?.products)
+          ? latestSnapshot.products
+          : [];
+      const normalizedIdbProds = normalizeProductsList(rawIdbProds);
+      const mergedWithLocalProds = mergeLocalSnapshotsPreferringNewest<Product>(
+        'product',
+        productsRef.current,
+        localProds,
+        { deletedIds: deletedProdIds, pendingMap: pendingProdMap }
+      );
+      const finalProds = mergeLocalSnapshotsPreferringNewest<Product>(
+        'product',
+        mergedWithLocalProds,
+        normalizedIdbProds,
+        { deletedIds: deletedProdIds, pendingMap: pendingProdMap, preferSecondaryOnTie: true }
+      );
+      if (haveProductListsChanged(productsRef.current, finalProds)) {
+        productsRef.current = finalProds;
+        setProductsState(finalProds);
+        safeSetJSON('retail_pos_products', finalProds);
+      }
+
+      // 2. Transactions / Sales
+      const pendingSalesMap = getPendingRecordMap<Transaction>('sale');
+      const localSales = normalizeTransactionsList([
+        ...parseLocalArray('retail_pos_transactions'),
+        ...parseLocalArray('pos_store_sales'),
+      ]);
+      const idbSalesCandidates = [
+        ...(Array.isArray(idbSalesPrimary) ? idbSalesPrimary : []),
+        ...(Array.isArray(idbSalesSecondary) ? idbSalesSecondary : []),
+        ...(Array.isArray(latestSnapshot?.sales) ? latestSnapshot.sales : []),
+        ...(Array.isArray(latestSnapshot?.transactions) ? latestSnapshot.transactions : []),
+      ];
+      const normalizedIdbSales = normalizeTransactionsList(idbSalesCandidates);
+      const mergedLocalSales = mergeLocalSnapshotsPreferringNewest<Transaction>(
+        'transaction',
+        transactionsRef.current,
+        localSales,
+        { pendingMap: pendingSalesMap }
+      );
+      const finalSales = mergeLocalSnapshotsPreferringNewest<Transaction>(
+        'transaction',
+        mergedLocalSales,
+        normalizedIdbSales,
+        { pendingMap: pendingSalesMap, preferSecondaryOnTie: true }
+      );
+      finalSales.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      const archivedCheckedSales = checkAndRunRollingSalesArchive(finalSales);
+      if (haveTransactionListsChanged(transactionsRef.current, archivedCheckedSales)) {
+        transactionsRef.current = archivedCheckedSales;
+        setTransactionsState(archivedCheckedSales);
+        safeSetJSON('retail_pos_transactions', archivedCheckedSales);
+      }
+
+      // 3. Expenses
+      const pendingExpMap = getPendingRecordMap<Expense>('expense');
+      const localExpenses = normalizeExpensesList(parseLocalArray('retail_pos_expenses'));
+      const rawIdbExpenses =
+        Array.isArray(idbExpenses) && idbExpenses.length > 0
+          ? idbExpenses
+          : Array.isArray(latestSnapshot?.expenses)
+          ? latestSnapshot.expenses
+          : [];
+      const normalizedIdbExpenses = normalizeExpensesList(rawIdbExpenses);
+      const mergedLocalExp = mergeLocalSnapshotsPreferringNewest<Expense>(
+        'expense',
+        expensesRef.current,
+        localExpenses,
+        { pendingMap: pendingExpMap }
+      );
+      const finalExpenses = mergeLocalSnapshotsPreferringNewest<Expense>(
+        'expense',
+        mergedLocalExp,
+        normalizedIdbExpenses,
+        { pendingMap: pendingExpMap, preferSecondaryOnTie: true }
+      );
+      finalExpenses.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      if (haveIdTimestampListsChanged(expensesRef.current, finalExpenses)) {
+        expensesRef.current = finalExpenses;
+        setExpensesState(finalExpenses);
+        safeSetJSON('retail_pos_expenses', finalExpenses);
+      }
+
+      // 4. Customers
+      const pendingCustMap = getPendingRecordMap<Customer>('customer');
+      const localCustomers = parseLocalArray('retail_pos_customers') as Customer[];
+      const rawIdbCustomers =
+        Array.isArray(idbCustomers) && idbCustomers.length > 0
+          ? idbCustomers
+          : Array.isArray(latestSnapshot?.customers)
+          ? latestSnapshot.customers
+          : [];
+      const mergedLocalCust = mergeLocalSnapshotsPreferringNewest<Customer>(
+        'customer',
+        customersRef.current,
+        localCustomers,
+        { pendingMap: pendingCustMap }
+      );
+      const finalCustomers = mergeLocalSnapshotsPreferringNewest<Customer>(
+        'customer',
+        mergedLocalCust,
+        rawIdbCustomers as Customer[],
+        { pendingMap: pendingCustMap, preferSecondaryOnTie: true }
+      );
+      if (haveIdTimestampListsChanged(customersRef.current, finalCustomers)) {
+        customersRef.current = finalCustomers;
+        setCustomers(finalCustomers);
+        safeSetJSON('retail_pos_customers', finalCustomers);
+      }
+
+      // 5. Suppliers
+      const deletedSupplierIds: Set<string> = new Set(
+        safeGetJSON<string[]>('retail_pos_deleted_suppliers', [])
+      );
+      const pendingSuppMap = getPendingRecordMap<Supplier>('supplier');
+      const localSuppliers = parseLocalArray('retail_pos_suppliers') as Supplier[];
+      const rawIdbSuppliers =
+        Array.isArray(idbSuppliers) && idbSuppliers.length > 0
+          ? idbSuppliers
+          : Array.isArray(latestSnapshot?.suppliers)
+          ? latestSnapshot.suppliers
+          : [];
+      const mergedLocalSupp = mergeLocalSnapshotsPreferringNewest<Supplier>(
+        'supplier',
+        suppliersRef.current,
+        localSuppliers,
+        { deletedIds: deletedSupplierIds, pendingMap: pendingSuppMap }
+      );
+      const finalSuppliers = mergeLocalSnapshotsPreferringNewest<Supplier>(
+        'supplier',
+        mergedLocalSupp,
+        rawIdbSuppliers as Supplier[],
+        { deletedIds: deletedSupplierIds, pendingMap: pendingSuppMap, preferSecondaryOnTie: true }
+      );
+      if (haveIdTimestampListsChanged(suppliersRef.current, finalSuppliers)) {
+        suppliersRef.current = finalSuppliers;
+        setSuppliers(finalSuppliers);
+        safeSetJSON('retail_pos_suppliers', finalSuppliers);
+      }
+
+      // 6. Staff / Users
+      const pendingUserMap = getPendingRecordMap<User>('user');
+      const localUsers = normalizeUsersList([
+        ...parseLocalArray('retail_pos_users'),
+        ...parseLocalArray('pos_store_staff_users'),
+      ]);
+      const idbUserCandidates = [
+        ...(Array.isArray(idbUsersPrimary) ? idbUsersPrimary : []),
+        ...(Array.isArray(idbUsersSecondary) ? idbUsersSecondary : []),
+        ...(Array.isArray(latestSnapshot?.staff) ? latestSnapshot.staff : []),
+        ...(Array.isArray(latestSnapshot?.allUsers) ? latestSnapshot.allUsers : []),
+      ];
+      const normalizedIdbUsers = normalizeUsersList(idbUserCandidates);
+      const mergedLocalUsers = mergeLocalSnapshotsPreferringNewest<User>(
+        'user',
+        allUsersRef.current,
+        localUsers,
+        { pendingMap: pendingUserMap }
+      );
+      const finalUsers = mergeLocalSnapshotsPreferringNewest<User>(
+        'user',
+        mergedLocalUsers,
+        normalizedIdbUsers,
+        { pendingMap: pendingUserMap, preferSecondaryOnTie: true }
+      );
+      if (haveUserListsChanged(allUsersRef.current, finalUsers)) {
+        allUsersRef.current = finalUsers;
+        setAllUsersState(finalUsers);
+        safeSetJSON('retail_pos_users', finalUsers);
+      }
+
+      // 7. Purchase Orders
+      const localOrders = parseLocalArray('retail_pos_purchase_orders') as PurchaseOrder[];
+      const rawIdbOrders = Array.isArray(idbPurchaseOrders) ? (idbPurchaseOrders as PurchaseOrder[]) : [];
+      const mergedLocalPO = mergeLocalSnapshotsPreferringNewest<PurchaseOrder>(
+        'expense',
+        purchaseOrdersRef.current,
+        localOrders
+      );
+      const finalPOs = mergeLocalSnapshotsPreferringNewest<PurchaseOrder>(
+        'expense',
+        mergedLocalPO,
+        rawIdbOrders,
+        { preferSecondaryOnTie: true }
+      );
+      if (haveIdTimestampListsChanged(purchaseOrdersRef.current, finalPOs)) {
+        purchaseOrdersRef.current = finalPOs;
+        setPurchaseOrdersState(finalPOs);
+        safeSetJSON('retail_pos_purchase_orders', finalPOs);
+      }
+    } catch (err) {
+      console.warn('[Sleep Mode Recovery] IDB hydration notice:', err);
+    } finally {
+      idbHydrationInFlightRef.current = false;
+      hasHydratedProductsFromIdbRef.current = true;
+      hasHydratedCoreFromIdbRef.current = true;
+      setIsIdbProductsHydrated(true);
+    }
+  }, []);
+
   useEffect(() => {
-    let isMounted = true;
     let lastWakeCheckAt = 0;
 
-    const restoreAndMergeFromIDB = async (force = false) => {
+    hydrateAllCollectionsFromIDB(undefined, true);
+
+    // Chrome/iOS/Android Sleep, BFCache & Resume event listeners
+    const handleWakeFromSleep = (ev?: Event) => {
+      const isPageShowPersisted = ev?.type === 'pageshow' && Boolean((ev as PageTransitionEvent).persisted);
+      const isResumeEvent = ev?.type === 'resume';
       const now = Date.now();
-      if (!force && now - lastWakeCheckAt < 2500) return;
+      if (!isPageShowPersisted && !isResumeEvent && now - lastWakeCheckAt < 2000) return;
+      if (ev?.type === 'visibilitychange' && document.visibilityState !== 'visible') return;
       lastWakeCheckAt = now;
-
-      const activeScope = getActiveTenantStoreId();
-      if (!activeScope || activeScope === '__unauthenticated__') {
-        hasHydratedProductsFromIdbRef.current = true;
-        setIsIdbProductsHydrated(true);
-        return;
-      }
-      try {
-        const scopedIdbKey = resolveTenantStorageKey('retail_pos_products', activeScope);
-        const idbProducts = await getFromIDB(scopedIdbKey);
-        if (isMounted && Array.isArray(idbProducts) && idbProducts.length > 0 && getActiveTenantStoreId() === activeScope) {
-          const deletedIds = getDeletedProductIds();
-          const pendingMap = getPendingProductMap();
-          const normalizedIdb = normalizeProductsList(idbProducts);
-          setProductsState((current) => {
-            const merged = mergeProductListsByTimestamp(current, normalizedIdb, deletedIds, pendingMap);
-            if (haveProductListsChanged(current, merged)) {
-              productsRef.current = merged;
-              safeSetJSON('retail_pos_products', merged);
-              return merged;
-            }
-            return current;
-          });
-        }
-      } catch (err) {
-        console.warn('[Sleep Mode Recovery] IDB hydration notice:', err);
-      } finally {
-        hasHydratedProductsFromIdbRef.current = true;
-        if (isMounted) setIsIdbProductsHydrated(true);
-      }
-    };
-
-    restoreAndMergeFromIDB(true);
-
-    // Chrome Sleep & Resume event listeners (Page Lifecycle API, visibilitychange, focus)
-    const handleWakeFromSleep = () => {
-      if (document.visibilityState === 'visible') {
-        restoreAndMergeFromIDB(false);
-      }
+      hydrateAllCollectionsFromIDB(undefined, isPageShowPersisted || isResumeEvent);
     };
 
     document.addEventListener('visibilitychange', handleWakeFromSleep);
     window.addEventListener('focus', handleWakeFromSleep);
+    window.addEventListener('pageshow', handleWakeFromSleep);
     document.addEventListener('resume', handleWakeFromSleep);
 
     return () => {
-      isMounted = false;
       document.removeEventListener('visibilitychange', handleWakeFromSleep);
       window.removeEventListener('focus', handleWakeFromSleep);
+      window.removeEventListener('pageshow', handleWakeFromSleep);
       document.removeEventListener('resume', handleWakeFromSleep);
     };
-  }, []);
+  }, [hydrateAllCollectionsFromIDB]);
 
   // Automatically restore and hydrate high-resolution product photos from persistent IndexedDB
   useEffect(() => {
@@ -2512,15 +2786,12 @@ export default function App() {
     }
   };
 
-  const [customers, setCustomers] = useState<Customer[]>(() =>
-    safeGetJSON(
-      'retail_pos_customers',
-      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
-        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
-        ? INITIAL_CUSTOMERS
-        : []
-    )
-  );
+  const [customers, setCustomers] = useState<Customer[]>(() => {
+    const scope = getActiveTenantStoreId();
+    const isDemoScope =
+      scope === CLIENT_DEMO_STORE_ID || scope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+    return safeGetJSON('retail_pos_customers', isDemoScope ? INITIAL_CUSTOMERS : []);
+  });
 
   const [customerDeposits, setCustomerDeposits] = useState<CustomerDepositRecord[]>(() =>
     safeGetJSON<CustomerDepositRecord[]>('retail_pos_customer_deposits', [])
@@ -2532,20 +2803,18 @@ export default function App() {
     safeGetJSON<CustomerReturnRecord[]>('retail_pos_customer_returns', [])
   );
 
-  const [suppliers, setSuppliers] = useState<Supplier[]>(() =>
-    safeGetJSON(
-      'retail_pos_suppliers',
-      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
-        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
-        ? INITIAL_SUPPLIERS
-        : []
-    )
-  );
+  const [suppliers, setSuppliers] = useState<Supplier[]>(() => {
+    const scope = getActiveTenantStoreId();
+    const isDemoScope =
+      scope === CLIENT_DEMO_STORE_ID || scope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+    return safeGetJSON('retail_pos_suppliers', isDemoScope ? INITIAL_SUPPLIERS : []);
+  });
 
   const [expenses, setExpensesState] = useState<Expense[]>(() => {
     const scope = getActiveTenantStoreId();
-    const fallback =
-      scope === OWNER_PRIMARY_STORE_ID || scope === CLIENT_DEMO_STORE_ID ? INITIAL_EXPENSES : [];
+    const isDemoScope =
+      scope === CLIENT_DEMO_STORE_ID || scope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+    const fallback = isDemoScope ? INITIAL_EXPENSES : [];
     try {
       const saved = readTenantStorageRaw('retail_pos_expenses');
       return normalizeExpensesList(saved ? JSON.parse(saved) : fallback);
@@ -2557,6 +2826,7 @@ export default function App() {
   const setExpenses = (newVal: Expense[] | ((prev: Expense[]) => Expense[])) => {
     setExpensesState((prev) => {
       const next = typeof newVal === 'function' ? newVal(prev) : newVal;
+      expensesRef.current = next;
       safeSetJSON('retail_pos_expenses', next);
       return next;
     });
@@ -2565,8 +2835,8 @@ export default function App() {
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() =>
     safeGetJSON(
       'retail_pos_attendance',
-      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
-        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+      getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID ||
+        getActiveTenantStoreId().startsWith(`${CLIENT_DEMO_STORE_ID}_br_`)
         ? INITIAL_ATTENDANCE
         : []
     )
@@ -2574,10 +2844,9 @@ export default function App() {
 
   const [transactions, setTransactionsState] = useState<Transaction[]>(() => {
     const scope = getActiveTenantStoreId();
-    const fallback =
-      scope === OWNER_PRIMARY_STORE_ID || scope === CLIENT_DEMO_STORE_ID
-        ? INITIAL_TRANSACTIONS
-        : [];
+    const isDemoScope =
+      scope === CLIENT_DEMO_STORE_ID || scope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+    const fallback = isDemoScope ? INITIAL_TRANSACTIONS : [];
     try {
       const primary = readTenantStorageRaw('retail_pos_transactions');
       const secondary = readTenantStorageRaw('pos_store_sales');
@@ -2608,7 +2877,6 @@ export default function App() {
       const archivedChecked = checkAndRunRollingSalesArchive(next);
       transactionsRef.current = archivedChecked;
       safeSetJSON('retail_pos_transactions', archivedChecked);
-      safeSetJSON('pos_store_sales', archivedChecked);
       return archivedChecked;
     });
   };
@@ -2652,90 +2920,13 @@ export default function App() {
     triggerSafeRefresh,
   } = useAppUpdate({ onBeforeReload: flushPendingLocalStateToStorage });
 
-  // Post-Sleep / Focus Rehydration Effect (strictly scoped by active tenant store, throttled & diff-checked)
-  useEffect(() => {
-    let lastFocusRehydrateAt = 0;
-    const handleFocusAndVisibility = () => {
-      const now = Date.now();
-      if (now - lastFocusRehydrateAt < 2500) return;
-      lastFocusRehydrateAt = now;
-
-      const activeScope = getActiveTenantStoreId();
-      if (!activeScope || activeScope === '__unauthenticated__') return;
-      if (document.visibilityState === 'visible') {
-        try {
-          const freshSales =
-            readTenantStorageRaw('retail_pos_transactions', activeScope) ||
-            readTenantStorageRaw('pos_store_sales', activeScope);
-          if (freshSales) {
-            const parsed = normalizeTransactionsList(JSON.parse(freshSales));
-            if (parsed.length > 0) {
-              setTransactionsState((current) => {
-                if (parsed.length > current.length) return parsed;
-                const existingIds = new Set(current.map((t) => t.id));
-                const missing = parsed.filter((t: Transaction) => t && t.id && !existingIds.has(t.id));
-                return missing.length > 0 ? [...missing, ...current] : current;
-              });
-            }
-          }
-
-          const freshProducts = readTenantStorageRaw('retail_pos_products', activeScope);
-          if (freshProducts) {
-            const parsed = normalizeProductsList(JSON.parse(freshProducts));
-            if (parsed.length > 0) {
-              const deletedIds = getDeletedProductIds();
-              const pendingMap = getPendingProductMap();
-              setProductsState((current) => {
-                const merged = mergeProductListsByTimestamp(current, parsed, deletedIds, pendingMap);
-                return haveProductListsChanged(current, merged) ? merged : current;
-              });
-            }
-          }
-
-          const freshUsers =
-            readTenantStorageRaw('retail_pos_users', activeScope) ||
-            readTenantStorageRaw('pos_store_staff_users', activeScope);
-          if (freshUsers) {
-            const parsed = normalizeUsersList(JSON.parse(freshUsers));
-            if (parsed.length > 0) {
-              setAllUsersState((current) => (parsed.length > current.length ? parsed : current));
-            }
-          }
-
-          const freshExpenses = readTenantStorageRaw('retail_pos_expenses', activeScope);
-          if (freshExpenses) {
-            const parsed = normalizeExpensesList(JSON.parse(freshExpenses));
-            if (parsed.length > 0) {
-              setExpensesState((current) => (parsed.length > current.length ? parsed : current));
-            }
-          }
-
-          const freshPurchases = readTenantStorageRaw('retail_pos_purchase_orders', activeScope);
-          if (freshPurchases) {
-            const parsed = JSON.parse(freshPurchases);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setPurchaseOrdersState((current) => (parsed.length > current.length ? parsed : current));
-            }
-          }
-        } catch (e) {
-          console.error('Storage quota or error on focus/wake:', e);
-        }
-      }
-    };
-
-    window.addEventListener('focus', handleFocusAndVisibility);
-    document.addEventListener('visibilitychange', handleFocusAndVisibility);
-    return () => {
-      window.removeEventListener('focus', handleFocusAndVisibility);
-      document.removeEventListener('visibilitychange', handleFocusAndVisibility);
-    };
-  }, []);
+  // Post-Sleep / Focus Rehydration is unified in hydrateAllCollectionsFromIDB above (with visibilitychange, focus, pageshow, resume).
 
   const [cashTransactions, setCashTransactions] = useState<CashTransaction[]>(() =>
     safeGetJSON(
       'retail_pos_cash_transactions',
-      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
-        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+      getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID ||
+        getActiveTenantStoreId().startsWith(`${CLIENT_DEMO_STORE_ID}_br_`)
         ? INITIAL_CASH_TRANSACTIONS
         : []
     )
@@ -2744,8 +2935,8 @@ export default function App() {
   const [restockRecords, setRestockRecords] = useState<RestockRecord[]>(() =>
     safeGetJSON(
       'retail_pos_restock_records',
-      getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID ||
-        getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID
+      getActiveTenantStoreId() === CLIENT_DEMO_STORE_ID ||
+        getActiveTenantStoreId().startsWith(`${CLIENT_DEMO_STORE_ID}_br_`)
         ? INITIAL_RESTOCK_RECORDS
         : []
     )
@@ -2753,10 +2944,9 @@ export default function App() {
 
   const [purchaseOrders, setPurchaseOrdersState] = useState<PurchaseOrder[]>(() => {
     const scope = getActiveTenantStoreId();
-    const fallback =
-      scope === OWNER_PRIMARY_STORE_ID || scope === CLIENT_DEMO_STORE_ID
-        ? INITIAL_PURCHASE_ORDERS
-        : [];
+    const isDemoScope =
+      scope === CLIENT_DEMO_STORE_ID || scope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+    const fallback = isDemoScope ? INITIAL_PURCHASE_ORDERS : [];
     try {
       const saved = readTenantStorageRaw('retail_pos_purchase_orders');
       if (saved) {
@@ -2772,7 +2962,29 @@ export default function App() {
   const setPurchaseOrders = (newVal: PurchaseOrder[] | ((prev: PurchaseOrder[]) => PurchaseOrder[])) => {
     setPurchaseOrdersState((prev) => {
       const next = typeof newVal === 'function' ? newVal(prev) : newVal;
+      purchaseOrdersRef.current = next;
       safeSetJSON('retail_pos_purchase_orders', next);
+      return next;
+    });
+  };
+
+  const [purchaseReturns, setPurchaseReturnsState] = useState<PurchaseReturnRecord[]>(() => {
+    try {
+      const saved = readTenantStorageRaw('retail_pos_purchase_returns');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
+  const setPurchaseReturns = (
+    newVal: PurchaseReturnRecord[] | ((prev: PurchaseReturnRecord[]) => PurchaseReturnRecord[])
+  ) => {
+    setPurchaseReturnsState((prev) => {
+      const next = typeof newVal === 'function' ? newVal(prev) : newVal;
+      safeSetJSON('retail_pos_purchase_returns', next);
       return next;
     });
   };
@@ -3147,6 +3359,10 @@ export default function App() {
   stockAuditsRef.current = stockAudits;
   const badStockRecordsRef = useRef<BadStockRecord[]>(badStockRecords);
   badStockRecordsRef.current = badStockRecords;
+  const purchaseOrdersRef = useRef<PurchaseOrder[]>(purchaseOrders);
+  purchaseOrdersRef.current = purchaseOrders;
+  const purchaseReturnsRef = useRef<PurchaseReturnRecord[]>(purchaseReturns);
+  purchaseReturnsRef.current = purchaseReturns;
   const storesRef = useRef<StoreLocation[]>(stores);
   storesRef.current = stores;
   const activeStoreIdRef = useRef<string>(activeStoreId);
@@ -3166,60 +3382,74 @@ export default function App() {
   }, [products]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_commission_payouts', commissionPayouts);
-  }, [commissionPayouts]);
+  }, [commissionPayouts, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_salary_payouts', salaryPayouts);
-  }, [salaryPayouts]);
+  }, [salaryPayouts, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_restock_records', restockRecords);
-  }, [restockRecords]);
+  }, [restockRecords, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_customers', customers);
-  }, [customers]);
+  }, [customers, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_customer_deposits', customerDeposits);
-  }, [customerDeposits]);
+  }, [customerDeposits, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_customer_complaints', customerComplaints);
-  }, [customerComplaints]);
+  }, [customerComplaints, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_customer_returns', customerReturns);
-  }, [customerReturns]);
+  }, [customerReturns, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_expenses', expenses);
-  }, [expenses]);
+  }, [expenses, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_attendance', attendanceRecords);
-  }, [attendanceRecords]);
+  }, [attendanceRecords, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_transactions', transactions);
-  }, [transactions]);
+  }, [transactions, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_suppliers', suppliers);
-  }, [suppliers]);
+  }, [suppliers, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_cash_transactions', cashTransactions);
-  }, [cashTransactions]);
+  }, [cashTransactions, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_users', allUsers);
-  }, [allUsers]);
+  }, [allUsers, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_active_user', currentUser);
-  }, [currentUser]);
+  }, [currentUser, isClientDemoMode]);
 
   // Automatic Background Backup & Event-Driven Snapshots (reads refs so listeners never tear down on every sale/edit)
   useEffect(() => {
@@ -3227,6 +3457,7 @@ export default function App() {
 
     const handleBackupSnapshot = () => {
       try {
+        if (!hasHydratedCoreFromIdbRef.current) return;
         const currentProducts = productsRef.current;
         const currentSales = transactionsRef.current;
         const currentCustomers = customersRef.current;
@@ -3234,6 +3465,13 @@ export default function App() {
         const currentExpenses = expensesRef.current;
         const currentUsers = allUsersRef.current;
         const sec = securitySettingsRef.current;
+        const totalItems =
+          currentProducts.length +
+          currentSales.length +
+          currentCustomers.length +
+          currentExpenses.length +
+          currentUsers.length;
+        if (totalItems === 0) return;
 
         const backupPayload = {
           timestamp: Date.now(),
@@ -3241,6 +3479,8 @@ export default function App() {
           staff: currentUsers,
           products: currentProducts,
           expenses: currentExpenses,
+          customers: currentCustomers,
+          suppliers: currentSuppliers,
           settings: {
             activeStoreId: activeStoreIdRef.current,
             requirePinOnStartup: sec.requirePinOnStartup,
@@ -3262,12 +3502,14 @@ export default function App() {
       if (document.visibilityState === 'hidden') {
         try {
           safeSetJSON('retail_pos_active_tab', activeTabRef.current);
-          safeSetJSON('retail_pos_products', productsRef.current);
-          safeSetJSON('retail_pos_transactions', transactionsRef.current);
-          safeSetJSON('retail_pos_customers', customersRef.current);
-          safeSetJSON('retail_pos_suppliers', suppliersRef.current);
-          safeSetJSON('retail_pos_expenses', expensesRef.current);
-          safeSetJSON('retail_pos_users', allUsersRef.current);
+          if (hasHydratedCoreFromIdbRef.current) {
+            safeSetJSON('retail_pos_products', productsRef.current);
+            safeSetJSON('retail_pos_transactions', transactionsRef.current);
+            safeSetJSON('retail_pos_customers', customersRef.current);
+            safeSetJSON('retail_pos_suppliers', suppliersRef.current);
+            safeSetJSON('retail_pos_expenses', expensesRef.current);
+            safeSetJSON('retail_pos_users', allUsersRef.current);
+          }
         } catch {}
         handleBackupSnapshot();
       } else if (document.visibilityState === 'visible') {
@@ -3908,6 +4150,39 @@ export default function App() {
     };
   }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
 
+  // Session-gated loader for Purchase Orders, Purchase Bills & Purchase Returns (Debit Notes)
+  useEffect(() => {
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
+    if (
+      hasLocalCacheMarker(activeUid, 'purchase_ledgers') ||
+      hasFetchedThisSession(activeUid, 'purchase_ledgers')
+    ) {
+      return;
+    }
+    let cancelled = false;
+
+    fetchPurchaseLedgersFromCloud(activeUid)
+      .then(({ purchaseOrders: cloudOrders, purchaseReturns: cloudReturns }) => {
+        if (cancelled) return;
+        if (cloudOrders && cloudOrders.length > 0) {
+          setPurchaseOrders((prev) => mergeByTimestampList(prev, cloudOrders, 'updatedAt'));
+        }
+        if (cloudReturns && cloudReturns.length > 0) {
+          setPurchaseReturns((prev) => mergeByTimestampList(prev, cloudReturns, 'updatedAt'));
+        }
+      })
+      .catch((err) => {
+        if (!isQuotaExceededError(err)) {
+          console.warn('Purchase ledgers fetch notice:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
+
   const syncInFlightPromiseRef = useRef<Promise<SyncRetryResult> | null>(null);
   const lastAutoSyncFailedAtRef = useRef<number>(0);
 
@@ -4024,6 +4299,18 @@ export default function App() {
                 await deleteBadStockRecordFromCloud(item.data.id);
               } else {
                 await saveBadStockRecordToCloud(item.data);
+              }
+            } else if (item.type === 'purchase_order') {
+              if (item.data?._deleted) {
+                await deletePurchaseOrderFromCloud(item.data.id);
+              } else {
+                await savePurchaseOrderToCloud(item.data);
+              }
+            } else if (item.type === 'purchase_return') {
+              if (item.data?._deleted) {
+                await deletePurchaseReturnFromCloud(item.data.id);
+              } else {
+                await savePurchaseReturnToCloud(item.data);
               }
             }
             removePendingSyncItem(item.id);
@@ -4249,6 +4536,7 @@ export default function App() {
         pulledSettingsBundle,
         pulledSecondaryLedgers,
         pulledInventoryLedgers,
+        pulledPurchaseLedgers,
       ] = await Promise.all([
         trackFetch('products', fetchProductsFromCloud(targetPullStoreId, pullFetchOpts)),
         trackFetch(
@@ -4268,6 +4556,10 @@ export default function App() {
           return null;
         }),
         fetchInventoryLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+          if (isQuotaExceededError(err)) quotaErrorHit = true;
+          return null;
+        }),
+        fetchPurchaseLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
           if (isQuotaExceededError(err)) quotaErrorHit = true;
           return null;
         }),
@@ -4328,6 +4620,7 @@ export default function App() {
             ['settings_bundle', Boolean(pulledSettingsBundle)],
             ['secondary_customer_ledgers', Boolean(pulledSecondaryLedgers)],
             ['inventory_ledgers', Boolean(pulledInventoryLedgers)],
+            ['purchase_ledgers', Boolean(pulledPurchaseLedgers)],
           ] as Array<[string, boolean]>
         ).forEach(([ch, ok]) => {
           if (ok) {
@@ -4384,6 +4677,14 @@ export default function App() {
         }
         if (pulledInventoryLedgers.badStockRecords?.length > 0) {
           setBadStockRecords((prev) => mergeByTimestampList(prev, pulledInventoryLedgers.badStockRecords, 'date'));
+        }
+      }
+      if (pulledPurchaseLedgers) {
+        if (pulledPurchaseLedgers.purchaseOrders?.length > 0) {
+          setPurchaseOrders((prev) => mergeByTimestampList(prev, pulledPurchaseLedgers.purchaseOrders, 'updatedAt'));
+        }
+        if (pulledPurchaseLedgers.purchaseReturns?.length > 0) {
+          setPurchaseReturns((prev) => mergeByTimestampList(prev, pulledPurchaseLedgers.purchaseReturns, 'updatedAt'));
         }
       }
 
@@ -4791,6 +5092,7 @@ export default function App() {
     choice: ConflictResolutionChoice,
     customMergedRecord?: Record<string, any>
   ) => {
+    const targetCloudStoreId = effectiveCloudStoreId || undefined;
     const nowIso = new Date().toISOString();
     const chosenBase =
       choice === 'remote'
@@ -4849,7 +5151,8 @@ export default function App() {
           });
         } else {
           try {
-            await saveProductToCloud(prod);
+            await saveProductToCloud(prod, targetCloudStoreId);
+            clearPendingSyncItemsForRecord('product', prod.id);
           } catch {
             addPendingSyncItem({
               type: 'product',
@@ -4877,7 +5180,8 @@ export default function App() {
           });
         } else {
           try {
-            await saveCustomerToCloud(cust);
+            await saveCustomerToCloud(cust, targetCloudStoreId);
+            clearPendingSyncItemsForRecord('customer', cust.id);
           } catch {
             addPendingSyncItem({
               type: 'customer',
@@ -4905,7 +5209,8 @@ export default function App() {
           });
         } else {
           try {
-            await saveSupplierToCloud(sup);
+            await saveSupplierToCloud(sup, targetCloudStoreId);
+            clearPendingSyncItemsForRecord('supplier', sup.id);
           } catch {
             addPendingSyncItem({
               type: 'supplier',
@@ -4924,7 +5229,6 @@ export default function App() {
       transactionsRef.current = nextList;
       setTransactions(nextList);
       safeSetJSON('retail_pos_transactions', nextList);
-      safeSetJSON('pos_store_sales', nextList);
 
       if (shouldPushToCloud) {
         if (!canAutoSyncCloud()) {
@@ -4935,7 +5239,8 @@ export default function App() {
           });
         } else {
           try {
-            await saveTransactionToCloud(tx);
+            await saveTransactionToCloud(tx, targetCloudStoreId);
+            clearPendingSyncItemsForRecord('transaction', tx.id);
           } catch {
             addPendingSyncItem({
               type: 'sale',
@@ -4964,7 +5269,8 @@ export default function App() {
           });
         } else {
           try {
-            await saveExpenseToCloud(exp);
+            await saveExpenseToCloud(exp, targetCloudStoreId);
+            clearPendingSyncItemsForRecord('expense', exp.id);
           } catch {
             addPendingSyncItem({
               type: 'expense',
@@ -4997,7 +5303,8 @@ export default function App() {
           });
         } else {
           try {
-            await saveUserToCloud(usr);
+            await saveUserToCloud(usr, targetCloudStoreId);
+            clearPendingSyncItemsForRecord('user', usr.id);
           } catch {
             addPendingSyncItem({
               type: 'user',
@@ -5012,6 +5319,10 @@ export default function App() {
     }
 
     resolvedConflictFingerprintsRef.current.add(conflict.fingerprint);
+    safeSetJSON(
+      RESOLVED_CONFLICT_FPS_STORAGE_KEY,
+      Array.from(resolvedConflictFingerprintsRef.current).slice(-1000)
+    );
     setSyncConflicts((prev) => {
       const remaining = prev.filter(
         (c) => c.id !== conflict.id && c.fingerprint !== conflict.fingerprint
@@ -5021,6 +5332,357 @@ export default function App() {
       }
       return remaining;
     });
+  };
+
+  // Bulk resolve all queued conflicts in one click ("Keep All Local" / "Keep All Server")
+  // Applies one clean state commit per collection and one store-scoped batched cloud sync
+  const handleResolveAllSyncConflicts = async (choice: 'local' | 'remote') => {
+    const queue = [...syncConflicts];
+    if (queue.length === 0) return;
+
+    const targetCloudStoreId = effectiveCloudStoreId || undefined;
+    const nowIso = new Date().toISOString();
+    const shouldPushToCloud = choice === 'local';
+
+    const applyMapUpdates = <T extends { id: string }>(
+      baseList: T[],
+      resolvedItems: T[]
+    ): T[] => {
+      const map = new Map<string, T>();
+      (baseList || []).forEach((item) => {
+        if (item?.id) map.set(item.id, item);
+      });
+      resolvedItems.forEach((item) => {
+        if (item?.id) map.set(item.id, item);
+      });
+      return Array.from(map.values());
+    };
+
+    const resolvedProducts: Product[] = [];
+    const resolvedCustomers: Customer[] = [];
+    const resolvedSuppliers: Supplier[] = [];
+    const resolvedTransactions: Transaction[] = [];
+    const resolvedExpenses: Expense[] = [];
+    const resolvedUsers: User[] = [];
+
+    for (const conflict of queue) {
+      const chosenBase = choice === 'remote' ? conflict.remoteRecord : conflict.localRecord;
+      const resolvedRecord: any = shouldPushToCloud
+        ? {
+            ...chosenBase,
+            updatedAt: nowIso,
+            ...(conflict.recordType === 'transaction' ? { editedAt: nowIso } : {}),
+          }
+        : { ...chosenBase };
+
+      if (
+        conflict.recordType === 'product' &&
+        !resolvedRecord.imageUrl &&
+        conflict.localRecord?.imageUrl
+      ) {
+        resolvedRecord.imageUrl = conflict.localRecord.imageUrl;
+      }
+
+      if (conflict.recordType === 'product') {
+        const prod = resolvedRecord as Product;
+        unmarkProductDeletedLocally(prod.id);
+        if (prod.imageUrl && prod.imageUrl.trim() !== '') {
+          saveProductImageToIndexedDB(prod.id, prod.imageUrl);
+        }
+        resolvedProducts.push(prod);
+      } else if (conflict.recordType === 'customer') {
+        resolvedCustomers.push(resolvedRecord as Customer);
+      } else if (conflict.recordType === 'supplier') {
+        resolvedSuppliers.push(resolvedRecord as Supplier);
+      } else if (conflict.recordType === 'transaction') {
+        resolvedTransactions.push(resolvedRecord as Transaction);
+      } else if (conflict.recordType === 'expense') {
+        resolvedExpenses.push(resolvedRecord as Expense);
+      } else if (conflict.recordType === 'user') {
+        resolvedUsers.push(resolvedRecord as User);
+      }
+
+      resolvedConflictFingerprintsRef.current.add(conflict.fingerprint);
+    }
+
+    safeSetJSON(
+      RESOLVED_CONFLICT_FPS_STORAGE_KEY,
+      Array.from(resolvedConflictFingerprintsRef.current).slice(-1000)
+    );
+
+    // 1. Single clean state & local storage update per affected collection
+    if (resolvedProducts.length > 0) {
+      const nextList = applyMapUpdates(productsRef.current, resolvedProducts);
+      productsRef.current = nextList;
+      setProducts(nextList);
+      safeSetJSON('retail_pos_products', nextList);
+      try {
+        saveToIDB(resolveTenantStorageKey('retail_pos_products'), nextList);
+      } catch {}
+    }
+
+    if (resolvedCustomers.length > 0) {
+      const nextList = applyMapUpdates(customersRef.current, resolvedCustomers);
+      customersRef.current = nextList;
+      setCustomers(nextList);
+      safeSetJSON('retail_pos_customers', nextList);
+    }
+
+    if (resolvedSuppliers.length > 0) {
+      const nextList = applyMapUpdates(suppliersRef.current, resolvedSuppliers);
+      suppliersRef.current = nextList;
+      setSuppliers(nextList);
+      safeSetJSON('retail_pos_suppliers', nextList);
+    }
+
+    if (resolvedTransactions.length > 0) {
+      const nextList = applyMapUpdates(transactionsRef.current, resolvedTransactions);
+      nextList.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      transactionsRef.current = nextList;
+      setTransactions(nextList);
+      safeSetJSON('retail_pos_transactions', nextList);
+    }
+
+    if (resolvedExpenses.length > 0) {
+      const nextList = applyMapUpdates(expensesRef.current, resolvedExpenses);
+      nextList.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      expensesRef.current = nextList;
+      setExpenses(nextList);
+      safeSetJSON('retail_pos_expenses', nextList);
+    }
+
+    if (resolvedUsers.length > 0) {
+      const nextList = applyMapUpdates(allUsersRef.current, resolvedUsers);
+      allUsersRef.current = nextList;
+      setAllUsers(nextList);
+      safeSetJSON('retail_pos_users', nextList);
+      safeSetJSON('pos_store_staff_users', nextList);
+      const updatedCurrent = resolvedUsers.find((u) => u.id === currentUser.id);
+      if (updatedCurrent) {
+        setCurrentUser(updatedCurrent);
+        safeSetJSON('retail_pos_active_user', updatedCurrent);
+      }
+    }
+
+    // 2. Single coordinated cloud batch commit / pending queue update for the active store
+    const targetsToClear: Array<{
+      type:
+        | 'product'
+        | 'customer'
+        | 'supplier'
+        | 'sale'
+        | 'expense'
+        | 'user';
+      recordId: string;
+    }> = [];
+    const itemsToQueueOffline: Array<{
+      type:
+        | 'product'
+        | 'customer'
+        | 'supplier'
+        | 'sale'
+        | 'expense'
+        | 'user';
+      description: string;
+      data: any;
+    }> = [];
+
+    if (!shouldPushToCloud) {
+      resolvedProducts.forEach((p) => targetsToClear.push({ type: 'product', recordId: p.id }));
+      resolvedCustomers.forEach((c) => targetsToClear.push({ type: 'customer', recordId: c.id }));
+      resolvedSuppliers.forEach((s) => targetsToClear.push({ type: 'supplier', recordId: s.id }));
+      resolvedTransactions.forEach((tx) => targetsToClear.push({ type: 'sale', recordId: tx.id }));
+      resolvedExpenses.forEach((e) => targetsToClear.push({ type: 'expense', recordId: e.id }));
+      resolvedUsers.forEach((u) => targetsToClear.push({ type: 'user', recordId: u.id }));
+    } else if (canAutoSyncCloud()) {
+      const tasks: Array<Promise<void>> = [];
+
+      if (resolvedProducts.length > 0) {
+        tasks.push(
+          batchSaveProductsToCloud(resolvedProducts, undefined, targetCloudStoreId)
+            .then(() => {
+              resolvedProducts.forEach((p) => targetsToClear.push({ type: 'product', recordId: p.id }));
+            })
+            .catch(() => {
+              resolvedProducts.forEach((p) =>
+                itemsToQueueOffline.push({
+                  type: 'product',
+                  description: `Bulk Conflict Resolved (Local): ${p.name}`,
+                  data: p,
+                })
+              );
+            })
+        );
+      }
+
+      if (resolvedCustomers.length > 0) {
+        tasks.push(
+          batchSaveCustomersToCloud(resolvedCustomers, undefined, targetCloudStoreId)
+            .then(() => {
+              resolvedCustomers.forEach((c) => targetsToClear.push({ type: 'customer', recordId: c.id }));
+            })
+            .catch(() => {
+              resolvedCustomers.forEach((c) =>
+                itemsToQueueOffline.push({
+                  type: 'customer',
+                  description: `Bulk Conflict Resolved (Local): ${c.name}`,
+                  data: c,
+                })
+              );
+            })
+        );
+      }
+
+      if (resolvedSuppliers.length > 0) {
+        tasks.push(
+          batchSaveSuppliersToCloud(resolvedSuppliers, undefined, targetCloudStoreId)
+            .then(() => {
+              resolvedSuppliers.forEach((s) => targetsToClear.push({ type: 'supplier', recordId: s.id }));
+            })
+            .catch(() => {
+              resolvedSuppliers.forEach((s) =>
+                itemsToQueueOffline.push({
+                  type: 'supplier',
+                  description: `Bulk Conflict Resolved (Local): ${s.name}`,
+                  data: s,
+                })
+              );
+            })
+        );
+      }
+
+      if (resolvedTransactions.length > 0) {
+        tasks.push(
+          batchSaveTransactionsToCloud(resolvedTransactions, undefined, targetCloudStoreId)
+            .then(() => {
+              resolvedTransactions.forEach((tx) => targetsToClear.push({ type: 'sale', recordId: tx.id }));
+            })
+            .catch(() => {
+              resolvedTransactions.forEach((tx) =>
+                itemsToQueueOffline.push({
+                  type: 'sale',
+                  description: `Bulk Conflict Resolved Sale #${tx.receiptNumber}`,
+                  data: tx,
+                })
+              );
+            })
+        );
+      }
+
+      if (resolvedExpenses.length > 0) {
+        tasks.push(
+          batchSaveExpensesToCloud(resolvedExpenses, undefined, targetCloudStoreId)
+            .then(() => {
+              resolvedExpenses.forEach((exp) => targetsToClear.push({ type: 'expense', recordId: exp.id }));
+            })
+            .catch(() => {
+              resolvedExpenses.forEach((exp) =>
+                itemsToQueueOffline.push({
+                  type: 'expense',
+                  description: `Bulk Conflict Resolved Expense: ${exp.category}`,
+                  data: exp,
+                })
+              );
+            })
+        );
+      }
+
+      if (resolvedUsers.length > 0) {
+        tasks.push(
+          bulkUploadUsersToCloud(resolvedUsers, targetCloudStoreId)
+            .then(() => {
+              resolvedUsers.forEach((u) => targetsToClear.push({ type: 'user', recordId: u.id }));
+            })
+            .catch(() => {
+              resolvedUsers.forEach((u) =>
+                itemsToQueueOffline.push({
+                  type: 'user',
+                  description: `Bulk Conflict Resolved Staff: ${u.name}`,
+                  data: u,
+                })
+              );
+            })
+        );
+      }
+
+      await Promise.all(tasks);
+      if (targetsToClear.length > 0) {
+        setLastSyncedTime(new Date().toLocaleTimeString());
+        setCloudSyncStatus('synced');
+      }
+    } else {
+      resolvedProducts.forEach((p) =>
+        itemsToQueueOffline.push({
+          type: 'product',
+          description: `Bulk Conflict Resolved (Local): ${p.name}`,
+          data: p,
+        })
+      );
+      resolvedCustomers.forEach((c) =>
+        itemsToQueueOffline.push({
+          type: 'customer',
+          description: `Bulk Conflict Resolved (Local): ${c.name}`,
+          data: c,
+        })
+      );
+      resolvedSuppliers.forEach((s) =>
+        itemsToQueueOffline.push({
+          type: 'supplier',
+          description: `Bulk Conflict Resolved (Local): ${s.name}`,
+          data: s,
+        })
+      );
+      resolvedTransactions.forEach((tx) =>
+        itemsToQueueOffline.push({
+          type: 'sale',
+          description: `Bulk Conflict Resolved Sale #${tx.receiptNumber}`,
+          data: tx,
+        })
+      );
+      resolvedExpenses.forEach((exp) =>
+        itemsToQueueOffline.push({
+          type: 'expense',
+          description: `Bulk Conflict Resolved Expense: ${exp.category}`,
+          data: exp,
+        })
+      );
+      resolvedUsers.forEach((u) =>
+        itemsToQueueOffline.push({
+          type: 'user',
+          description: `Bulk Conflict Resolved Staff: ${u.name}`,
+          data: u,
+        })
+      );
+    }
+
+    if (targetsToClear.length > 0) {
+      clearPendingSyncItemsBatch(targetsToClear);
+    }
+    if (itemsToQueueOffline.length > 0) {
+      addPendingSyncItemsBatch(itemsToQueueOffline);
+    }
+
+    addSyncHistoryEntry({
+      operation: shouldPushToCloud ? 'full_upload' : 'cloud_pull',
+      status: itemsToQueueOffline.length > 0 && targetsToClear.length > 0 ? 'partial' : 'success',
+      syncedCount: shouldPushToCloud ? targetsToClear.length : queue.length,
+      failedCount: itemsToQueueOffline.length,
+      summary: shouldPushToCloud
+        ? `Bulk resolved ${queue.length} conflicts using Keep All Local.`
+        : `Bulk resolved ${queue.length} conflicts using Keep All Server.`,
+    });
+
+    setSyncConflicts([]);
+    setIsConflictModalOpen(false);
+    setBackupBanner({
+      type: itemsToQueueOffline.length > 0 ? 'info' : 'success',
+      message: shouldPushToCloud
+        ? itemsToQueueOffline.length > 0
+          ? `Kept local versions for ${queue.length} conflicts (${itemsToQueueOffline.length} queued for sync when online).`
+          : `Kept local versions for all ${queue.length} conflicts and synced in batch to store cloud.`
+        : `Applied server versions for all ${queue.length} conflicts.`,
+    });
+    setTimeout(() => setBackupBanner(null), 4000);
   };
 
   // State to track if user dismissed the top emergency recovery banner
@@ -6810,40 +7472,324 @@ export default function App() {
     amount: number,
     paymentMethod: PaymentMethod,
     reference?: string,
-    notes?: string
+    notes?: string,
+    options?: { skipBalanceDeduction?: boolean }
   ) => {
-    let supplierName = 'Supplier';
+    const targetSupplier = suppliersRef.current.find((s) => s.id === supplierId);
+    const supplierName = targetSupplier?.name || 'Supplier';
     const nowIso = new Date().toISOString();
-    setSuppliers((prev) =>
-      prev.map((s) => {
-        if (s.id === supplierId) {
-          supplierName = s.name;
-          const newBalance = Math.max(0, (s.currentBalanceDue || 0) - amount);
-          return {
-            ...s,
-            currentBalanceDue: newBalance,
-            updatedAt: nowIso,
-          };
-        }
-        return s;
-      })
-    );
 
-    const cashEntry: CashTransaction = {
-      id: `cash-out-${Date.now()}`,
-      type: 'CASH_OUT',
-      category: 'Supplier Cash Payment',
-      amount,
-      date: new Date().toISOString(),
-      sourceDestination: supplierName,
-      referenceNo: reference || `SUP-PAY-${Date.now().toString().slice(-6)}`,
-      paymentMethod: paymentMethod === 'cheque' ? 'cheque' : paymentMethod === 'mpesa' ? 'mpesa' : 'cash',
-      description: `Accounts payable settlement to ${supplierName}${notes ? ` - ${notes}` : ''}`,
-      recordedBy: `${currentUser.name} (${currentUser.role})`,
-      status: 'Completed',
-      notes: notes || undefined,
+    if (!options?.skipBalanceDeduction && amount > 0) {
+      const updatedSupplier: Supplier | null = targetSupplier
+        ? {
+            ...targetSupplier,
+            currentBalanceDue: Math.max(0, (targetSupplier.currentBalanceDue || 0) - amount),
+            updatedAt: nowIso,
+          }
+        : null;
+      setSuppliers((prev) =>
+        prev.map((s) => {
+          if (s.id === supplierId) {
+            return {
+              ...s,
+              currentBalanceDue: Math.max(0, (s.currentBalanceDue || 0) - amount),
+              updatedAt: nowIso,
+            };
+          }
+          return s;
+        })
+      );
+      if (updatedSupplier) {
+        if (canAutoSyncCloud()) {
+          saveSupplierToCloud(updatedSupplier).catch(() =>
+            addPendingSyncItem({
+              type: 'supplier',
+              description: `Supplier Payment: ${updatedSupplier.name}`,
+              data: updatedSupplier,
+            })
+          );
+        } else {
+          addPendingSyncItem({
+            type: 'supplier',
+            description: `Supplier Payment: ${updatedSupplier.name}`,
+            data: updatedSupplier,
+          });
+        }
+      }
+    }
+
+    if (amount > 0) {
+      const cashEntry: CashTransaction = {
+        id: `cash-out-${Date.now()}`,
+        type: 'CASH_OUT',
+        category: 'Supplier Cash Payment',
+        amount,
+        date: nowIso,
+        sourceDestination: supplierName,
+        referenceNo: reference || `SUP-PAY-${Date.now().toString().slice(-6)}`,
+        paymentMethod: paymentMethod === 'cheque' ? 'cheque' : paymentMethod === 'mpesa' ? 'mpesa' : 'cash',
+        description: `Accounts payable settlement to ${supplierName}${notes ? ` - ${notes}` : ''}`,
+        recordedBy: `${currentUser.name} (${currentUser.role})`,
+        status: 'Completed',
+        notes: notes || undefined,
+      };
+      setCashTransactions((prev) => [cashEntry, ...prev]);
+    }
+  };
+
+  const handleSavePurchaseOrder = (
+    order: PurchaseOrder,
+    options?: { isReceiveStockUpdate?: boolean }
+  ) => {
+    const nowIso = new Date().toISOString();
+    const targetStoreId = order.storeId || effectiveCloudStoreId || getActiveTenantStoreId();
+    const stampedOrder: PurchaseOrder = {
+      ...order,
+      storeId: targetStoreId,
+      updatedAt: nowIso,
     };
-    setCashTransactions((prev) => [cashEntry, ...prev]);
+
+    setPurchaseOrders((prev) => {
+      const exists = prev.some((p) => p.id === stampedOrder.id);
+      if (exists) {
+        return prev.map((p) => (p.id === stampedOrder.id ? stampedOrder : p));
+      }
+      return [stampedOrder, ...prev];
+    });
+
+    if (options?.isReceiveStockUpdate && Array.isArray(stampedOrder.items) && stampedOrder.items.length > 0) {
+      const itemSettings = loadItemSettings(resolvedSettingsStoreId);
+      const autoZeroMargin = Boolean(itemSettings?.autoSetSellingPriceZeroMargin);
+      const modifiedProducts: Product[] = [];
+      const nextProducts = productsRef.current.map((prod) => {
+        const matchedLines = stampedOrder.items.filter((it) => it.productId === prod.id);
+        if (matchedLines.length === 0) return prod;
+        const addedQty = matchedLines.reduce((sum, l) => sum + Math.max(0, Number(l.quantityOrdered) || 0), 0);
+        const latestUnitCost = Number(matchedLines[matchedLines.length - 1].unitCost) || 0;
+        const nextStock = Math.max(0, (prod.stockQuantity || prod.stock || 0) + addedQty);
+        const applyZeroMargin = autoZeroMargin && latestUnitCost > 0;
+        const updatedProd: Product = {
+          ...prod,
+          stockQuantity: nextStock,
+          stock: nextStock,
+          ...(latestUnitCost > 0 ? { costPrice: latestUnitCost, buyingPrice: latestUnitCost } : {}),
+          ...(applyZeroMargin ? { sellingPrice: latestUnitCost, profitMargin: 0 } : {}),
+          updatedAt: nowIso,
+        };
+        modifiedProducts.push(updatedProd);
+        return updatedProd;
+      });
+
+      if (modifiedProducts.length > 0) {
+        productsRef.current = nextProducts;
+        setProducts(nextProducts);
+        if (canAutoSyncCloud()) {
+          batchSaveProductsToCloud(modifiedProducts).catch(() => {
+            modifiedProducts.forEach((p) =>
+              addPendingSyncItem({
+                type: 'product',
+                description: `PO Receive Stock: ${p.name}`,
+                data: p,
+              })
+            );
+          });
+        } else {
+          modifiedProducts.forEach((p) =>
+            addPendingSyncItem({
+              type: 'product',
+              description: `PO Receive Stock: ${p.name}`,
+              data: p,
+            })
+          );
+        }
+      }
+    }
+
+    if (canAutoSyncCloud()) {
+      savePurchaseOrderToCloud(stampedOrder).catch(() => {
+        addPendingSyncItem({
+          type: 'purchase_order',
+          description: `Save ${stampedOrder.billNumber || stampedOrder.poNumber}`,
+          data: stampedOrder,
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'purchase_order',
+        description: `Save ${stampedOrder.billNumber || stampedOrder.poNumber}`,
+        data: stampedOrder,
+      });
+    }
+  };
+
+  const handleDeletePurchaseOrder = (poId: string) => {
+    setPurchaseOrders((prev) => prev.filter((p) => p.id !== poId));
+    if (canAutoSyncCloud()) {
+      deletePurchaseOrderFromCloud(poId).catch(() => {
+        addPendingSyncItem({
+          type: 'purchase_order',
+          description: `Delete Purchase Order (${poId})`,
+          data: { id: poId, _deleted: true },
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'purchase_order',
+        description: `Delete Purchase Order (${poId})`,
+        data: { id: poId, _deleted: true },
+      });
+    }
+  };
+
+  const handleProcessPurchaseReturn = (ret: PurchaseReturnRecord) => {
+    const nowIso = new Date().toISOString();
+    const targetStoreId = ret.storeId || effectiveCloudStoreId || getActiveTenantStoreId();
+    const stampedReturn: PurchaseReturnRecord = {
+      ...ret,
+      storeId: targetStoreId,
+      updatedAt: nowIso,
+    };
+
+    setPurchaseReturns((prev) => [stampedReturn, ...prev.filter((r) => r.id !== stampedReturn.id)]);
+
+    // Deduct returned stock quantities
+    if (Array.isArray(stampedReturn.items) && stampedReturn.items.length > 0) {
+      const modifiedProducts: Product[] = [];
+      const nextProducts = productsRef.current.map((prod) => {
+        const matched = stampedReturn.items.filter((it) => it.productId === prod.id);
+        if (matched.length === 0) return prod;
+        const totalOut = matched.reduce((sum, it) => sum + Math.max(0, Number(it.quantityReturned) || 0), 0);
+        const nextStock = Math.max(0, (prod.stockQuantity || prod.stock || 0) - totalOut);
+        const updatedProd: Product = {
+          ...prod,
+          stockQuantity: nextStock,
+          stock: nextStock,
+          updatedAt: nowIso,
+        };
+        modifiedProducts.push(updatedProd);
+        return updatedProd;
+      });
+      if (modifiedProducts.length > 0) {
+        productsRef.current = nextProducts;
+        setProducts(nextProducts);
+        if (canAutoSyncCloud()) {
+          batchSaveProductsToCloud(modifiedProducts).catch(() => {
+            modifiedProducts.forEach((p) =>
+              addPendingSyncItem({
+                type: 'product',
+                description: `Debit Note Stock Out: ${p.name}`,
+                data: p,
+              })
+            );
+          });
+        } else {
+          modifiedProducts.forEach((p) =>
+            addPendingSyncItem({
+              type: 'product',
+              description: `Debit Note Stock Out: ${p.name}`,
+              data: p,
+            })
+          );
+        }
+      }
+    }
+
+    // Settlement adjustment: reduce supplier payable OR log Cash-In refund
+    if (stampedReturn.settlementMode === 'reduce_payable' && stampedReturn.supplierId && stampedReturn.totalReturnAmount > 0) {
+      const targetSupplier = suppliersRef.current.find((s) => s.id === stampedReturn.supplierId);
+      const updatedSupplier: Supplier | null = targetSupplier
+        ? {
+            ...targetSupplier,
+            currentBalanceDue: Math.max(
+              0,
+              (targetSupplier.currentBalanceDue || 0) - stampedReturn.totalReturnAmount
+            ),
+            updatedAt: nowIso,
+          }
+        : null;
+      setSuppliers((prev) =>
+        prev.map((s) =>
+          s.id === stampedReturn.supplierId
+            ? {
+                ...s,
+                currentBalanceDue: Math.max(
+                  0,
+                  (s.currentBalanceDue || 0) - stampedReturn.totalReturnAmount
+                ),
+                updatedAt: nowIso,
+              }
+            : s
+        )
+      );
+      if (updatedSupplier) {
+        if (canAutoSyncCloud()) {
+          saveSupplierToCloud(updatedSupplier).catch(() =>
+            addPendingSyncItem({
+              type: 'supplier',
+              description: `Debit Note Payable Offset: ${updatedSupplier.name}`,
+              data: updatedSupplier,
+            })
+          );
+        } else {
+          addPendingSyncItem({
+            type: 'supplier',
+            description: `Debit Note Payable Offset: ${updatedSupplier.name}`,
+            data: updatedSupplier,
+          });
+        }
+      }
+    } else if (stampedReturn.settlementMode === 'cash_refund' && stampedReturn.totalReturnAmount > 0) {
+      const cashRefundEntry: CashTransaction = {
+        id: `cash-in-dn-${Date.now()}`,
+        type: 'CASH_IN',
+        category: 'Supplier Purchase Return Refund',
+        amount: stampedReturn.totalReturnAmount,
+        date: nowIso,
+        sourceDestination: stampedReturn.supplierName,
+        referenceNo: stampedReturn.debitNoteNumber,
+        paymentMethod: 'cash',
+        description: `Cash refund from ${stampedReturn.supplierName} (${stampedReturn.debitNoteNumber}): ${stampedReturn.reason}`,
+        recordedBy: `${currentUser.name} (${currentUser.role})`,
+        status: 'Completed',
+        notes: stampedReturn.notes || undefined,
+      };
+      setCashTransactions((prev) => [cashRefundEntry, ...prev]);
+    }
+
+    if (canAutoSyncCloud()) {
+      savePurchaseReturnToCloud(stampedReturn).catch(() => {
+        addPendingSyncItem({
+          type: 'purchase_return',
+          description: `Debit Note ${stampedReturn.debitNoteNumber}`,
+          data: stampedReturn,
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'purchase_return',
+        description: `Debit Note ${stampedReturn.debitNoteNumber}`,
+        data: stampedReturn,
+      });
+    }
+  };
+
+  const handleDeletePurchaseReturn = (returnId: string) => {
+    setPurchaseReturns((prev) => prev.filter((r) => r.id !== returnId));
+    if (canAutoSyncCloud()) {
+      deletePurchaseReturnFromCloud(returnId).catch(() => {
+        addPendingSyncItem({
+          type: 'purchase_return',
+          description: `Delete Debit Note (${returnId})`,
+          data: { id: returnId, _deleted: true },
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'purchase_return',
+        description: `Delete Debit Note (${returnId})`,
+        data: { id: returnId, _deleted: true },
+      });
+    }
   };
 
   const handleImportCustomers = (newCustomers: Customer[]) => {
@@ -9225,6 +10171,7 @@ export default function App() {
       setCashTransactions([]);
       setRestockRecords([]);
       setPurchaseOrdersState([]);
+      setPurchaseReturnsState([]);
       setOnlineOrders([]);
       setStockTransfers([]);
     }
@@ -9268,6 +10215,7 @@ export default function App() {
           'retail_pos_cash_transactions',
           'retail_pos_restock_records',
           'retail_pos_purchase_orders',
+          'retail_pos_purchase_returns',
           'retail_pos_commission_payouts',
           'retail_pos_salary_payouts',
           'retail_pos_worker_loans',
@@ -9294,6 +10242,8 @@ export default function App() {
     setAttendanceRecords(isOwnerScope ? INITIAL_ATTENDANCE : []);
     setTransactions(isOwnerScope ? INITIAL_TRANSACTIONS : []);
     setCashTransactions(isOwnerScope ? INITIAL_CASH_TRANSACTIONS : []);
+    setPurchaseOrders(isOwnerScope ? INITIAL_PURCHASE_ORDERS : []);
+    setPurchaseReturns([]);
   };
 
   const handleImportData = (imported: any, options?: { mode?: 'merge' | 'replace' }) => {
@@ -9410,10 +10360,77 @@ export default function App() {
       safeSetJSON('pos_store_staff_users', merged);
     }
 
+    let nextPurchaseOrdersForCloud: PurchaseOrder[] = [];
+    let nextPurchaseReturnsForCloud: PurchaseReturnRecord[] = [];
+    let nextOffersForCloud: OfferDeal[] = [];
+    let nextStockAuditsForCloud: StockCountAudit[] = [];
+    let nextBadStockForCloud: BadStockRecord[] = [];
+
     if (Array.isArray(imported.stores) && imported.stores.length > 0) {
       const merged = mergeById<StoreLocation>(imported.stores, stores);
       setStores(merged);
       safeSetJSON('retail_pos_stores', merged);
+    }
+
+    if (Array.isArray(imported.purchaseOrders) && (imported.purchaseOrders.length > 0 || mode === 'replace')) {
+      const merged = mergeById<PurchaseOrder>(imported.purchaseOrders, purchaseOrdersRef.current);
+      purchaseOrdersRef.current = merged;
+      nextPurchaseOrdersForCloud = merged;
+      setPurchaseOrders(merged);
+      safeSetJSON('retail_pos_purchase_orders', merged);
+    }
+
+    if (Array.isArray(imported.purchaseReturns) && (imported.purchaseReturns.length > 0 || mode === 'replace')) {
+      const merged = mergeById<PurchaseReturnRecord>(imported.purchaseReturns, purchaseReturnsRef.current);
+      purchaseReturnsRef.current = merged;
+      nextPurchaseReturnsForCloud = merged;
+      setPurchaseReturns(merged);
+      safeSetJSON('retail_pos_purchase_returns', merged);
+    }
+
+    if (Array.isArray(imported.cashTransactions) && (imported.cashTransactions.length > 0 || mode === 'replace')) {
+      const merged = mergeById<CashTransaction>(imported.cashTransactions, cashTransactionsRef.current);
+      setCashTransactions(merged);
+      safeSetJSON('retail_pos_cash_transactions', merged);
+    }
+
+    if (Array.isArray(imported.onlineOrders) && (imported.onlineOrders.length > 0 || mode === 'replace')) {
+      const merged = mergeById<OnlineOrder>(imported.onlineOrders, onlineOrders);
+      setOnlineOrders(merged);
+      safeSetJSON('retail_pos_online_orders', merged);
+    }
+
+    if (Array.isArray(imported.offers) && (imported.offers.length > 0 || mode === 'replace')) {
+      const merged = mergeById<OfferDeal>(imported.offers, offersRef.current);
+      nextOffersForCloud = merged;
+      setOffers(merged);
+      safeSetJSON('retail_pos_offers', merged);
+    }
+
+    if (Array.isArray(imported.stockAudits) && (imported.stockAudits.length > 0 || mode === 'replace')) {
+      const merged = mergeById<StockCountAudit>(imported.stockAudits, stockAuditsRef.current);
+      nextStockAuditsForCloud = merged;
+      setStockAudits(merged);
+      safeSetJSON('retail_pos_stock_audits', merged);
+    }
+
+    if (Array.isArray(imported.badStockRecords) && (imported.badStockRecords.length > 0 || mode === 'replace')) {
+      const merged = mergeById<BadStockRecord>(imported.badStockRecords, badStockRecordsRef.current);
+      nextBadStockForCloud = merged;
+      setBadStockRecords(merged);
+      safeSetJSON('retail_pos_bad_stock', merged);
+    }
+
+    if (Array.isArray(imported.workerLoans) && (imported.workerLoans.length > 0 || mode === 'replace')) {
+      const merged = mergeById<WorkerLoan>(imported.workerLoans, workerLoans);
+      setWorkerLoans(merged);
+      safeSetJSON('retail_pos_worker_loans', merged);
+    }
+
+    if (Array.isArray(imported.financingFacilities) && (imported.financingFacilities.length > 0 || mode === 'replace')) {
+      const merged = mergeById<FinancingFacility>(imported.financingFacilities, financingFacilities);
+      setFinancingFacilities(merged);
+      safeSetJSON('retail_pos_financing_facilities', merged);
     }
 
     const restoredSettings = imported.storeInfo || imported.storeSettings;
@@ -9506,6 +10523,21 @@ export default function App() {
         nextUsersForCloud.length > 0
           ? bulkUploadUsersToCloud(nextUsersForCloud, activeUid).catch(() => 0)
           : Promise.resolve(0),
+        ...nextPurchaseOrdersForCloud.slice(0, 50).map((po) =>
+          savePurchaseOrderToCloud(po, activeUid).catch(() => {})
+        ),
+        ...nextPurchaseReturnsForCloud.slice(0, 50).map((pr) =>
+          savePurchaseReturnToCloud(pr, activeUid).catch(() => {})
+        ),
+        ...nextOffersForCloud.slice(0, 50).map((of) =>
+          saveOfferToCloud(of, activeUid).catch(() => {})
+        ),
+        ...nextStockAuditsForCloud.slice(0, 30).map((sa) =>
+          saveStockCountAuditToCloud(sa, activeUid).catch(() => {})
+        ),
+        ...nextBadStockForCloud.slice(0, 50).map((bs) =>
+          saveBadStockRecordToCloud(bs, activeUid).catch(() => {})
+        ),
       ]).catch(() => {});
     }
   };
@@ -9846,12 +10878,19 @@ export default function App() {
         <PurchasingView
           purchaseOrders={purchaseOrders}
           setPurchaseOrders={setPurchaseOrders}
+          purchaseReturns={purchaseReturns}
+          cashTransactions={cashTransactions}
           suppliers={suppliers}
           setSuppliers={setSuppliers}
           products={products}
           setProducts={setProducts}
           currentUser={currentUser}
           activeStoreId={resolvedSettingsStoreId}
+          onSavePurchaseOrder={handleSavePurchaseOrder}
+          onDeletePurchaseOrder={handleDeletePurchaseOrder}
+          onProcessPurchaseReturn={handleProcessPurchaseReturn}
+          onDeletePurchaseReturn={handleDeletePurchaseReturn}
+          onRecordSupplierPayment={handleRecordSupplierPayment}
         />
       )}
 
@@ -9973,6 +11012,12 @@ export default function App() {
           customers={customers}
           suppliers={suppliers}
           expenses={expenses}
+          purchaseOrders={purchaseOrders}
+          purchaseReturns={purchaseReturns}
+          onlineOrders={onlineOrders}
+          cashTransactions={cashTransactions}
+          workerLoans={workerLoans}
+          financingFacilities={financingFacilities}
           customerReturns={customerReturns}
           auditLogs={auditLogs}
           onUpdateTransaction={handleUpdateTransaction}
@@ -10158,6 +11203,15 @@ export default function App() {
           offersCount={offers.length}
           stockAuditsCount={stockAudits.length}
           badStockCount={badStockRecords.length}
+          purchaseOrders={purchaseOrders}
+          purchaseReturns={purchaseReturns}
+          cashTransactions={cashTransactions}
+          onlineOrders={onlineOrders}
+          offers={offers}
+          stockAudits={stockAudits}
+          badStockRecords={badStockRecords}
+          workerLoans={workerLoans}
+          financingFacilities={financingFacilities}
         />
       )}
 
@@ -10172,6 +11226,57 @@ export default function App() {
           branchCount={Math.max(1, groupBranches.length)}
           onOpenInstallModal={() => setShowInstallModal(true)}
           onOpenEmailBackup={() => setShowDailyEmailBackupModal(true)}
+          onDownloadBackupPhone={() => {
+            try {
+              const payload = buildCompleteStoreBackupPayload({
+                storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
+                accountEmail: firebaseUser?.email || storeProfile?.ownerEmail || cachedCloudSession?.email || '',
+                storeName: displayedStoreName,
+                products,
+                categories,
+                transactions,
+                customers,
+                suppliers,
+                expenses,
+                attendanceRecords,
+                allUsers,
+                stores,
+                purchaseOrders,
+                purchaseReturns,
+                cashTransactions,
+                onlineOrders,
+                offers,
+                stockAudits,
+                badStockRecords,
+                workerLoans,
+                financingFacilities,
+              });
+              const fileName = getStoreBackupFileName(displayedStoreName);
+              triggerBrowserDownload(fileName, JSON.stringify(payload, null, 2));
+              recordLastBackupMeta({
+                timestamp: new Date().toISOString(),
+                method: 'local_download',
+                fileName,
+                productsCount: products.length,
+                categoriesCount: categories.length,
+                salesCount: transactions.length,
+                customersCount: customers.length,
+                storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
+                storeName: displayedStoreName,
+              });
+              setBackupBanner({
+                message: `Saved ${fileName} backup to your device.`,
+                type: 'success',
+              });
+            } catch (err) {
+              setBackupBanner({
+                message: err instanceof Error ? err.message : 'Failed to create device backup.',
+                type: 'error',
+              });
+            }
+          }}
+          onRestoreBackupFile={() => setActiveTab('settings')}
+          onOpenWhatsAppTemplates={() => setShowWhatsAppTemplatesModal(true)}
           onOpenStockAlerts={() => setShowStockAlertModal(true)}
           onOpenAiAssistant={() => setShowAiAssistantModal(true)}
           onOpenBarcodePrinter={() => setShowPrintBarcodesModal(true)}
@@ -10638,6 +11743,7 @@ export default function App() {
           isOpen={isConflictModalOpen && syncConflicts.length > 0}
           conflicts={syncConflicts}
           onResolveConflict={handleResolveSyncConflict}
+          onResolveAllConflicts={handleResolveAllSyncConflicts}
           onClose={() => setIsConflictModalOpen(false)}
         />
 
@@ -12860,6 +13966,7 @@ export default function App() {
         isOpen={isConflictModalOpen && syncConflicts.length > 0}
         conflicts={syncConflicts}
         onResolveConflict={handleResolveSyncConflict}
+        onResolveAllConflicts={handleResolveAllSyncConflicts}
         onClose={() => setIsConflictModalOpen(false)}
       />
 
@@ -13147,6 +14254,16 @@ export default function App() {
         expenses={expenses}
         restockRecords={restockRecords}
         canViewProfit={canViewGrossProfit(currentUser)}
+      />
+
+      <WhatsAppTemplatesModal
+        isOpen={showWhatsAppTemplatesModal}
+        onClose={() => setShowWhatsAppTemplatesModal(false)}
+        storeName={displayedStoreName}
+        transactions={transactions}
+        expenses={expenses}
+        customers={customers}
+        products={products}
       />
 
       {/* Automatic Camera Authorization on App Launch */}

@@ -31,6 +31,7 @@ interface ConflictResolutionModalProps {
     choice: ConflictResolutionChoice,
     customMergedRecord?: Record<string, any>
   ) => Promise<void> | void;
+  onResolveAllConflicts?: (choice: 'local' | 'remote') => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -57,6 +58,7 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
   isOpen,
   conflicts,
   onResolveConflict,
+  onResolveAllConflicts,
   onClose,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
@@ -64,6 +66,7 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
   const [showAllFields, setShowAllFields] = useState(false);
   const [fieldChoices, setFieldChoices] = useState<Record<string, 'local' | 'remote'>>({});
   const [isResolving, setIsResolving] = useState(false);
+  const [bulkActionInProgress, setBulkActionInProgress] = useState<'local' | 'remote' | null>(null);
   const [resolveError, setResolveError] = useState<string | null>(null);
 
   const safeIndex = conflicts.length === 0 ? 0 : Math.min(activeIndex, conflicts.length - 1);
@@ -80,6 +83,27 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
     setResolutionMode('whole');
     setResolveError(null);
   }, [activeConflict?.id]);
+
+  // Reset active tab index when closing or clearing queue
+  useEffect(() => {
+    if (!isOpen || conflicts.length === 0) {
+      setActiveIndex(0);
+    }
+  }, [isOpen, conflicts.length]);
+
+  const conflictSummaryLabel = useMemo(() => {
+    if (conflicts.length === 0) return '';
+    const counts = new Map<SyncConflictRecordType, number>();
+    conflicts.forEach((c) => {
+      counts.set(c.recordType, (counts.get(c.recordType) || 0) + 1);
+    });
+    return Array.from(counts.entries())
+      .map(([type, count]) => {
+        const base = RECORD_TYPE_LABELS[type] || 'Record';
+        return `${count} ${count === 1 ? base : `${base}s`}`;
+      })
+      .join(' · ');
+  }, [conflicts]);
 
   // Allow Escape key to dismiss / defer resolution
   useEffect(() => {
@@ -163,6 +187,34 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
     }
   };
 
+  const handleBulkDecision = async (choice: 'local' | 'remote') => {
+    if (isResolving || bulkActionInProgress || conflicts.length === 0) return;
+    setIsResolving(true);
+    setBulkActionInProgress(choice);
+    setResolveError(null);
+    try {
+      playButtonSound('tap');
+      if (onResolveAllConflicts) {
+        await onResolveAllConflicts(choice);
+      } else {
+        for (const item of [...conflicts]) {
+          await onResolveConflict(item, choice);
+        }
+      }
+    } catch (err: any) {
+      setResolveError(
+        err?.message || 'Could not apply bulk conflict resolution. Please try again.'
+      );
+    } finally {
+      setBulkActionInProgress(null);
+      setIsResolving(false);
+    }
+  };
+
+  const windowStart = conflicts.length <= 24 ? 0 : Math.max(0, Math.min(safeIndex - 8, conflicts.length - 20));
+  const windowEnd = conflicts.length <= 24 ? conflicts.length : Math.min(conflicts.length, windowStart + 20);
+  const visibleTabs = conflicts.slice(windowStart, windowEnd);
+
   return (
     <div
       role="dialog"
@@ -212,48 +264,140 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
           </button>
         </header>
 
-        {/* Multi-conflict navigator when more than 1 conflict is queued */}
+        {/* Multi-conflict navigator & Bulk Resolution bar when more than 1 conflict is queued */}
         {conflicts.length > 1 && (
-          <div className="px-5 py-2.5 border-b border-slate-800 bg-slate-950/40 flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
-              {conflicts.map((c, idx) => {
-                const isSelected = idx === safeIndex;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setActiveIndex(idx)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer border ${
-                      isSelected
-                        ? 'bg-slate-800 text-white border-amber-500/60'
-                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
-                    }`}
-                  >
-                    {idx + 1}. {c.recordLabel}
-                  </button>
-                );
-              })}
+          <div className="border-b border-slate-800 bg-slate-950/50 shrink-0">
+            <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/70 bg-slate-900/80">
+              <div className="min-w-0">
+                <div className="text-xs text-slate-200 font-semibold flex items-center gap-2 flex-wrap">
+                  <span>
+                    Resolve all{' '}
+                    <span className="font-mono tabular-nums font-bold text-amber-300">
+                      {conflicts.length}
+                    </span>{' '}
+                    queued Millisecond Timestamp Ties in one batch:
+                  </span>
+                </div>
+                {conflictSummaryLabel && (
+                  <div className="text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
+                    Queued: {conflictSummaryLabel}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  id="btn-keep-all-local-conflicts"
+                  onClick={() => handleBulkDecision('local')}
+                  disabled={isResolving}
+                  className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold whitespace-nowrap shrink-0 transition flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
+                >
+                  {bulkActionInProgress === 'local' ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {bulkActionInProgress === 'local' ? (
+                      `Syncing Local (${conflicts.length})...`
+                    ) : (
+                      <>
+                        Keep All Local{' '}
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-sky-950/60 border border-sky-300/30 font-mono tabular-nums text-[11px]">
+                          ({conflicts.length})
+                        </span>
+                      </>
+                    )}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  id="btn-keep-all-remote-conflicts"
+                  onClick={() => handleBulkDecision('remote')}
+                  disabled={isResolving}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0 transition flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
+                >
+                  {bulkActionInProgress === 'remote' ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {bulkActionInProgress === 'remote' ? (
+                      `Applying Server (${conflicts.length})...`
+                    ) : (
+                      <>
+                        Keep All Server{' '}
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-300/30 font-mono tabular-nums text-[11px]">
+                          ({conflicts.length})
+                        </span>
+                      </>
+                    )}
+                  </span>
+                </button>
+              </div>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => setActiveIndex((prev) => Math.max(0, prev - 1))}
-                disabled={safeIndex === 0}
-                className="p-1.5 rounded-lg border border-slate-800 bg-slate-950 text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-                aria-label="Previous conflict"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveIndex((prev) => Math.min(conflicts.length - 1, prev + 1))}
-                disabled={safeIndex >= conflicts.length - 1}
-                className="p-1.5 rounded-lg border border-slate-800 bg-slate-950 text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-                aria-label="Next conflict"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
+            <div className="px-5 py-2 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
+                {windowStart > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveIndex(0)}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-950 text-slate-400 border border-slate-800 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    1...
+                  </button>
+                )}
+                {visibleTabs.map((c, offset) => {
+                  const idx = windowStart + offset;
+                  const isSelected = idx === safeIndex;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setActiveIndex(idx)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer border ${
+                        isSelected
+                          ? 'bg-slate-800 text-white border-amber-500/60'
+                          : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                    >
+                      {idx + 1}. {c.recordLabel}
+                    </button>
+                  );
+                })}
+                {windowEnd < conflicts.length && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveIndex(conflicts.length - 1)}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-950 text-slate-400 border border-slate-800 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    ...{conflicts.length}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveIndex((prev) => Math.max(0, prev - 1))}
+                  disabled={safeIndex === 0}
+                  className="p-1.5 rounded-lg border border-slate-800 bg-slate-950 text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  aria-label="Previous conflict"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveIndex((prev) => Math.min(conflicts.length - 1, prev + 1))}
+                  disabled={safeIndex >= conflicts.length - 1}
+                  className="p-1.5 rounded-lg border border-slate-800 bg-slate-950 text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  aria-label="Next conflict"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
         )}

@@ -151,6 +151,81 @@ export function clearPendingSyncQueue(): void {
 }
 
 /**
+ * Add multiple pending sync items in a single batched write & event dispatch,
+ * deduplicating older entries for the same (type, data.id).
+ */
+export function addPendingSyncItemsBatch(
+  items: Array<Omit<PendingSyncItem, 'id' | 'timestamp'>>
+): void {
+  if (!items || items.length === 0) return;
+  const current = getPendingSyncQueue();
+  const incomingKeys = new Set<string>();
+  const nowIso = new Date().toISOString();
+  const batchIdBase = Date.now();
+
+  const newEntries: PendingSyncItem[] = items.map((item, idx) => {
+    const targetRecordId = item.data?.id ? String(item.data.id) : '';
+    if (targetRecordId) {
+      incomingKeys.add(`${item.type}::${targetRecordId}`);
+    }
+    return {
+      ...item,
+      id: `sync-${batchIdBase}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: nowIso,
+    };
+  });
+
+  const filtered =
+    incomingKeys.size > 0
+      ? current.filter((existing) => {
+          const recId = existing.data?.id ? String(existing.data.id) : '';
+          return !(recId && incomingKeys.has(`${existing.type}::${recId}`));
+        })
+      : current;
+
+  const updated = [...newEntries, ...filtered];
+  safeSetJSON(STORAGE_KEY, updated);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(SYNC_EVENT, { detail: { count: updated.length } })
+    );
+  }
+}
+
+/**
+ * Clear multiple pending sync items by (type, recordId) in a single batched write & event dispatch.
+ */
+export function clearPendingSyncItemsBatch(
+  targets: Array<{ type: PendingSyncItem['type']; recordId: string }>
+): void {
+  if (!targets || targets.length === 0) return;
+  const current = getPendingSyncQueue();
+  if (current.length === 0) return;
+
+  const targetKeys = new Set(
+    targets
+      .filter((t) => Boolean(t.recordId))
+      .map((t) => `${t.type}::${String(t.recordId)}`)
+  );
+  if (targetKeys.size === 0) return;
+
+  const updated = current.filter((item) => {
+    const recId = item.data?.id ? String(item.data.id) : '';
+    return !(recId && targetKeys.has(`${item.type}::${recId}`));
+  });
+
+  if (updated.length === current.length) return;
+
+  safeSetJSON(STORAGE_KEY, updated);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(SYNC_EVENT, { detail: { count: updated.length } })
+    );
+  }
+}
+
+/**
  * Subscribe to sync queue changes across components
  */
 export function subscribeToSyncQueue(callback: (count: number) => void): () => void {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Sliders,
   Search,
@@ -6,10 +6,6 @@ import {
   RotateCcw,
   Check,
   Percent,
-  ReceiptText,
-  Upload,
-  Trash2,
-  Image as ImageIcon,
   ChevronDown,
   ChevronUp,
   Sparkles,
@@ -22,7 +18,6 @@ import {
   loadShopFeatures,
   normalizeShopFeatures,
 } from '../../utils/shopFeatures';
-import { optimizeImageFile } from '../../utils/imageOptimizer';
 
 interface ShopFeaturesPanelProps {
   activeStoreId?: string;
@@ -67,8 +62,6 @@ export const ShopFeaturesPanel: React.FC<ShopFeaturesPanelProps> = ({
 
   const [draft, setDraft] = useState<ShopFeaturesConfig>(resolvedSaved);
   const [isSaving, setIsSaving] = useState(false);
-  const [logoError, setLogoError] = useState<string | null>(null);
-  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDraft(resolvedSaved);
@@ -129,24 +122,6 @@ export const ShopFeaturesPanel: React.FC<ShopFeaturesPanelProps> = ({
       ...prev,
       [key]: !prev[key],
     }));
-  };
-
-  const handleUploadReceiptLogo = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setLogoError(null);
-    try {
-      const optimized = await optimizeImageFile(file, 320, 0.78);
-      setDraft((prev) => ({
-        ...prev,
-        receiptShopLogoUrl: optimized,
-      }));
-    } catch {
-      setLogoError('Could not process that logo image. Please try a PNG or JPG.');
-    }
   };
 
   const handleSave = async () => {
@@ -453,74 +428,6 @@ export const ShopFeaturesPanel: React.FC<ShopFeaturesPanelProps> = ({
                         </div>
                       )}
 
-                    {/* Inline Sub-Config: Shop Receipt Logo Uploader */}
-                    {item.key === 'enableReceiptAndPrinter' &&
-                      draft.enableReceiptAndPrinter && (
-                        <div className="pt-2.5 border-t border-slate-700/70 space-y-2 text-[11px]">
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                              <ReceiptText className="w-3.5 h-3.5 text-emerald-400" />
-                              <span>Custom Shop Receipt Logo (Optional)</span>
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                ref={logoInputRef}
-                                type="file"
-                                accept="image/*"
-                                onChange={handleUploadReceiptLogo}
-                                className="hidden"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => logoInputRef.current?.click()}
-                                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300 font-bold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Upload className="w-3 h-3" />
-                                <span>
-                                  {draft.receiptShopLogoUrl ? 'Change Logo' : 'Upload Logo'}
-                                </span>
-                              </button>
-                              {draft.receiptShopLogoUrl && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setDraft((prev) => ({
-                                      ...prev,
-                                      receiptShopLogoUrl: '',
-                                    }))
-                                  }
-                                  className="p-1 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-700/60 text-rose-300 cursor-pointer"
-                                  title="Remove receipt logo"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {draft.receiptShopLogoUrl ? (
-                            <div className="flex items-center gap-2.5 bg-slate-950 border border-slate-800 rounded-lg p-2">
-                              <img
-                                src={draft.receiptShopLogoUrl}
-                                alt="Receipt Logo Preview"
-                                className="w-10 h-10 rounded-md object-contain bg-white p-0.5 shrink-0"
-                              />
-                              <span className="text-[10px] text-slate-400">
-                                Printed at the top of thermal/PDF customer receipts.
-                              </span>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-2 text-[10px] text-slate-400">
-                              <ImageIcon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                              <span>No logo uploaded — receipts display your shop name header.</span>
-                            </div>
-                          )}
-
-                          {logoError && (
-                            <p className="text-[10px] text-rose-400 font-semibold">{logoError}</p>
-                          )}
-                        </div>
-                      )}
                   </div>
                 );
               })}

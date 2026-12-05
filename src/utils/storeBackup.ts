@@ -7,6 +7,15 @@ import {
   AttendanceRecord,
   User,
   StoreLocation,
+  PurchaseOrder,
+  PurchaseReturnRecord,
+  CashTransaction,
+  OnlineOrder,
+  OfferDeal,
+  StockCountAudit,
+  BadStockRecord,
+  WorkerLoan,
+  FinancingFacility,
 } from '../types';
 import { safeGetJSON, safeSetJSON } from './safeStorage';
 import { getActiveTenantStoreId } from './tenantScope';
@@ -60,6 +69,15 @@ export interface CompleteStoreBackupPayload {
     totalExpenses: number;
     totalAttendanceRecords: number;
     totalStaffUsers: number;
+    totalPurchaseOrders?: number;
+    totalPurchaseReturns?: number;
+    totalOnlineOrders?: number;
+    totalCashTransactions?: number;
+    totalOffers?: number;
+    totalStockAudits?: number;
+    totalBadStockRecords?: number;
+    totalWorkerLoans?: number;
+    totalFinancingFacilities?: number;
     totalInventoryValueKSh: number;
     totalGrossSalesKSh: number;
   };
@@ -73,6 +91,15 @@ export interface CompleteStoreBackupPayload {
     attendanceRecords: AttendanceRecord[];
     allUsers: User[];
     stores: StoreLocation[];
+    purchaseOrders?: PurchaseOrder[];
+    purchaseReturns?: PurchaseReturnRecord[];
+    cashTransactions?: CashTransaction[];
+    onlineOrders?: OnlineOrder[];
+    offers?: OfferDeal[];
+    stockAudits?: StockCountAudit[];
+    badStockRecords?: BadStockRecord[];
+    workerLoans?: WorkerLoan[];
+    financingFacilities?: FinancingFacility[];
     storeSettings: StoreSettingsSnapshot;
   };
 }
@@ -90,6 +117,10 @@ export interface ParsedBackupPreview {
   suppliersCount: number;
   expensesCount: number;
   usersCount: number;
+  purchaseOrdersCount?: number;
+  purchaseReturnsCount?: number;
+  onlineOrdersCount?: number;
+  cashTransactionsCount?: number;
   hasStoreSettings: boolean;
   importPayload: {
     products?: Product[];
@@ -101,6 +132,15 @@ export interface ParsedBackupPreview {
     attendanceRecords?: AttendanceRecord[];
     allUsers?: User[];
     stores?: StoreLocation[];
+    purchaseOrders?: PurchaseOrder[];
+    purchaseReturns?: PurchaseReturnRecord[];
+    cashTransactions?: CashTransaction[];
+    onlineOrders?: OnlineOrder[];
+    offers?: OfferDeal[];
+    stockAudits?: StockCountAudit[];
+    badStockRecords?: BadStockRecord[];
+    workerLoans?: WorkerLoan[];
+    financingFacilities?: FinancingFacility[];
     storeInfo?: Partial<StoreSettingsSnapshot>;
   };
 }
@@ -228,6 +268,15 @@ export function buildCompleteStoreBackupPayload(params: {
   attendanceRecords: AttendanceRecord[];
   allUsers: User[];
   stores?: StoreLocation[];
+  purchaseOrders?: PurchaseOrder[];
+  purchaseReturns?: PurchaseReturnRecord[];
+  cashTransactions?: CashTransaction[];
+  onlineOrders?: OnlineOrder[];
+  offers?: OfferDeal[];
+  stockAudits?: StockCountAudit[];
+  badStockRecords?: BadStockRecord[];
+  workerLoans?: WorkerLoan[];
+  financingFacilities?: FinancingFacility[];
 }): CompleteStoreBackupPayload {
   const sid = (params.storeId && params.storeId.trim()) || getActiveTenantStoreId();
   const storeInfo = readCurrentStoreSettingsSnapshot({
@@ -244,6 +293,15 @@ export function buildCompleteStoreBackupPayload(params: {
   const attendanceRecords = Array.isArray(params.attendanceRecords) ? params.attendanceRecords : [];
   const allUsers = Array.isArray(params.allUsers) ? params.allUsers : [];
   const stores = Array.isArray(params.stores) ? params.stores : [];
+  const purchaseOrders = Array.isArray(params.purchaseOrders) ? params.purchaseOrders : [];
+  const purchaseReturns = Array.isArray(params.purchaseReturns) ? params.purchaseReturns : [];
+  const cashTransactions = Array.isArray(params.cashTransactions) ? params.cashTransactions : [];
+  const onlineOrders = Array.isArray(params.onlineOrders) ? params.onlineOrders : [];
+  const offers = Array.isArray(params.offers) ? params.offers : [];
+  const stockAudits = Array.isArray(params.stockAudits) ? params.stockAudits : [];
+  const badStockRecords = Array.isArray(params.badStockRecords) ? params.badStockRecords : [];
+  const workerLoans = Array.isArray(params.workerLoans) ? params.workerLoans : [];
+  const financingFacilities = Array.isArray(params.financingFacilities) ? params.financingFacilities : [];
 
   const totalInventoryValueKSh = products.reduce(
     (sum, p) => sum + Number(p.sellingPrice || 0) * Number(p.stockQuantity || 0),
@@ -270,6 +328,15 @@ export function buildCompleteStoreBackupPayload(params: {
       totalExpenses: expenses.length,
       totalAttendanceRecords: attendanceRecords.length,
       totalStaffUsers: allUsers.length,
+      totalPurchaseOrders: purchaseOrders.length,
+      totalPurchaseReturns: purchaseReturns.length,
+      totalOnlineOrders: onlineOrders.length,
+      totalCashTransactions: cashTransactions.length,
+      totalOffers: offers.length,
+      totalStockAudits: stockAudits.length,
+      totalBadStockRecords: badStockRecords.length,
+      totalWorkerLoans: workerLoans.length,
+      totalFinancingFacilities: financingFacilities.length,
       totalInventoryValueKSh,
       totalGrossSalesKSh,
     },
@@ -283,6 +350,15 @@ export function buildCompleteStoreBackupPayload(params: {
       attendanceRecords,
       allUsers,
       stores,
+      purchaseOrders,
+      purchaseReturns,
+      cashTransactions,
+      onlineOrders,
+      offers,
+      stockAudits,
+      badStockRecords,
+      workerLoans,
+      financingFacilities,
       storeSettings: storeInfo,
     },
   };
@@ -605,6 +681,15 @@ export function parseStoreBackupFile(rawText: string, fileName: string): ParsedB
     ? container.employees
     : undefined;
   const stores = Array.isArray(container.stores) ? container.stores : undefined;
+  const purchaseOrders = Array.isArray(container.purchaseOrders) ? container.purchaseOrders : undefined;
+  const purchaseReturns = Array.isArray(container.purchaseReturns) ? container.purchaseReturns : undefined;
+  const cashTransactions = Array.isArray(container.cashTransactions) ? container.cashTransactions : undefined;
+  const onlineOrders = Array.isArray(container.onlineOrders) ? container.onlineOrders : undefined;
+  const offers = Array.isArray(container.offers) ? container.offers : undefined;
+  const stockAudits = Array.isArray(container.stockAudits) ? container.stockAudits : undefined;
+  const badStockRecords = Array.isArray(container.badStockRecords) ? container.badStockRecords : undefined;
+  const workerLoans = Array.isArray(container.workerLoans) ? container.workerLoans : undefined;
+  const financingFacilities = Array.isArray(container.financingFacilities) ? container.financingFacilities : undefined;
   const storeInfo: Partial<StoreSettingsSnapshot> | undefined =
     container.storeSettings || parsed.storeInfo || parsed.metadata?.storeInfo || undefined;
 
@@ -616,6 +701,9 @@ export function parseStoreBackupFile(rawText: string, fileName: string): ParsedB
       (suppliers && suppliers.length > 0) ||
       (expenses && expenses.length > 0) ||
       (allUsers && allUsers.length > 0) ||
+      (purchaseOrders && purchaseOrders.length > 0) ||
+      (purchaseReturns && purchaseReturns.length > 0) ||
+      (onlineOrders && onlineOrders.length > 0) ||
       storeInfo
   );
 
@@ -650,6 +738,10 @@ export function parseStoreBackupFile(rawText: string, fileName: string): ParsedB
     suppliersCount: suppliers?.length || 0,
     expensesCount: expenses?.length || 0,
     usersCount: allUsers?.length || 0,
+    purchaseOrdersCount: purchaseOrders?.length || 0,
+    purchaseReturnsCount: purchaseReturns?.length || 0,
+    onlineOrdersCount: onlineOrders?.length || 0,
+    cashTransactionsCount: cashTransactions?.length || 0,
     hasStoreSettings: Boolean(storeInfo),
     importPayload: {
       products,
@@ -661,6 +753,15 @@ export function parseStoreBackupFile(rawText: string, fileName: string): ParsedB
       attendanceRecords,
       allUsers,
       stores,
+      purchaseOrders,
+      purchaseReturns,
+      cashTransactions,
+      onlineOrders,
+      offers,
+      stockAudits,
+      badStockRecords,
+      workerLoans,
+      financingFacilities,
       storeInfo,
     },
   };

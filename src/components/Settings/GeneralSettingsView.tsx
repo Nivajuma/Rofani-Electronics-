@@ -8,28 +8,13 @@ import {
   Shield,
   Building2,
   Truck,
-  Database,
   FileText,
   ChevronRight,
-  KeyRound,
   X,
-  Wifi,
-  BatteryCharging,
-  RefreshCw,
-  Download,
-  Mail,
-  Sliders,
-  Cloud,
-  Clock,
   GitBranch
 } from 'lucide-react';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
-import { getIsOnline, useAggressiveAutoSync, useNetworkStatus } from '../../utils/offlineSync';
-import { playButtonSound } from '../../utils/uiFeedback';
-import { getLastBackupMeta, formatLastBackupTimestamp, formatBackupMethodLabel, LastBackupMeta } from '../../utils/storeBackup';
-import { getBackupSettings } from '../../lib/gmailService';
-import { AppLanguageCode, SUPPORTED_LANGUAGES, useI18n } from '../../utils/i18n';
-import { StoreCurrencyCode, STORE_CURRENCIES, useCurrency } from '../../utils/currency';
+import { useI18n } from '../../utils/i18n';
 
 interface GeneralSettingsViewProps {
   onBack: () => void;
@@ -112,24 +97,15 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
   activeStoreId,
   isShopOwner = true,
   onOpenStoreManager,
-  onOpenCloudSync,
-  onOpenDataManagement,
-  onTriggerSync,
-  onExportFullBackup,
-  onOpenEmailBackup,
   displayTheme,
   onChangeDisplayTheme,
   requirePinOnStartup,
-  onToggleRequirePinOnStartup,
-  masterPin,
-  onUpdateMasterPin,
   onOpenMultiBranch,
   isMultiBranch = false,
   businessGroupName,
   branchCount = 1,
 }) => {
-  const { lang, dir, t, setLanguage } = useI18n();
-  const { currency, setCurrency } = useCurrency();
+  const { dir } = useI18n();
   const cleanStoreId = (activeStoreId || '').trim();
   const generalStorageKey =
     !cleanStoreId || cleanStoreId === 'default' || cleanStoreId === 'store-main' || cleanStoreId === 'rofani-pos'
@@ -137,19 +113,6 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
       : `rofani_general_settings_${cleanStoreId}`;
   const [searchQuery, setSearchQuery] = useState('');
   const [successToast, setSuccessToast] = useState<string | null>(null);
-  const [aggressiveAutoSync, setAggressiveAutoSync] = useAggressiveAutoSync();
-  const { pendingCount, isOnline } = useNetworkStatus();
-  const [isRetryingSync, setIsRetryingSync] = useState(false);
-  const [lastBackupMeta, setLastBackupMeta] = useState<LastBackupMeta | null>(() => getLastBackupMeta());
-
-  useEffect(() => {
-    const onBackupRecorded = (e: Event) => {
-      const detail = (e as CustomEvent<LastBackupMeta>).detail;
-      setLastBackupMeta(detail || getLastBackupMeta());
-    };
-    window.addEventListener('rofani:backup-recorded', onBackupRecorded);
-    return () => window.removeEventListener('rofani:backup-recorded', onBackupRecorded);
-  }, []);
 
   const [settings, setSettings] = useState<GeneralSettingsState>(() => {
     const saved = safeGetJSON<GeneralSettingsState>(generalStorageKey, GENERAL_SETTINGS_DEFAULT);
@@ -187,17 +150,6 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
     }
   }, [requirePinOnStartup, settings.passcodeFingerprint]);
 
-  // PIN Setup Modal state
-  const [showPinSetupModal, setShowPinSetupModal] = useState(false);
-  const [pinInput, setPinInput] = useState(() => masterPin || safeGetJSON<string>('rofani_app_pin', '1234'));
-  const [pinError, setPinError] = useState('');
-
-  useEffect(() => {
-    if (masterPin) {
-      setPinInput(masterPin);
-    }
-  }, [masterPin]);
-
   useEffect(() => {
     safeSetJSON(generalStorageKey, settings);
   }, [settings, generalStorageKey]);
@@ -215,84 +167,7 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
       onChangeDisplayTheme(mappedTheme);
     }
 
-    if (key === 'businessCurrency' && typeof value === 'string') {
-      setCurrency(value as StoreCurrencyCode);
-    }
-
-    triggerToast('General settings updated successfully!');
-  };
-
-  const handleSavePinSetup = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pinInput || pinInput.length < 4) {
-      setPinError('Please enter a valid 4-digit PIN code.');
-      return;
-    }
-    safeSetJSON('rofani_app_pin', pinInput);
-    safeSetJSON('retail_pos_master_pin', pinInput);
-    onUpdateMasterPin?.(pinInput);
-    onToggleRequirePinOnStartup?.(true);
-    setSettings((prev) => ({ ...prev, passcodeFingerprint: true }));
-    setShowPinSetupModal(false);
-    setPinError('');
-    triggerToast('🔒 Register PIN passcode set successfully!');
-  };
-
-  const handleDisablePasscode = () => {
-    onToggleRequirePinOnStartup?.(false);
-    setSettings((prev) => ({ ...prev, passcodeFingerprint: false }));
-    triggerToast('🔓 PIN passcode lock disabled.');
-  };
-
-  const handleToggleAggressiveAutoSync = () => {
-    const nextVal = !aggressiveAutoSync;
-    setAggressiveAutoSync(nextVal);
-    playButtonSound('tap');
-    triggerToast(
-      nextVal
-        ? 'Aggressive Auto-Sync enabled — queued changes will upload automatically when connected.'
-        : 'Battery & Mobile Data Saver enabled — auto-sync paused until manually triggered.'
-    );
-  };
-
-  const handleManualSyncNow = async () => {
-    if (!getIsOnline()) {
-      triggerToast('⚠️ Device is offline. Reconnect to sync queued data.');
-      return;
-    }
-    if (!onTriggerSync) {
-      if (onOpenCloudSync) {
-        onOpenCloudSync();
-      }
-      return;
-    }
-    setIsRetryingSync(true);
-    try {
-      const res = await onTriggerSync();
-      if (res && typeof res === 'object' && res.errorMessage) {
-        triggerToast(`⚠️ ${res.errorMessage}`);
-      } else if (res && typeof res === 'object' && typeof res.syncedCount === 'number') {
-        triggerToast(
-          res.syncedCount > 0
-            ? `✅ Synced ${res.syncedCount} queued record(s) to cloud!`
-            : '✅ Offline queue is already up to date.'
-        );
-      } else {
-        triggerToast('✅ Offline queue & cloud sync completed!');
-      }
-    } catch {
-      triggerToast('⚠️ Cloud sync failed. Open Cloud Sync Hub for details.');
-    } finally {
-      setIsRetryingSync(false);
-    }
-  };
-
-  const handleOpenDataManagementTools = () => {
-    if (onOpenDataManagement) {
-      onOpenDataManagement();
-    } else if (onOpenCloudSync) {
-      onOpenCloudSync();
-    }
+    triggerToast('Formatting & document settings updated!');
   };
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -303,37 +178,15 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
 
   const showAppPrefs = matchesSearch(
     'application preferences',
-    'app language',
-    'business currency',
     'decimal places',
     'date format',
     'unsaved changes',
     'app theme',
     'modern',
-    'dark mode',
-    'ksh',
-    'usd',
-    'eur'
+    'dark mode'
   );
-  const showSecurity = matchesSearch('security', 'authentication', 'passcode', 'fingerprint', 'pin', 'lock');
   const showMultifirm = matchesSearch('multifirm', 'companies', 'branches', 'outlets', 'store manager');
   const showLogistics = matchesSearch('inter-store', 'logistics', 'stock transfer', 'dispatch', 'stores');
-  const showDataBackup = matchesSearch(
-    'data',
-    'backup',
-    'cloud',
-    'sync',
-    'auto-sync',
-    'aggressive',
-    'offline',
-    'json',
-    'export',
-    'import',
-    'restore',
-    'email',
-    'google drive',
-    'management'
-  );
   const showDocFeatures = matchesSearch(
     'document',
     'transactions',
@@ -351,7 +204,7 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
   );
 
   const anySectionVisible =
-    showAppPrefs || showSecurity || showMultifirm || showLogistics || showDataBackup || showDocFeatures;
+    showAppPrefs || showMultifirm || showLogistics || showDocFeatures;
 
   return (
     <div dir={dir} className="min-h-screen bg-slate-950 text-slate-100 pb-20 font-sans">
@@ -366,8 +219,8 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
-            <h1 className="font-bold text-base sm:text-lg tracking-tight">General Settings</h1>
-            <p className="text-[10px] text-slate-400">Application, Security, Data Backup & Preferences</p>
+            <h1 className="font-bold text-base sm:text-lg tracking-tight">Formatting &amp; Document Modules</h1>
+            <p className="text-[10px] text-slate-400">Decimals, Date Format, Inter-Store Transfers &amp; Quotations/Notes</p>
           </div>
         </div>
 
@@ -448,77 +301,6 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
               <span>Section 1: Application Preferences</span>
             </div>
             <div className="divide-y divide-slate-800">
-              {/* App Language */}
-              {matchesSearch(
-                'app language',
-                'language',
-                'lugha',
-                'english',
-                'swahili',
-                'kiswahili',
-                'french',
-                'arabic',
-                'portuguese',
-                'spanish',
-                'german',
-                'chinese',
-                'hindi',
-                'application preferences'
-              ) && (
-                <div className="p-4 flex items-center justify-between hover:bg-slate-800/60 transition">
-                  <div className="space-y-0.5 flex-1 pr-4">
-                    <div className="font-bold text-slate-100 flex items-center gap-1.5">
-                      <span>{t('settings.languageLabel')}</span>
-                      <span title={t('settings.languageHint')}><Info className="w-3.5 h-3.5 text-slate-400" /></span>
-                    </div>
-                    <div className="text-[11px] text-slate-400">{t('settings.languageHint')}</div>
-                  </div>
-                  <select
-                    value={lang}
-                    onChange={(e) => {
-                      const next = e.target.value as AppLanguageCode;
-                      setLanguage(next);
-                      const chosen = SUPPORTED_LANGUAGES.find((l) => l.code === next);
-                      setSettings((prev) => ({
-                        ...prev,
-                        appLanguage: chosen?.label || 'English',
-                      }));
-                      triggerToast(t('settings.savedNotice'));
-                    }}
-                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 font-semibold text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-                  >
-                    {SUPPORTED_LANGUAGES.map((opt) => (
-                      <option key={opt.code} value={opt.code}>
-                        {opt.nativeName} ({opt.label})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {/* Store Currency */}
-              {matchesSearch('store currency business currency', 'ksh', 'kes', 'usd', 'eur', 'gbp', 'ugx', 'tzs', 'application preferences') && (
-                <div className="p-4 flex items-center justify-between hover:bg-slate-800/60 transition">
-                  <div className="space-y-0.5 flex-1 pr-4">
-                    <div className="font-bold text-slate-100 flex items-center gap-1.5">
-                      <span>Store Currency</span>
-                      <span title="Set default shop currency for sales, receipts, expenses, and inventory valuation"><Info className="w-3.5 h-3.5 text-slate-400" /></span>
-                    </div>
-                    <div className="text-[11px] text-slate-400">Primary currency symbol and formatting</div>
-                  </div>
-                  <select
-                    value={currency}
-                    onChange={(e) => updateSetting('businessCurrency', e.target.value)}
-                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 font-semibold text-amber-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {STORE_CURRENCIES.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.code} ({c.symbol}) — {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
 
               {/* Decimal Places */}
               {matchesSearch('decimal places', 'precision', 'application preferences') && (
@@ -619,52 +401,6 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
           </div>
         )}
 
-        {/* Section 2: Security */}
-        {showSecurity && (
-          <div className="bg-slate-900 rounded-2xl shadow-sm border border-slate-800 overflow-hidden">
-            <div className="px-5 py-3 bg-slate-900/90 border-b border-slate-800 text-[11px] font-extrabold text-slate-400 uppercase tracking-wider flex items-center gap-2">
-              <Shield className="w-4 h-4 text-amber-400" />
-              <span>Section 2: Security & Authentication</span>
-            </div>
-            <div className="p-4 flex items-center justify-between hover:bg-slate-800/60 transition">
-              <div className="space-y-0.5 flex-1 pr-4">
-                <div className="font-bold text-slate-100 flex items-center gap-1.5">
-                  <span>Passcode / FingerPrint Lock</span>
-                  <span title="Require 4-digit PIN verification on app startup"><Info className="w-3.5 h-3.5 text-slate-400" /></span>
-                </div>
-                <div className="text-[11px] text-slate-400">Secure register access with a 4-digit PIN lock</div>
-              </div>
-              <div className="flex items-center gap-3">
-                {settings.passcodeFingerprint && (
-                  <button
-                    type="button"
-                    onClick={() => setShowPinSetupModal(true)}
-                    className="px-2.5 py-1 bg-amber-500/20 text-amber-300 border border-amber-500/40 rounded-lg text-[11px] font-bold hover:bg-amber-500/30 transition cursor-pointer"
-                  >
-                    Change PIN
-                  </button>
-                )}
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.passcodeFingerprint}
-                    onChange={(e) => {
-                      const val = e.target.checked;
-                      if (val) {
-                        setShowPinSetupModal(true);
-                      } else {
-                        handleDisablePasscode();
-                      }
-                    }}
-                    className="sr-only peer"
-                  />
-                  <div className="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-600"></div>
-                </label>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* Section 3: Multifirm */}
         {showMultifirm && (
           <div className="bg-slate-900 rounded-2xl shadow-sm border border-slate-800 overflow-hidden">
@@ -756,225 +492,6 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
                 />
                 <div className="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
               </label>
-            </div>
-          </div>
-        )}
-
-        {/* Section 5: Data Settings, Backup & Cloud */}
-        {showDataBackup && (
-          <div className="bg-slate-900 rounded-2xl shadow-sm border border-slate-800 overflow-hidden">
-            <div className="px-5 py-3 bg-slate-900/90 border-b border-slate-800 text-[11px] font-extrabold text-slate-400 uppercase tracking-wider flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Database className="w-4 h-4 text-purple-400" />
-                <span>Section 5: Data Settings, Backup & Cloud</span>
-              </div>
-              <span
-                className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                  isOnline
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                }`}
-              >
-                {isOnline ? 'Online' : 'Offline'}
-                {pendingCount > 0 ? ` • ${pendingCount} Pending` : ''}
-              </span>
-            </div>
-
-            <div className="divide-y divide-slate-800">
-              {/* Cloud Sync & Backup Settings */}
-              <button
-                type="button"
-                onClick={() => {
-                  if (onOpenCloudSync) {
-                    onOpenCloudSync();
-                  } else {
-                    handleOpenDataManagementTools();
-                  }
-                }}
-                className="w-full p-4 flex items-center justify-between hover:bg-slate-800/60 transition text-left cursor-pointer"
-              >
-                <div className="flex items-start gap-3 pr-4">
-                  <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-                    <Cloud className="w-4 h-4" />
-                  </div>
-                  <div className="space-y-0.5">
-                    <div className="font-bold text-slate-100 flex items-center gap-1.5">
-                      <span>Backup Settings & Cloud Sync Hub</span>
-                      <span title="Manage Google Sign-In, worker device sharing, auto-backup, and cloud restore"><Info className="w-3.5 h-3.5 text-slate-400" /></span>
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Open real-time Firebase sync, worker QR share & cloud backup controls
-                    </div>
-                  </div>
-                </div>
-                <div className="w-8 h-8 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center shrink-0">
-                  <ChevronRight className="w-4 h-4" />
-                </div>
-              </button>
-
-              {/* Aggressive Auto-Sync Toggle */}
-              <div className="p-4 flex items-center justify-between hover:bg-slate-800/60 transition gap-3">
-                <div className="flex items-start gap-3 flex-1 pr-2">
-                  <div
-                    className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
-                      aggressiveAutoSync
-                        ? 'bg-sky-500/15 border-sky-500/30 text-sky-400'
-                        : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
-                    }`}
-                  >
-                    {aggressiveAutoSync ? (
-                      <Wifi className="w-4 h-4" />
-                    ) : (
-                      <BatteryCharging className="w-4 h-4" />
-                    )}
-                  </div>
-                  <div className="space-y-0.5">
-                    <div className="font-bold text-slate-100 flex items-center gap-2 flex-wrap">
-                      <span>Aggressive Auto-Sync on Connection</span>
-                      <span
-                        className={`text-[9px] font-bold px-2 py-0.5 rounded-full border uppercase ${
-                          aggressiveAutoSync
-                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                            : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                        }`}
-                      >
-                        {aggressiveAutoSync ? 'Instant Sync' : 'Battery & Data Saver'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      {aggressiveAutoSync
-                        ? 'Automatically sync offline records as soon as internet is detected'
-                        : 'Save mobile data & battery by pausing automatic reconnect uploads'}
-                    </div>
-                  </div>
-                </div>
-                <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={aggressiveAutoSync}
-                    onChange={handleToggleAggressiveAutoSync}
-                    className="sr-only peer"
-                  />
-                  <div className="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500"></div>
-                </label>
-              </div>
-
-              {/* Manual Retry All Pending Syncs */}
-              <div className="p-4 flex items-center justify-between hover:bg-slate-800/60 transition gap-3">
-                <div className="space-y-0.5 flex-1">
-                  <div className="font-bold text-slate-100 flex items-center gap-2">
-                    <span>Offline Sync Queue</span>
-                    {pendingCount > 0 ? (
-                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-orange-500 text-slate-950">
-                        {pendingCount} Unsynced
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-emerald-400 border border-slate-700">
-                        All Caught Up
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-slate-400">
-                    Manually push any queued offline sales and inventory edits to Cloud Firestore
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleManualSyncNow}
-                  disabled={isRetryingSync}
-                  className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-bold rounded-xl text-[11px] flex items-center gap-1.5 transition cursor-pointer shrink-0"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isRetryingSync ? 'animate-spin' : ''}`} />
-                  <span>{isRetryingSync ? 'Syncing...' : 'Sync Queue Now'}</span>
-                </button>
-              </div>
-
-              {/* Open Full Data Management, Export & Recovery Section */}
-              <button
-                type="button"
-                onClick={handleOpenDataManagementTools}
-                className="w-full p-4 flex items-center justify-between hover:bg-slate-800/60 transition text-left cursor-pointer"
-              >
-                <div className="flex items-start gap-3 pr-4">
-                  <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-400 flex items-center justify-center shrink-0">
-                    <Sliders className="w-4 h-4" />
-                  </div>
-                  <div className="space-y-0.5">
-                    <div className="font-bold text-slate-100">Data Management, Import/Export & Recovery Tools</div>
-                    <div className="text-[11px] text-slate-400">
-                      Jump to JSON/CSV exports, restore from backup file, duplicate cleanup &amp; store profile
-                    </div>
-                  </div>
-                </div>
-                <div className="w-8 h-8 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center shrink-0">
-                  <ChevronRight className="w-4 h-4" />
-                </div>
-              </button>
-
-              {/* Quick Actions Row: Last Backup Badge, Local Backup & Email Backup */}
-              {(onExportFullBackup || onOpenEmailBackup) && (
-                <div className="p-4 flex flex-wrap items-center justify-between gap-2.5 bg-slate-950/40">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {onExportFullBackup && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onExportFullBackup();
-                          setLastBackupMeta(getLastBackupMeta());
-                          triggerToast('✅ Backup saved to your Downloads folder!');
-                        }}
-                        className="px-3.5 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 rounded-xl font-bold text-[11px] flex items-center gap-1.5 transition cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Download Backup to Phone</span>
-                      </button>
-                    )}
-                    {onOpenEmailBackup && (
-                      <button
-                        type="button"
-                        onClick={onOpenEmailBackup}
-                        className="px-3.5 py-2 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 rounded-xl font-bold text-[11px] flex items-center gap-1.5 transition cursor-pointer"
-                      >
-                        <Mail className="w-3.5 h-3.5" />
-                        <span>Email Backup Copy</span>
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {(() => {
-                      const cfg = getBackupSettings();
-                      if (!cfg.enabled || !cfg.recipientEmail) return null;
-                      const todayIso = new Date().toISOString().slice(0, 10);
-                      const statusLabel =
-                        cfg.lastSentDate === todayIso
-                          ? `Auto-Backup Sent (${cfg.recipientEmail})`
-                          : cfg.lastQueuedDate === todayIso
-                          ? `Auto-Backup Queued (${cfg.recipientEmail})`
-                          : `Auto-Backup ON (${cfg.recipientEmail})`;
-                      return (
-                        <span className="inline-flex items-center gap-1.5 text-[10px] font-mono px-2.5 py-1 rounded-full border bg-sky-500/10 text-sky-300 border-sky-500/30">
-                          ● {statusLabel}
-                        </span>
-                      );
-                    })()}
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-[10px] font-mono px-2.5 py-1 rounded-full border ${
-                        lastBackupMeta
-                          ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                          : 'bg-slate-800 text-slate-400 border-slate-700'
-                      }`}
-                    >
-                      <Clock className="w-3 h-3" />
-                      <span>
-                        Last Backup:{' '}
-                        {lastBackupMeta
-                          ? `${formatLastBackupTimestamp(lastBackupMeta.timestamp)} (${formatBackupMethodLabel(lastBackupMeta.method)})`
-                          : 'Never'}
-                      </span>
-                    </span>
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         )}
@@ -1169,71 +686,6 @@ export const GeneralSettingsView: React.FC<GeneralSettingsViewProps> = ({
         )}
 
       </div>
-
-      {/* Set Your 4-Digit Register PIN Modal */}
-      {showPinSetupModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col animate-scale-up text-slate-100">
-            <div className="p-5 bg-slate-950 text-white flex items-center justify-between border-b border-slate-800">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-600/20 text-amber-400 border border-amber-500/30 flex items-center justify-center">
-                  <KeyRound className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-base text-slate-100">Set Your 4-Digit Register PIN</h3>
-                  <p className="text-[11px] text-slate-400">Secure register access with in-app PIN protection</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowPinSetupModal(false)}
-                className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSavePinSetup} className="p-6 space-y-4">
-              <div>
-                <label className="block font-bold text-slate-300 mb-1.5">Enter 4-Digit PIN Code</label>
-                <input
-                  type="password"
-                  maxLength={6}
-                  value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
-                  placeholder="e.g. 1234"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-center text-xl font-mono font-bold tracking-widest text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  autoFocus
-                />
-                <p className="text-[11px] text-slate-400 mt-1.5">
-                  Cashiers will be required to enter this 4-digit PIN whenever unlocking the POS register.
-                </p>
-              </div>
-
-              {pinError && (
-                <div className="p-3 bg-rose-950/80 border border-rose-500/50 text-rose-200 rounded-xl text-xs font-medium">
-                  {pinError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPinSetupModal(false)}
-                  className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl text-xs transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-xl text-xs shadow-md transition cursor-pointer"
-                >
-                  Save Register PIN
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

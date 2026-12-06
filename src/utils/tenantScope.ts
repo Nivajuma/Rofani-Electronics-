@@ -12,6 +12,7 @@ export const ACTIVE_BRANCH_CLOUD_STORE_KEY = 'rofani_saas_active_branch_cloud_st
 export const VERIFIED_OWNER_CACHE_KEY = 'rofani_pos_verified_owner_email';
 export const CLIENT_DEMO_MODE_KEY = 'rofani_client_demo_active';
 export const UID_PRIMARY_STORE_PREFIX = 'rofani_uid_primary_store_';
+export const CACHED_CLOUD_SESSION_KEY = 'rofani_pos_cached_cloud_session';
 
 const GLOBAL_UI_KEYS = new Set<string>([
   'retail_pos_device_format',
@@ -25,6 +26,7 @@ const GLOBAL_UI_KEYS = new Set<string>([
   ACTIVE_BRANCH_CLOUD_STORE_KEY,
   VERIFIED_OWNER_CACHE_KEY,
   CLIENT_DEMO_MODE_KEY,
+  CACHED_CLOUD_SESSION_KEY,
 ]);
 
 export function isClientDemoScope(storeId?: string | null): boolean {
@@ -204,9 +206,85 @@ export function resolveLegacyTenantStorageKey(baseKey: string, explicitStoreId?:
   return `tenant__${storeId}__${baseKey}`;
 }
 
+export function markScopedStorageReady(storeId?: string | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const sid =
+      storeId && storeId.trim()
+        ? storeId.trim()
+        : getActiveTenantStoreId();
+    if (isUnauthenticatedScope(sid)) return;
+    window.localStorage.setItem(resolveTenantStorageKey('scoped_ready', sid), '1');
+  } catch {
+    // Ignore storage write failures
+  }
+}
+
+export function isScopedStorageReady(storeId?: string | null): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    const sid =
+      storeId && storeId.trim()
+        ? storeId.trim()
+        : getActiveTenantStoreId();
+    if (isUnauthenticatedScope(sid)) return false;
+    if (window.localStorage.getItem(resolveTenantStorageKey('scoped_ready', sid)) === '1') {
+      return true;
+    }
+    if (window.localStorage.getItem(resolveTenantStorageKey('rofani_pos_store_has_data', sid)) === 'true') {
+      return true;
+    }
+    if (window.localStorage.getItem(resolveTenantStorageKey('retail_pos_products', sid)) !== null) {
+      return true;
+    }
+    if (window.localStorage.getItem(resolveTenantStorageKey('retail_pos_transactions', sid)) !== null) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function setLocalMutationRevision(storeId?: string | null, timestampMs?: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const sid =
+      storeId && storeId.trim()
+        ? storeId.trim()
+        : getActiveTenantStoreId();
+    if (isUnauthenticatedScope(sid)) return;
+    const revKey = resolveTenantStorageKey('last_local_mutation_at', sid);
+    const nextTs = Number.isFinite(timestampMs) && (timestampMs || 0) > 0 ? Number(timestampMs) : Date.now();
+    const prevTs = Number(window.localStorage.getItem(revKey) || 0);
+    if (nextTs >= prevTs) {
+      window.localStorage.setItem(revKey, String(nextTs));
+    }
+  } catch {
+    // Ignore storage write failures
+  }
+}
+
+export function getLocalMutationRevision(storeId?: string | null): number {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 0;
+    const sid =
+      storeId && storeId.trim()
+        ? storeId.trim()
+        : getActiveTenantStoreId();
+    if (isUnauthenticatedScope(sid)) return 0;
+    const raw = window.localStorage.getItem(resolveTenantStorageKey('last_local_mutation_at', sid));
+    const parsed = Number(raw || 0);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Reads a tenant-scoped key from localStorage, falling back ONLY to that specific tenant's
- * legacy pre-migration key (never reading owner unprefixed keys for client or demo stores).
+ * legacy pre-migration key when scoped storage has not yet been initialized (never reading old
+ * unprefixed Nov/pre-migration keys once scoped storage is active).
  */
 export function readTenantStorageRaw(baseKey: string, explicitStoreId?: string | null): string | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;
@@ -223,6 +301,12 @@ export function readTenantStorageRaw(baseKey: string, explicitStoreId?: string |
   const direct = window.localStorage.getItem(primaryKey);
   if (direct !== null) {
     return direct;
+  }
+
+  // Once scoped storage is active for this store, never fall back to old unprefixed/legacy keys
+  // (e.g., stale pos_store_sales or quota-evicted keys — let IndexedDB rehydrate the latest scoped copy).
+  if (isScopedStorageReady(storeId)) {
+    return null;
   }
 
   const legacyKey = resolveLegacyTenantStorageKey(baseKey, storeId);

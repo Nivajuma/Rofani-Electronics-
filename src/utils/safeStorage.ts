@@ -11,10 +11,13 @@ import {
   readTenantStorageRaw,
   getActiveTenantStoreId,
   isUnauthenticatedScope,
+  markScopedStorageReady,
+  setLocalMutationRevision,
   CLIENT_DEMO_MODE_KEY,
   ACTIVE_SCOPE_STORAGE_KEY,
   ACTIVE_BRANCH_CLOUD_STORE_KEY,
   VERIFIED_OWNER_CACHE_KEY,
+  CACHED_CLOUD_SESSION_KEY,
 } from './tenantScope';
 
 /**
@@ -269,6 +272,7 @@ const GLOBAL_UI_SAFE_SET = new Set<string>([
   ACTIVE_BRANCH_CLOUD_STORE_KEY,
   VERIFIED_OWNER_CACHE_KEY,
   CLIENT_DEMO_MODE_KEY,
+  CACHED_CLOUD_SESSION_KEY,
 ]);
 
 /**
@@ -378,12 +382,16 @@ export function safeSetJSON(key: string, value: any): boolean {
   ) {
     try {
       saveToIDB(resolvedKey, value);
-      if (isCoreCollectionKey && Array.isArray(value) && value.length > 0) {
-        const hasDataFlagKey = resolveTenantStorageKey('rofani_pos_store_has_data', activeScope);
-        saveToIDB(hasDataFlagKey, true);
-        try {
-          localStorage.setItem(hasDataFlagKey, 'true');
-        } catch {}
+      if (isCoreCollectionKey) {
+        markScopedStorageReady(activeScope);
+        setLocalMutationRevision(activeScope);
+        if (Array.isArray(value) && value.length > 0) {
+          const hasDataFlagKey = resolveTenantStorageKey('rofani_pos_store_has_data', activeScope);
+          saveToIDB(hasDataFlagKey, true);
+          try {
+            localStorage.setItem(hasDataFlagKey, 'true');
+          } catch {}
+        }
       }
     } catch {}
   }

@@ -1975,7 +1975,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       </section>
 
       {/* ===================================================================== */}
-      {/* SECTION 2: LANGUAGE & CURRENCY (Collapsible, Single Button Grid Each) */}
+      {/* SECTION 2: LANGUAGE & CURRENCY (Collapsible, Single Dropdown Selector Each) */}
       {/* ===================================================================== */}
       <section className="bg-slate-900/50 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
         <button

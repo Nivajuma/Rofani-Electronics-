@@ -58,6 +58,31 @@ function toOptionalFiniteNumber(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+function toOptionalIsoTimestamp(value: unknown): string | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : undefined;
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return new Date(value).toISOString();
+  }
+  if (typeof value === 'object') {
+    const obj = value as any;
+    if (typeof obj.toDate === 'function') {
+      try {
+        const d = obj.toDate();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) return d.toISOString();
+      } catch {}
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      const ms = obj.seconds * 1000 + Math.round((Number(obj.nanoseconds) || 0) / 1e6);
+      return new Date(ms).toISOString();
+    }
+  }
+  return undefined;
+}
+
 function toPaymentMethod(value: unknown, fallback: PaymentMethod = 'cash'): PaymentMethod {
   if (typeof value === 'string' && VALID_PAYMENT_METHODS.has(value)) {
     return value as PaymentMethod;
@@ -246,6 +271,9 @@ export function normalizeTransactionRecord(raw: any): Transaction | null {
       ? raw.returnStatus
       : 'None';
 
+  const normalizedUpdatedAt = toOptionalIsoTimestamp(raw.updatedAt);
+  const normalizedEditedAt = toOptionalIsoTimestamp(raw.editedAt);
+
   return {
     ...raw,
     id,
@@ -271,6 +299,8 @@ export function normalizeTransactionRecord(raw: any): Transaction | null {
     cashierId: typeof raw.cashierId === 'string' ? raw.cashierId : '',
     returnedAmount: toFiniteNumber(raw.returnedAmount, 0),
     returnStatus,
+    ...(normalizedUpdatedAt ? { updatedAt: normalizedUpdatedAt } : {}),
+    ...(normalizedEditedAt ? { editedAt: normalizedEditedAt } : {}),
   };
 }
 
@@ -291,6 +321,8 @@ export function normalizeExpenseRecord(raw: any): Expense | null {
     typeof raw.id === 'string' && raw.id.trim()
       ? raw.id.trim()
       : String(raw.id || `exp_${Date.now()}`);
+
+  const normalizedUpdatedAt = toOptionalIsoTimestamp(raw.updatedAt);
 
   return {
     ...raw,
@@ -315,6 +347,7 @@ export function normalizeExpenseRecord(raw: any): Expense | null {
         ? raw.status
         : 'Paid',
     recurringType: raw.recurringType || 'One-Time',
+    ...(normalizedUpdatedAt ? { updatedAt: normalizedUpdatedAt } : {}),
   };
 }
 
@@ -353,6 +386,8 @@ export function normalizeUserRecord(raw: any): User | null {
   const basePayRate = toOptionalFiniteNumber(raw.basePayRate);
   const fixedAllowance = toOptionalFiniteNumber(raw.fixedAllowance);
 
+  const normalizedUpdatedAt = toOptionalIsoTimestamp(raw.updatedAt);
+
   return {
     ...raw,
     id,
@@ -378,6 +413,7 @@ export function normalizeUserRecord(raw: any): User | null {
           ),
         }
       : {}),
+    ...(normalizedUpdatedAt ? { updatedAt: normalizedUpdatedAt } : {}),
   };
 }
 

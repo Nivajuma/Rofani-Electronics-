@@ -511,16 +511,71 @@ export function isCollectionCacheFresh(
   return ts > 0 && Date.now() - ts < maxAgeMs;
 }
 
+export function resolveLocalStorageScopesForCloud(cloudStoreId: string): string[] {
+  const sid = (cloudStoreId || '').trim();
+  const scopes: string[] = [];
+  if (sid) scopes.push(sid);
+  if (
+    auth.currentUser &&
+    isOwnerCloudUser(auth.currentUser) &&
+    sid === auth.currentUser.uid &&
+    !scopes.includes(OWNER_PRIMARY_STORE_ID)
+  ) {
+    scopes.push(OWNER_PRIMARY_STORE_ID);
+  }
+  const activeScope = getActiveTenantStoreId();
+  if (
+    activeScope &&
+    !isUnauthenticatedScope(activeScope) &&
+    !isClientDemoScope(activeScope) &&
+    !scopes.includes(activeScope) &&
+    (activeScope !== OWNER_PRIMARY_STORE_ID || isOwnerCloudUser(auth.currentUser))
+  ) {
+    scopes.push(activeScope);
+  }
+  return scopes;
+}
+
+export function finalizeRemoteConflictSyncState<T extends { id: string }>(
+  storeId: string | undefined,
+  channel: string,
+  resolvedItems: T[]
+): void {
+  if (!resolvedItems || resolvedItems.length === 0) return;
+  try {
+    const sid = resolveCloudStoreId(storeId);
+    const key = `${sid}::${channel}`;
+    const existingMem = storeCollectionMemoryCache.get(key);
+    if (existingMem && Array.isArray(existingMem.data)) {
+      storeCollectionMemoryCache.set(key, {
+        data: mergeUniqueById(existingMem.data as T[], resolvedItems),
+        fetchedAt: Date.now(),
+      });
+    }
+    markLocalCachePresent(sid, channel);
+    markCollectionSynced(sid, channel);
+    recordDeltaCursor(sid, channel, resolvedItems as any[]);
+  } catch {
+    // Ignore cache update failures when storeId is unavailable
+  }
+}
+
 export function readCachedLocalArray<T>(storageKey: string, storeId: string): T[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
-  try {
-    const raw = readTenantStorageRaw(storageKey, storeId);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
+  const scopes = resolveLocalStorageScopesForCloud(storeId);
+  for (const scope of scopes) {
+    try {
+      const raw = readTenantStorageRaw(storageKey, scope);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed as T[];
+      }
+    } catch {
+      // Try next candidate scope
+    }
   }
+  return [];
 }
 
 export function canAttemptCloudRead(options?: { bypassQuotaLock?: boolean }): boolean {
@@ -1660,7 +1715,7 @@ export async function commitSaleToCloudBatch(
         pRef,
         cleanProductForFirestore({
           ...p,
-          updatedAt: new Date().toISOString(),
+          updatedAt: p.updatedAt || nowIso,
         }),
         { merge: true }
       );
@@ -1672,7 +1727,7 @@ export async function commitSaleToCloudBatch(
         cRef,
         cleanForFirestore({
           ...updatedCustomer,
-          updatedAt: new Date().toISOString(),
+          updatedAt: (updatedCustomer as any).updatedAt || nowIso,
         }),
         { merge: true }
       );
@@ -5606,8 +5661,22 @@ async function fetchCollectionDeltaSince<T extends { id: string }>(
       q = colRef;
     }
     const snap = await withFirestoreTimeout(getDocs(q), `syncing ${subCollectionName} updates`, 8000);
-    const items: T[] = [];
-    snap.forEach((d) => items.push({ id: d.id, ...d.data() } as T));
+    const rawItems: any[] = [];
+    snap.forEach((d) => rawItems.push({ id: d.id, ...d.data() }));
+
+    let items: T[];
+    if (subCollectionName === 'products') {
+      items = normalizeProductsList(rawItems) as unknown as T[];
+    } else if (subCollectionName === 'transactions') {
+      items = normalizeTransactionsList(rawItems) as unknown as T[];
+    } else if (subCollectionName === 'expenses') {
+      items = normalizeExpensesList(rawItems) as unknown as T[];
+    } else if (subCollectionName === 'users') {
+      items = normalizeUsersList(rawItems) as unknown as T[];
+    } else {
+      items = rawItems as T[];
+    }
+
     markFirestoreConnectionVerified();
     markFetchedThisSession(storeId, subCollectionName);
     markLocalCachePresent(storeId, subCollectionName);

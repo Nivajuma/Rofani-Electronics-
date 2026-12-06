@@ -106,9 +106,7 @@ const CRITICAL_KEYS = new Set([
   'name',
   'sellingPrice',
   'costPrice',
-  'buyingPrice',
   'stockQuantity',
-  'stock',
   'grandTotal',
   'amountPaid',
   'balanceDue',
@@ -120,6 +118,20 @@ const CRITICAL_KEYS = new Set([
   'roles',
   'basePayRate',
   'status',
+]);
+
+const NUMERIC_COMPARABLE_KEYS = new Set([
+  ...CURRENCY_KEYS,
+  'stockQuantity',
+  'stock',
+  'minStockAlert',
+  'profitMargin',
+  'profitShareRate',
+  'commissionRate',
+  'quantity',
+  'freeQuantity',
+  'customCount',
+  'returnedAmount',
 ]);
 
 const FIELD_LABELS: Record<string, string> = {
@@ -210,28 +222,42 @@ const IGNORED_DIFF_KEYS = new Set([
 
 const NEAR_MATCH_TIMESTAMP_WINDOW_MS = 1500;
 
-function stableNormalize(val: any): any {
+function stableNormalize(val: any, key?: string): any {
   if (val === undefined || val === null) return null;
   if (typeof val === 'number') {
     if (!Number.isFinite(val)) return null;
     return Math.round(val * 10000) / 10000;
   }
   if (typeof val === 'string') {
-    const trimmed = val.trim();
-    return trimmed === '' ? null : trimmed;
+    const trimmed = val.trim().replace(/\s+/g, ' ');
+    if (trimmed === '') return null;
+    if (key && NUMERIC_COMPARABLE_KEYS.has(key)) {
+      const parsedNum = Number(trimmed);
+      if (Number.isFinite(parsedNum)) {
+        return Math.round(parsedNum * 10000) / 10000;
+      }
+    }
+    return trimmed;
   }
   if (Array.isArray(val)) {
     const normalizedItems = val
       .map((v) => stableNormalize(v))
       .filter((v) => v !== undefined);
-    return normalizedItems.length === 0 ? null : normalizedItems;
+    if (normalizedItems.length === 0) return null;
+    if (
+      (key === 'roles' || key === 'assignedRoles' || key === 'assignedBranchIds') &&
+      normalizedItems.every((v) => typeof v === 'string')
+    ) {
+      return Array.from(new Set(normalizedItems as string[])).sort();
+    }
+    return normalizedItems;
   }
   if (typeof val === 'object') {
     const out: Record<string, any> = {};
-    for (const key of Object.keys(val).sort()) {
-      const normalized = stableNormalize(val[key]);
+    for (const objKey of Object.keys(val).sort()) {
+      const normalized = stableNormalize(val[objKey], objKey);
       if (normalized !== null) {
-        out[key] = normalized;
+        out[objKey] = normalized;
       }
     }
     return Object.keys(out).length === 0 ? null : out;
@@ -239,9 +265,9 @@ function stableNormalize(val: any): any {
   return val;
 }
 
-function deepEqualNormalized(a: any, b: any): boolean {
-  const na = stableNormalize(a);
-  const nb = stableNormalize(b);
+function deepEqualNormalized(a: any, b: any, key?: string): boolean {
+  const na = stableNormalize(a, key);
+  const nb = stableNormalize(b, key);
   return JSON.stringify(na) === JSON.stringify(nb);
 }
 
@@ -253,38 +279,80 @@ function isKeyRedundantAliasOrDefault(
 ): boolean {
   if (recordType === 'product') {
     if (key === 'buyingPrice') {
-      const localMatches = deepEqualNormalized(localRecord?.buyingPrice, localRecord?.costPrice);
+      if (
+        localRecord?.costPrice !== undefined &&
+        localRecord?.costPrice !== null &&
+        remoteRecord?.costPrice !== undefined &&
+        remoteRecord?.costPrice !== null
+      ) {
+        return true;
+      }
+      const localMatches = deepEqualNormalized(localRecord?.buyingPrice, localRecord?.costPrice, 'costPrice');
       const remoteMatches =
         remoteRecord?.buyingPrice === undefined ||
         remoteRecord?.buyingPrice === null ||
-        deepEqualNormalized(remoteRecord?.buyingPrice, remoteRecord?.costPrice);
+        deepEqualNormalized(remoteRecord?.buyingPrice, remoteRecord?.costPrice, 'costPrice');
       if (localMatches && remoteMatches) return true;
     }
     if (key === 'stock') {
-      const localMatches = deepEqualNormalized(localRecord?.stock, localRecord?.stockQuantity);
+      if (
+        localRecord?.stockQuantity !== undefined &&
+        localRecord?.stockQuantity !== null &&
+        remoteRecord?.stockQuantity !== undefined &&
+        remoteRecord?.stockQuantity !== null
+      ) {
+        return true;
+      }
+      const localMatches = deepEqualNormalized(localRecord?.stock, localRecord?.stockQuantity, 'stockQuantity');
       const remoteMatches =
         remoteRecord?.stock === undefined ||
         remoteRecord?.stock === null ||
-        deepEqualNormalized(remoteRecord?.stock, remoteRecord?.stockQuantity);
+        deepEqualNormalized(remoteRecord?.stock, remoteRecord?.stockQuantity, 'stockQuantity');
       if (localMatches && remoteMatches) return true;
+    }
+    if (key === 'storeStock') {
+      const localEntries =
+        localRecord?.storeStock && typeof localRecord.storeStock === 'object'
+          ? Object.values(localRecord.storeStock)
+          : null;
+      const remoteEntries =
+        remoteRecord?.storeStock && typeof remoteRecord.storeStock === 'object'
+          ? Object.values(remoteRecord.storeStock)
+          : null;
+      if (
+        localEntries &&
+        remoteEntries &&
+        localEntries.length <= 1 &&
+        remoteEntries.length <= 1
+      ) {
+        const lVal = localEntries[0] ?? localRecord?.stockQuantity;
+        const rVal = remoteEntries[0] ?? remoteRecord?.stockQuantity;
+        if (
+          deepEqualNormalized(lVal, localRecord?.stockQuantity, 'stockQuantity') &&
+          deepEqualNormalized(rVal, remoteRecord?.stockQuantity, 'stockQuantity')
+        ) {
+          return true;
+        }
+      }
     }
     if (
       key === 'unit' &&
-      (stableNormalize(localRecord?.unit) ?? 'pcs') === (stableNormalize(remoteRecord?.unit) ?? 'pcs')
+      (stableNormalize(localRecord?.unit, 'unit') ?? 'pcs') ===
+        (stableNormalize(remoteRecord?.unit, 'unit') ?? 'pcs')
     ) {
       return true;
     }
     if (
       key === 'category' &&
-      (stableNormalize(localRecord?.category) ?? 'General') ===
-        (stableNormalize(remoteRecord?.category) ?? 'General')
+      (stableNormalize(localRecord?.category, 'category') ?? 'General') ===
+        (stableNormalize(remoteRecord?.category, 'category') ?? 'General')
     ) {
       return true;
     }
     if (
       key === 'minStockAlert' &&
-      (stableNormalize(localRecord?.minStockAlert) ?? 5) ===
-        (stableNormalize(remoteRecord?.minStockAlert) ?? 5)
+      (stableNormalize(localRecord?.minStockAlert, 'minStockAlert') ?? 5) ===
+        (stableNormalize(remoteRecord?.minStockAlert, 'minStockAlert') ?? 5)
     ) {
       return true;
     }
@@ -292,10 +360,18 @@ function isKeyRedundantAliasOrDefault(
 
   if (recordType === 'transaction') {
     if (key === 'total' || key === 'totalAmount') {
+      if (
+        localRecord?.grandTotal !== undefined &&
+        localRecord?.grandTotal !== null &&
+        remoteRecord?.grandTotal !== undefined &&
+        remoteRecord?.grandTotal !== null
+      ) {
+        return true;
+      }
       const lBase = localRecord?.grandTotal;
       const rBase = remoteRecord?.grandTotal;
-      const lOk = localRecord?.[key] === undefined || deepEqualNormalized(localRecord?.[key], lBase);
-      const rOk = remoteRecord?.[key] === undefined || deepEqualNormalized(remoteRecord?.[key], rBase);
+      const lOk = localRecord?.[key] === undefined || deepEqualNormalized(localRecord?.[key], lBase, 'grandTotal');
+      const rOk = remoteRecord?.[key] === undefined || deepEqualNormalized(remoteRecord?.[key], rBase, 'grandTotal');
       if (lOk && rOk) return true;
     }
     if (
@@ -307,20 +383,31 @@ function isKeyRedundantAliasOrDefault(
     }
     if (
       key === 'returnedAmount' &&
-      (stableNormalize(localRecord?.returnedAmount) ?? 0) ===
-        (stableNormalize(remoteRecord?.returnedAmount) ?? 0)
+      (stableNormalize(localRecord?.returnedAmount, 'returnedAmount') ?? 0) ===
+        (stableNormalize(remoteRecord?.returnedAmount, 'returnedAmount') ?? 0)
     ) {
       return true;
     }
-    if (key === 'cashierId' && (stableNormalize(localRecord?.cashierId) === null || stableNormalize(remoteRecord?.cashierId) === null)) {
+    if (
+      key === 'cashierId' &&
+      (stableNormalize(localRecord?.cashierId) === null ||
+        stableNormalize(remoteRecord?.cashierId) === null)
+    ) {
       return true;
     }
   }
 
   if (recordType === 'user') {
     if (key === 'assignedRoles') {
-      const lOk = localRecord?.assignedRoles === undefined || deepEqualNormalized(localRecord?.assignedRoles, localRecord?.roles);
-      const rOk = remoteRecord?.assignedRoles === undefined || deepEqualNormalized(remoteRecord?.assignedRoles, remoteRecord?.roles);
+      if (Array.isArray(localRecord?.roles) && Array.isArray(remoteRecord?.roles)) {
+        return true;
+      }
+      const lOk =
+        localRecord?.assignedRoles === undefined ||
+        deepEqualNormalized(localRecord?.assignedRoles, localRecord?.roles, 'roles');
+      const rOk =
+        remoteRecord?.assignedRoles === undefined ||
+        deepEqualNormalized(remoteRecord?.assignedRoles, remoteRecord?.roles, 'roles');
       if (lOk && rOk) return true;
     }
     if (
@@ -465,11 +552,24 @@ export function computeRecordDiffs(
       }
     }
 
+    const numLocal =
+      typeof localVal === 'number'
+        ? localVal
+        : NUMERIC_COMPARABLE_KEYS.has(key) && typeof localVal === 'string' && localVal.trim() !== ''
+        ? Number(localVal)
+        : NaN;
+    const numRemote =
+      typeof remoteVal === 'number'
+        ? remoteVal
+        : NUMERIC_COMPARABLE_KEYS.has(key) && typeof remoteVal === 'string' && remoteVal.trim() !== ''
+        ? Number(remoteVal)
+        : NaN;
+
     const formattedLocal = formatFieldLabel(key) ? formatConflictValue(key, localVal) : '';
     const formattedRemote = formatConflictValue(key, remoteVal);
     const numericDelta =
-      typeof localVal === 'number' && typeof remoteVal === 'number'
-        ? Math.round((localVal - remoteVal) * 10000) / 10000
+      Number.isFinite(numLocal) && Number.isFinite(numRemote)
+        ? Math.round((numLocal - numRemote) * 10000) / 10000
         : undefined;
 
     const entry: ConflictFieldDiff = {
@@ -486,7 +586,7 @@ export function computeRecordDiffs(
 
     allComparableFields.push(entry);
 
-    if (!deepEqualNormalized(localVal, remoteVal)) {
+    if (!deepEqualNormalized(localVal, remoteVal, key)) {
       diffs.push(entry);
     }
   }

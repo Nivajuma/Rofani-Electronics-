@@ -296,6 +296,7 @@ import {
   computeMaxUpdatedAtIso,
   recordDeltaCursor,
   getDeltaCursor,
+  finalizeRemoteConflictSyncState,
   isNonRetryableCloudError,
   StoreSettingsBundle,
 } from './lib/cloudSync';
@@ -379,6 +380,7 @@ import {
   CLIENT_DEMO_STORE_ID,
   CLIENT_DEMO_MODE_KEY,
   UNAUTHENTICATED_SCOPE_ID,
+  CACHED_CLOUD_SESSION_KEY,
   clearClientDemoStorage,
   setActiveTenantStoreId,
   getActiveTenantStoreId,
@@ -390,6 +392,7 @@ import {
   getMappedStoreIdForUid,
   setMappedStoreIdForUid,
   clearLocalDataForStoreScope,
+  getLocalMutationRevision,
 } from './utils/tenantScope';
 import {
   createClientDemoProfiles,
@@ -866,6 +869,7 @@ export default function App() {
   const setAllUsers = (newVal: User[] | ((prev: User[]) => User[])) => {
     setAllUsersState((prev) => {
       const next = typeof newVal === 'function' ? newVal(prev) : newVal;
+      allUsersRef.current = next;
       safeSetJSON('retail_pos_users', next);
       safeSetJSON('pos_store_staff_users', next);
       return next;
@@ -968,7 +972,6 @@ export default function App() {
     safeSetJSON('retail_pos_show_print_modal', showPrintBarcodesModal);
   }, [showPrintBarcodesModal]);
 
-  const CACHED_CLOUD_SESSION_KEY = 'rofani_pos_cached_cloud_session';
   const [cachedCloudSession, setCachedCloudSession] = useState<{
     uid: string;
     email?: string | null;
@@ -1537,6 +1540,15 @@ export default function App() {
       localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1'
     ) {
       nextLocalScope = activeBranchStoreId || OWNER_PRIMARY_STORE_ID;
+    }
+
+    if (
+      !hasAuthSettledFromFirebase &&
+      nextLocalScope === UNAUTHENTICATED_SCOPE_ID &&
+      prevTenantScopeRef.current &&
+      prevTenantScopeRef.current !== UNAUTHENTICATED_SCOPE_ID
+    ) {
+      nextLocalScope = prevTenantScopeRef.current;
     }
 
     if (prevTenantScopeRef.current !== nextLocalScope) {
@@ -2146,21 +2158,26 @@ export default function App() {
         }
       };
 
-      const latestSnapshot =
+      const rawLatestSnapshot =
         idbLastSnapshot &&
         idbAutoBackup &&
         Number(idbAutoBackup?.timestamp || 0) > Number(idbLastSnapshot?.timestamp || 0)
           ? idbAutoBackup
           : idbLastSnapshot || idbAutoBackup || null;
+      const localMutationRev = getLocalMutationRevision(activeScope);
+      const canUseSnapshotFallback =
+        Boolean(rawLatestSnapshot) &&
+        (Number(rawLatestSnapshot?.timestamp || 0) >= localMutationRev || localMutationRev === 0);
+      const latestSnapshot = canUseSnapshotFallback ? rawLatestSnapshot : null;
 
-      // 1. Products (State + localStorage + IDB + fallback IDB snapshot)
+      // 1. Products (State + localStorage + primary IDB; fallback to snapshot only when both local & primary IDB are empty)
       const deletedProdIds = getDeletedProductIds();
       const pendingProdMap = getPendingProductMap();
       const localProds = normalizeProductsList(parseLocalArray('retail_pos_products'));
       const rawIdbProds =
         Array.isArray(idbProducts) && idbProducts.length > 0
           ? idbProducts
-          : Array.isArray(latestSnapshot?.products)
+          : localProds.length === 0 && Array.isArray(latestSnapshot?.products)
           ? latestSnapshot.products
           : [];
       const normalizedIdbProds = normalizeProductsList(rawIdbProds);
@@ -2168,13 +2185,13 @@ export default function App() {
         'product',
         productsRef.current,
         localProds,
-        { deletedIds: deletedProdIds, pendingMap: pendingProdMap }
+        { deletedIds: deletedProdIds, pendingMap: pendingProdMap, preferSecondaryOnTie: false }
       );
       const finalProds = mergeLocalSnapshotsPreferringNewest<Product>(
         'product',
         mergedWithLocalProds,
         normalizedIdbProds,
-        { deletedIds: deletedProdIds, pendingMap: pendingProdMap, preferSecondaryOnTie: true }
+        { deletedIds: deletedProdIds, pendingMap: pendingProdMap, preferSecondaryOnTie: false }
       );
       if (haveProductListsChanged(productsRef.current, finalProds)) {
         productsRef.current = finalProds;
@@ -2188,24 +2205,31 @@ export default function App() {
         ...parseLocalArray('retail_pos_transactions'),
         ...parseLocalArray('pos_store_sales'),
       ]);
-      const idbSalesCandidates = [
+      const primaryIdbSales = [
         ...(Array.isArray(idbSalesPrimary) ? idbSalesPrimary : []),
         ...(Array.isArray(idbSalesSecondary) ? idbSalesSecondary : []),
-        ...(Array.isArray(latestSnapshot?.sales) ? latestSnapshot.sales : []),
-        ...(Array.isArray(latestSnapshot?.transactions) ? latestSnapshot.transactions : []),
       ];
+      const idbSalesCandidates =
+        primaryIdbSales.length > 0
+          ? primaryIdbSales
+          : localSales.length === 0
+          ? [
+              ...(Array.isArray(latestSnapshot?.sales) ? latestSnapshot.sales : []),
+              ...(Array.isArray(latestSnapshot?.transactions) ? latestSnapshot.transactions : []),
+            ]
+          : [];
       const normalizedIdbSales = normalizeTransactionsList(idbSalesCandidates);
       const mergedLocalSales = mergeLocalSnapshotsPreferringNewest<Transaction>(
         'transaction',
         transactionsRef.current,
         localSales,
-        { pendingMap: pendingSalesMap }
+        { pendingMap: pendingSalesMap, preferSecondaryOnTie: false }
       );
       const finalSales = mergeLocalSnapshotsPreferringNewest<Transaction>(
         'transaction',
         mergedLocalSales,
         normalizedIdbSales,
-        { pendingMap: pendingSalesMap, preferSecondaryOnTie: true }
+        { pendingMap: pendingSalesMap, preferSecondaryOnTie: false }
       );
       finalSales.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
       const archivedCheckedSales = checkAndRunRollingSalesArchive(finalSales);
@@ -2213,6 +2237,7 @@ export default function App() {
         transactionsRef.current = archivedCheckedSales;
         setTransactionsState(archivedCheckedSales);
         safeSetJSON('retail_pos_transactions', archivedCheckedSales);
+        safeSetJSON('pos_store_sales', archivedCheckedSales);
       }
 
       // 3. Expenses
@@ -2221,7 +2246,7 @@ export default function App() {
       const rawIdbExpenses =
         Array.isArray(idbExpenses) && idbExpenses.length > 0
           ? idbExpenses
-          : Array.isArray(latestSnapshot?.expenses)
+          : localExpenses.length === 0 && Array.isArray(latestSnapshot?.expenses)
           ? latestSnapshot.expenses
           : [];
       const normalizedIdbExpenses = normalizeExpensesList(rawIdbExpenses);
@@ -2229,13 +2254,13 @@ export default function App() {
         'expense',
         expensesRef.current,
         localExpenses,
-        { pendingMap: pendingExpMap }
+        { pendingMap: pendingExpMap, preferSecondaryOnTie: false }
       );
       const finalExpenses = mergeLocalSnapshotsPreferringNewest<Expense>(
         'expense',
         mergedLocalExp,
         normalizedIdbExpenses,
-        { pendingMap: pendingExpMap, preferSecondaryOnTie: true }
+        { pendingMap: pendingExpMap, preferSecondaryOnTie: false }
       );
       finalExpenses.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
       if (haveIdTimestampListsChanged(expensesRef.current, finalExpenses)) {
@@ -2250,24 +2275,24 @@ export default function App() {
       const rawIdbCustomers =
         Array.isArray(idbCustomers) && idbCustomers.length > 0
           ? idbCustomers
-          : Array.isArray(latestSnapshot?.customers)
+          : localCustomers.length === 0 && Array.isArray(latestSnapshot?.customers)
           ? latestSnapshot.customers
           : [];
       const mergedLocalCust = mergeLocalSnapshotsPreferringNewest<Customer>(
         'customer',
         customersRef.current,
         localCustomers,
-        { pendingMap: pendingCustMap }
+        { pendingMap: pendingCustMap, preferSecondaryOnTie: false }
       );
       const finalCustomers = mergeLocalSnapshotsPreferringNewest<Customer>(
         'customer',
         mergedLocalCust,
         rawIdbCustomers as Customer[],
-        { pendingMap: pendingCustMap, preferSecondaryOnTie: true }
+        { pendingMap: pendingCustMap, preferSecondaryOnTie: false }
       );
       if (haveIdTimestampListsChanged(customersRef.current, finalCustomers)) {
         customersRef.current = finalCustomers;
-        setCustomers(finalCustomers);
+        setCustomersState(finalCustomers);
         safeSetJSON('retail_pos_customers', finalCustomers);
       }
 
@@ -2280,24 +2305,24 @@ export default function App() {
       const rawIdbSuppliers =
         Array.isArray(idbSuppliers) && idbSuppliers.length > 0
           ? idbSuppliers
-          : Array.isArray(latestSnapshot?.suppliers)
+          : localSuppliers.length === 0 && Array.isArray(latestSnapshot?.suppliers)
           ? latestSnapshot.suppliers
           : [];
       const mergedLocalSupp = mergeLocalSnapshotsPreferringNewest<Supplier>(
         'supplier',
         suppliersRef.current,
         localSuppliers,
-        { deletedIds: deletedSupplierIds, pendingMap: pendingSuppMap }
+        { deletedIds: deletedSupplierIds, pendingMap: pendingSuppMap, preferSecondaryOnTie: false }
       );
       const finalSuppliers = mergeLocalSnapshotsPreferringNewest<Supplier>(
         'supplier',
         mergedLocalSupp,
         rawIdbSuppliers as Supplier[],
-        { deletedIds: deletedSupplierIds, pendingMap: pendingSuppMap, preferSecondaryOnTie: true }
+        { deletedIds: deletedSupplierIds, pendingMap: pendingSuppMap, preferSecondaryOnTie: false }
       );
       if (haveIdTimestampListsChanged(suppliersRef.current, finalSuppliers)) {
         suppliersRef.current = finalSuppliers;
-        setSuppliers(finalSuppliers);
+        setSuppliersState(finalSuppliers);
         safeSetJSON('retail_pos_suppliers', finalSuppliers);
       }
 
@@ -2307,29 +2332,37 @@ export default function App() {
         ...parseLocalArray('retail_pos_users'),
         ...parseLocalArray('pos_store_staff_users'),
       ]);
-      const idbUserCandidates = [
+      const primaryIdbUsers = [
         ...(Array.isArray(idbUsersPrimary) ? idbUsersPrimary : []),
         ...(Array.isArray(idbUsersSecondary) ? idbUsersSecondary : []),
-        ...(Array.isArray(latestSnapshot?.staff) ? latestSnapshot.staff : []),
-        ...(Array.isArray(latestSnapshot?.allUsers) ? latestSnapshot.allUsers : []),
       ];
+      const idbUserCandidates =
+        primaryIdbUsers.length > 0
+          ? primaryIdbUsers
+          : localUsers.length === 0
+          ? [
+              ...(Array.isArray(latestSnapshot?.staff) ? latestSnapshot.staff : []),
+              ...(Array.isArray(latestSnapshot?.allUsers) ? latestSnapshot.allUsers : []),
+            ]
+          : [];
       const normalizedIdbUsers = normalizeUsersList(idbUserCandidates);
       const mergedLocalUsers = mergeLocalSnapshotsPreferringNewest<User>(
         'user',
         allUsersRef.current,
         localUsers,
-        { pendingMap: pendingUserMap }
+        { pendingMap: pendingUserMap, preferSecondaryOnTie: false }
       );
       const finalUsers = mergeLocalSnapshotsPreferringNewest<User>(
         'user',
         mergedLocalUsers,
         normalizedIdbUsers,
-        { pendingMap: pendingUserMap, preferSecondaryOnTie: true }
+        { pendingMap: pendingUserMap, preferSecondaryOnTie: false }
       );
       if (haveUserListsChanged(allUsersRef.current, finalUsers)) {
         allUsersRef.current = finalUsers;
         setAllUsersState(finalUsers);
         safeSetJSON('retail_pos_users', finalUsers);
+        safeSetJSON('pos_store_staff_users', finalUsers);
       }
 
       // 7. Purchase Orders
@@ -2338,13 +2371,14 @@ export default function App() {
       const mergedLocalPO = mergeLocalSnapshotsPreferringNewest<PurchaseOrder>(
         'expense',
         purchaseOrdersRef.current,
-        localOrders
+        localOrders,
+        { preferSecondaryOnTie: false }
       );
       const finalPOs = mergeLocalSnapshotsPreferringNewest<PurchaseOrder>(
         'expense',
         mergedLocalPO,
         rawIdbOrders,
-        { preferSecondaryOnTie: true }
+        { preferSecondaryOnTie: false }
       );
       if (haveIdTimestampListsChanged(purchaseOrdersRef.current, finalPOs)) {
         purchaseOrdersRef.current = finalPOs;
@@ -2786,12 +2820,21 @@ export default function App() {
     }
   };
 
-  const [customers, setCustomers] = useState<Customer[]>(() => {
+  const [customers, setCustomersState] = useState<Customer[]>(() => {
     const scope = getActiveTenantStoreId();
     const isDemoScope =
       scope === CLIENT_DEMO_STORE_ID || scope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
     return safeGetJSON('retail_pos_customers', isDemoScope ? INITIAL_CUSTOMERS : []);
   });
+
+  const setCustomers = (newVal: Customer[] | ((prev: Customer[]) => Customer[])) => {
+    setCustomersState((prev) => {
+      const next = typeof newVal === 'function' ? newVal(prev) : newVal;
+      customersRef.current = next;
+      safeSetJSON('retail_pos_customers', next);
+      return next;
+    });
+  };
 
   const [customerDeposits, setCustomerDeposits] = useState<CustomerDepositRecord[]>(() =>
     safeGetJSON<CustomerDepositRecord[]>('retail_pos_customer_deposits', [])
@@ -2803,12 +2846,21 @@ export default function App() {
     safeGetJSON<CustomerReturnRecord[]>('retail_pos_customer_returns', [])
   );
 
-  const [suppliers, setSuppliers] = useState<Supplier[]>(() => {
+  const [suppliers, setSuppliersState] = useState<Supplier[]>(() => {
     const scope = getActiveTenantStoreId();
     const isDemoScope =
       scope === CLIENT_DEMO_STORE_ID || scope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
     return safeGetJSON('retail_pos_suppliers', isDemoScope ? INITIAL_SUPPLIERS : []);
   });
+
+  const setSuppliers = (newVal: Supplier[] | ((prev: Supplier[]) => Supplier[])) => {
+    setSuppliersState((prev) => {
+      const next = typeof newVal === 'function' ? newVal(prev) : newVal;
+      suppliersRef.current = next;
+      safeSetJSON('retail_pos_suppliers', next);
+      return next;
+    });
+  };
 
   const [expenses, setExpensesState] = useState<Expense[]>(() => {
     const scope = getActiveTenantStoreId();
@@ -2877,6 +2929,7 @@ export default function App() {
       const archivedChecked = checkAndRunRollingSalesArchive(next);
       transactionsRef.current = archivedChecked;
       safeSetJSON('retail_pos_transactions', archivedChecked);
+      safeSetJSON('pos_store_sales', archivedChecked);
       return archivedChecked;
     });
   };
@@ -3451,52 +3504,68 @@ export default function App() {
     safeSetJSON('retail_pos_active_user', currentUser);
   }, [currentUser, isClientDemoMode]);
 
+  const saveSnapshotToStorage = useCallback(() => {
+    try {
+      if (!hasHydratedCoreFromIdbRef.current) return;
+      const currentProducts = productsRef.current;
+      const currentSales = transactionsRef.current;
+      const currentCustomers = customersRef.current;
+      const currentSuppliers = suppliersRef.current;
+      const currentExpenses = expensesRef.current;
+      const currentUsers = allUsersRef.current;
+      const sec = securitySettingsRef.current;
+      const totalItems =
+        currentProducts.length +
+        currentSales.length +
+        currentCustomers.length +
+        currentExpenses.length +
+        currentUsers.length;
+      if (totalItems === 0) return;
+
+      const backupPayload = {
+        timestamp: Date.now(),
+        sales: currentSales,
+        staff: currentUsers,
+        products: currentProducts,
+        expenses: currentExpenses,
+        customers: currentCustomers,
+        suppliers: currentSuppliers,
+        settings: {
+          activeStoreId: activeStoreIdRef.current,
+          requirePinOnStartup: sec.requirePinOnStartup,
+          masterPin: sec.masterPin,
+          ownerRecoveryEmail: sec.ownerRecoveryEmail,
+        },
+      };
+      protectLargestBackup(
+        currentProducts,
+        currentSales,
+        currentCustomers,
+        currentSuppliers,
+        currentExpenses,
+        currentUsers
+      );
+      try {
+        saveToIDB(resolveTenantStorageKey('rofani_pos_auto_backup'), backupPayload);
+        saveToIDB(resolveTenantStorageKey('rofani_pos_last_snapshot'), backupPayload);
+      } catch {}
+    } catch (err) {
+      console.warn('Could not save auto-backup snapshot:', err);
+    }
+  }, []);
+
+  // Keep IDB snapshots continuously up to date after mutations so aggressive OS sleep never reverts to stale snapshots
+  useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current) return;
+    const timer = setTimeout(() => {
+      saveSnapshotToStorage();
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [products, transactions, customers, suppliers, expenses, allUsers, saveSnapshotToStorage]);
+
   // Automatic Background Backup & Event-Driven Snapshots (reads refs so listeners never tear down on every sale/edit)
   useEffect(() => {
     let lastWakeSyncAt = 0;
-
-    const handleBackupSnapshot = () => {
-      try {
-        if (!hasHydratedCoreFromIdbRef.current) return;
-        const currentProducts = productsRef.current;
-        const currentSales = transactionsRef.current;
-        const currentCustomers = customersRef.current;
-        const currentSuppliers = suppliersRef.current;
-        const currentExpenses = expensesRef.current;
-        const currentUsers = allUsersRef.current;
-        const sec = securitySettingsRef.current;
-        const totalItems =
-          currentProducts.length +
-          currentSales.length +
-          currentCustomers.length +
-          currentExpenses.length +
-          currentUsers.length;
-        if (totalItems === 0) return;
-
-        const backupPayload = {
-          timestamp: Date.now(),
-          sales: currentSales,
-          staff: currentUsers,
-          products: currentProducts,
-          expenses: currentExpenses,
-          customers: currentCustomers,
-          suppliers: currentSuppliers,
-          settings: {
-            activeStoreId: activeStoreIdRef.current,
-            requirePinOnStartup: sec.requirePinOnStartup,
-            masterPin: sec.masterPin,
-            ownerRecoveryEmail: sec.ownerRecoveryEmail,
-          }
-        };
-        protectLargestBackup(currentProducts, currentSales, currentCustomers, currentSuppliers, currentExpenses, currentUsers);
-        try {
-          saveToIDB(resolveTenantStorageKey('rofani_pos_auto_backup'), backupPayload);
-          saveToIDB(resolveTenantStorageKey('rofani_pos_last_snapshot'), backupPayload);
-        } catch {}
-      } catch (err) {
-        console.warn('Could not save auto-backup snapshot:', err);
-      }
-    };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
@@ -3505,13 +3574,15 @@ export default function App() {
           if (hasHydratedCoreFromIdbRef.current) {
             safeSetJSON('retail_pos_products', productsRef.current);
             safeSetJSON('retail_pos_transactions', transactionsRef.current);
+            safeSetJSON('pos_store_sales', transactionsRef.current);
             safeSetJSON('retail_pos_customers', customersRef.current);
             safeSetJSON('retail_pos_suppliers', suppliersRef.current);
             safeSetJSON('retail_pos_expenses', expensesRef.current);
             safeSetJSON('retail_pos_users', allUsersRef.current);
+            safeSetJSON('pos_store_staff_users', allUsersRef.current);
           }
         } catch {}
-        handleBackupSnapshot();
+        saveSnapshotToStorage();
       } else if (document.visibilityState === 'visible') {
         const now = Date.now();
         if (now - lastWakeSyncAt < 30000) return;
@@ -3528,16 +3599,16 @@ export default function App() {
       }
     };
 
-    window.addEventListener('beforeunload', handleBackupSnapshot);
-    window.addEventListener('pagehide', handleBackupSnapshot);
+    window.addEventListener('beforeunload', saveSnapshotToStorage);
+    window.addEventListener('pagehide', saveSnapshotToStorage);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      window.removeEventListener('beforeunload', handleBackupSnapshot);
-      window.removeEventListener('pagehide', handleBackupSnapshot);
+      window.removeEventListener('beforeunload', saveSnapshotToStorage);
+      window.removeEventListener('pagehide', saveSnapshotToStorage);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, []);
+  }, [saveSnapshotToStorage]);
 
   // Session-gated & local-cache-first transactions hydration (0 reads when local cache exists)
   useEffect(() => {
@@ -5163,6 +5234,7 @@ export default function App() {
         }
       } else {
         clearPendingSyncItemsForRecord('product', prod.id);
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'products', [prod]);
       }
     } else if (conflict.recordType === 'customer') {
       const cust = resolvedRecord as Customer;
@@ -5192,6 +5264,7 @@ export default function App() {
         }
       } else {
         clearPendingSyncItemsForRecord('customer', cust.id);
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'customers', [cust]);
       }
     } else if (conflict.recordType === 'supplier') {
       const sup = resolvedRecord as Supplier;
@@ -5221,6 +5294,7 @@ export default function App() {
         }
       } else {
         clearPendingSyncItemsForRecord('supplier', sup.id);
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'suppliers', [sup]);
       }
     } else if (conflict.recordType === 'transaction') {
       const tx = resolvedRecord as Transaction;
@@ -5229,6 +5303,7 @@ export default function App() {
       transactionsRef.current = nextList;
       setTransactions(nextList);
       safeSetJSON('retail_pos_transactions', nextList);
+      safeSetJSON('pos_store_sales', nextList);
 
       if (shouldPushToCloud) {
         if (!canAutoSyncCloud()) {
@@ -5251,6 +5326,7 @@ export default function App() {
         }
       } else {
         clearPendingSyncItemsForRecord('transaction', tx.id);
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'transactions', [tx]);
       }
     } else if (conflict.recordType === 'expense') {
       const exp = resolvedRecord as Expense;
@@ -5281,6 +5357,7 @@ export default function App() {
         }
       } else {
         clearPendingSyncItemsForRecord('expense', exp.id);
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'expenses', [exp]);
       }
     } else if (conflict.recordType === 'user') {
       const usr = resolvedRecord as User;
@@ -5315,6 +5392,7 @@ export default function App() {
         }
       } else {
         clearPendingSyncItemsForRecord('user', usr.id);
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'users', [usr]);
       }
     }
 
@@ -5441,6 +5519,7 @@ export default function App() {
       transactionsRef.current = nextList;
       setTransactions(nextList);
       safeSetJSON('retail_pos_transactions', nextList);
+      safeSetJSON('pos_store_sales', nextList);
     }
 
     if (resolvedExpenses.length > 0) {
@@ -5494,6 +5573,24 @@ export default function App() {
       resolvedTransactions.forEach((tx) => targetsToClear.push({ type: 'sale', recordId: tx.id }));
       resolvedExpenses.forEach((e) => targetsToClear.push({ type: 'expense', recordId: e.id }));
       resolvedUsers.forEach((u) => targetsToClear.push({ type: 'user', recordId: u.id }));
+      if (resolvedProducts.length > 0) {
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'products', resolvedProducts);
+      }
+      if (resolvedCustomers.length > 0) {
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'customers', resolvedCustomers);
+      }
+      if (resolvedSuppliers.length > 0) {
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'suppliers', resolvedSuppliers);
+      }
+      if (resolvedTransactions.length > 0) {
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'transactions', resolvedTransactions);
+      }
+      if (resolvedExpenses.length > 0) {
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'expenses', resolvedExpenses);
+      }
+      if (resolvedUsers.length > 0) {
+        finalizeRemoteConflictSyncState(targetCloudStoreId, 'users', resolvedUsers);
+      }
     } else if (canAutoSyncCloud()) {
       const tasks: Array<Promise<void>> = [];
 
@@ -5672,8 +5769,15 @@ export default function App() {
         : `Bulk resolved ${queue.length} conflicts using Keep All Server.`,
     });
 
-    setSyncConflicts([]);
-    setIsConflictModalOpen(false);
+    const resolvedIds = new Set(queue.map((c) => c.id));
+    const resolvedFps = new Set(queue.map((c) => c.fingerprint));
+    setSyncConflicts((prev) => {
+      const remaining = prev.filter((c) => !resolvedIds.has(c.id) && !resolvedFps.has(c.fingerprint));
+      if (remaining.length === 0) {
+        setIsConflictModalOpen(false);
+      }
+      return remaining;
+    });
     setBackupBanner({
       type: itemsToQueueOffline.length > 0 ? 'info' : 'success',
       message: shouldPushToCloud
@@ -6485,7 +6589,8 @@ export default function App() {
         recordedBy: payout.paidBy || currentUser.name,
         receiptNo: payout.referenceNo || payout.id,
         recurringType: 'One-Time',
-        status: 'Paid'
+        status: 'Paid',
+        updatedAt: new Date().toISOString(),
       };
       setExpenses((prev) => [commExpense, ...prev]);
     }
@@ -8507,7 +8612,8 @@ export default function App() {
       recordedBy: currentUser.name,
       receiptNo: batchNo || `RST-${Math.floor(100 + Math.random() * 900)}`,
       recurringType: 'One-Time',
-      status: 'Paid'
+      status: 'Paid',
+      updatedAt: new Date().toISOString(),
     };
     setExpenses((prev) => [restockExp, ...prev]);
     if (canAutoSyncCloud()) {
@@ -8938,6 +9044,7 @@ export default function App() {
       recordedBy: newLoan.approvedBy,
       status: 'Paid',
       receiptNo: newLoan.disbursementRef || newLoan.loanNumber,
+      updatedAt: new Date().toISOString(),
     };
     setExpenses((prev) => [loanExpense, ...prev]);
   };

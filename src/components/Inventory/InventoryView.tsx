@@ -265,6 +265,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [searchTerm, setSearchTerm] = useState(() =>
     safeGetJSON<string>('retail_pos_inv_search', '', (val) => typeof val === 'string')
   );
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState<string>(searchTerm);
+  useEffect(() => {
+    if (searchTerm === '') {
+      setDebouncedSearchTerm('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearchTerm(searchTerm);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
   useEffect(() => {
     safeSetJSON('retail_pos_inv_search', searchTerm);
   }, [searchTerm]);
@@ -2300,20 +2312,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   // Products matching search across ALL categories (to detect if category filter is hiding items)
   const globalSearchMatches = React.useMemo(() => {
-    const query = searchTerm.trim();
+    const query = debouncedSearchTerm.trim();
     if (!query) return [];
     return products.filter((p) => {
       const outOfStockOk = hasWorkerPermission(currentUser, 'canViewOutOfStock') || p.stockQuantity > 0;
       return outOfStockOk && checkProductSearchMatch(p, query).matched;
     });
-  }, [products, searchTerm, currentUser, checkProductSearchMatch]);
+  }, [products, debouncedSearchTerm, currentUser, checkProductSearchMatch]);
 
   // Filtered & Ranked list
   const filteredProducts = React.useMemo(() => {
     const scoredList: { product: Product; score: number }[] = [];
 
     products.forEach((p) => {
-      const searchRes = checkProductSearchMatch(p, searchTerm);
+      const searchRes = checkProductSearchMatch(p, debouncedSearchTerm);
       if (!searchRes.matched) return;
 
       const qtyVal = Number(p.stockQuantity ?? p.stock ?? 0);
@@ -2380,14 +2392,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     });
 
     // If active search query, sort by relevance score descending so exact/best matches appear first
-    if (searchTerm.trim()) {
+    if (debouncedSearchTerm.trim()) {
       scoredList.sort((a, b) => b.score - a.score);
     }
 
     return scoredList.map((item) => item.product);
   }, [
     products,
-    searchTerm,
+    debouncedSearchTerm,
     selectedCategory,
     selectedSubcategory,
     showLowStockOnly,
@@ -2407,11 +2419,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   // Critical UX Fix: Always reset pagination page to 1 whenever search query or filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, selectedCategory, selectedSubcategory, showLowStockOnly, showOutOfStockOnly, showExpiringOnly, selectedSupplier, priceRange, productAge, performanceFilter]);
+  }, [debouncedSearchTerm, selectedCategory, selectedSubcategory, showLowStockOnly, showOutOfStockOnly, showExpiringOnly, selectedSupplier, priceRange, productAge, performanceFilter]);
 
   // 1-Click Reset All Filters & Search
   const handleResetAllSearchAndFilters = () => {
     setSearchTerm('');
+    setDebouncedSearchTerm('');
     setSelectedCategory('All');
     setSelectedSubcategory('All');
     setShowLowStockOnly(false);
@@ -3369,7 +3382,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             {showQuickSearchDropdown && searchTerm.trim().length >= 1 && (
               <div
                 ref={searchDropdownRef}
-                className="absolute top-full left-0 right-0 mt-2 bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl z-50 overflow-hidden backdrop-blur-md"
+                className="absolute top-full left-0 right-0 mt-2 bg-slate-900 border border-slate-700 rounded-2xl z-50 overflow-hidden"
               >
                 <div className="p-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between text-xs">
                   <div className="flex items-center gap-1.5 font-bold text-slate-200">
@@ -3379,7 +3392,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowQuickSearchDropdown(false)}
-                    className="text-[11px] text-slate-400 hover:text-white transition cursor-pointer"
+                    className="text-[11px] text-slate-400 hover:text-white transition-colors cursor-pointer"
                   >
                     Close (Esc)
                   </button>
@@ -3403,7 +3416,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     )}
                   </div>
                 ) : (
-                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/60 p-1">
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-800 p-1">
                     {filteredProducts.slice(0, 6).map((p) => {
                       const isOut = p.stockQuantity <= 0;
                       const isLow = p.stockQuantity <= p.minStockAlert;
@@ -3411,7 +3424,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       return (
                         <div
                           key={p.id}
-                          className="p-2.5 hover:bg-slate-800/70 rounded-xl transition flex items-center justify-between gap-3 group cursor-pointer"
+                          className="p-2.5 hover:bg-slate-800 rounded-xl flex items-center justify-between gap-3 group cursor-pointer"
                           onClick={() => {
                             setShowQuickSearchDropdown(false);
                             if (onViewProductHistory) {
@@ -3424,7 +3437,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <div className="flex items-center gap-2.5 min-w-0">
                             {showImageUI && (
                               p.imageUrl ? (
-                                <img src={p.imageUrl} alt={p.name} className="w-9 h-9 rounded-lg object-cover bg-slate-950 shrink-0 border border-slate-800" />
+                                <img
+                                  src={p.imageUrl}
+                                  alt={p.name}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="w-9 h-9 rounded-lg object-cover bg-slate-950 shrink-0 border border-slate-800 block"
+                                />
                               ) : (
                                 <div className="w-9 h-9 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center text-slate-500 shrink-0">
                                   <Package className="w-4 h-4" />
@@ -4511,13 +4530,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         /* Visual Product Cards Grid View */
         <div ref={itemListTopRef} className="space-y-4">
           {/* Top Item List Bar with Downward Arrow Dropdown & Quick Jump (avoids scrolling down 25/50 cards) */}
-          <div className="bg-slate-900 border border-slate-800 px-3.5 py-2.5 rounded-2xl flex flex-wrap items-center justify-between gap-2.5 text-xs shadow-sm">
+          <div className="bg-slate-900 border border-slate-800 px-3.5 py-2.5 rounded-2xl flex flex-wrap items-center justify-between gap-2.5 text-xs">
             <div className="flex items-center gap-2 flex-wrap relative" ref={itemListMenuRef}>
               <button
                 type="button"
                 id="btn-cards-list-downward-menu"
                 onClick={() => setShowItemListQuickMenu((prev) => !prev)}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-sky-500/40 text-slate-100 font-bold transition cursor-pointer shadow-sm"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-sky-500/40 text-slate-100 font-bold transition-colors cursor-pointer"
                 title="Open item count & page selector without scrolling down"
               >
                 <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
@@ -4526,14 +4545,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {itemsPerPage > 0 ? Math.min(startIndex + itemsPerPage, filteredProducts.length) : filteredProducts.length}{' '}
                   of {filteredProducts.length}
                 </span>
-                <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-mono text-[10px]">
+                <span className="px-1.5 py-0.5 rounded bg-sky-950 text-sky-300 font-mono text-[10px]">
                   {itemsPerPage === 0 ? 'All' : `${itemsPerPage}/pg`}
                 </span>
-                <ChevronDown className={`w-4 h-4 text-sky-400 transition-transform ${showItemListQuickMenu ? 'rotate-180' : ''}`} />
+                <ChevronDown className={`w-4 h-4 text-sky-400 ${showItemListQuickMenu ? 'rotate-180' : ''}`} />
               </button>
 
               {showItemListQuickMenu && (
-                <div className="absolute top-full left-0 mt-2 w-72 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl z-40 p-3 space-y-3">
+                <div className="absolute top-full left-0 mt-2 w-72 bg-slate-900 border border-slate-700 rounded-2xl z-40 p-3 space-y-3">
                   <div>
                     <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
                       Cards Per Page
@@ -4681,7 +4700,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 items-stretch min-w-0">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 items-stretch min-w-0">
               {paginatedProducts.map((p, index) => {
                 const isLow = p.stockQuantity <= p.minStockAlert;
                 const isOut = p.stockQuantity <= 0;
@@ -4712,12 +4731,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               toggleProductSelection(p.id);
                             }}
                             aria-label={isCardSelected ? `Deselect ${p.name}` : `Select ${p.name}`}
-                            className={`absolute top-2.5 right-2.5 z-30 w-8 h-8 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                            className={`absolute top-2.5 right-2.5 z-30 w-8 h-8 rounded-xl border flex items-center justify-center cursor-pointer ${
                               isCardSelected
                                 ? 'bg-sky-500 border-sky-300 text-slate-950'
                                 : isBulkSelectMode
                                 ? 'bg-slate-900 border-slate-500 text-slate-300 hover:border-sky-400'
-                                : 'bg-slate-900 border-slate-600 text-slate-300 sm:opacity-0 sm:group-hover:opacity-100 hover:border-sky-400'
+                                : 'bg-slate-900 border-slate-600 text-slate-300 hidden sm:flex sm:group-hover:flex hover:border-sky-400'
                             }`}
                             title="Select for Bulk Edit"
                           >
@@ -4751,7 +4770,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setPreviewImage({ url: p.imageUrl!, title: p.name })}
-                              className="absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white border border-slate-700 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                              className="hidden sm:flex absolute top-2.5 right-2.5 p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white border border-slate-700 sm:opacity-0 sm:group-hover:opacity-100 cursor-pointer"
                               title="Preview Full Image"
                             >
                               <Eye className="w-4 h-4" />
@@ -4773,7 +4792,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         {/* Stock Level Badge Overlay */}
                         <div className="absolute top-2.5 left-2.5 flex flex-col gap-1 items-start">
                           {!canViewStockQty ? (
-                            <span className="bg-slate-900/95 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-md text-[10px] font-bold">
+                            <span className="bg-slate-900 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-md text-[10px] font-bold">
                               Stock: Hidden
                             </span>
                           ) : isOut ? (
@@ -4793,7 +4812,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                           {perf && perf.tier !== 'unranked_no_sales' && (
                             <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold border shadow-sm ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold border ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
                               title={perf.description}
                             >
                               {perf.tier === 'high_sales_high_profit' && <Star className="w-3 h-3 fill-emerald-400 text-emerald-400" />}
@@ -4806,23 +4825,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         </div>
                       </div>
                     ) : (
-                      <div className="p-3 bg-slate-950/60 border-b border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
+                      <div className="p-3 bg-slate-900 border-b border-slate-700 flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {!canViewStockQty ? (
-                            <span className="bg-slate-900/90 text-slate-400 border border-slate-700 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                            <span className="bg-slate-950 text-slate-400 border border-slate-700 px-2 py-0.5 rounded-full text-[10px] font-bold">
                               Stock: Hidden
                             </span>
                           ) : isOut ? (
-                            <span className="bg-rose-950/90 text-rose-300 border border-rose-700 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider">
+                            <span className="bg-rose-950 text-rose-300 border border-rose-700 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider">
                               Out of Stock
                             </span>
                           ) : isLow ? (
-                            <span className="bg-amber-950/90 text-amber-300 border border-amber-700 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                            <span className="bg-amber-950 text-amber-300 border border-amber-700 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
                               <AlertTriangle className="w-3 h-3 text-amber-400" />
                               Low Stock ({p.stockQuantity} {p.unit})
                             </span>
                           ) : (
-                            <span className="bg-emerald-950/90 text-emerald-300 border border-emerald-700 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                            <span className="bg-emerald-950 text-emerald-300 border border-emerald-700 px-2 py-0.5 rounded-full text-[10px] font-bold">
                               {p.stockQuantity} {p.unit} in stock
                             </span>
                           )}
@@ -4848,10 +4867,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               toggleProductSelection(p.id);
                             }}
                             aria-label={isCardSelected ? `Deselect ${p.name}` : `Select ${p.name}`}
-                            className={`w-7 h-7 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                            className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                               isCardSelected
                                 ? 'bg-sky-500 border-sky-300 text-slate-950'
-                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-sky-400'
+                                : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-sky-400'
                             }`}
                             title="Select for Bulk Edit"
                           >
@@ -4866,22 +4885,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     )}
 
                     {/* Card Content */}
-                    <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-                      <div>
+                    <div className="p-4 flex-1 flex flex-col justify-between space-y-3 min-w-0">
+                      <div className="min-w-0">
                         {/* Category & Variant */}
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1 min-w-0">
                           <span className="text-sky-400 font-semibold truncate max-w-[140px]">
                             {p.category} {p.subcategory ? `› ${p.subcategory}` : ''}
                           </span>
                           {p.sizeCapacity && (
-                            <span className="bg-slate-950 border border-slate-800 px-1.5 py-0.5 rounded text-[10px] font-mono text-slate-300">
+                            <span className="bg-slate-950 border border-slate-800 px-1.5 py-0.5 rounded text-[10px] font-mono text-slate-300 shrink-0">
                               {p.sizeCapacity}
                             </span>
                           )}
                         </div>
 
                         {/* Title */}
-                        <h3 className="font-bold text-white text-sm leading-snug line-clamp-2" title={p.name}>
+                        <h3 className="font-bold text-white text-sm leading-snug line-clamp-2 break-words" title={p.name}>
                           {p.name}
                         </h3>
 
@@ -4916,7 +4935,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </div>
 
                       {/* Pricing & Stock Details */}
-                      <div className="bg-slate-950/70 border border-slate-800/80 rounded-xl p-2.5 space-y-1.5">
+                      <div className="bg-slate-900 border border-slate-700 rounded-xl p-2.5 space-y-1.5">
                         <div className="flex items-baseline justify-between gap-2">
                           <span className="text-[10px] text-slate-400 uppercase font-mono">Retail Price</span>
                           <div className="text-right">
@@ -4937,7 +4956,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <span>Cost: {formatMoney(p.costPrice)}</span>
                           <span className="text-sky-300 font-bold">{margin.marginPercent.toFixed(0)}% Margin</span>
                         </div>
-                        <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono pt-1 border-t border-slate-800/60">
+                        <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono pt-1 border-t border-slate-800">
                           <span>
                             Stock:{' '}
                             <strong className="text-slate-300">
@@ -4953,7 +4972,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <button
                           type="button"
                           onClick={() => openQuickRestockModal(p)}
-                          className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                          className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                           title="Interactive Stock Adjustment / Quick Restock"
                         >
                           <Package className="w-4 h-4" />

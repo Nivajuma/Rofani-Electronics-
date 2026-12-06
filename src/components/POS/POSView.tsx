@@ -509,7 +509,7 @@ export const POSView: React.FC<POSViewProps> = ({
     }
   }, [inPhoneFrame]);
 
-  // Trigger scrollIntoView only ONCE when the input first receives focus, and only if not already scrolled to the top
+  // Trigger instant scroll alignment only ONCE when the input first receives focus, avoiding smooth-scroll compositor tearing during mobile keyboard resize
   const handleSearchFocus = () => {
     setIsSearchFocused(true);
     setIsKeyboardActive(true);
@@ -536,7 +536,7 @@ export const POSView: React.FC<POSViewProps> = ({
         return;
       }
 
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      target.scrollIntoView({ behavior: 'auto', block: 'start' });
     }, 60);
   };
 
@@ -4383,7 +4383,7 @@ export const POSView: React.FC<POSViewProps> = ({
                   id="btn-pos-quick-scan"
                   type="button"
                   onClick={() => setShowScanner(true)}
-                  className="bg-sky-600 hover:bg-sky-500 active:scale-95 text-white font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-md shadow-sky-600/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-3.5 py-2.5 rounded-xl text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   title="Open barcode & QR camera scanner to add items to the current transaction"
                   aria-label="Quick Scan barcode or QR code"
                 >
@@ -4395,7 +4395,7 @@ export const POSView: React.FC<POSViewProps> = ({
 
             {/* Active search pill right below search bar — full height, zero clipping */}
             {searchTerm && (
-              <div className="flex items-center justify-between gap-2 text-xs bg-sky-950/70 border border-sky-700/60 px-3 py-2 rounded-xl text-sky-300 shrink-0 overflow-visible">
+              <div className="flex items-center justify-between gap-2 text-xs bg-sky-950 border border-sky-700 px-3 py-2 rounded-xl text-sky-300 shrink-0 overflow-visible">
                 <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
                   <Search className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                   <span className="text-slate-300 text-[11px] shrink-0">Searching:</span>
@@ -4413,7 +4413,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         handleClearSearch();
                         setMobileTab('cart');
                       }}
-                      className="text-[11px] font-bold text-emerald-300 hover:text-white flex items-center gap-1 bg-emerald-950/90 px-2.5 py-1 rounded-lg border border-emerald-600/60 cursor-pointer"
+                      className="text-[11px] font-bold text-emerald-300 hover:text-white flex items-center gap-1 bg-emerald-950 px-2.5 py-1 rounded-lg border border-emerald-600 cursor-pointer"
                     >
                       <span>Cart ({cart.reduce((s, i) => s + i.quantity, 0)})</span>
                     </button>
@@ -4442,7 +4442,7 @@ export const POSView: React.FC<POSViewProps> = ({
                 <button
                   id="btn-pos-new-sale-catalog"
                   onClick={handleTriggerNewSale}
-                  className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1 shadow-md shadow-emerald-600/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                   title="Start a fresh new sale (clears cart)"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" />
@@ -4455,7 +4455,7 @@ export const POSView: React.FC<POSViewProps> = ({
                     id="btn-pos-quick-add-item"
                     type="button"
                     onClick={() => openQuickAddProductModal(searchTerm.trim())}
-                    className="bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/50 active:scale-95 text-sky-300 hover:text-white font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1 shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
+                    className="bg-sky-950 hover:bg-sky-900 border border-sky-600 text-sky-300 hover:text-white font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                     title="Quickly add a new item to store inventory and active sale cart"
                   >
                     <Plus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -4468,10 +4468,10 @@ export const POSView: React.FC<POSViewProps> = ({
                   id="btn-pos-ai-scan-receipt"
                   type="button"
                   onClick={() => setShowAiReceiptScanner(true)}
-                  className="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 active:scale-95 text-white font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1 shadow-md shadow-purple-600/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                   title="AI Visual Scanner: Point camera at counter items or order sheet to automatically add to receipt"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-pulse shrink-0" />
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                   <span>AI Scan to Receipt</span>
                 </button>
 
@@ -4574,11 +4574,11 @@ export const POSView: React.FC<POSViewProps> = ({
                       key={`top-chip-${p.id}`}
                       type="button"
                       onClick={() => handleAddToCart(p)}
-                      className={`px-2 py-1 rounded-xl whitespace-nowrap text-xs font-bold transition flex items-center gap-1 border cursor-pointer select-none shrink-0 ${
+                      className={`px-2 py-1 rounded-xl whitespace-nowrap text-xs font-bold transition-colors flex items-center gap-1 border cursor-pointer select-none shrink-0 ${
                         isSelected
-                          ? 'bg-sky-500 text-slate-950 border-sky-300 font-black shadow-md ring-2 ring-sky-400/70 scale-105'
+                          ? 'bg-sky-500 text-slate-950 border-sky-300 font-black'
                           : inCartQty > 0
-                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-extrabold shadow-sm'
+                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-extrabold'
                           : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-200 hover:text-white'
                       }`}
                       title={`Add 1x ${p.name} (${formatMoney(p.sellingPrice)})`}
@@ -5178,7 +5178,7 @@ export const POSView: React.FC<POSViewProps> = ({
           {/* Item List / Search Results Section (appears immediately below search bar when searching) */}
           <div className={`${searchTerm.trim() ? 'order-2' : 'order-3'} space-y-3 min-w-0`}>
           {/* Item List Quick Downward-Arrow Navigation Bar */}
-          <div className="bg-slate-900/90 border border-slate-800 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs">
+          <div className="bg-slate-900 border border-slate-800 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 text-slate-300 font-bold">
               <Package className="w-3.5 h-3.5 text-sky-400" />
               <span>
@@ -5192,7 +5192,7 @@ export const POSView: React.FC<POSViewProps> = ({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => openQuickAddProductModal(searchTerm.trim())}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 hover:text-white border border-emerald-500/40 font-bold text-[11px] transition cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-emerald-300 hover:text-white border border-emerald-700 font-bold text-[11px] transition-colors cursor-pointer"
                   title="Quickly add a new item to inventory"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -5202,7 +5202,7 @@ export const POSView: React.FC<POSViewProps> = ({
               <button
                 type="button"
                 onClick={handleScrollPosListDown}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 hover:text-white border border-sky-500/40 font-bold text-[11px] transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-950 hover:bg-sky-900 text-sky-300 hover:text-white border border-sky-700 font-bold text-[11px] transition-colors cursor-pointer"
                 title="Scroll down item list"
               >
                 <ArrowDown className="w-3.5 h-3.5" />
@@ -5211,7 +5211,7 @@ export const POSView: React.FC<POSViewProps> = ({
               <button
                 type="button"
                 onClick={handleScrollPosListBottom}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-[11px] transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-[11px] transition-colors cursor-pointer"
                 title="Jump to bottom of item list"
               >
                 <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
@@ -5220,7 +5220,7 @@ export const POSView: React.FC<POSViewProps> = ({
               <button
                 type="button"
                 onClick={handleScrollPosListTop}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-[11px] transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-[11px] transition-colors cursor-pointer"
                 title="Back to top of item list"
               >
                 <ArrowUp className="w-3.5 h-3.5 text-sky-400" />
@@ -5231,7 +5231,7 @@ export const POSView: React.FC<POSViewProps> = ({
 
           {/* Product Items Display (List Form vs Grid) — Capped to 25 rendered nodes + Show more */}
           {viewMode === 'list' ? (
-            <div ref={posItemListRef} className="bg-slate-900 border border-slate-800 rounded-2xl overflow-x-auto shadow-lg lg:flex-1 lg:min-h-0 lg:max-h-[calc(100vh-280px)] lg:overflow-y-auto">
+            <div ref={posItemListRef} className="bg-slate-900 border border-slate-800 rounded-2xl overflow-x-auto lg:flex-1 lg:min-h-0 lg:max-h-[calc(100vh-280px)] lg:overflow-y-auto">
               <table className="w-full text-left text-xs text-slate-300">
                 <thead className="bg-slate-950 text-slate-400 font-semibold uppercase tracking-wider border-b border-slate-800 sticky top-0 z-10">
                   <tr>
@@ -5258,7 +5258,7 @@ export const POSView: React.FC<POSViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => openQuickAddProductModal(searchTerm.trim())}
-                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 active:scale-95 text-white font-extrabold text-xs shadow-lg shadow-emerald-600/25 transition cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs transition-colors cursor-pointer"
                                 >
                                   <Plus className="w-4 h-4 shrink-0" />
                                   <span>Add &quot;{searchTerm.trim()}&quot; to Inventory</span>
@@ -5267,7 +5267,7 @@ export const POSView: React.FC<POSViewProps> = ({
                               <button
                                 type="button"
                                 onClick={handleClearSearch}
-                                className="inline-flex items-center gap-1 text-xs font-bold text-sky-400 hover:text-sky-300 bg-sky-950/60 border border-sky-900/60 px-3 py-2 rounded-xl transition cursor-pointer"
+                                className="inline-flex items-center gap-1 text-xs font-bold text-sky-400 hover:text-sky-300 bg-sky-950 border border-sky-800 px-3 py-2 rounded-xl transition-colors cursor-pointer"
                               >
                                 <X className="w-3.5 h-3.5" />
                                 <span>Clear Search</span>
@@ -5297,7 +5297,7 @@ export const POSView: React.FC<POSViewProps> = ({
               </table>
 
               {filteredProducts.length > visibleProducts.length && (
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-2 px-3 py-2.5 bg-slate-950/90 border-t border-slate-800 text-xs">
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-2 px-3 py-2.5 bg-slate-950 border-t border-slate-800 text-xs">
                   <span className="text-slate-400 font-mono text-[11px]">
                     Showing <span className="text-white font-bold">{visibleProducts.length}</span> of{' '}
                     <span className="text-sky-400 font-bold">{filteredProducts.length}</span> matching items
@@ -5306,7 +5306,7 @@ export const POSView: React.FC<POSViewProps> = ({
                     type="button"
                     id="btn-pos-show-more-results"
                     onClick={() => setVisibleResultsLimit((prev) => prev + SEARCH_RESULT_PAGE_SIZE)}
-                    className="w-full sm:w-auto px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 active:scale-95 text-white font-bold text-xs transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                    className="w-full sm:w-auto px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <span>
                       Show more ({Math.min(SEARCH_RESULT_PAGE_SIZE, filteredProducts.length - visibleProducts.length)} more)
@@ -5320,7 +5320,7 @@ export const POSView: React.FC<POSViewProps> = ({
             /* Product Cards Grid */
             <div ref={posItemListRef} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 items-stretch content-start min-w-0 lg:flex-1 lg:max-h-[calc(100vh-280px)] lg:overflow-y-auto lg:pr-1">
               {visibleProducts.length === 0 ? (
-                <div className="col-span-full py-10 text-center text-slate-500 bg-slate-950/40 rounded-2xl border border-dashed border-slate-800 p-6 space-y-3">
+                <div className="col-span-full py-10 text-center text-slate-500 bg-slate-900 rounded-2xl border border-dashed border-slate-800 p-6 space-y-3">
                   <Search className="w-7 h-7 text-slate-600 mx-auto" />
                   <p className="text-sm font-semibold text-slate-300">
                     {debouncedSearchTerm !== searchTerm
@@ -5337,7 +5337,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       <button
                         type="button"
                         onClick={() => openQuickAddProductModal(searchTerm.trim())}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 active:scale-95 text-white font-extrabold text-xs shadow-lg shadow-emerald-600/25 transition cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs transition-colors cursor-pointer"
                       >
                         <Plus className="w-4 h-4 shrink-0" />
                         <span>Add &quot;{searchTerm.trim()}&quot; to Inventory</span>
@@ -5347,7 +5347,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       <button
                         type="button"
                         onClick={handleClearSearch}
-                        className="inline-flex items-center gap-1 text-xs font-bold text-sky-400 hover:text-sky-300 bg-sky-950/60 border border-sky-900/60 px-3 py-2 rounded-xl transition cursor-pointer"
+                        className="inline-flex items-center gap-1 text-xs font-bold text-sky-400 hover:text-sky-300 bg-sky-950 border border-sky-800 px-3 py-2 rounded-xl transition-colors cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                         <span>Clear Search</span>
@@ -5382,7 +5382,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         type="button"
                         id="btn-pos-show-more-results-grid"
                         onClick={() => setVisibleResultsLimit((prev) => prev + SEARCH_RESULT_PAGE_SIZE)}
-                        className="w-full sm:w-auto px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 active:scale-95 text-white font-bold text-xs transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                        className="w-full sm:w-auto px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <span>
                           Show more ({Math.min(SEARCH_RESULT_PAGE_SIZE, filteredProducts.length - visibleProducts.length)} more)

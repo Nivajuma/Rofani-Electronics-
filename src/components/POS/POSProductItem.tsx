@@ -204,14 +204,14 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
   return (
     <div
       onClick={() => onAddToCart(p)}
-      className={`group relative flex flex-col justify-between min-w-0 overflow-hidden rounded-xl p-2.5 sm:p-3 border cursor-pointer transition-colors select-none ${
+      className={`group relative flex flex-col justify-between min-w-0 overflow-hidden rounded-xl p-2.5 sm:p-3 border cursor-pointer select-none ${
         isSelected
           ? 'bg-slate-800 border-sky-400'
           : isInCart
           ? 'bg-slate-800 border-emerald-500'
           : isOutOfStock
           ? 'bg-slate-900 border-slate-800 opacity-60'
-          : `bg-slate-800 hover:bg-slate-800/90 ${perf ? perf.cardBorder : 'border-slate-700 hover:border-slate-600'}`
+          : `bg-slate-800 hover:bg-slate-700 ${perf ? perf.cardBorder : 'border-slate-700 hover:border-slate-600'}`
       }`}
     >
       {isSelected ? (

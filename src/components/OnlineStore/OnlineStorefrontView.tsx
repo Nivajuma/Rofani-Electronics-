@@ -596,47 +596,53 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
           </div>
 
           {/* Product Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 items-stretch">
             {filteredProducts.map((p) => {
               const inCart = cart.find((i) => i.product.id === p.id);
               return (
                 <div
                   key={p.id}
-                  className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden hover:border-slate-700 transition flex flex-col justify-between group"
+                  className="relative bg-slate-800 border border-slate-700 rounded-2xl overflow-hidden hover:border-slate-600 flex flex-col justify-between min-w-0 group"
                 >
-                  <div className="p-4 space-y-2">
-                    <div className="aspect-video bg-slate-950 rounded-xl overflow-hidden flex items-center justify-center border border-slate-800 relative">
+                  <div className="p-4 space-y-2 min-w-0">
+                    <div className="aspect-video w-full bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center border border-slate-700 relative shrink-0">
                       {p.imageUrl ? (
-                        <img src={p.imageUrl} alt={p.name} className="w-full h-full object-cover" />
+                        <img
+                          src={p.imageUrl}
+                          alt={p.name}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-cover block"
+                        />
                       ) : (
                         <ShoppingBag className="w-8 h-8 text-slate-700" />
                       )}
-                      <span className="absolute top-2 right-2 bg-slate-900/90 backdrop-blur-sm text-slate-300 border border-slate-800 text-[10px] font-mono px-2 py-0.5 rounded-md">
+                      <span className="absolute top-2 right-2 bg-slate-900 text-slate-300 border border-slate-700 text-[10px] font-mono px-2 py-0.5 rounded-md">
                         {p.category}
                       </span>
                     </div>
 
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-100 group-hover:text-sky-400 transition line-clamp-1">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-slate-100 group-hover:text-sky-400 transition-colors line-clamp-1 break-words">
                         {p.name}
                       </h3>
                       {p.sizeCapacity && (
-                        <p className="text-[11px] text-slate-400 font-mono">{p.sizeCapacity}</p>
+                        <p className="text-[11px] text-slate-400 font-mono truncate">{p.sizeCapacity}</p>
                       )}
-                      <p className="text-xs text-slate-400 line-clamp-2 mt-1">{p.description}</p>
+                      <p className="text-xs text-slate-400 line-clamp-2 mt-1 break-words">{p.description}</p>
                     </div>
                   </div>
 
-                  <div className="p-4 bg-slate-950/60 border-t border-slate-800 flex items-center justify-between gap-2">
-                    <div>
+                  <div className="p-4 bg-slate-900 border-t border-slate-700 flex items-center justify-between gap-2 min-w-0">
+                    <div className="min-w-0">
                       <span className="text-[10px] text-slate-400 block font-medium">Online Price</span>
-                      <span className="text-sm font-extrabold text-sky-400 font-mono">
+                      <span className="text-sm font-extrabold text-sky-400 font-mono truncate block">
                         {formatMoney(p.sellingPrice, { showDecimals: true })}
                       </span>
                     </div>
 
                     {inCart ? (
-                      <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-xl p-1">
+                      <div className="flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-xl p-1 shrink-0">
                         <button
                           onClick={() => handleUpdateQuantity(p.id, inCart.quantity - 1)}
                           className="p-1 text-slate-300 hover:text-white"
@@ -654,10 +660,10 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           onClick={() => handleAddToCart(p)}
-                          className="bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold px-2.5 py-2 rounded-xl transition flex items-center gap-1 shadow-lg shadow-sky-600/20"
+                          className="bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold px-2.5 py-2 rounded-xl transition-colors flex items-center gap-1"
                         >
                           <Plus className="w-3.5 h-3.5" /> Cart
                         </button>

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Package,
   Plus,
@@ -18,6 +18,9 @@ import {
   Receipt,
   CreditCard,
   Wallet,
+  Scan,
+  ChevronDown,
+  X,
 } from 'lucide-react';
 import {
   PurchaseOrder,
@@ -29,9 +32,13 @@ import {
   User,
   CashTransaction,
   PaymentMethod,
+  PaymentBreakdown,
+  BusinessTypeId,
 } from '../../types';
 import { useCurrency } from '../../utils/currency';
 import { useItemSettings } from '../../utils/itemSettings';
+import { useShopFeatures } from '../../utils/shopFeatures';
+import { DEFAULT_BUSINESS_TYPE } from '../../utils/businessTypes';
 import { findDuplicateSupplier } from '../../utils/deduplicate';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -41,6 +48,8 @@ import {
   triggerNativeOrWhatsAppShare,
 } from '../../utils/useExportShareLock';
 import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
+import { AddEditProductModal } from './AddEditProductModal';
+import { BarcodeScannerModal } from '../POS/BarcodeScannerModal';
 
 type PurchasingSubTab = 'pos_list' | 'purchase_bills' | 'payment_out' | 'purchase_returns' | 'suppliers';
 
@@ -53,6 +62,8 @@ interface PurchasingViewProps {
   setSuppliers: React.Dispatch<React.SetStateAction<Supplier[]>>;
   products: Product[];
   setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
+  categories?: any[];
+  businessType?: BusinessTypeId;
   currentUser: User;
   activeStoreId?: string;
   onSavePurchaseOrder?: (order: PurchaseOrder, options?: { isReceiveStockUpdate?: boolean }) => void;
@@ -65,8 +76,11 @@ interface PurchasingViewProps {
     paymentMethod: PaymentMethod,
     reference?: string,
     notes?: string,
-    options?: { skipBalanceDeduction?: boolean }
+    options?: { skipBalanceDeduction?: boolean; sourceNameOverride?: string }
   ) => void;
+  onSaveProduct?: (product: Product) => void;
+  onSaveSupplier?: (supplier: Supplier) => void;
+  onOpenCategoryManager?: () => void;
 }
 
 export const PurchasingView: React.FC<PurchasingViewProps> = ({
@@ -78,6 +92,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   setSuppliers,
   products,
   setProducts,
+  categories = [],
+  businessType = DEFAULT_BUSINESS_TYPE,
   currentUser,
   activeStoreId,
   onSavePurchaseOrder,
@@ -85,12 +101,17 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   onProcessPurchaseReturn,
   onDeletePurchaseReturn,
   onRecordSupplierPayment,
+  onSaveProduct,
+  onSaveSupplier,
+  onOpenCategoryManager,
 }) => {
   const { symbol, formatMoney } = useCurrency();
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [downloadModalTarget, setDownloadModalTarget] = useState<'list' | 'po_details' | 'return_details' | null>(null);
   const [itemSettings] = useItemSettings(activeStoreId);
-  const showImageUI = itemSettings.enableProductImages;
+  const [shopFeatures] = useShopFeatures(activeStoreId);
+  const showImageUI = shopFeatures.enableProductImages && itemSettings.enableProductImages;
+  const showBarcodeUI = shopFeatures.enableBarcodeScanner;
   const autoZeroMargin = itemSettings.autoSetSellingPriceZeroMargin;
 
   const [subTab, setSubTab] = useState<PurchasingSubTab>('pos_list');
@@ -134,12 +155,22 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   const [retProductQueries, setRetProductQueries] = useState<{ [index: number]: string }>({});
   const [openRetProductDropdown, setOpenRetProductDropdown] = useState<number | null>(null);
 
-  // New PO / Purchase Bill Form State
+  // New PO / Direct Stock-In (Purchase Bill) Form State
   const [newPoSupplierId, setNewPoSupplierId] = useState('');
   const [newBillNumber, setNewBillNumber] = useState('');
   const [newBillPaymentStatus, setNewBillPaymentStatus] = useState<'Paid' | 'Partial' | 'Unpaid'>('Paid');
+  const [newPoPaymentStatus, setNewPoPaymentStatus] = useState<'Paid' | 'Partial' | 'Unpaid'>('Unpaid');
   const [newBillAmountPaid, setNewBillAmountPaid] = useState('');
-  const [newBillPaymentMethod, setNewBillPaymentMethod] = useState<PaymentMethod>('mpesa');
+  const [newBillPaymentMethod, setNewBillPaymentMethod] = useState<'cash' | 'mpesa' | 'cheque' | 'split'>('cash');
+  const [paymentRefCode, setPaymentRefCode] = useState('');
+  const [splitCashAmount, setSplitCashAmount] = useState('');
+  const [splitMpesaAmount, setSplitMpesaAmount] = useState('');
+  const lastEditedSplitRef = useRef<'cash' | 'mpesa'>('cash');
+  const splitCashRef = useRef(splitCashAmount);
+  const splitMpesaRef = useRef(splitMpesaAmount);
+  splitCashRef.current = splitCashAmount;
+  splitMpesaRef.current = splitMpesaAmount;
+  const [logCashOutflow, setLogCashOutflow] = useState<boolean>(true);
   const defaultFutureDate = new Date(Date.now() + 7 * 86400000);
   const [newPoExpectedDate, setNewPoExpectedDate] = useState(
     defaultFutureDate.toISOString().slice(0, 10)
@@ -170,6 +201,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   // Product Autocomplete Search States per Line Item
   const [productSearchQueries, setProductSearchQueries] = useState<{ [index: number]: string }>({});
   const [openProductDropdown, setOpenProductDropdown] = useState<number | null>(null);
+  const [isModalInputFocused, setIsModalInputFocused] = useState(false);
+  const modalBlurTimerRef = useRef<number | null>(null);
+  const modalScrollTimerRef = useRef<number | null>(null);
+
+  // Fast Entry Tools inside Create Stock-In / PO Modal (+ New Item & QR/Barcode Scanner)
+  const [showQuickAddProductModal, setShowQuickAddProductModal] = useState(false);
+  const [quickAddLineIndex, setQuickAddLineIndex] = useState<number | null>(null);
+  const [quickAddPrefill, setQuickAddPrefill] = useState<{
+    name: string;
+    costPrice?: number;
+    barcode?: string;
+  }>({ name: '' });
+  const [showBarcodeScannerModal, setShowBarcodeScannerModal] = useState(false);
+  const [scannerTargetLineIndex, setScannerTargetLineIndex] = useState<number | null>(null);
+  const [modalNotice, setModalNotice] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
 
   // On-the-fly Supplier Modal state
   const [showQuickSupplierModal, setShowQuickSupplierModal] = useState(false);
@@ -325,19 +371,300 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
   const handleRemovePoItemLine = (index: number) => {
     setPoItems((prev) => prev.filter((_, idx) => idx !== index));
+    setProductSearchQueries((prev) => {
+      const next: { [k: number]: string } = {};
+      Object.entries(prev).forEach(([kStr, v]) => {
+        const k = Number(kStr);
+        if (k < index) next[k] = v;
+        else if (k > index) next[k - 1] = v;
+      });
+      return next;
+    });
+    setOpenProductDropdown(null);
+  };
+
+  const lookupProductByCode = (codeRaw: string): Product | undefined => {
+    const norm = (s?: string) => (s || '').trim().toLowerCase();
+    const strip0 = (s?: string) => norm(s).replace(/^0+/, '');
+    let targetCode = norm(codeRaw);
+    if (!targetCode) return undefined;
+    try {
+      if (codeRaw.includes('itemAudit=')) {
+        const urlObj = new URL(codeRaw, window.location.origin);
+        const auditParam = urlObj.searchParams.get('itemAudit');
+        if (auditParam) targetCode = norm(auditParam);
+      }
+    } catch {}
+    return products.find((p) => {
+      const pId = norm(p.id);
+      const pCode = norm(p.barcode);
+      const pSku = norm(p.sku);
+      if (pId === targetCode || pCode === targetCode || pSku === targetCode) return true;
+      if (strip0(pCode) && strip0(pCode) === strip0(targetCode)) return true;
+      if (pCode.length === 12 && '0' + pCode === targetCode) return true;
+      if (targetCode.length === 12 && '0' + targetCode === pCode) return true;
+      return false;
+    });
+  };
+
+  const openQuickAddProductForLine = (lineIdx: number | null, overrideBarcode?: string) => {
+    const rawQuery = lineIdx !== null ? (productSearchQueries[lineIdx] || '').trim() : '';
+    const currentLineCost =
+      lineIdx !== null && poItems[lineIdx] && poItems[lineIdx].unitCost > 0
+        ? poItems[lineIdx].unitCost
+        : undefined;
+    setQuickAddLineIndex(lineIdx);
+    setQuickAddPrefill({
+      name: rawQuery,
+      costPrice: currentLineCost,
+      barcode: overrideBarcode,
+    });
+    setOpenProductDropdown(null);
+    setShowQuickAddProductModal(true);
+  };
+
+  const handleQuickProductSaved = (savedProd: Product) => {
+    if (onSaveProduct) {
+      onSaveProduct(savedProd);
+    } else {
+      setProducts((prev) => {
+        const exists = prev.some((p) => p.id === savedProd.id);
+        return exists ? prev.map((p) => (p.id === savedProd.id ? savedProd : p)) : [savedProd, ...prev];
+      });
+    }
+
+    const effectiveCost = savedProd.costPrice || savedProd.buyingPrice || 0;
+    if (quickAddLineIndex !== null && quickAddLineIndex < poItems.length) {
+      const targetIdx = quickAddLineIndex;
+      setPoItems((prev) =>
+        prev.map((line, i) =>
+          i === targetIdx
+            ? {
+                ...line,
+                productId: savedProd.id,
+                unitCost: effectiveCost > 0 ? effectiveCost : line.unitCost,
+              }
+            : line
+        )
+      );
+      setProductSearchQueries((prev) => ({ ...prev, [targetIdx]: savedProd.name }));
+    } else {
+      const newIdx = poItems.length;
+      setPoItems((prev) => [
+        ...prev,
+        {
+          productId: savedProd.id,
+          quantityOrdered: 1,
+          unitCost: effectiveCost > 0 ? effectiveCost : 0,
+        },
+      ]);
+      setProductSearchQueries((prev) => ({ ...prev, [newIdx]: savedProd.name }));
+    }
+    setOpenProductDropdown(null);
+    setShowQuickAddProductModal(false);
+    setModalNotice({
+      type: 'success',
+      text: `Created "${savedProd.name}" in catalog and added to line items.`,
+    });
+  };
+
+  const handleScanCodeInCreateModal = (rawCode: string) => {
+    const cleanCode = rawCode.trim();
+    if (!cleanCode) return;
+    const matched = lookupProductByCode(cleanCode);
+
+    if (matched) {
+      const matchedCost = matched.costPrice || matched.buyingPrice || 0;
+      if (scannerTargetLineIndex !== null && scannerTargetLineIndex < poItems.length) {
+        const targetIdx = scannerTargetLineIndex;
+        setPoItems((prev) =>
+          prev.map((line, i) =>
+            i === targetIdx
+              ? {
+                  ...line,
+                  productId: matched.id,
+                  unitCost: matchedCost > 0 ? matchedCost : line.unitCost,
+                }
+              : line
+          )
+        );
+        setProductSearchQueries((prev) => ({ ...prev, [targetIdx]: matched.name }));
+        setShowBarcodeScannerModal(false);
+        setScannerTargetLineIndex(null);
+      } else {
+        const existingIdx = poItems.findIndex((l) => l.productId === matched.id);
+        if (existingIdx > -1) {
+          setPoItems((prev) =>
+            prev.map((line, i) =>
+              i === existingIdx ? { ...line, quantityOrdered: line.quantityOrdered + 1 } : line
+            )
+          );
+        } else {
+          const newIdx = poItems.length;
+          setPoItems((prev) => [
+            ...prev,
+            {
+              productId: matched.id,
+              quantityOrdered: 1,
+              unitCost: matchedCost,
+            },
+          ]);
+          setProductSearchQueries((prev) => ({ ...prev, [newIdx]: matched.name }));
+        }
+      }
+      setModalNotice({
+        type: 'success',
+        text: `Scanned "${matched.name}" (${matched.sku}) — added to items.`,
+      });
+      return;
+    }
+
+    // Code not in catalog: open + New quick-create pre-filled with scanned barcode
+    const targetIdx = scannerTargetLineIndex;
+    setShowBarcodeScannerModal(false);
+    setScannerTargetLineIndex(null);
+    openQuickAddProductForLine(targetIdx, cleanCode);
+    setModalNotice({
+      type: 'info',
+      text: `Code "${cleanCode}" is not in catalog yet — pre-filled "+ New" item form.`,
+    });
+  };
+
+  const modalTotalCost = useMemo(
+    () => poItems.reduce((sum, line) => sum + line.quantityOrdered * line.unitCost, 0),
+    [poItems]
+  );
+  const activeModalPaymentStatus = createMode === 'bill' ? newBillPaymentStatus : newPoPaymentStatus;
+  const effectiveModalPaidTotal = useMemo(() => {
+    if (activeModalPaymentStatus === 'Paid') return modalTotalCost;
+    if (activeModalPaymentStatus === 'Partial') {
+      return Math.min(modalTotalCost, Math.max(0, Number(newBillAmountPaid) || 0));
+    }
+    return 0;
+  }, [activeModalPaymentStatus, modalTotalCost, newBillAmountPaid]);
+
+  useEffect(() => {
+    if (newBillPaymentMethod !== 'split' || activeModalPaymentStatus === 'Unpaid') return;
+    const total = Math.max(0, Math.round(effectiveModalPaidTotal * 100) / 100);
+    if (lastEditedSplitRef.current === 'mpesa') {
+      const mpesa = Math.min(total, Math.max(0, Number(splitMpesaRef.current) || 0));
+      const cash = Math.max(0, Math.round((total - mpesa) * 100) / 100);
+      setSplitMpesaAmount(String(mpesa));
+      setSplitCashAmount(String(cash));
+    } else {
+      const cash = Math.min(total, Math.max(0, Number(splitCashRef.current) || 0));
+      const mpesa = Math.max(0, Math.round((total - cash) * 100) / 100);
+      setSplitCashAmount(String(cash));
+      setSplitMpesaAmount(String(mpesa));
+    }
+  }, [effectiveModalPaidTotal, newBillPaymentMethod, activeModalPaymentStatus]);
+
+  const handlePaymentModeChange = (mode: 'cash' | 'mpesa' | 'cheque' | 'split') => {
+    setNewBillPaymentMethod(mode);
+    if (mode === 'split') {
+      const total = Math.max(0, Math.round(effectiveModalPaidTotal * 100) / 100);
+      const halfCash = total > 0 ? Math.round((total / 2) * 100) / 100 : 0;
+      const halfMpesa = total > 0 ? Math.max(0, Math.round((total - halfCash) * 100) / 100) : 0;
+      lastEditedSplitRef.current = 'cash';
+      setSplitCashAmount(String(halfCash));
+      setSplitMpesaAmount(String(halfMpesa));
+    }
+  };
+
+  const handleSplitCashChange = (val: string) => {
+    lastEditedSplitRef.current = 'cash';
+    const total = Math.max(0, Math.round(effectiveModalPaidTotal * 100) / 100);
+    if (val === '') {
+      setSplitCashAmount('');
+      setSplitMpesaAmount(String(total));
+      return;
+    }
+    const parsed = Math.max(0, Number(val) || 0);
+    if (parsed > total) {
+      setSplitCashAmount(String(total));
+      setSplitMpesaAmount('0');
+    } else {
+      setSplitCashAmount(val);
+      setSplitMpesaAmount(String(Math.max(0, Math.round((total - parsed) * 100) / 100)));
+    }
+  };
+
+  const handleSplitMpesaChange = (val: string) => {
+    lastEditedSplitRef.current = 'mpesa';
+    const total = Math.max(0, Math.round(effectiveModalPaidTotal * 100) / 100);
+    if (val === '') {
+      setSplitMpesaAmount('');
+      setSplitCashAmount(String(total));
+      return;
+    }
+    const parsed = Math.max(0, Number(val) || 0);
+    if (parsed > total) {
+      setSplitMpesaAmount(String(total));
+      setSplitCashAmount('0');
+    } else {
+      setSplitMpesaAmount(val);
+      setSplitCashAmount(String(Math.max(0, Math.round((total - parsed) * 100) / 100)));
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (modalBlurTimerRef.current) window.clearTimeout(modalBlurTimerRef.current);
+      if (modalScrollTimerRef.current) window.clearTimeout(modalScrollTimerRef.current);
+    };
+  }, []);
+
+  const handleModalInputFocus = (el: HTMLElement | null, closeDropdown = false) => {
+    if (modalBlurTimerRef.current) {
+      window.clearTimeout(modalBlurTimerRef.current);
+      modalBlurTimerRef.current = null;
+    }
+    if (closeDropdown) {
+      setOpenProductDropdown(null);
+    }
+    setIsModalInputFocused(true);
+    if (!el) return;
+    if (modalScrollTimerRef.current) {
+      window.clearTimeout(modalScrollTimerRef.current);
+    }
+    window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    modalScrollTimerRef.current = window.setTimeout(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 220);
+  };
+
+  const handleModalInputBlur = () => {
+    if (modalBlurTimerRef.current) {
+      window.clearTimeout(modalBlurTimerRef.current);
+    }
+    modalBlurTimerRef.current = window.setTimeout(() => {
+      setIsModalInputFocused(false);
+    }, 160);
   };
 
   const openCreateModal = (mode: 'po' | 'bill') => {
     setFormBannerError(null);
+    setModalNotice(null);
     setCreateMode(mode);
+    setNewPoSupplierId('');
     setNewBillNumber(
       mode === 'bill'
         ? `BILL-${new Date().getFullYear()}-${String(purchaseBills.length + 101).padStart(3, '0')}`
         : ''
     );
     setNewBillPaymentStatus('Paid');
+    setNewPoPaymentStatus('Unpaid');
     setNewBillAmountPaid('');
-    setNewBillPaymentMethod('mpesa');
+    setNewBillPaymentMethod('cash');
+    setPaymentRefCode('');
+    setSplitCashAmount('');
+    setSplitMpesaAmount('');
+    lastEditedSplitRef.current = 'cash';
+    setLogCashOutflow(true);
+    setOpenProductDropdown(null);
+    setIsModalInputFocused(false);
     setPoItems(
       products.length > 0
         ? [
@@ -353,21 +680,28 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setShowCreatePoModal(true);
   };
 
-  // Submit New Purchase Order OR Purchase Bill
+  const persistSupplierUpdate = (updatedSup: Supplier) => {
+    if (onSaveSupplier) {
+      onSaveSupplier(updatedSup);
+    } else {
+      setSuppliers((prev) => {
+        const exists = prev.some((s) => s.id === updatedSup.id);
+        return exists ? prev.map((s) => (s.id === updatedSup.id ? updatedSup : s)) : [updatedSup, ...prev];
+      });
+    }
+  };
+
+  // Submit New Purchase Order OR Direct Stock-In (Purchase Bill)
   const handleSaveNewPO = (e: React.FormEvent) => {
     e.preventDefault();
     setFormBannerError(null);
-    if (!newPoSupplierId) {
-      setFormBannerError('Please select a supplier before saving.');
-      return;
-    }
-    if (poItems.length === 0) {
-      setFormBannerError('Please add at least one product line item.');
-      return;
-    }
+    setModalNotice(null);
+    const isBill = createMode === 'bill';
 
-    const supplier = suppliers.find((s) => s.id === newPoSupplierId);
-    const supplierName = supplier ? supplier.name : 'Unknown Supplier';
+    if (poItems.length === 0) {
+      setModalNotice({ type: 'error', text: 'Please add at least one product line item.' });
+      return;
+    }
 
     const orderItems: PurchaseOrderItem[] = poItems.map((line) => {
       const prod = products.find((p) => p.id === line.productId);
@@ -377,43 +711,95 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
         sku: prod ? prod.sku : 'SKU-GEN',
         imageUrl: prod ? prod.imageUrl : undefined,
         quantityOrdered: line.quantityOrdered,
-        quantityReceived: createMode === 'bill' ? line.quantityOrdered : 0,
+        quantityReceived: isBill ? line.quantityOrdered : 0,
         unitCost: line.unitCost,
         totalCost: line.quantityOrdered * line.unitCost,
       };
     });
 
     const totalCost = orderItems.reduce((sum, item) => sum + item.totalCost, 0);
+    const activeStatus = isBill ? newBillPaymentStatus : newPoPaymentStatus;
+    const amountPaid =
+      activeStatus === 'Paid'
+        ? totalCost
+        : activeStatus === 'Partial'
+        ? Math.min(totalCost, Math.max(0, Number(newBillAmountPaid) || 0))
+        : 0;
+    const balanceDue = Math.max(0, totalCost - amountPaid);
+
+    if (!isBill && !newPoSupplierId) {
+      setModalNotice({
+        type: 'error',
+        text: 'Please select a supplier before submitting a Purchase Order.',
+      });
+      return;
+    }
+
+    if (isBill && balanceDue > 0 && !newPoSupplierId) {
+      setModalNotice({
+        type: 'error',
+        text: 'Please select a supplier for Credit / Unpaid or Partial purchases so payables can be tracked.',
+      });
+      return;
+    }
+
+    const supplier = newPoSupplierId ? suppliers.find((s) => s.id === newPoSupplierId) : undefined;
+    const effectiveSupplierId = supplier ? supplier.id : 'walk-in-cash-supplier';
+    const effectiveSupplierName = supplier ? supplier.name : 'Walk-in / Direct Cash Purchase';
+    const finalPaymentStatus: 'Paid' | 'Partial' | 'Unpaid' =
+      balanceDue <= 0 ? 'Paid' : amountPaid > 0 ? 'Partial' : 'Unpaid';
+    const shouldLogOutflow = amountPaid > 0 && logCashOutflow;
+    const trimmedRef = paymentRefCode.trim();
+    const isSplit = amountPaid > 0 && newBillPaymentMethod === 'split';
+    const rawSplitCash = Math.max(0, Number(splitCashAmount) || 0);
+    const rawSplitMpesa = Math.max(0, Number(splitMpesaAmount) || 0);
+    const splitCashFinal = isSplit ? Math.min(amountPaid, rawSplitCash) : 0;
+    const splitMpesaFinal = isSplit
+      ? Math.max(0, Math.round((amountPaid - splitCashFinal) * 100) / 100)
+      : 0;
+    const paymentBreakdowns: PaymentBreakdown[] | undefined = isSplit
+      ? [
+          ...(splitCashFinal > 0 ? [{ method: 'cash' as PaymentMethod, amount: splitCashFinal }] : []),
+          ...(splitMpesaFinal > 0
+            ? [
+                {
+                  method: 'mpesa' as PaymentMethod,
+                  amount: splitMpesaFinal,
+                  ...(trimmedRef ? { reference: trimmedRef } : {}),
+                },
+              ]
+            : []),
+        ]
+      : undefined;
+    if (isSplit && paymentBreakdowns && paymentBreakdowns.length === 0 && rawSplitMpesa > 0) {
+      paymentBreakdowns.push({ method: 'mpesa', amount: amountPaid });
+    }
+
     const nowIso = new Date().toISOString();
-    const isBill = createMode === 'bill';
     const docNum = isBill
       ? newBillNumber.trim() || `BILL-${new Date().getFullYear()}-${String(purchaseBills.length + 101).padStart(3, '0')}`
       : `PO-${new Date().getFullYear()}-${String(regularPOs.length + 101).padStart(3, '0')}`;
-
-    const amountPaid = isBill
-      ? newBillPaymentStatus === 'Paid'
-        ? totalCost
-        : newBillPaymentStatus === 'Partial'
-        ? Math.min(totalCost, Math.max(0, Number(newBillAmountPaid) || 0))
-        : 0
-      : 0;
-    const balanceDue = Math.max(0, totalCost - amountPaid);
 
     const newPO: PurchaseOrder = {
       id: `${isBill ? 'bill' : 'po'}-${Date.now()}`,
       poNumber: docNum,
       ...(isBill ? { billNumber: docNum, recordType: 'bill' as const } : { recordType: 'po' as const }),
-      supplierId: newPoSupplierId,
-      supplierName,
+      supplierId: effectiveSupplierId,
+      supplierName: effectiveSupplierName,
       orderDate: nowIso.slice(0, 10),
       expectedDeliveryDate: newPoExpectedDate,
       status: isBill ? 'Received' : 'Pending',
+      paymentStatus: finalPaymentStatus,
+      amountPaid,
+      balanceDue,
+      ...(amountPaid > 0 ? { paymentMethod: newBillPaymentMethod } : {}),
+      ...(amountPaid > 0 && trimmedRef && (newBillPaymentMethod === 'mpesa' || newBillPaymentMethod === 'cheque')
+        ? { paymentReference: trimmedRef }
+        : {}),
+      ...(paymentBreakdowns && paymentBreakdowns.length > 0 ? { paymentBreakdowns } : {}),
+      loggedCashOutflow: shouldLogOutflow,
       ...(isBill
         ? {
-            paymentStatus: balanceDue <= 0 ? 'Paid' : amountPaid > 0 ? 'Partial' : 'Unpaid',
-            amountPaid,
-            balanceDue,
-            paymentMethod: newBillPaymentMethod,
             receivedAt: nowIso,
             receivedBy: currentUser.name,
           }
@@ -450,52 +836,79 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       }
     }
 
-    if (isBill && balanceDue > 0) {
-      setSuppliers((prev) =>
-        prev.map((s) =>
-          s.id === newPoSupplierId
-            ? {
-                ...s,
-                currentBalanceDue: (s.currentBalanceDue || 0) + balanceDue,
-                totalSuppliedValue: (s.totalSuppliedValue || 0) + totalCost,
-                updatedAt: nowIso,
-              }
-            : s
-        )
-      );
-    } else if (isBill) {
-      setSuppliers((prev) =>
-        prev.map((s) =>
-          s.id === newPoSupplierId
-            ? {
-                ...s,
-                totalSuppliedValue: (s.totalSuppliedValue || 0) + totalCost,
-                updatedAt: nowIso,
-              }
-            : s
-        )
-      );
+    // Update registered supplier ledger safely:
+    // - Direct Paid purchases or Paid-on-Order POs NEVER create debt in Suppliers Manager (balanceDue === 0)
+    // - Unpaid/Partial POs do not add debt until received (handled in executeMarkAsReceived)
+    if (supplier) {
+      if (isBill) {
+        persistSupplierUpdate({
+          ...supplier,
+          currentBalanceDue: (supplier.currentBalanceDue || 0) + balanceDue,
+          totalSuppliedValue: (supplier.totalSuppliedValue || 0) + totalCost,
+          updatedAt: nowIso,
+        });
+      } else if (finalPaymentStatus === 'Paid') {
+        persistSupplierUpdate({
+          ...supplier,
+          totalSuppliedValue: (supplier.totalSuppliedValue || 0) + totalCost,
+          updatedAt: nowIso,
+        });
+      }
     }
 
-    if (isBill && amountPaid > 0 && onRecordSupplierPayment) {
-      onRecordSupplierPayment(
-        newPoSupplierId,
-        amountPaid,
-        newBillPaymentMethod,
-        docNum,
-        `Purchase Bill ${docNum} upfront settlement`,
-        { skipBalanceDeduction: true }
-      );
+    if (shouldLogOutflow && onRecordSupplierPayment) {
+      const baseDesc = isBill
+        ? `Direct Stock-In ${docNum}${supplier ? ` (${supplier.name})` : ' (Walk-in Cash)'}`
+        : `Purchase Order ${docNum} paid directly on order (${effectiveSupplierName})`;
+
+      if (isSplit) {
+        if (splitCashFinal > 0) {
+          onRecordSupplierPayment(
+            effectiveSupplierId,
+            splitCashFinal,
+            'cash',
+            docNum,
+            `${baseDesc} [Split: Cash]`,
+            { skipBalanceDeduction: true, sourceNameOverride: effectiveSupplierName }
+          );
+        }
+        if (splitMpesaFinal > 0) {
+          onRecordSupplierPayment(
+            effectiveSupplierId,
+            splitMpesaFinal,
+            'mpesa',
+            trimmedRef || docNum,
+            `${baseDesc} [Split: M-Pesa]`,
+            { skipBalanceDeduction: true, sourceNameOverride: effectiveSupplierName }
+          );
+        }
+      } else {
+        onRecordSupplierPayment(
+          effectiveSupplierId,
+          amountPaid,
+          newBillPaymentMethod as PaymentMethod,
+          trimmedRef || docNum,
+          baseDesc,
+          {
+            skipBalanceDeduction: true,
+            sourceNameOverride: effectiveSupplierName,
+          }
+        );
+      }
     }
 
     setShowCreatePoModal(false);
     setNewPoSupplierId('');
     setPoItems([]);
     setNewPoNotes('');
+    setPaymentRefCode('');
+    setSplitCashAmount('');
+    setSplitMpesaAmount('');
+    setModalNotice(null);
     setStatusFeedback(
       isBill
-        ? `Purchase Bill ${docNum} saved & synced ${orderItems.length} item(s) to inventory.`
-        : `Purchase Order ${docNum} created.`
+        ? `Stock-In ${docNum} saved (${finalPaymentStatus === 'Paid' ? 'Paid Directly' : finalPaymentStatus}) & synced ${orderItems.length} item(s) to inventory.`
+        : `Purchase Order ${docNum} created (${finalPaymentStatus === 'Paid' ? 'Paid Directly on Order' : finalPaymentStatus === 'Partial' ? 'Partial Payment on Order' : 'Unpaid / Supplier Credit'}).`
     );
   };
 
@@ -532,6 +945,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
         })
       );
       setPurchaseOrders((prev) => prev.map((item) => (item.id === po.id ? updatedOrder : item)));
+    }
+
+    // Only add payable debt on receipt if the PO was Unpaid / Partial (NEVER for Paid Directly on Order)
+    const unpaidOnPo =
+      po.paymentStatus === 'Paid' ? 0 : Math.max(0, po.balanceDue ?? po.totalCost ?? 0);
+    if (po.supplierId && po.supplierId !== 'walk-in-cash-supplier') {
+      const targetSupplier = suppliers.find((s) => s.id === po.supplierId);
+      if (targetSupplier && unpaidOnPo > 0) {
+        persistSupplierUpdate({
+          ...targetSupplier,
+          currentBalanceDue: (targetSupplier.currentBalanceDue || 0) + unpaidOnPo,
+          totalSuppliedValue: (targetSupplier.totalSuppliedValue || 0) + (po.totalCost || 0),
+          updatedAt: nowIso,
+        });
+      }
     }
 
     if (selectedPoDetails && selectedPoDetails.id === po.id) {
@@ -786,9 +1214,14 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       currentBalanceDue: 0,
       paymentTerms: 'Net 30 Days',
       createdAt: new Date().toISOString().slice(0, 10),
+      updatedAt: new Date().toISOString(),
     };
 
-    setSuppliers((prev) => [newSup, ...prev]);
+    if (onSaveSupplier) {
+      onSaveSupplier(newSup);
+    } else {
+      setSuppliers((prev) => [newSup, ...prev]);
+    }
     setNewPoSupplierId(newSup.id);
     setShowQuickSupplierModal(false);
     setQuickSupName('');
@@ -1039,13 +1472,13 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400 uppercase tracking-wider mb-1">
             <Truck className="w-4 h-4" />
-            <span>Supply Chain & Purchasing</span>
+            <span>Stock-Ins &amp; Orders</span>
           </div>
           <h1 className="text-2xl font-bold text-white tracking-tight">
-            Purchase Bills, Orders, Payment-Out & Debit Notes
+            Stock-Ins, Purchase Orders, Payment-Out &amp; Debit Notes
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            Record supplier bills, track purchase orders, issue debit note returns, and settle payables.
+            Record direct purchases (+ Add Stock-Ins), order from suppliers (+ Order From Supplier), issue debit notes, and settle payables.
           </p>
         </div>
 
@@ -1060,7 +1493,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
             className="flex items-center gap-1.5 px-3.5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-xl shadow transition-all text-xs cursor-pointer"
           >
             <Receipt className="w-4 h-4" />
-            <span>+ Purchase Bill</span>
+            <span>+ Add Stock-Ins</span>
           </button>
           <button
             type="button"
@@ -1088,7 +1521,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
             className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl shadow-lg transition-all text-xs cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Create Purchase Order</span>
+            <span>+ Order From Supplier</span>
           </button>
         </div>
       </div>
@@ -1112,7 +1545,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
         <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-lg">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400 uppercase">Received Stock & Bills</span>
+            <span className="text-xs font-medium text-slate-400 uppercase">Received Stock &amp; Bills</span>
             <span className="p-2 bg-emerald-500/10 text-emerald-400 rounded-xl">
               <CheckCircle className="w-4 h-4" />
             </span>
@@ -1121,7 +1554,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
             {formatMoney(totalReceivedValue)}
           </div>
           <p className="text-xs text-emerald-400 mt-1">
-            {purchaseBills.length} direct bill(s) synced
+            {purchaseBills.length} direct stock-in(s) synced
           </p>
         </div>
 
@@ -1161,7 +1594,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: 'pos_list' as const, label: `Purchase Orders (${regularPOs.length})` },
-            { id: 'purchase_bills' as const, label: `Purchase Bills (${purchaseBills.length})` },
+            { id: 'purchase_bills' as const, label: `Stock-Ins / Bills (${purchaseBills.length})` },
             { id: 'payment_out' as const, label: `Payment - Out (${supplierPayOuts.length})` },
             { id: 'purchase_returns' as const, label: `Purchase Return / Debit Note (${purchaseReturns.length})` },
             { id: 'suppliers' as const, label: `Suppliers (${suppliers.length})` },
@@ -1216,7 +1649,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               <Package className="w-12 h-12 text-slate-600 mx-auto mb-3" />
               <h3 className="text-lg font-medium text-white">No Purchase Orders Found</h3>
               <p className="text-sm text-slate-400 mt-1">
-                Create a purchase order to start tracking supplier restock inflows.
+                Place an order from a supplier to start tracking restock inflows.
               </p>
             </div>
           ) : (
@@ -1229,6 +1662,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                     <th className="py-3 px-4">Order Date</th>
                     <th className="py-3 px-4">Expected Delivery</th>
                     <th className="py-3 px-4">Total Cost</th>
+                    <th className="py-3 px-4">Payment</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
@@ -1237,6 +1671,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                   {filteredPOs.map((po) => {
                     const isReceived = po.status === 'Received';
                     const isCancelled = po.status === 'Cancelled';
+                    const poPaidStatus = po.paymentStatus || 'Unpaid';
+                    const poBal = po.balanceDue ?? (poPaidStatus === 'Paid' ? 0 : po.totalCost);
                     return (
                       <tr key={po.id} className="hover:bg-slate-800/40 transition-colors">
                         <td className="py-3 px-4 font-mono font-medium text-white">{po.poNumber}</td>
@@ -1248,7 +1684,20 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                         </td>
                         <td className="py-3 px-4">
                           <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium ${
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                              poPaidStatus === 'Paid'
+                                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                : poPaidStatus === 'Partial'
+                                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                : 'bg-slate-800 text-slate-300 border border-slate-700'
+                            }`}
+                          >
+                            {poPaidStatus === 'Paid' ? 'Paid Directly' : poPaidStatus === 'Partial' ? 'Partial' : 'Credit / Unpaid'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium ${
                               isReceived
                                 ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
                                 : isCancelled
@@ -1281,6 +1730,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                 <span>Receive</span>
                               </button>
                             )}
+                            {isReceived && poBal > 0 && poPaidStatus !== 'Paid' && po.supplierId !== 'walk-in-cash-supplier' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPayOutSupplierId(po.supplierId);
+                                  setPayOutBillId(po.id);
+                                  setPayOutAmount(String(poBal));
+                                  setPayOutRef(po.poNumber);
+                                  setShowPaymentOutModal(true);
+                                }}
+                                className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                              >
+                                Pay Out
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleDeletePO(po)}
@@ -1306,16 +1770,16 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           {filteredBills.length === 0 ? (
             <div className="p-12 text-center">
               <Receipt className="w-12 h-12 text-slate-600 mx-auto mb-3" />
-              <h3 className="text-lg font-medium text-white">No Purchase Bills Recorded</h3>
+              <h3 className="text-lg font-medium text-white">No Direct Stock-Ins / Bills Recorded</h3>
               <p className="text-sm text-slate-400 mt-1">
-                Record direct supplier invoices to receive stock immediately and track unpaid balances.
+                Record direct cash, M-Pesa, bank, or credit supplier purchases to receive stock immediately.
               </p>
               <button
                 type="button"
                 onClick={() => openCreateModal('bill')}
                 className="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
               >
-                + Record Purchase Bill
+                + Add Stock-Ins
               </button>
             </div>
           ) : (
@@ -1651,50 +2115,98 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
         </div>
       )}
 
-      {/* CREATE PURCHASE ORDER OR PURCHASE BILL MODAL */}
+      {/* CREATE STOCK-IN (DIRECT PURCHASE) OR ORDER FROM SUPPLIER (PO) MODAL */}
       {showCreatePoModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 pb-20">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80">
+          <div
+            className={`bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-3xl max-h-[92vh] overflow-y-auto shadow-2xl p-5 sm:p-6 ${
+              isModalInputFocused || openProductDropdown !== null ? 'pb-48' : 'pb-20'
+            }`}
+          >
+            <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-5">
               <div>
-                <h2 className="text-xl font-bold text-white">
-                  {createMode === 'bill' ? 'Record Supplier Purchase Bill' : 'Create Purchase Order'}
-                </h2>
-                <p className="text-xs text-slate-400">
+                <h2 className="text-lg sm:text-xl font-bold text-white">
                   {createMode === 'bill'
-                    ? 'Receive stock immediately with invoice/payment status.'
-                    : 'Order inventory items from registered suppliers.'}
+                    ? 'Add Stock-Ins (Direct Supplier Purchase)'
+                    : 'Order From Supplier (Purchase Order)'}
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {createMode === 'bill'
+                    ? 'Receive stock immediately — paid directly via Cash/M-Pesa/Bank or on supplier credit.'
+                    : 'Place a purchase order with a supplier — on credit or paid directly on order.'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowCreatePoModal(false)}
+                onClick={() => {
+                  setOpenProductDropdown(null);
+                  setIsModalInputFocused(false);
+                  setShowCreatePoModal(false);
+                }}
                 className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                aria-label="Close modal"
               >
                 ✕
               </button>
             </div>
 
+            {modalNotice && (
+              <div
+                className={`mb-4 flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-medium ${
+                  modalNotice.type === 'error'
+                    ? 'bg-rose-950/75 border-rose-500/50 text-rose-200'
+                    : modalNotice.type === 'info'
+                    ? 'bg-sky-950/75 border-sky-500/50 text-sky-200'
+                    : 'bg-emerald-950/75 border-emerald-500/50 text-emerald-200'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {modalNotice.type === 'error' ? (
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  ) : (
+                    <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                  )}
+                  <span className="truncate">{modalNotice.text}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalNotice(null)}
+                  className="text-slate-400 hover:text-white px-1 cursor-pointer shrink-0"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
             <form onSubmit={handleSaveNewPO} className="space-y-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Select Supplier *
+                    {createMode === 'bill'
+                      ? 'Supplier (Optional for Walk-in Cash Purchases)'
+                      : 'Select Supplier *'}
                   </label>
                   <div className="flex items-center gap-2">
-                    <select
-                      value={newPoSupplierId}
-                      onChange={(e) => setNewPoSupplierId(e.target.value)}
-                      required
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
-                    >
-                      <option value="">-- Choose Supplier --</option>
-                      {suppliers.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.phone})
+                    <div className="relative flex-1">
+                      <select
+                        value={newPoSupplierId}
+                        onChange={(e) => setNewPoSupplierId(e.target.value)}
+                        required={createMode === 'po'}
+                        className="w-full appearance-none bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 pr-9 text-sm text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
+                      >
+                        <option value="">
+                          {createMode === 'bill'
+                            ? 'Walk-in / Direct Cash Purchase (No Supplier)'
+                            : '-- Choose Supplier --'}
                         </option>
-                      ))}
-                    </select>
+                        {suppliers.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({s.phone})
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
+                    </div>
                     <button
                       type="button"
                       onClick={() => setShowQuickSupplierModal(true)}
@@ -1708,13 +2220,12 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 {createMode === 'bill' ? (
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1">
-                      Supplier Bill / Invoice Number *
+                      Stock-In / Bill Reference #
                     </label>
                     <input
                       type="text"
                       value={newBillNumber}
                       onChange={(e) => setNewBillNumber(e.target.value)}
-                      required
                       placeholder="BILL-2026-101"
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 font-mono"
                     />
@@ -1779,70 +2290,229 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 )}
               </div>
 
-              {createMode === 'bill' && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-950/70 p-3 rounded-xl border border-slate-800">
+              {/* Sleek Payment Status & Method Card (Direct Stock-Ins & Purchase Orders) */}
+              <div className="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                      Payment Status
-                    </label>
-                    <select
-                      value={newBillPaymentStatus}
-                      onChange={(e) => setNewBillPaymentStatus(e.target.value as any)}
-                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-white"
-                    >
-                      <option value="Paid">Paid in Full</option>
-                      <option value="Partial">Partial Payment</option>
-                      <option value="Unpaid">Credit / Unpaid</option>
-                    </select>
+                    <span className="text-xs font-semibold text-slate-200 block">
+                      Payment Status &amp; Method
+                    </span>
+                    {createMode === 'po' && (
+                      <span className="text-[11px] text-slate-400">
+                        Paid upfront orders never create fake debt in Suppliers Manager.
+                      </span>
+                    )}
                   </div>
-                  {newBillPaymentStatus === 'Partial' && (
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                        Amount Paid ({symbol})
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={newBillAmountPaid}
-                        onChange={(e) => setNewBillAmountPaid(e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-white tabular-nums"
-                      />
-                    </div>
-                  )}
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                      Payment Method
-                    </label>
-                    <select
-                      value={newBillPaymentMethod}
-                      onChange={(e) => setNewBillPaymentMethod(e.target.value as PaymentMethod)}
-                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-white"
-                    >
-                      <option value="mpesa">M-Pesa</option>
-                      <option value="cash">Cash</option>
-                      <option value="cheque">Cheque / Bank</option>
-                    </select>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      createMode === 'bill'
+                        ? ([
+                            { id: 'Paid', label: 'Paid Directly' },
+                            { id: 'Partial', label: 'Partial' },
+                            { id: 'Unpaid', label: 'Credit / Unpaid' },
+                          ] as const)
+                        : ([
+                            { id: 'Paid', label: 'Paid Directly on Order' },
+                            { id: 'Partial', label: 'Partial' },
+                            { id: 'Unpaid', label: 'Credit / Unpaid' },
+                          ] as const)
+                    ).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() =>
+                          createMode === 'bill'
+                            ? setNewBillPaymentStatus(st.id)
+                            : setNewPoPaymentStatus(st.id)
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                          activeModalPaymentStatus === st.id
+                            ? st.id === 'Paid'
+                              ? 'bg-emerald-600 border-emerald-500 text-white'
+                              : st.id === 'Partial'
+                              ? 'bg-amber-600 border-amber-500 text-white'
+                              : 'bg-rose-600 border-rose-500 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              )}
 
-              {/* Order Line Items */}
+                {activeModalPaymentStatus !== 'Unpaid' && (
+                  <div className="space-y-3 pt-2 border-t border-slate-800/80">
+                    {activeModalPaymentStatus === 'Partial' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">
+                            Amount Paid Now ({symbol})
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={newBillAmountPaid}
+                            onChange={(e) => setNewBillAmountPaid(e.target.value)}
+                            placeholder="Enter amount paid..."
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white tabular-nums focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                        <div className="flex flex-col justify-end">
+                          <div className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm flex items-center justify-between">
+                            <span className="text-xs text-slate-400">Balance Due (Credit):</span>
+                            <span className="font-bold text-amber-400 tabular-nums">
+                              {formatMoney(Math.max(0, modalTotalCost - (Number(newBillAmountPaid) || 0)))}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1">
+                        Mode of Payment
+                      </label>
+                      <div className="relative">
+                        <select
+                          value={newBillPaymentMethod}
+                          onChange={(e) =>
+                            handlePaymentModeChange(
+                              e.target.value as 'cash' | 'mpesa' | 'cheque' | 'split'
+                            )
+                          }
+                          className="w-full appearance-none bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 pr-9 text-sm text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
+                        >
+                          <option value="cash">Cash (Till / Drawer)</option>
+                          <option value="mpesa">M-Pesa / Till / Paybill</option>
+                          <option value="cheque">Bank Transfer / Cheque</option>
+                          <option value="split">Split Payment (Cash + M-Pesa)</option>
+                        </select>
+                        <ChevronDown className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
+                      </div>
+                    </div>
+
+                    {(newBillPaymentMethod === 'mpesa' || newBillPaymentMethod === 'cheque') && (
+                      <div>
+                        <label className="block text-xs font-medium text-slate-300 mb-1">
+                          Transaction / Reference Code <span className="text-slate-500">(Optional)</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={paymentRefCode}
+                          onChange={(e) => setPaymentRefCode(e.target.value)}
+                          placeholder={
+                            newBillPaymentMethod === 'mpesa'
+                              ? 'e.g. QJK82X90LM'
+                              : 'e.g. EFT / Cheque #4021'
+                          }
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white font-mono placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    )}
+
+                    {newBillPaymentMethod === 'split' && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">
+                            Cash Amount ({symbol})
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={splitCashAmount}
+                            onChange={(e) => handleSplitCashChange(e.target.value)}
+                            placeholder="0"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white tabular-nums focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">
+                            M-Pesa Amount ({symbol})
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={splitMpesaAmount}
+                            onChange={(e) => handleSplitMpesaChange(e.target.value)}
+                            placeholder="0"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white tabular-nums focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <label className="flex items-start gap-2.5 pt-0.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={logCashOutflow}
+                        onChange={(e) => setLogCashOutflow(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500 shrink-0"
+                      />
+                      <span className="text-xs text-slate-300 leading-snug">
+                        <strong className="text-white">Also Log as Cash/M-Pesa Outflow</strong>{' '}
+                        <span className="text-slate-400">
+                          — records{' '}
+                          {newBillPaymentMethod === 'split'
+                            ? 'Cash + M-Pesa split outflows'
+                            : newBillPaymentMethod === 'mpesa'
+                            ? 'an M-Pesa outflow'
+                            : newBillPaymentMethod === 'cheque'
+                            ? 'a Bank / Cheque outflow'
+                            : 'a Cash outflow'}{' '}
+                          in cashbook &amp; Payment-Out ledger so your till balance stays accurate.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* Order / Stock-In Line Items (Shared Fast Entry Tools) */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-white">Line Items</h3>
-                  <button
-                    type="button"
-                    onClick={handleAddPoItemLine}
-                    className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 rounded-lg text-xs font-medium flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Item</span>
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-white">
+                    Line Items ({poItems.length})
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {showBarcodeUI && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScannerTargetLineIndex(null);
+                          setShowBarcodeScannerModal(true);
+                        }}
+                        className="px-3 py-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-sky-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Scan className="w-3.5 h-3.5" />
+                        <span>Scan QR / Barcode</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openQuickAddProductForLine(null)}
+                      className="px-3 py-1.5 bg-indigo-600/25 hover:bg-indigo-600/35 border border-indigo-500/35 text-indigo-200 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>New</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddPoItemLine}
+                      className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 rounded-lg text-xs font-medium flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Line</span>
+                    </button>
+                  </div>
                 </div>
 
                 {poItems.length === 0 ? (
                   <p className="text-xs text-slate-500 italic py-4 text-center border border-dashed border-slate-800 rounded-xl">
-                    No items added yet. Click Add Item above.
+                    No items added yet. Scan a QR/Barcode, click + New, or click Add Line above.
                   </p>
                 ) : (
                   <div className="space-y-3">
@@ -1855,24 +2525,30 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                           : selectedProd
                           ? selectedProd.name
                           : '';
+                      const normalizedQuery = (query || '').trim().toLowerCase();
                       const filteredProducts = products.filter(
                         (p) =>
-                          p.name.toLowerCase().includes((query || '').toLowerCase()) ||
-                          (p.sku && p.sku.toLowerCase().includes((query || '').toLowerCase()))
+                          !normalizedQuery ||
+                          p.name.toLowerCase().includes(normalizedQuery) ||
+                          (p.sku && p.sku.toLowerCase().includes(normalizedQuery)) ||
+                          (p.barcode && p.barcode.toLowerCase().includes(normalizedQuery))
                       );
 
                       return (
                         <div
                           key={idx}
-                          className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2 relative"
+                          className={`bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2 relative ${
+                            openProductDropdown === idx ? 'z-30' : 'z-0'
+                          }`}
                         >
-                          <div className="flex flex-col sm:flex-row items-center gap-3 relative">
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 relative">
                             {showImageUI && (
                               <div className="w-10 h-10 rounded-lg bg-slate-900 border border-slate-800 overflow-hidden flex items-center justify-center shrink-0">
                                 {selectedProd?.imageUrl ? (
                                   <img
                                     src={selectedProd.imageUrl}
                                     alt={selectedProd.name}
+                                    loading="lazy"
                                     className="w-full h-full object-cover"
                                   />
                                 ) : (
@@ -1882,101 +2558,183 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                             )}
                             <div className="flex-1 w-full relative">
                               <label className="block text-[10px] text-slate-400 mb-1">
-                                Product (Search Name / SKU)
+                                Product (Search Name / SKU / Barcode)
                               </label>
-                              <div className="relative">
-                                <input
-                                  type="text"
-                                  value={query}
-                                  onFocus={() => {
-                                    setOpenProductDropdown(idx);
-                                    setProductSearchQueries((prev) => ({ ...prev, [idx]: '' }));
-                                  }}
-                                  onChange={(e) => {
-                                    setProductSearchQueries((prev) => ({ ...prev, [idx]: e.target.value }));
-                                    setOpenProductDropdown(idx);
-                                  }}
-                                  placeholder="Search product or SKU..."
-                                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white pr-7"
-                                />
-                                <Search className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 pointer-events-none" />
+                              <div className="flex items-center gap-1.5">
+                                <div className="relative flex-1">
+                                  <input
+                                    type="text"
+                                    value={query}
+                                    onFocus={(e) => {
+                                      setOpenProductDropdown(idx);
+                                      setProductSearchQueries((prev) => ({ ...prev, [idx]: '' }));
+                                      handleModalInputFocus(e.currentTarget);
+                                    }}
+                                    onBlur={handleModalInputBlur}
+                                    onChange={(e) => {
+                                      setProductSearchQueries((prev) => ({ ...prev, [idx]: e.target.value }));
+                                      setOpenProductDropdown(idx);
+                                    }}
+                                    placeholder="Search product, SKU or barcode..."
+                                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white pr-7 focus:outline-none focus:border-emerald-500"
+                                  />
+                                  <Search className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 pointer-events-none" />
+                                </div>
+                                {showBarcodeUI && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setScannerTargetLineIndex(idx);
+                                      setShowBarcodeScannerModal(true);
+                                    }}
+                                    title="Scan QR / Barcode for this line"
+                                    className="p-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-400 rounded-lg shrink-0 cursor-pointer"
+                                  >
+                                    <Scan className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openQuickAddProductForLine(idx)}
+                                  title="Create new catalog item pre-filled with search text & unit cost"
+                                  className="px-2 py-1.5 bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer"
+                                >
+                                  + New
+                                </button>
                               </div>
 
                               {openProductDropdown === idx && (
-                                <div className="absolute left-0 right-0 top-full mt-1 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl z-50 max-h-48 overflow-y-auto">
+                                <div className="absolute left-0 right-0 top-full mt-1 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl z-50 max-h-60 overflow-y-auto">
+                                  <div className="flex items-center justify-between px-3 py-2 border-b border-slate-700 bg-slate-900 sticky top-0 z-10">
+                                    <span className="text-[11px] font-medium text-slate-300">
+                                      {filteredProducts.length} match(es)
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onMouseDown={(e) => e.preventDefault()}
+                                      onClick={() => {
+                                        setOpenProductDropdown(null);
+                                        setIsModalInputFocused(false);
+                                      }}
+                                      className="text-[11px] font-medium text-slate-300 hover:text-white flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 cursor-pointer"
+                                    >
+                                      <X className="w-3 h-3" /> Close
+                                    </button>
+                                  </div>
                                   {filteredProducts.length === 0 ? (
-                                    <div className="p-2 text-[11px] text-slate-400 text-center">
-                                      No products found
+                                    <div className="p-3 text-[11px] text-slate-300 text-center">
+                                      No products found matching &ldquo;{query.trim()}&rdquo;
                                     </div>
                                   ) : (
                                     filteredProducts.map((p) => (
                                       <div
                                         key={p.id}
+                                        onMouseDown={(e) => e.preventDefault()}
                                         onClick={() => {
                                           handleUpdatePoItemLine(idx, 'productId', p.id);
                                           setProductSearchQueries((prev) => ({ ...prev, [idx]: p.name }));
                                           setOpenProductDropdown(null);
+                                          setIsModalInputFocused(false);
+                                          (document.activeElement as HTMLElement | null)?.blur?.();
                                         }}
-                                        className="px-3 py-2 text-xs text-slate-200 hover:bg-slate-800 cursor-pointer flex items-center justify-between border-b border-slate-800/50 last:border-0"
+                                        className="px-3 py-2 text-xs text-slate-200 hover:bg-slate-700/80 cursor-pointer flex items-center justify-between gap-2.5 border-b border-slate-700/60 last:border-0"
                                       >
-                                        <div>
-                                          <span className="font-medium text-white">{p.name}</span>
-                                          <span className="text-[10px] text-slate-400 block font-mono">
-                                            SKU: {p.sku}
-                                          </span>
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          {showImageUI && (
+                                            <div className="w-8 h-8 rounded-md bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                                              {p.imageUrl ? (
+                                                <img
+                                                  src={p.imageUrl}
+                                                  alt={p.name}
+                                                  loading="lazy"
+                                                  className="w-full h-full object-cover"
+                                                />
+                                              ) : (
+                                                <Package className="w-4 h-4 text-slate-500" />
+                                              )}
+                                            </div>
+                                          )}
+                                          <div className="min-w-0">
+                                            <span className="font-medium text-white block truncate">
+                                              {p.name}
+                                            </span>
+                                            <span className="text-[10px] text-slate-300 block font-mono truncate">
+                                              SKU: {p.sku} • Cost: {formatMoney(p.costPrice || p.buyingPrice || 0)}
+                                            </span>
+                                          </div>
                                         </div>
-                                        <span className="text-[10px] text-emerald-400 font-mono">
+                                        <span className="text-[10px] text-emerald-400 font-mono shrink-0">
                                           Stock: {p.stockQuantity || p.stock || 0}
                                         </span>
                                       </div>
                                     ))
                                   )}
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => openQuickAddProductForLine(idx)}
+                                    className="w-full px-3 py-2 bg-indigo-950/90 hover:bg-indigo-900 border-t border-indigo-500/40 text-indigo-200 text-xs font-semibold flex items-center justify-center gap-1.5 sticky bottom-0 cursor-pointer"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>
+                                      {query.trim()
+                                        ? `New "${query.trim()}" in Catalog`
+                                        : 'New Catalog Item'}
+                                    </span>
+                                  </button>
                                 </div>
                               )}
                             </div>
 
-                            <div className="w-24">
-                              <label className="block text-[10px] text-slate-400 mb-1">Qty</label>
-                              <input
-                                type="number"
-                                min="1"
-                                value={line.quantityOrdered === 0 ? '' : line.quantityOrdered}
-                                onChange={(e) =>
-                                  handleUpdatePoItemLine(idx, 'quantityOrdered', e.target.value)
-                                }
-                                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white tabular-nums"
-                              />
-                            </div>
-
-                            <div className="w-28">
-                              <label className="block text-[10px] text-slate-400 mb-1">
-                                Unit Cost ({symbol})
-                              </label>
-                              <input
-                                type="number"
-                                min="0"
-                                value={line.unitCost === 0 ? '' : line.unitCost}
-                                onChange={(e) =>
-                                  handleUpdatePoItemLine(idx, 'unitCost', e.target.value)
-                                }
-                                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white tabular-nums"
-                              />
-                            </div>
-
-                            <div className="w-28 text-right">
-                              <label className="block text-[10px] text-slate-400 mb-1">Total</label>
-                              <div className="text-xs font-bold text-emerald-400 pt-1.5 tabular-nums">
-                                {formatMoney(lineTotal)}
+                            <div className="flex items-end gap-2 sm:gap-3">
+                              <div className="w-20 sm:w-24">
+                                <label className="block text-[10px] text-slate-400 mb-1">Qty</label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={line.quantityOrdered === 0 ? '' : line.quantityOrdered}
+                                  onFocus={(e) => handleModalInputFocus(e.currentTarget, true)}
+                                  onBlur={handleModalInputBlur}
+                                  onChange={(e) =>
+                                    handleUpdatePoItemLine(idx, 'quantityOrdered', e.target.value)
+                                  }
+                                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white tabular-nums focus:outline-none focus:border-emerald-500"
+                                />
                               </div>
-                            </div>
 
-                            <button
-                              type="button"
-                              onClick={() => handleRemovePoItemLine(idx)}
-                              className="p-2 text-slate-500 hover:text-rose-400 cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                              <div className="w-24 sm:w-28">
+                                <label className="block text-[10px] text-slate-400 mb-1">
+                                  Unit Cost ({symbol})
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  value={line.unitCost === 0 ? '' : line.unitCost}
+                                  onFocus={(e) => handleModalInputFocus(e.currentTarget, true)}
+                                  onBlur={handleModalInputBlur}
+                                  onChange={(e) =>
+                                    handleUpdatePoItemLine(idx, 'unitCost', e.target.value)
+                                  }
+                                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white tabular-nums focus:outline-none focus:border-emerald-500"
+                                />
+                              </div>
+
+                              <div className="w-24 sm:w-28 text-right">
+                                <label className="block text-[10px] text-slate-400 mb-1">Total</label>
+                                <div className="text-xs font-bold text-emerald-400 pt-1.5 tabular-nums">
+                                  {formatMoney(lineTotal)}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRemovePoItemLine(idx)}
+                                className="p-2 text-slate-500 hover:text-rose-400 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
                         </div>
                       );
@@ -1996,17 +2754,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 />
               </div>
 
-              <div className="flex items-center justify-between pt-4 border-t border-slate-800">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-800">
                 <div className="text-sm font-bold text-white tabular-nums">
                   Total:{' '}
                   <span className="text-emerald-400">
                     {formatMoney(poItems.reduce((s, l) => s + l.quantityOrdered * l.unitCost, 0))}
                   </span>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center justify-end gap-3">
                   <button
                     type="button"
-                    onClick={() => setShowCreatePoModal(false)}
+                    onClick={() => {
+                      setOpenProductDropdown(null);
+                      setIsModalInputFocused(false);
+                      setShowCreatePoModal(false);
+                    }}
                     className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-medium cursor-pointer"
                   >
                     Cancel
@@ -2019,7 +2781,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                         : 'bg-emerald-600 hover:bg-emerald-500'
                     }`}
                   >
-                    {createMode === 'bill' ? 'Save Bill & Receive Stock' : 'Submit Purchase Order'}
+                    {createMode === 'bill' ? 'Save Stock-In & Update Stock' : 'Submit Order From Supplier'}
                   </button>
                 </div>
               </div>
@@ -2506,9 +3268,9 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
             </div>
 
             <div className="space-y-4 text-sm text-slate-300">
-              <div className="grid grid-cols-2 gap-4 bg-slate-950 p-4 rounded-xl border border-slate-800">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 bg-slate-950 p-4 rounded-xl border border-slate-800">
                 <div>
-                  <span className="text-xs text-slate-500 block">Order / Bill Date</span>
+                  <span className="text-xs text-slate-500 block">Order / Stock-In Date</span>
                   <span className="font-medium text-white">{selectedPoDetails.orderDate}</span>
                 </div>
                 <div>
@@ -2518,13 +3280,38 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                   </span>
                 </div>
                 <div>
-                  <span className="text-xs text-slate-500 block">Status</span>
+                  <span className="text-xs text-slate-500 block">Stock Status</span>
                   <span className="font-semibold text-emerald-400">{selectedPoDetails.status}</span>
+                </div>
+                <div>
+                  <span className="text-xs text-slate-500 block">Payment Status</span>
+                  <span className="font-semibold text-white">
+                    {selectedPoDetails.paymentStatus === 'Paid'
+                      ? 'Paid Directly'
+                      : selectedPoDetails.paymentStatus || 'Unpaid'}
+                    {selectedPoDetails.paymentMethod
+                      ? selectedPoDetails.paymentMethod === 'split' && selectedPoDetails.paymentBreakdowns?.length
+                        ? ` (${selectedPoDetails.paymentBreakdowns
+                            .map((b) => `${b.method.toUpperCase()}: ${formatMoney(b.amount)}`)
+                            .join(' + ')})`
+                        : ` (${selectedPoDetails.paymentMethod.toUpperCase()})`
+                      : ''}
+                    {selectedPoDetails.paymentReference ? ` • Ref: ${selectedPoDetails.paymentReference}` : ''}
+                  </span>
                 </div>
                 <div>
                   <span className="text-xs text-slate-500 block">Total Cost</span>
                   <span className="font-semibold text-white tabular-nums">
                     {formatMoney(selectedPoDetails.totalCost)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-xs text-slate-500 block">Balance Due</span>
+                  <span className="font-semibold text-amber-400 tabular-nums">
+                    {formatMoney(
+                      selectedPoDetails.balanceDue ??
+                        (selectedPoDetails.paymentStatus === 'Paid' ? 0 : selectedPoDetails.totalCost)
+                    )}
                   </span>
                 </div>
               </div>
@@ -2824,6 +3611,77 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           }
         }}
       />
+
+      {/* QR & BARCODE SCANNER FOR STOCK-INS & PURCHASE ORDERS */}
+      {showBarcodeScannerModal && (
+        <BarcodeScannerModal
+          onScan={handleScanCodeInCreateModal}
+          onClose={() => {
+            setShowBarcodeScannerModal(false);
+            setScannerTargetLineIndex(null);
+          }}
+          sampleBarcodes={products.slice(0, 8).map((p) => ({
+            name: `${p.name} (${formatMoney(p.costPrice || p.buyingPrice || 0)})`,
+            barcode: p.barcode || p.sku,
+          }))}
+          products={products}
+          mode="stocktake"
+          defaultContinuous={scannerTargetLineIndex === null}
+          title={
+            createMode === 'bill'
+              ? 'Scan QR / Barcode for Stock-In'
+              : 'Scan QR / Barcode for Order'
+          }
+          subtitle="Scan product QR or barcode to add or create catalog item"
+        />
+      )}
+
+      {/* QUICK + NEW CATALOG ITEM MODAL (PRE-FILLED WITH SEARCH TEXT & COST PRICE) */}
+      {showQuickAddProductModal && (
+        <AddEditProductModal
+          isOpen={showQuickAddProductModal}
+          onClose={() => {
+            setShowQuickAddProductModal(false);
+            setQuickAddLineIndex(null);
+          }}
+          products={products}
+          categories={categories}
+          suppliers={suppliers}
+          currentUser={currentUser}
+          activeStoreId={activeStoreId}
+          businessType={businessType}
+          initialName={quickAddPrefill.name}
+          initialCostPrice={quickAddPrefill.costPrice}
+          initialBarcode={quickAddPrefill.barcode}
+          defaultSupplierId={newPoSupplierId || undefined}
+          onSaveProduct={(prod) => handleQuickProductSaved(prod)}
+          onAddSupplier={(sup) => persistSupplierUpdate(sup)}
+          onOpenCategoryManager={onOpenCategoryManager}
+          onSelectExistingProduct={(existingProd) => {
+            const targetIdx = quickAddLineIndex;
+            const cost = existingProd.costPrice || existingProd.buyingPrice || 0;
+            if (targetIdx !== null && targetIdx < poItems.length) {
+              setPoItems((prev) =>
+                prev.map((line, i) =>
+                  i === targetIdx
+                    ? { ...line, productId: existingProd.id, unitCost: cost > 0 ? cost : line.unitCost }
+                    : line
+                )
+              );
+              setProductSearchQueries((prev) => ({ ...prev, [targetIdx]: existingProd.name }));
+            } else {
+              const nextIdx = poItems.length;
+              setPoItems((prev) => [
+                ...prev,
+                { productId: existingProd.id, quantityOrdered: 1, unitCost: cost },
+              ]);
+              setProductSearchQueries((prev) => ({ ...prev, [nextIdx]: existingProd.name }));
+            }
+            setShowQuickAddProductModal(false);
+            setQuickAddLineIndex(null);
+          }}
+        />
+      )}
     </div>
   );
 };

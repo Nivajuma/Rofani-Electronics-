@@ -380,6 +380,9 @@ export interface PurchaseOrder {
   amountPaid?: number;
   balanceDue?: number;
   paymentMethod?: string;
+  paymentReference?: string;
+  paymentBreakdowns?: PaymentBreakdown[];
+  loggedCashOutflow?: boolean;
   items: PurchaseOrderItem[];
   totalCost: number;
   notes?: string;

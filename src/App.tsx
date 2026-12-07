@@ -7578,10 +7578,10 @@ export default function App() {
     paymentMethod: PaymentMethod,
     reference?: string,
     notes?: string,
-    options?: { skipBalanceDeduction?: boolean }
+    options?: { skipBalanceDeduction?: boolean; sourceNameOverride?: string }
   ) => {
     const targetSupplier = suppliersRef.current.find((s) => s.id === supplierId);
-    const supplierName = targetSupplier?.name || 'Supplier';
+    const supplierName = options?.sourceNameOverride || targetSupplier?.name || 'Supplier';
     const nowIso = new Date().toISOString();
 
     if (!options?.skipBalanceDeduction && amount > 0) {
@@ -7625,7 +7625,7 @@ export default function App() {
 
     if (amount > 0) {
       const cashEntry: CashTransaction = {
-        id: `cash-out-${Date.now()}`,
+        id: `cash-out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         type: 'CASH_OUT',
         category: 'Supplier Cash Payment',
         amount,
@@ -10991,6 +10991,8 @@ export default function App() {
           setSuppliers={setSuppliers}
           products={products}
           setProducts={setProducts}
+          categories={categories}
+          businessType={activeBusinessType}
           currentUser={currentUser}
           activeStoreId={resolvedSettingsStoreId}
           onSavePurchaseOrder={handleSavePurchaseOrder}
@@ -10998,6 +11000,9 @@ export default function App() {
           onProcessPurchaseReturn={handleProcessPurchaseReturn}
           onDeletePurchaseReturn={handleDeletePurchaseReturn}
           onRecordSupplierPayment={handleRecordSupplierPayment}
+          onSaveProduct={handleSaveProduct}
+          onSaveSupplier={handleSaveSupplier}
+          onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
         />
       )}
 

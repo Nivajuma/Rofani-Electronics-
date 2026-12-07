@@ -64,6 +64,8 @@ interface AddEditProductModalProps {
   businessType?: BusinessTypeId;
   initialProduct?: Partial<Product> | null;
   initialName?: string;
+  initialCostPrice?: number;
+  initialBarcode?: string;
   initialCategory?: string;
   initialSubcategory?: string;
   defaultSupplierId?: string;
@@ -100,6 +102,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   businessType = DEFAULT_BUSINESS_TYPE,
   initialProduct = null,
   initialName = '',
+  initialCostPrice,
+  initialBarcode,
   initialCategory,
   initialSubcategory,
   defaultSupplierId,
@@ -338,13 +342,23 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
             : initialProduct.minStockAlert,
       });
     } else {
-      const autoCode = generateAutoBarcode();
+      const autoCode = initialBarcode?.trim() || generateAutoBarcode();
       const defaultCat = initialCategory || consolidatedCategories[0]?.name || 'General';
       const defaultSub =
         initialSubcategory ||
         consolidatedCategories.find((c) => c.name === defaultCat)?.subcategories[0] ||
         'General';
       const activeSup = suppliers.find((s) => s.id === defaultSupplierId) || suppliers[0];
+      const prefillCost =
+        typeof initialCostPrice === 'number' && Number.isFinite(initialCostPrice) && initialCostPrice > 0
+          ? initialCostPrice
+          : 0;
+      const prefillSelling =
+        prefillCost > 0 && autoZeroMargin
+          ? prefillCost
+          : prefillCost > 0 && autoMarkupEnabled
+          ? Math.round(prefillCost * (1 + configuredDefaultMargin / 100))
+          : ('' as any);
 
       setEditingProduct({
         id: `prod-${Date.now()}`,
@@ -355,8 +369,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         subcategory: defaultSub,
         sizeCapacity: '',
         description: '',
-        costPrice: '' as any,
-        sellingPrice: '' as any,
+        costPrice: prefillCost > 0 ? prefillCost : ('' as any),
+        sellingPrice: prefillSelling,
         wholesalePrice: '' as any,
         profitMargin: configuredDefaultMargin,
         stockQuantity: '' as any,
@@ -368,7 +382,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         updatedAt: new Date().toISOString(),
       });
     }
-  }, [isOpen, initialProduct, initialName, initialCategory, initialSubcategory, defaultSupplierId, defaultAddToCart, draftStorageKey]);
+  }, [isOpen, initialProduct, initialName, initialCostPrice, initialBarcode, initialCategory, initialSubcategory, defaultSupplierId, defaultAddToCart, draftStorageKey]);
 
   // Auto-save unsaved quick-add form draft per store across refreshes & view switches
   useEffect(() => {

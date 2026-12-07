@@ -208,12 +208,20 @@ export function protectLargestBackup(
 
   try {
     const existing = safeGetJSON<any>('rofani_pos_largest_backup', null);
+    const zeroResetAt = Number(safeGetJSON<number>('rofani_pos_zero_reset_at', 0) || 0);
+    const existingTimestamp = Number(existing?.timestamp || 0);
+    const isExistingPreReset = zeroResetAt > 0 && existingTimestamp > 0 && existingTimestamp < zeroResetAt;
     const existingProds = existing?.productsCount || existing?.products?.length || 0;
     const existingSales = existing?.salesCount || existing?.transactions?.length || existing?.sales?.length || 0;
     const curProds = currentProducts?.length || 0;
     const curSales = currentSales?.length || 0;
 
-    if (curProds > existingProds || (curProds === existingProds && curSales >= existingSales)) {
+    if (
+      !existing ||
+      isExistingPreReset ||
+      curProds > existingProds ||
+      (curProds === existingProds && curSales >= existingSales)
+    ) {
       const payload = {
         timestamp: Date.now(),
         productsCount: curProds,

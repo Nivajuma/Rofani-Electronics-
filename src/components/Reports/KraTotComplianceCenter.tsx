@@ -77,8 +77,11 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
   const { formatMoney, symbol } = useCurrency();
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [activeTab, setActiveTab] = useState<'schedule' | 'receipts' | 'etims' | 'guide'>('schedule');
+  const filingsStorageKey = activeStoreId ? `${STORAGE_KEY}_${activeStoreId}` : STORAGE_KEY;
+  const etimsStorageKey = activeStoreId ? `${ETIMS_CONFIG_STORAGE_KEY}_${activeStoreId}` : ETIMS_CONFIG_STORAGE_KEY;
+
   const [filings, setFilings] = useState<Record<string, MonthlyTotFilingRecord>>(() =>
-    safeGetJSON<Record<string, MonthlyTotFilingRecord>>(STORAGE_KEY, {})
+    safeGetJSON<Record<string, MonthlyTotFilingRecord>>(filingsStorageKey, {})
   );
 
   // Settings for KRA
@@ -95,7 +98,7 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
 
   // VSCU / OSCU eTIMS Config state
   const [etimsConfig, setEtimsConfig] = useState<EtimsComplianceConfig>(() =>
-    safeGetJSON<EtimsComplianceConfig>(ETIMS_CONFIG_STORAGE_KEY, {
+    safeGetJSON<EtimsComplianceConfig>(etimsStorageKey, {
       taxpayerPin: resolvedInitialPin,
       branchId: '00',
       scuId: 'KRACU0300000001',
@@ -109,19 +112,23 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
   const [isSavingEtimsConfig, setIsSavingEtimsConfig] = useState(false);
 
   useEffect(() => {
+    setFilings(safeGetJSON<Record<string, MonthlyTotFilingRecord>>(filingsStorageKey, {}));
+  }, [filingsStorageKey, transactions.length]);
+
+  useEffect(() => {
     if (!isAuthorizedCloudUser(auth.currentUser)) return;
     let active = true;
     fetchEtimsConfigFromCloud(activeStoreId)
       .then((remote) => {
         if (!active || !remote) return;
         setEtimsConfig(remote);
-        safeSetJSON(ETIMS_CONFIG_STORAGE_KEY, remote);
+        safeSetJSON(etimsStorageKey, remote);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [activeStoreId]);
+  }, [activeStoreId, etimsStorageKey]);
 
   const storeKraPin = etimsConfig.taxpayerPin || resolvedInitialPin;
 
@@ -261,7 +268,7 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
     };
 
     setFilings(updated);
-    safeSetJSON(STORAGE_KEY, updated);
+    safeSetJSON(filingsStorageKey, updated);
     setSelectedMonthForPrn(null);
     setInputPrn('');
     setInputNotes('');
@@ -420,15 +427,15 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
 
     if (onUpdateTransaction) {
       onUpdateTransaction(updatedTx);
-    }
-
-    try {
-      const sales = safeGetJSON<Transaction[]>('pos_store_sales', []);
-      const updatedList = sales.map((t) => (t.id === tx.id ? updatedTx : t));
-      safeSetJSON('pos_store_sales', updatedList);
-      safeSetJSON('retail_pos_transactions', updatedList);
-    } catch (e) {
-      console.warn('Could not update sales:', e);
+    } else {
+      try {
+        const sales = safeGetJSON<Transaction[]>('retail_pos_transactions', []);
+        const updatedList = sales.map((t) => (t.id === tx.id ? updatedTx : t));
+        safeSetJSON('retail_pos_transactions', updatedList);
+        safeSetJSON('pos_store_sales', updatedList);
+      } catch (e) {
+        console.warn('Could not update sales:', e);
+      }
     }
 
     showToast(`Receipt ${tx.receiptNumber} tagged with e-TIMS fiscal ref (${cuin})!`);
@@ -448,7 +455,7 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
       updatedAt: new Date().toISOString(),
     };
     setEtimsConfig(cleanedConfig);
-    safeSetJSON(ETIMS_CONFIG_STORAGE_KEY, cleanedConfig);
+    safeSetJSON(etimsStorageKey, cleanedConfig);
     try {
       if (isAuthorizedCloudUser(auth.currentUser)) {
         await saveEtimsConfigToCloud(cleanedConfig, activeStoreId);

@@ -87,6 +87,16 @@ export const DenominationReconciliationView: React.FC<DenominationReconciliation
     safeSetJSON('retail_pos_denom_slip_modal', showSlipModal);
   }, [showSlipModal]);
 
+  useEffect(() => {
+    const handleZeroDenoms = () => {
+      setCounts({ 1000: 0, 500: 0, 200: 0, 100: 0, 50: 0, 40: 0, 20: 0, 10: 0, 5: 0, 1: 0 });
+      setNotes('');
+      setShowSlipModal(false);
+    };
+    window.addEventListener('rofani_pos_denom_counts_reset', handleZeroDenoms);
+    return () => window.removeEventListener('rofani_pos_denom_counts_reset', handleZeroDenoms);
+  }, []);
+
   // Handle count change
   const handleCountChange = (denomValue: number, quantity: string) => {
     const qty = parseInt(quantity, 10);

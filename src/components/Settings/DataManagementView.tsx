@@ -128,8 +128,8 @@ interface DataManagementViewProps {
   onImportData: (data: any, options?: { mode?: 'merge' | 'replace' }) => void;
   onDeduplicateProducts?: () => Promise<{ removedProductsCount: number; mergedStockUnitsTotal: number } | void> | { removedProductsCount: number; mergedStockUnitsTotal: number } | void;
   onResetSampleData: () => void;
-  onClearTransactions: () => void;
-  onClearExpenses: () => void;
+  onClearTransactions: () => Promise<void> | void;
+  onClearExpenses: () => Promise<void> | void;
   displayTheme?: 'light' | 'dark' | 'contrast';
   onChangeDisplayTheme?: (theme: 'light' | 'dark' | 'contrast') => void;
   fontScale?: 'normal' | 'large';
@@ -157,6 +157,8 @@ interface DataManagementViewProps {
   onUpdateStoreKraPin?: (kraPin: string) => Promise<void> | void;
   onUpdateStoreName?: (storeName: string) => void;
   onSwitchToBlankPos?: (options?: { alsoClearSalesAndExpenses?: boolean }) => Promise<void> | void;
+  onZeroTransactionsAndResetStock?: () => Promise<void> | void;
+  openZeroResetSignal?: number;
   onOpenShopQrShare?: () => void;
   onPreview9PmSummary?: () => void;
   confirmedBackupEmail?: string;
@@ -247,6 +249,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onUpdateStoreKraPin,
   onUpdateStoreName,
   onSwitchToBlankPos,
+  onZeroTransactionsAndResetStock,
+  openZeroResetSignal = 0,
   onOpenShopQrShare,
   onPreview9PmSummary,
   confirmedBackupEmail = '',
@@ -727,6 +731,17 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   const [confirmModal, setConfirmModal] = useState<'reset' | 'clear_tx' | 'clear_exp' | 'blank_pos' | null>(null);
   const [blankPosClearSales, setBlankPosClearSales] = useState(false);
   const [isSwitchingBlankPos, setIsSwitchingBlankPos] = useState(false);
+  const [showZeroResetModal, setShowZeroResetModal] = useState(false);
+  const [zeroResetBackupDownloaded, setZeroResetBackupDownloaded] = useState(false);
+  const [isZeroResetting, setIsZeroResetting] = useState(false);
+
+  useEffect(() => {
+    if (openZeroResetSignal > 0) {
+      setOpenDataSectionSignal((n) => n + 1);
+      setZeroResetBackupDownloaded(false);
+      setShowZeroResetModal(true);
+    }
+  }, [openZeroResetSignal]);
 
   // Hardened Delete This Shop Modal state
   const [showDeleteShopModal, setShowDeleteShopModal] = useState(false);
@@ -1686,6 +1701,21 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 <span>Worker Audit Logs</span>
               </button>
             )}
+
+            {canManageShop && onZeroTransactionsAndResetStock && (
+              <button
+                type="button"
+                id="btn-zero-transactions-reset-stock-center"
+                onClick={() => {
+                  setZeroResetBackupDownloaded(false);
+                  setShowZeroResetModal(true);
+                }}
+                className="px-3.5 py-2 bg-rose-950/60 hover:bg-rose-900/60 text-rose-200 border border-rose-500/40 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4 text-rose-400" />
+                <span>Zero Transactions &amp; Reset Stock (0)</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1771,7 +1801,26 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {onZeroTransactionsAndResetStock && (
+              <button
+                type="button"
+                id="btn-zero-transactions-reset-stock"
+                onClick={() => {
+                  setZeroResetBackupDownloaded(false);
+                  setShowZeroResetModal(true);
+                }}
+                className="bg-rose-950/50 hover:bg-rose-900/50 border border-rose-500/40 text-rose-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
+              >
+                <div className="flex items-center gap-1.5 font-bold text-xs text-rose-300">
+                  <RotateCcw className="w-4 h-4 text-rose-400" /> Zero Transactions &amp; Reset Stock (0)
+                </div>
+                <div className="text-[10px] text-slate-300">
+                  Clear sales, expenses &amp; balances; set stock to 0 (keeps items)
+                </div>
+              </button>
+            )}
+
             {onSwitchToBlankPos && (
               <button
                 type="button"
@@ -2131,10 +2180,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                     onResetSampleData();
                     triggerNotify('Sample database restored successfully!');
                   } else if (confirmModal === 'clear_tx') {
-                    onClearTransactions();
+                    await onClearTransactions();
                     triggerNotify('Sales history purged!');
                   } else if (confirmModal === 'clear_exp') {
-                    onClearExpenses();
+                    await onClearExpenses();
                     triggerNotify('Expense logs purged!');
                   }
                   setConfirmModal(null);
@@ -2150,6 +2199,127 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                   : confirmModal === 'blank_pos'
                   ? 'Yes, Switch to Clean Rofani POS'
                   : 'Yes, Proceed'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ZERO TRANSACTIONS & RESET STOCK (0) CONFIRMATION MODAL */}
+      {showZeroResetModal && canManageShop && onZeroTransactionsAndResetStock && (
+        <div
+          className="fixed inset-0 z-[135] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => !isZeroResetting && setShowZeroResetModal(false)}
+        >
+          <div
+            className="relative bg-slate-900 border border-rose-500/45 rounded-2xl p-6 max-w-lg w-full shadow-2xl text-slate-100 space-y-4 my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              disabled={isZeroResetting}
+              onClick={() => setShowZeroResetModal(false)}
+              className="absolute top-3.5 right-3.5 p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50"
+              aria-label="Close Zero Transactions Modal"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-start gap-3 pr-8">
+              <div className="w-11 h-11 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-400 flex items-center justify-center shrink-0">
+                <RotateCcw className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-base text-white">
+                  Zero Transactions &amp; Reset Stock (0)?
+                </h3>
+                <p className="text-xs text-rose-300 font-semibold mt-0.5">
+                  Active Store: <code className="text-rose-200">stores/{resolvedStoreId}</code>
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 text-xs space-y-2.5">
+              <div className="font-bold text-slate-200">What will be cleared / set to 0:</div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono">
+                <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                  <div className="text-[10px] text-slate-400">Sales</div>
+                  <div className="font-bold text-rose-300">{transactions.length} &rarr; 0</div>
+                </div>
+                <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                  <div className="text-[10px] text-slate-400">Expenses</div>
+                  <div className="font-bold text-rose-300">{expenses.length} &rarr; 0</div>
+                </div>
+                <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                  <div className="text-[10px] text-slate-400">Stock-Ins / POs</div>
+                  <div className="font-bold text-rose-300">{purchaseOrders.length + purchaseReturns.length} &rarr; 0</div>
+                </div>
+                <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                  <div className="text-[10px] text-slate-400">Cashflow &amp; Loans</div>
+                  <div className="font-bold text-rose-300">
+                    {cashTransactions.length + financingFacilities.length + workerLoans.length} &rarr; 0
+                  </div>
+                </div>
+                <div className="bg-slate-900 rounded-lg p-2 border border-slate-800 col-span-2 sm:col-span-2">
+                  <div className="text-[10px] text-slate-400">Denomination Counter &amp; Stock</div>
+                  <div className="font-bold text-amber-300">{products.length} items stock &rarr; 0 • KSh 0.00</div>
+                </div>
+              </div>
+              <div className="pt-2 border-t border-slate-800 text-[11px] text-emerald-300 leading-relaxed">
+                <strong className="text-emerald-200">Preserved Intact:</strong> {products.length} catalog products (names, SKUs/barcodes, prices &amp; photos), {customers.length} customers, {suppliers.length} suppliers, {allUsers.length} staff &amp; store settings.
+              </div>
+            </div>
+
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div>
+                <div className="font-bold text-slate-200">Recommended: Export a .json backup first</div>
+                <div className="text-[11px] text-slate-400">
+                  {zeroResetBackupDownloaded
+                    ? '✓ Backup JSON saved to your device.'
+                    : 'Keep a snapshot of your current records before resetting balances to 0.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isZeroResetting}
+                onClick={() => {
+                  handleExportFullDatabaseJSON();
+                  setZeroResetBackupDownloaded(true);
+                }}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{zeroResetBackupDownloaded ? 'Downloaded ✓' : 'Download Backup JSON First'}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                disabled={isZeroResetting}
+                onClick={() => setShowZeroResetModal(false)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isZeroResetting}
+                onClick={async () => {
+                  setIsZeroResetting(true);
+                  try {
+                    await onZeroTransactionsAndResetStock();
+                    setShowZeroResetModal(false);
+                    triggerNotify('✅ All transactions, expenses & balances cleared and product stock reset to 0! Catalog items & settings preserved.');
+                  } catch (err: any) {
+                    setErrorMessage(err?.message || 'Failed to zero transactions and reset stock.');
+                  } finally {
+                    setIsZeroResetting(false);
+                  }
+                }}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold shadow-md shadow-rose-600/30 transition cursor-pointer disabled:opacity-60"
+              >
+                {isZeroResetting ? 'Zeroing Store...' : 'Yes, Zero Transactions & Reset Stock to 0'}
               </button>
             </div>
           </div>

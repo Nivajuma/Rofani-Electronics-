@@ -1455,6 +1455,83 @@ async function commitChunkViaRest<T extends { id: string }>(
   }
 }
 
+async function deleteDocIdsViaRest(
+  collectionPath: string,
+  docIds: string[],
+  operationLabel: string
+): Promise<number> {
+  if (!docIds || docIds.length === 0) return 0;
+  if (!firebaseConfig.projectId || !firebaseConfig.apiKey) {
+    throw new Error('Firebase project configuration is missing for cloud delete.');
+  }
+
+  const dbId = firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID;
+  const endpointDbId = encodeURIComponent(dbId);
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${endpointDbId}/documents:commit?key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+
+  const writes = docIds
+    .filter(Boolean)
+    .map((id) => ({
+      delete: `projects/${firebaseConfig.projectId}/databases/${dbId}/documents/${collectionPath}/${String(id).replace(/\//g, '_')}`,
+    }));
+
+  if (writes.length === 0) return 0;
+
+  if (!auth.currentUser) {
+    throw new Error('Firebase Auth session not active for Cloud REST delete.');
+  }
+  let token = '';
+  try {
+    token = await auth.currentUser.getIdToken();
+  } catch {
+    try {
+      token = await auth.currentUser.getIdToken(true);
+    } catch {
+      token = '';
+    }
+  }
+  if (!token) {
+    throw new Error('Firebase Auth ID token unavailable for Cloud REST delete.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DEFAULT_FIRESTORE_WRITE_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ writes }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let errMsg = `Cloud REST delete failed (${response.status})`;
+      try {
+        const errJson = await response.json();
+        if (errJson?.error?.message) errMsg = errJson.error.message;
+      } catch {}
+      throw new Error(errMsg);
+    }
+
+    return writes.length;
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`Cloud delete timed out while ${operationLabel}.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function isTransportStallError(error: unknown): boolean {
   const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
   return (
@@ -5913,5 +5990,189 @@ export async function deleteIsolatedStoreFromCloud(
 
   return { deletedDocsCount, errors };
 }
+
+const MODELED_TRANSACTION_LEDGER_SUBCOLLECTIONS = [
+  'transactions',
+  'expenses',
+  'purchase_orders',
+  'purchase_returns',
+  'restock_records',
+  'stock_count_audits',
+  'bad_stock',
+  'customer_deposits',
+  'customer_returns',
+] as const;
+
+const LEGACY_OPTIONAL_TRANSACTION_SUBCOLLECTIONS = [
+  'sales',
+  'stockIns',
+  'purchaseOrders',
+  'cashflow',
+  'vouchers',
+  'bankTransactions',
+  'ledgerEntries',
+  'denominations',
+  'loans',
+] as const;
+
+function purgeRangeAndChannelCachesForSubcollection(storeId: string, subcol: string): void {
+  storeCollectionMemoryCache.delete(`${storeId}::${subcol}`);
+
+  if (subcol === 'transactions' || subcol === 'expenses') {
+    const rangePrefix = subcol === 'transactions' ? 'range_tx_' : 'range_exp_';
+    for (const key of Array.from(storeCollectionMemoryCache.keys())) {
+      if (key.startsWith(`${storeId}::${rangePrefix}`)) {
+        storeCollectionMemoryCache.delete(key);
+      }
+    }
+    const syncMeta = getSyncMetaMap(storeId);
+    let metaChanged = false;
+    for (const metaKey of Object.keys(syncMeta)) {
+      if (metaKey.startsWith(rangePrefix)) {
+        delete syncMeta[metaKey];
+        metaChanged = true;
+      }
+    }
+    if (metaChanged) {
+      memorySyncMeta.set(storeId, syncMeta);
+      try {
+        if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
+          window.localStorage.setItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, storeId), JSON.stringify(syncMeta));
+        }
+      } catch {}
+    }
+  }
+
+  clearDeltaCursors(storeId, subcol);
+  markFetchedThisSession(storeId, subcol);
+  markLocalCachePresent(storeId, subcol);
+  markCollectionSynced(storeId, subcol);
+}
+
+export async function clearStoreSubcollectionsFromCloud(
+  storeId: string,
+  subcollections: readonly string[],
+  options?: { ignorePermissionDenied?: boolean }
+): Promise<{ deletedDocsCount: number; errors: string[] }> {
+  const cleanStoreId = (storeId || '').trim();
+  if (!cleanStoreId || isClientDemoScope(cleanStoreId) || isUnauthenticatedScope(cleanStoreId)) {
+    return { deletedDocsCount: 0, errors: [] };
+  }
+
+  let deletedDocsCount = 0;
+  const errors: string[] = [];
+
+  for (const subcol of subcollections) {
+    const scopedColPath = getScopedCollectionPath(subcol, cleanStoreId);
+    let useRestFallback = false;
+
+    try {
+      const colRef = collection(db, 'stores', cleanStoreId, subcol);
+      for (let pass = 0; pass < 50; pass++) {
+        let docIds: string[] = [];
+        let sdkDocs: any[] = [];
+
+        if (!useRestFallback) {
+          try {
+            const snap = await withFirestoreTimeout(
+              getDocs(query(colRef, limit(300))),
+              `reading ${subcol} for clear`,
+              12000
+            );
+            if (snap.empty) break;
+            sdkDocs = snap.docs;
+            docIds = snap.docs.map((d) => d.id);
+          } catch (readErr: any) {
+            if (!isQuotaExceededError(readErr) && isTransportStallError(readErr) && getIsOnline()) {
+              useRestFallback = true;
+            } else {
+              throw readErr;
+            }
+          }
+        }
+
+        if (useRestFallback) {
+          const restDocs = await fetchCollectionViaRest<{ id: string }>(
+            scopedColPath,
+            `reading ${subcol} for clear`,
+            { limitCount: 300 }
+          );
+          if (!restDocs || restDocs.length === 0) break;
+          docIds = restDocs.map((d) => d.id).filter(Boolean);
+          if (docIds.length === 0) break;
+        }
+
+        if (!useRestFallback && sdkDocs.length > 0) {
+          try {
+            const batch = writeBatch(db);
+            sdkDocs.forEach((docSnap) => batch.delete(docSnap.ref));
+            await withFirestoreTimeout(
+              batch.commit(),
+              `clearing ${subcol} batch`,
+              12000
+            );
+            deletedDocsCount += sdkDocs.length;
+          } catch (writeErr: any) {
+            if (!isQuotaExceededError(writeErr) && isTransportStallError(writeErr) && getIsOnline()) {
+              useRestFallback = true;
+              const removedViaRest = await deleteDocIdsViaRest(
+                scopedColPath,
+                docIds,
+                `clearing ${subcol} via REST`
+              );
+              deletedDocsCount += removedViaRest;
+            } else {
+              throw writeErr;
+            }
+          }
+        } else if (docIds.length > 0) {
+          const removedViaRest = await deleteDocIdsViaRest(
+            scopedColPath,
+            docIds,
+            `clearing ${subcol} via REST`
+          );
+          deletedDocsCount += removedViaRest;
+        }
+
+        if (docIds.length < 300) break;
+      }
+
+      purgeRangeAndChannelCachesForSubcollection(cleanStoreId, subcol);
+    } catch (err: any) {
+      const msg = String(err?.message || '').toLowerCase();
+      const code = String(err?.code || '').toLowerCase();
+      if (
+        options?.ignorePermissionDenied &&
+        (code.includes('permission-denied') || msg.includes('permission') || msg.includes('insufficient'))
+      ) {
+        purgeRangeAndChannelCachesForSubcollection(cleanStoreId, subcol);
+        continue;
+      }
+      errors.push(`${subcol}: ${err?.message || 'skipped'}`);
+    }
+  }
+
+  return { deletedDocsCount, errors };
+}
+
+export async function clearAllTransactionAndLedgerSubcollectionsFromCloud(
+  storeId: string
+): Promise<{ deletedDocsCount: number; errors: string[] }> {
+  const primary = await clearStoreSubcollectionsFromCloud(
+    storeId,
+    MODELED_TRANSACTION_LEDGER_SUBCOLLECTIONS
+  );
+  const legacyOptional = await clearStoreSubcollectionsFromCloud(
+    storeId,
+    LEGACY_OPTIONAL_TRANSACTION_SUBCOLLECTIONS,
+    { ignorePermissionDenied: true }
+  );
+  return {
+    deletedDocsCount: primary.deletedDocsCount + legacyOptional.deletedDocsCount,
+    errors: [...primary.errors, ...legacyOptional.errors],
+  };
+}
+
+
 
 

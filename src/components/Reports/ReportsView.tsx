@@ -598,14 +598,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const currentMonthKey = todayYmd.slice(0, 7);
 
     const isDateInRange = (rawDate?: string): boolean => {
-      if (!rawDate) return true;
-      const key = rawDate.slice(0, 10);
+      if (!rawDate) return false;
+      const key = String(rawDate).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
       if (datePreset === 'today') return key === todayYmd;
       if (datePreset === 'yesterday') return key === yesterdayYmd;
       if (datePreset === 'week') return key >= weekStartYmd && key <= todayYmd;
       if (datePreset === 'month') return key.slice(0, 7) === currentMonthKey;
-      if (datePreset === 'custom' && customStartDate && customEndDate) {
-        return key >= customStartDate && key <= customEndDate;
+      if (datePreset === 'custom') {
+        if (customStartDate && customEndDate) {
+          return key >= customStartDate && key <= customEndDate;
+        }
+        if (customStartDate) return key >= customStartDate;
+        if (customEndDate) return key <= customEndDate;
+        return true;
       }
       return true;
     };
@@ -911,6 +917,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       totalItemDiscounts,
       activeTaxRate,
       purchaseReturns,
+      filteredReturns: customerReturns.filter((r) => isDateInRange(r.date)),
       cashTransactions: cashTransactions.filter((c) => isDateInRange(c.date)),
     };
   }, [
@@ -925,6 +932,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     suppliers,
     purchaseOrders,
     purchaseReturns,
+    customerReturns,
     onlineOrders,
     cashTransactions,
     workerLoans,
@@ -2335,7 +2343,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <div className="text-sm font-extrabold text-amber-600 font-mono">
                       -{formatMoney(
                         isTaxFeatureEnabled
-                          ? customerReturns.reduce((s, r) => s + (r.totalRefundAmount || 0), 0) * (reportData.activeTaxRate / 100)
+                          ? reportData.filteredReturns.reduce((s, r) => s + (r.totalRefundAmount || 0), 0) * (reportData.activeTaxRate / 100)
                           : 0
                       )}
                     </div>
@@ -2346,8 +2354,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                 </div>
                 <KraTotComplianceCenter
-                  transactions={transactions}
-                  customerReturns={customerReturns}
+                  transactions={reportData.transactions}
+                  customerReturns={reportData.filteredReturns}
                   storeName={storeName}
                   storeKraPin={storeKraPin}
                   activeStoreId={activeStoreId}

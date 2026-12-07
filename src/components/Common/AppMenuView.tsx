@@ -78,6 +78,7 @@ export interface AppMenuViewProps {
   onOpenEmailBackup?: () => void;
   onDownloadBackupPhone?: () => void;
   onRestoreBackupFile?: () => void;
+  onOpenZeroTransactionsReset?: () => void;
   onOpenWhatsAppTemplates?: () => void;
   onOpenStockAlerts?: () => void;
   onOpenAiAssistant?: () => void;
@@ -123,6 +124,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onOpenEmailBackup,
   onDownloadBackupPhone,
   onRestoreBackupFile,
+  onOpenZeroTransactionsReset,
   onOpenWhatsAppTemplates,
   onOpenStockAlerts,
   onOpenAiAssistant,
@@ -856,6 +858,20 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     Cloud Firestore Sync
                   </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenZeroTransactionsReset) onOpenZeroTransactionsReset();
+                    else onSelectTab('settings');
+                  }}
+                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-rose-200 hover:text-rose-300 transition cursor-pointer"
+                >
+                  <span className="font-medium flex items-center gap-2">
+                    <RotateCcw className="w-3.5 h-3.5 text-rose-400" />
+                    Zero Transactions &amp; Reset Stock (0)
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-rose-400/70" />
                 </button>
               </div>
             )}

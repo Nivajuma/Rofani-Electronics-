@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { getUserRoles, hasRole } from './permissions';
 import { safeGetJSON, safeSetJSON } from './safeStorage';
+import { getActiveTenantStoreId, isClientDemoScope } from './tenantScope';
 
 export interface ActionAuthorizationRequirement {
   actionType: SensitiveActionType;
@@ -385,8 +386,11 @@ export const INITIAL_AUDIT_LOGS: SensitiveActionLog[] = [
 export function loadAuditLogsFromStorage(): SensitiveActionLog[] {
   const saved = safeGetJSON<SensitiveActionLog[]>(STORAGE_KEY, []);
   if (!saved || saved.length === 0) {
-    safeSetJSON(STORAGE_KEY, INITIAL_AUDIT_LOGS);
-    return INITIAL_AUDIT_LOGS;
+    if (isClientDemoScope(getActiveTenantStoreId())) {
+      safeSetJSON(STORAGE_KEY, INITIAL_AUDIT_LOGS);
+      return INITIAL_AUDIT_LOGS;
+    }
+    return [];
   }
   return saved;
 }

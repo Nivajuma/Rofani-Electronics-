@@ -4,6 +4,7 @@ import {
   Search,
   ArrowLeft,
   ChevronRight,
+  ChevronDown,
   Download,
   Share2,
   Calendar,
@@ -105,12 +106,42 @@ const formatReportPaymentMethod = (method?: string): string => {
     case 'cheque':
       return 'Cheque';
     case 'upi':
+    case 'bank_transfer':
       return 'Bank Transfer';
     case 'cash':
       return 'Cash';
+    case 'split':
+      return 'Split Payment';
     default:
       return method || 'Cash';
   }
+};
+
+const classifyTxPaymentChannels = (tx: Transaction) => {
+  let cash = 0;
+  let mpesa = 0;
+  let bank = 0;
+  const credit = Math.max(0, Number(tx.balanceDue) || 0);
+  const payments = Array.isArray(tx.payments) ? tx.payments : [];
+  if (payments.length > 0) {
+    payments.forEach((p) => {
+      const amt = Math.max(0, Number(p.amount) || 0);
+      if (p.method === 'cash' || p.method === 'wallet') {
+        cash += amt;
+      } else if (p.method === 'mpesa') {
+        mpesa += amt;
+      } else if (p.method === 'credit_card' || p.method === 'cheque' || p.method === 'upi' || p.method === 'bank_transfer') {
+        bank += amt;
+      }
+    });
+  } else {
+    const paid = Math.max(0, Number(tx.amountPaid) || 0);
+    const m = tx.paymentMethod || 'cash';
+    if (m === 'mpesa') mpesa += paid;
+    else if (m === 'credit_card' || m === 'cheque' || m === 'upi' || m === 'bank_transfer') bank += paid;
+    else if (m !== 'credit') cash += paid;
+  }
+  return { cash, mpesa, bank, credit };
 };
 
 interface ReportsViewProps {
@@ -224,6 +255,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [reprintPinInput, setReprintPinInput] = useState('');
   const [reprintPinError, setReprintPinError] = useState('');
   const [selectedMetricDetail, setSelectedMetricDetail] = useState<'revenue' | 'profit' | 'discounts' | 'netprofit' | null>(null);
+  const [metricDrillSearch, setMetricDrillSearch] = useState('');
+  const [metricPaymentFilter, setMetricPaymentFilter] = useState<'all' | 'cash' | 'mpesa' | 'bank' | 'credit'>('all');
+  const [expandedMetricTxId, setExpandedMetricTxId] = useState<string | null>(null);
 
   // New Date Drill-Down States for Sales & Purchase Reports
   const [selectedSaleDateGroup, setSelectedSaleDateGroup] = useState<{ dateStr: string; transactions: Transaction[] } | null>(null);
@@ -621,6 +655,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           setModalSearchQuery('');
           setReportFilterTag('all');
           setSelectedMetricDetail(navIntent.metricDetail ?? null);
+          setMetricDrillSearch('');
+          setMetricPaymentFilter('all');
+          setExpandedMetricTxId(null);
           break;
         }
       }
@@ -1680,7 +1717,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
       {/* 100% Full-Screen Report Modal Overlay */}
       {selectedReport && reportData && (
-        <div className={`fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[60] flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in print-unlock-overflow ${selectedReport.id === 'workers_wages_commissions' || selectedReport.id === 'multi_branch_combined' ? 'bg-slate-950 print:bg-white' : 'bg-white'}`}>
+        <div className={`fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[60] flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in print-unlock-overflow ${selectedReport.id === 'workers_wages_commissions' || selectedReport.id === 'multi_branch_combined' ? 'bg-slate-950 text-slate-100 print:bg-white print:text-slate-900' : 'bg-white text-slate-900'}`}>
           {/* Sticky Full-Width Header */}
           <div dir="ltr" className="print:hidden w-full bg-slate-900 text-white px-4 py-3 z-10 flex items-center justify-between shadow-md shrink-0">
             <div className="flex items-center gap-3 min-w-0">
@@ -3388,207 +3425,768 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       )}
 
-      {/* 3. Transaction Receipt Detail Modal (100% Full-Screen) */}
-      {selectedTransactionDetail && (
-        <div className="fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[70] bg-white flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in">
-          <div className="w-full sticky top-0 bg-slate-900 text-white px-4 py-3.5 z-10 flex items-center justify-between shadow-md shrink-0">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setSelectedTransactionDetail(null)}
-                className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition cursor-pointer"
-              >
-                <ArrowLeft className="w-5 h-5" />
-              </button>
-              <div>
-                <h3 className="font-bold text-base text-slate-100 font-mono">{selectedTransactionDetail.receiptNumber}</h3>
-                <p className="text-[11px] text-slate-400">{selectedTransactionDetail.customerName || 'Walk-in Customer'} • {new Date(selectedTransactionDetail.date).toLocaleString()}</p>
+      {/* 3. Transaction Receipt Detail Modal (100% Full-Screen Dark Mode) */}
+      {selectedTransactionDetail && (() => {
+        const txCogs = (selectedTransactionDetail.items || []).reduce((s, it) => {
+          const fallbackProd = products.find((p) => p.id === it.product?.id);
+          const uCost = Number(it.product?.costPrice ?? it.product?.buyingPrice ?? fallbackProd?.costPrice ?? fallbackProd?.buyingPrice ?? 0);
+          return s + uCost * (Number(it.quantity) || 0);
+        }, 0);
+        const txProfit = (selectedTransactionDetail.grandTotal || 0) - txCogs;
+        return (
+          <div className="fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[75] bg-slate-950 text-slate-100 flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in">
+            <div className="w-full sticky top-0 bg-slate-900 border-b border-slate-800 text-white px-4 py-3.5 z-10 flex items-center justify-between shadow-md shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedTransactionDetail(null)}
+                  className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-base text-white font-mono truncate">{selectedTransactionDetail.receiptNumber}</h3>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {selectedTransactionDetail.customerName || 'Walk-in Customer'} • {new Date(selectedTransactionDetail.date).toLocaleString()}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <HeaderDownloadButton
+                  onClick={() => setDownloadModalContext('tx')}
+                  isBusy={isExportBusy}
+                />
+                <button
+                  type="button"
+                  onClick={() => setSelectedTransactionDetail(null)}
+                  className="w-9 h-9 rounded-xl bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <HeaderDownloadButton
-                onClick={() => setDownloadModalContext('tx')}
-                isBusy={isExportBusy}
-              />
+
+            <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-6">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 w-full">
+                <div className="flex justify-between font-bold text-slate-300 border-b border-slate-800 pb-2">
+                  <span>Item Description</span>
+                  <span>Qty × Price (Profit)</span>
+                </div>
+                {selectedTransactionDetail.items.map((item, idx) => {
+                  const fallbackProd = products.find((p) => p.id === item.product?.id);
+                  const qty = Number(item.quantity) || 0;
+                  const unitPrice = Number(item.unitPrice) || 0;
+                  const unitCost = Number(item.product?.costPrice ?? item.product?.buyingPrice ?? fallbackProd?.costPrice ?? fallbackProd?.buyingPrice ?? 0);
+                  const lineTotal = Math.max(0, qty * unitPrice - (Number(item.discount) || 0) * qty);
+                  const lineProfit = lineTotal - unitCost * qty;
+                  return (
+                    <div key={idx} className="flex justify-between items-start gap-3 text-slate-100 w-full py-1.5 border-b border-slate-800/60 last:border-0">
+                      <div className="min-w-0">
+                        <div className="font-bold text-white">{item.product?.name || 'Product'}</div>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          SKU: {item.product?.sku || '-'} • Cost: {formatMoney(unitCost)}/ea
+                        </div>
+                      </div>
+                      <div className="font-mono text-right shrink-0">
+                        <div className="text-slate-200">
+                          {qty} × {formatMoney(unitPrice)} = <span className="font-bold text-blue-400">{formatMoney(lineTotal)}</span>
+                        </div>
+                        <div className={`text-[10px] font-semibold ${lineProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          Profit: {formatMoney(lineProfit)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="bg-slate-800 border border-slate-700 rounded-2xl p-4 space-y-2 font-mono text-xs w-full text-white">
+                <div className="flex justify-between">
+                  <span className="text-slate-300">Payment Mode:</span>
+                  <span className="font-bold text-white">{formatReportPaymentMethod(selectedTransactionDetail.paymentMethod)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-300">Amount Paid:</span>
+                  <span className="font-bold text-emerald-400">{formatMoney(selectedTransactionDetail.amountPaid)}</span>
+                </div>
+                {(selectedTransactionDetail.balanceDue || 0) > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-300">Balance Due:</span>
+                    <span className="font-bold text-amber-400">{formatMoney(selectedTransactionDetail.balanceDue)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span className="text-slate-300">Estimated Cost (COGS):</span>
+                  <span className="font-bold text-rose-400">- {formatMoney(txCogs)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-300">Sale Profit:</span>
+                  <span className={`font-bold ${txProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{formatMoney(txProfit)}</span>
+                </div>
+                <div className="flex justify-between border-t border-slate-700 pt-2 font-bold text-sm">
+                  <span className="text-slate-200">Grand Total:</span>
+                  <span className="text-blue-400">{formatMoney(selectedTransactionDetail.grandTotal)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="w-full bg-slate-900 border-t border-slate-800 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2 z-20 shadow-lg shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (canReprint) {
+                      setReprintPreviewTx(selectedTransactionDetail);
+                    } else {
+                      setPendingReprintTx(selectedTransactionDetail);
+                      setReprintPinInput('');
+                      setReprintPinError('');
+                    }
+                  }}
+                  className={`px-3.5 py-1.5 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm ${
+                    canReprint
+                      ? 'bg-purple-600 hover:bg-purple-500 text-white'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                  }`}
+                  title={canReprint ? 'Reprint or download this receipt' : 'Supervisor PIN required to reprint receipts'}
+                >
+                  {canReprint ? <Printer className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                  <span>{canReprint ? 'Reprint' : 'Reprint (Locked)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleOpenEditReceipt(selectedTransactionDetail);
+                    if (!txSettings.passcodeForEditDelete) {
+                      setSelectedTransactionDetail(null);
+                    }
+                  }}
+                  className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
+                >
+                  {txSettings.passcodeForEditDelete && <Lock className="w-3.5 h-3.5" />}
+                  <span>[ Edit Receipt ]</span>
+                </button>
+                {onDeleteTransaction && (
+                  <button
+                    type="button"
+                    onClick={() => handleRequestDeleteReceipt(selectedTransactionDetail)}
+                    className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </div>
               <button
+                type="button"
                 onClick={() => setSelectedTransactionDetail(null)}
-                className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+                className="px-5 py-2 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl text-xs cursor-pointer shadow-sm"
+              >
+                Close Receipt
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 4. Summary Metric Drill-down Modal (100% Full-Screen Dark Mode With Full Receipts & Line Items) */}
+      {selectedMetricDetail && reportData && (() => {
+        const periodTxs = reportData.transactions || [];
+        const totalItemsSold = periodTxs.reduce(
+          (sum, tx) => sum + (tx.items || []).reduce((s, it) => s + (Number(it.quantity) || 0), 0),
+          0
+        );
+        const grossMarginPct =
+          reportData.totalRev > 0 ? (reportData.grossProfit / reportData.totalRev) * 100 : 0;
+        const netMarginPct =
+          reportData.totalRev > 0 ? (reportData.netProfit / reportData.totalRev) * 100 : 0;
+
+        const channelTotals = periodTxs.reduce(
+          (acc, tx) => {
+            const ch = classifyTxPaymentChannels(tx);
+            acc.cash += ch.cash;
+            acc.mpesa += ch.mpesa;
+            acc.bank += ch.bank;
+            acc.credit += ch.credit;
+            return acc;
+          },
+          { cash: 0, mpesa: 0, bank: 0, credit: 0 }
+        );
+
+        const q = metricDrillSearch.trim().toLowerCase();
+        const matchingTxs = periodTxs.filter((tx) => {
+          const ch = classifyTxPaymentChannels(tx);
+          if (metricPaymentFilter === 'cash' && ch.cash <= 0) return false;
+          if (metricPaymentFilter === 'mpesa' && ch.mpesa <= 0) return false;
+          if (metricPaymentFilter === 'bank' && ch.bank <= 0) return false;
+          if (metricPaymentFilter === 'credit' && ch.credit <= 0) return false;
+          if (selectedMetricDetail === 'discounts') {
+            const txDisc =
+              (tx.discountTotal || 0) +
+              (tx.items || []).reduce((s, it) => s + (Number(it.discount) || 0) * (Number(it.quantity) || 0), 0);
+            if (txDisc <= 0 && !q) return false;
+          }
+          if (!q) return true;
+          const matchesHeader =
+            (tx.receiptNumber || '').toLowerCase().includes(q) ||
+            (tx.customerName || 'walk-in').toLowerCase().includes(q) ||
+            formatReportPaymentMethod(tx.paymentMethod).toLowerCase().includes(q);
+          const matchesItem = (tx.items || []).some(
+            (it) =>
+              (it.product?.name || '').toLowerCase().includes(q) ||
+              (it.product?.sku || '').toLowerCase().includes(q)
+          );
+          return matchesHeader || matchesItem;
+        });
+
+        const getTxCostAndProfit = (tx: Transaction) => {
+          const cost = (tx.items || []).reduce((sum, it) => {
+            const fallbackProd = products.find((p) => p.id === it.product?.id);
+            const unitCost = Number(
+              it.product?.costPrice ??
+                it.product?.buyingPrice ??
+                fallbackProd?.costPrice ??
+                fallbackProd?.buyingPrice ??
+                0
+            );
+            return sum + unitCost * (Number(it.quantity) || 0);
+          }, 0);
+          const total = Number(tx.grandTotal) || 0;
+          const profit = total - cost;
+          return { cost, total, profit };
+        };
+
+        return (
+          <div className="fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[70] bg-slate-950 text-slate-100 flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in">
+            <div className="w-full sticky top-0 bg-slate-900 border-b border-slate-800 text-white px-4 py-3.5 z-10 flex items-center justify-between shadow-md shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedMetricDetail(null)}
+                  className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition cursor-pointer shrink-0"
+                  aria-label="Back to report"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-base text-white truncate">
+                    {selectedMetricDetail === 'revenue' && 'Total Revenue Breakdown'}
+                    {selectedMetricDetail === 'profit' && 'Gross Profit Margin Breakdown'}
+                    {selectedMetricDetail === 'discounts' && 'Promotional Discounts & Markdowns'}
+                    {selectedMetricDetail === 'netprofit' && 'Net Profit & Operating Summary'}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    Rofani POS Analytics Drill-Down • {periodTxs.length} receipt(s) ({datePreset.toUpperCase()})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedMetricDetail(null)}
+                className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
+                aria-label="Close drill-down"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-          </div>
 
-          <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-6">
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3 w-full">
-              <div className="flex justify-between font-bold text-slate-700 border-b border-slate-200 pb-2">
-                <span>Item Description</span>
-                <span>Qty × Price = Total</span>
+            <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-8">
+              {/* Quick View Switcher */}
+              <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 border border-slate-800 p-1.5 rounded-xl">
+                {(
+                  [
+                    { id: 'revenue', label: 'Revenue' },
+                    { id: 'profit', label: 'Gross Profit' },
+                    { id: 'netprofit', label: 'Net Profit' },
+                    { id: 'discounts', label: 'Discounts' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedMetricDetail(tab.id);
+                      setExpandedMetricTxId(null);
+                    }}
+                    className={`flex-1 min-w-[85px] px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      selectedMetricDetail === tab.id
+                        ? 'bg-emerald-600 text-white shadow'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
-              {selectedTransactionDetail.items.map((item, idx) => (
-                <div key={idx} className="flex justify-between items-center text-slate-800 w-full">
-                  <div>
-                    <div className="font-bold">{item.product.name}</div>
-                    <div className="text-[10px] text-slate-500 font-mono">SKU: {item.product.sku}</div>
-                  </div>
-                  <div className="font-mono text-right">
-                    {item.quantity} × {item.unitPrice.toLocaleString()} = <span className="font-bold text-blue-600">{formatMoney(item.quantity * item.unitPrice)}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
 
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2 font-mono text-xs w-full">
-              <div className="flex justify-between text-slate-600">
-                <span>Payment Mode:</span>
-                <span className="font-bold text-slate-800">{formatReportPaymentMethod(selectedTransactionDetail.paymentMethod)}</span>
-              </div>
-              <div className="flex justify-between text-slate-600">
-                <span>Amount Paid:</span>
-                <span className="font-bold text-emerald-600">{formatMoney(selectedTransactionDetail.amountPaid)}</span>
-              </div>
-              <div className="flex justify-between text-slate-600 border-t border-slate-200 pt-2 font-bold text-sm">
-                <span>Grand Total:</span>
-                <span className="text-blue-600">{formatMoney(selectedTransactionDetail.grandTotal)}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="w-full bg-white border-t border-slate-200 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2 z-20 shadow-lg shrink-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => {
-                  if (canReprint) {
-                    setReprintPreviewTx(selectedTransactionDetail);
-                  } else {
-                    setPendingReprintTx(selectedTransactionDetail);
-                    setReprintPinInput('');
-                    setReprintPinError('');
-                  }
-                }}
-                className={`px-3.5 py-1.5 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm ${
-                  canReprint
-                    ? 'bg-purple-600 hover:bg-purple-500 text-white'
-                    : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
-                }`}
-                title={canReprint ? 'Reprint or download this receipt' : 'Supervisor PIN required to reprint receipts'}
-              >
-                {canReprint ? <Printer className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                <span>{canReprint ? 'Reprint' : 'Reprint (Locked)'}</span>
-              </button>
-              <button
-                onClick={() => {
-                  handleOpenEditReceipt(selectedTransactionDetail);
-                  if (!txSettings.passcodeForEditDelete) {
-                    setSelectedTransactionDetail(null);
-                  }
-                }}
-                className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
-              >
-                {txSettings.passcodeForEditDelete && <Lock className="w-3.5 h-3.5" />}
-                <span>[ Edit Receipt ]</span>
-              </button>
-              {onDeleteTransaction && (
-                <button
-                  onClick={() => handleRequestDeleteReceipt(selectedTransactionDetail)}
-                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete</span>
-                </button>
-              )}
-            </div>
-            <button
-              onClick={() => setSelectedTransactionDetail(null)}
-              className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs cursor-pointer shadow-sm"
-            >
-              Close Receipt
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 4. Summary Metric Drill-down Modal (100% Full-Screen) */}
-      {selectedMetricDetail && (
-        <div className="fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[70] bg-white flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in">
-          <div className="w-full sticky top-0 bg-slate-900 text-white px-4 py-3.5 z-10 flex items-center justify-between shadow-md shrink-0">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setSelectedMetricDetail(null)}
-                className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition cursor-pointer"
-              >
-                <ArrowLeft className="w-5 h-5" />
-              </button>
-              <div>
-                <h3 className="font-bold text-base text-slate-100 capitalize">
-                  {selectedMetricDetail === 'revenue' && 'Total Revenue Breakdown'}
-                  {selectedMetricDetail === 'profit' && 'Gross Profit Margin Breakdown'}
-                  {selectedMetricDetail === 'discounts' && 'Promotional Discounts & Markdowns'}
-                  {selectedMetricDetail === 'netprofit' && 'Net Profit & Operating Summary'}
-                </h3>
-                <p className="text-[11px] text-slate-400">Rofani POS Analytics Drill-Down</p>
-              </div>
-            </div>
-            <button
-              onClick={() => setSelectedMetricDetail(null)}
-              className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-6">
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3 font-mono w-full">
-              {selectedMetricDetail === 'revenue' && (
-                <>
-                  <div className="flex justify-between"><span>Cash Collected:</span><span className="font-bold text-emerald-600">{canViewTotalSales ? formatMoney(reportData.totalCollected) : 'Hidden'}</span></div>
-                  <div className="flex justify-between"><span>Credit / Balance Due:</span><span className="font-bold text-amber-600">{canViewTotalSales ? formatMoney(reportData.totalBalance) : 'Hidden'}</span></div>
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Total Revenue:</span><span className="text-blue-600">{canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden (Restricted)'}</span></div>
-                </>
-              )}
-              {selectedMetricDetail === 'profit' && (
-                <>
-                  <div className="flex justify-between"><span>Total Revenue:</span><span className="font-bold text-blue-600">{canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden'}</span></div>
-                  <div className="flex justify-between"><span>Cost of Goods Sold (COGS):</span><span className="font-bold text-rose-600">- {formatMoney(reportData.totalCogs)}</span></div>
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Gross Profit Margin:</span><span className="text-emerald-600">{formatMoney(reportData.grossProfit)}</span></div>
-                </>
-              )}
-              {selectedMetricDetail === 'discounts' && (
-                <>
-                  <div className="flex justify-between"><span>Item-Level Promos:</span><span className="font-bold text-amber-600">{formatMoney(reportData.totalItemDiscounts)}</span></div>
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm"><span>Total Discounts:</span><span className="font-bold text-amber-700">{formatMoney(reportData.totalItemDiscounts)}</span></div>
-                </>
-              )}
-              {selectedMetricDetail === 'netprofit' && (
-                <>
-                  <div className="flex justify-between"><span>Gross Profit:</span><span className="font-bold text-emerald-600">{formatMoney(reportData.grossProfit)}</span></div>
-                  <div className="flex justify-between"><span>Operating Expenses:</span><span className="font-bold text-rose-600">- {formatMoney(reportData.totalExpenses)}</span></div>
-                  {isTaxFeatureEnabled && (
-                    <div className="flex justify-between">
-                      <span>Estimated Tax ({shopFeatures.taxRatePercent}%):</span>
-                      <span className="font-bold text-rose-600">- {formatMoney(reportData.kraTot)}</span>
+              {/* High-Contrast Primary Summary Card */}
+              <div className="bg-slate-800 border border-slate-700 text-white rounded-2xl p-4 space-y-2.5 font-mono w-full shadow-lg">
+                {selectedMetricDetail === 'revenue' && (
+                  <>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-300 font-sans font-medium">Cash &amp; Payments Collected:</span>
+                      <span className="font-bold text-emerald-400 tabular-nums">
+                        {canViewTotalSales ? formatMoney(reportData.totalCollected) : 'Hidden'}
+                      </span>
                     </div>
-                  )}
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm">
-                    <span>Net Profit:</span>
-                    <span className={reportData.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
-                      {reportData.totalRev === 0 ? `${formatMoney(0, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (No Sales)` : formatMoney(reportData.netProfit)}
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-300 font-sans font-medium">Credit / Balance Due:</span>
+                      <span className="font-bold text-amber-400 tabular-nums">
+                        {canViewTotalSales ? formatMoney(reportData.totalBalance) : 'Hidden'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 border-t border-slate-700 pt-2.5 font-bold text-sm">
+                      <span className="text-white font-sans">Total Revenue:</span>
+                      <span className="text-blue-400 tabular-nums">
+                        {canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden (Restricted)'}
+                      </span>
+                    </div>
+                  </>
+                )}
+                {selectedMetricDetail === 'profit' && (
+                  <>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-300 font-sans font-medium">Total Revenue:</span>
+                      <span className="font-bold text-blue-400 tabular-nums">
+                        {canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-300 font-sans font-medium">Cost of Goods Sold (COGS):</span>
+                      <span className="font-bold text-rose-400 tabular-nums">
+                        - {formatMoney(reportData.totalCogs)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 border-t border-slate-700 pt-2.5 font-bold text-sm">
+                      <span className="text-white font-sans">Gross Profit Margin:</span>
+                      <span className="text-emerald-400 tabular-nums">
+                        {formatMoney(reportData.grossProfit)}{' '}
+                        <span className="text-xs text-emerald-300 font-semibold">
+                          ({grossMarginPct.toFixed(1)}%)
+                        </span>
+                      </span>
+                    </div>
+                  </>
+                )}
+                {selectedMetricDetail === 'discounts' && (
+                  <>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-300 font-sans font-medium">Item &amp; Receipt Promos:</span>
+                      <span className="font-bold text-amber-400 tabular-nums">
+                        {formatMoney(reportData.totalItemDiscounts)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 border-t border-slate-700 pt-2.5 font-bold text-sm">
+                      <span className="text-white font-sans">Total Discounts:</span>
+                      <span className="font-bold text-amber-300 tabular-nums">
+                        {formatMoney(reportData.totalItemDiscounts)}
+                      </span>
+                    </div>
+                  </>
+                )}
+                {selectedMetricDetail === 'netprofit' && (
+                  <>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-300 font-sans font-medium">Gross Profit:</span>
+                      <span className="font-bold text-emerald-400 tabular-nums">
+                        {formatMoney(reportData.grossProfit)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-300 font-sans font-medium">Operating Expenses:</span>
+                      <span className="font-bold text-rose-400 tabular-nums">
+                        - {formatMoney(reportData.totalExpenses)}
+                      </span>
+                    </div>
+                    {isTaxFeatureEnabled && (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-slate-300 font-sans font-medium">
+                          Estimated Tax ({shopFeatures.taxRatePercent}%):
+                        </span>
+                        <span className="font-bold text-rose-400 tabular-nums">
+                          - {formatMoney(reportData.kraTot)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-3 border-t border-slate-700 pt-2.5 font-bold text-sm">
+                      <span className="text-white font-sans">Net Profit:</span>
+                      <span
+                        className={`tabular-nums ${
+                          reportData.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {reportData.totalRev === 0 && reportData.totalExpenses === 0
+                          ? formatMoney(0, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                          : `${formatMoney(reportData.netProfit)} (${netMarginPct.toFixed(1)}%)`}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Payment Method Breakdown & Margin KPIs */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMetricPaymentFilter((prev) => (prev === 'cash' ? 'all' : 'cash'))
+                  }
+                  className={`text-left rounded-xl p-3 border transition cursor-pointer ${
+                    metricPaymentFilter === 'cash'
+                      ? 'bg-slate-800 border-emerald-500/70'
+                      : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="text-[11px] font-medium text-slate-400">Cash</div>
+                  <div className="text-sm font-bold text-emerald-400 font-mono tabular-nums mt-0.5">
+                    {canViewTotalSales ? formatMoney(channelTotals.cash) : 'Hidden'}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMetricPaymentFilter((prev) => (prev === 'mpesa' ? 'all' : 'mpesa'))
+                  }
+                  className={`text-left rounded-xl p-3 border transition cursor-pointer ${
+                    metricPaymentFilter === 'mpesa'
+                      ? 'bg-slate-800 border-sky-500/70'
+                      : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="text-[11px] font-medium text-slate-400">M-Pesa</div>
+                  <div className="text-sm font-bold text-sky-400 font-mono tabular-nums mt-0.5">
+                    {canViewTotalSales ? formatMoney(channelTotals.mpesa) : 'Hidden'}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMetricPaymentFilter((prev) => (prev === 'bank' ? 'all' : 'bank'))
+                  }
+                  className={`text-left rounded-xl p-3 border transition cursor-pointer ${
+                    metricPaymentFilter === 'bank'
+                      ? 'bg-slate-800 border-indigo-500/70'
+                      : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="text-[11px] font-medium text-slate-400">Bank / Card</div>
+                  <div className="text-sm font-bold text-indigo-400 font-mono tabular-nums mt-0.5">
+                    {canViewTotalSales ? formatMoney(channelTotals.bank) : 'Hidden'}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMetricPaymentFilter((prev) => (prev === 'credit' ? 'all' : 'credit'))
+                  }
+                  className={`text-left rounded-xl p-3 border transition cursor-pointer ${
+                    metricPaymentFilter === 'credit'
+                      ? 'bg-slate-800 border-amber-500/70'
+                      : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="text-[11px] font-medium text-slate-400">Credit / Unpaid</div>
+                  <div className="text-sm font-bold text-amber-400 font-mono tabular-nums mt-0.5">
+                    {canViewTotalSales ? formatMoney(channelTotals.credit) : 'Hidden'}
+                  </div>
+                </button>
+                <div className="col-span-2 sm:col-span-1 rounded-xl p-3 bg-slate-900 border border-slate-800">
+                  <div className="text-[11px] font-medium text-slate-400">Gross Margin %</div>
+                  <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
+                    {grossMarginPct.toFixed(1)}%{' '}
+                    <span className="text-[10px] text-slate-400 font-normal">
+                      • {totalItemsSold} qty
                     </span>
                   </div>
-                </>
+                </div>
+              </div>
+
+              {/* Search & Payment Mode Filter Bar */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <h4 className="text-sm font-bold text-white">
+                      Matching Sales Receipts &amp; Line Items ({matchingTxs.length})
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      Tap any receipt row to inspect items sold, unit cost, and profit margin inline.
+                    </p>
+                  </div>
+                  {(metricPaymentFilter !== 'all' || metricDrillSearch.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMetricPaymentFilter('all');
+                        setMetricDrillSearch('');
+                      }}
+                      className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-emerald-400 cursor-pointer"
+                    >
+                      Show All ({periodTxs.length})
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={metricDrillSearch}
+                      onChange={(e) => setMetricDrillSearch(e.target.value)}
+                      placeholder="Search receipt #, customer, item name, or payment mode..."
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'cash', label: 'Cash' },
+                        { id: 'mpesa', label: 'M-Pesa' },
+                        { id: 'bank', label: 'Bank' },
+                        { id: 'credit', label: 'Credit / Unpaid' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setMetricPaymentFilter(f.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                          metricPaymentFilter === f.id
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-950 border border-slate-800 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Matching Receipts Accordion List */}
+                {matchingTxs.length === 0 ? (
+                  <div className="py-10 px-4 text-center bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-2">
+                    <Receipt className="w-9 h-9 text-slate-600 mx-auto" />
+                    <div className="text-sm font-bold text-slate-200">
+                      {periodTxs.length === 0
+                        ? `No sales recorded for this period (${formatMoney(0)})`
+                        : 'No sales receipts match your search or payment filter'}
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      {periodTxs.length === 0
+                        ? 'Completed sales from this store will appear here with payment modes and item profits.'
+                        : 'Try clearing the search query or switching back to Show All.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {matchingTxs.map((tx) => {
+                      const isExpanded = expandedMetricTxId === tx.id;
+                      const { cost: txCost, total: txTotal, profit: txProfit } = getTxCostAndProfit(tx);
+                      const txItemQty = (tx.items || []).reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+                      const txMargin = txTotal > 0 ? (txProfit / txTotal) * 100 : 0;
+                      const ch = classifyTxPaymentChannels(tx);
+                      return (
+                        <div
+                          key={tx.id}
+                          className={`bg-slate-950 border rounded-xl overflow-hidden transition ${
+                            isExpanded ? 'border-emerald-500/60' : 'border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setExpandedMetricTxId(isExpanded ? null : tx.id)}
+                            className="w-full p-3.5 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 cursor-pointer"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono font-bold text-white text-xs">
+                                  {tx.receiptNumber}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-200">
+                                  {formatReportPaymentMethod(tx.paymentMethod)}
+                                </span>
+                                {ch.credit > 0 && (
+                                  <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                                    Due {formatMoney(ch.credit)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="font-medium text-slate-300">
+                                  {tx.customerName || 'Walk-in'}
+                                </span>
+                                <span>•</span>
+                                <span className="font-mono">{formatTransactionDateDisplay(tx, true)}</span>
+                                <span>•</span>
+                                <span>
+                                  {txItemQty} {txItemQty === 1 ? 'item' : 'items'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                              <div className="text-left sm:text-right font-mono">
+                                <div className="text-sm font-bold text-blue-400 tabular-nums">
+                                  {canViewTotalSales ? formatMoney(txTotal) : 'Hidden'}
+                                </div>
+                                <div
+                                  className={`text-[11px] font-semibold tabular-nums ${
+                                    txProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                  }`}
+                                >
+                                  Profit: {formatMoney(txProfit)} ({txMargin.toFixed(0)}%)
+                                </div>
+                              </div>
+                              {isExpanded ? (
+                                <ChevronDown className="w-4 h-4 text-emerald-400 shrink-0" />
+                              ) : (
+                                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                              )}
+                            </div>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="border-t border-slate-800 bg-slate-900/70 p-3.5 space-y-3">
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left text-[11px] min-w-[460px]">
+                                  <thead className="text-slate-400 uppercase border-b border-slate-800">
+                                    <tr>
+                                      <th className="py-1.5 pr-2">Item</th>
+                                      <th className="py-1.5 px-2 text-right">Qty</th>
+                                      <th className="py-1.5 px-2 text-right">Unit Price</th>
+                                      <th className="py-1.5 px-2 text-right">Cost (COGS)</th>
+                                      <th className="py-1.5 px-2 text-right">Total</th>
+                                      <th className="py-1.5 pl-2 text-right">Line Profit</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-800/70">
+                                    {(tx.items || []).map((it, itemIdx) => {
+                                      const fallbackProd = products.find((p) => p.id === it.product?.id);
+                                      const qty = Number(it.quantity) || 0;
+                                      const unitPrice = Number(it.unitPrice) || 0;
+                                      const unitCost = Number(
+                                        it.product?.costPrice ??
+                                          it.product?.buyingPrice ??
+                                          fallbackProd?.costPrice ??
+                                          fallbackProd?.buyingPrice ??
+                                          0
+                                      );
+                                      const lineDiscount = (Number(it.discount) || 0) * qty;
+                                      const lineRevenue = Math.max(0, unitPrice * qty - lineDiscount);
+                                      const lineCost = unitCost * qty;
+                                      const lineProfit = lineRevenue - lineCost;
+                                      return (
+                                        <tr key={itemIdx} className="text-slate-200">
+                                          <td className="py-2 pr-2">
+                                            <div className="font-semibold text-white">
+                                              {it.product?.name || 'Product'}
+                                            </div>
+                                            {it.product?.sku && (
+                                              <div className="text-[10px] text-slate-400 font-mono">
+                                                SKU: {it.product.sku}
+                                              </div>
+                                            )}
+                                          </td>
+                                          <td className="py-2 px-2 text-right font-mono tabular-nums">
+                                            {qty}
+                                          </td>
+                                          <td className="py-2 px-2 text-right font-mono tabular-nums">
+                                            {formatMoney(unitPrice)}
+                                          </td>
+                                          <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-300">
+                                            {formatMoney(lineCost)}
+                                          </td>
+                                          <td className="py-2 px-2 text-right font-mono font-semibold text-blue-400 tabular-nums">
+                                            {formatMoney(lineRevenue)}
+                                          </td>
+                                          <td
+                                            className={`py-2 pl-2 text-right font-mono font-bold tabular-nums ${
+                                              lineProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                            }`}
+                                          >
+                                            {formatMoney(lineProfit)}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800 text-[11px]">
+                                <div className="flex flex-wrap items-center gap-3 font-mono text-slate-300">
+                                  <span>COGS: {formatMoney(txCost)}</span>
+                                  <span>Paid: {formatMoney(tx.amountPaid)}</span>
+                                  {tx.cashierName && <span>Cashier: {tx.cashierName}</span>}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedTransactionDetail(tx)}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-white cursor-pointer"
+                                >
+                                  Open Full Receipt
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Operating Expenses Breakdown for Net Profit view */}
+              {selectedMetricDetail === 'netprofit' && (
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-white">
+                      Operating Expenses ({reportData.expenses.length})
+                    </h4>
+                    <span className="font-mono font-bold text-rose-400 text-xs tabular-nums">
+                      - {formatMoney(reportData.totalExpenses)}
+                    </span>
+                  </div>
+                  {reportData.expenses.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-2">
+                      No operating expenses recorded for this period ({formatMoney(0)}).
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-800 max-h-56 overflow-y-auto">
+                      {reportData.expenses.map((exp) => (
+                        <div key={exp.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-white truncate">
+                              {exp.description || exp.category}
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              {exp.category} • {String(exp.date || '').slice(0, 10)} • {formatReportPaymentMethod(exp.paymentMethod)}
+                            </div>
+                          </div>
+                          <span className="font-mono font-bold text-rose-400 shrink-0 tabular-nums">
+                            - {formatMoney(exp.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-          </div>
 
-          <div className="w-full bg-white border-t border-slate-200 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] flex items-center justify-end z-20 shadow-lg shrink-0">
-            <button
-              onClick={() => setSelectedMetricDetail(null)}
-              className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs cursor-pointer shadow-sm"
-            >
-              Close Summary
-            </button>
+            <div className="w-full bg-slate-900 border-t border-slate-800 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] flex items-center justify-end z-20 shadow-lg shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedMetricDetail(null)}
+                className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl text-xs cursor-pointer shadow-sm"
+              >
+                Close Summary
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 5. Daily Sales Date Drill-Down Modal ("Items Sold on [Date]") (100% Full-Screen) */}
       {selectedSaleDateGroup && (() => {
@@ -3647,7 +4245,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   type="text"
                   value={dateModalSearchQuery}
                   onChange={(e) => setDateModalSearchQuery(e.target.value)}
-                  placeholder="Search items sold on this date..."
+                  placeholder="Search items sold or receipt # on this date..."
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
@@ -3688,6 +4286,45 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       });
                     })()}
                   </div>
+                </div>
+              </div>
+
+              {/* Matching Receipts on this Date */}
+              <div className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                <div className="p-3 bg-slate-900/90 border-b border-slate-800 font-bold text-slate-200 flex items-center justify-between">
+                  <span>Receipts Processed on {formatLocalYmd(selectedSaleDateGroup.dateStr)}</span>
+                  <span className="font-mono text-slate-400 text-[11px]">{selectedSaleDateGroup.transactions.length} receipts</span>
+                </div>
+                <div className="divide-y divide-slate-800 max-h-72 overflow-y-auto">
+                  {selectedSaleDateGroup.transactions
+                    .filter((tx) => {
+                      if (!dateModalSearchQuery.trim()) return true;
+                      const q = dateModalSearchQuery.toLowerCase();
+                      return (
+                        (tx.receiptNumber || '').toLowerCase().includes(q) ||
+                        (tx.customerName || 'walk-in').toLowerCase().includes(q) ||
+                        (tx.items || []).some((it) => (it.product?.name || '').toLowerCase().includes(q))
+                      );
+                    })
+                    .map((tx) => (
+                      <button
+                        key={tx.id}
+                        type="button"
+                        onClick={() => setSelectedTransactionDetail(tx)}
+                        className="w-full p-3 flex items-center justify-between gap-3 hover:bg-slate-800/80 transition cursor-pointer text-left"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold text-white">{tx.receiptNumber}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {tx.customerName || 'Walk-in'} • {formatReportPaymentMethod(tx.paymentMethod)} • {(tx.items || []).reduce((s, it) => s + (it.quantity || 0), 0)} items
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-bold text-blue-400">{formatMoney(tx.grandTotal)}</span>
+                          <ChevronRight className="w-4 h-4 text-slate-400" />
+                        </div>
+                      </button>
+                    ))}
                 </div>
               </div>
             </div>

@@ -15,6 +15,9 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   Activity,
+  ChevronRight,
+  AlertTriangle,
+  PackageX,
 } from 'lucide-react';
 import { Transaction, Product, Expense } from '../../types';
 import { useCurrency } from '../../utils/currency';
@@ -32,6 +35,12 @@ interface DailyOverviewCardProps {
   transactions: Transaction[];
   products: Product[];
   expenses: Expense[];
+  onDrillToReport?: (
+    reportId: string,
+    datePreset?: 'today' | 'yesterday' | 'week' | 'month' | 'custom',
+    metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit'
+  ) => void;
+  onNavigateToInventory?: (filter: 'all' | 'low_stock' | 'out_of_stock') => void;
 }
 
 interface DailyTrendPoint {
@@ -59,6 +68,8 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
   transactions,
   products,
   expenses,
+  onDrillToReport,
+  onNavigateToInventory,
 }) => {
   const { symbol, formatMoney } = useCurrency();
   const [trendWindowDays, setTrendWindowDays] = useState<7 | 14 | 30>(14);
@@ -72,14 +83,22 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
     yesterdayDate.setDate(now.getDate() - 1);
     const yesterdayKey = getLocalDateKey(yesterdayDate);
 
-    // Inventory base value & stock units
+    // Inventory base value & stock units + stock alerts
     let totalInventoryCostValue = 0;
     let totalStockUnits = 0;
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
     products.forEach((p) => {
       const qty = Math.max(0, p.stockQuantity ?? p.stock ?? 0);
+      const minAlert = p.minStockAlert ?? 5;
       const unitCost = Math.max(0, p.costPrice ?? p.buyingPrice ?? 0);
       totalStockUnits += qty;
       totalInventoryCostValue += unitCost * qty;
+      if (qty <= 0) {
+        outOfStockCount += 1;
+      } else if (qty <= minAlert) {
+        lowStockCount += 1;
+      }
     });
 
     // Aggregate transactions & expenses by local YYYY-MM-DD key
@@ -201,6 +220,8 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       turnoverRate,
       turnoverPct,
       totalStockUnits,
+      lowStockCount,
+      outOfStockCount,
       salesDeltaPct,
       dailyTrendData,
       periodTotalSales,
@@ -326,8 +347,12 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       {/* 3 Metric Cards with Recharts Daily Trend Sparklines */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
         {/* 1. Day's Total Sales */}
-        <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => onDrillToReport?.('sale_report', 'today')}
+          className="bg-slate-950/80 hover:bg-slate-900 border border-slate-800 hover:border-sky-500/50 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 text-left transition active:scale-[0.99] cursor-pointer group"
+        >
+          <div className="flex items-start justify-between gap-2 w-full">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Total Sales (Today)
@@ -336,8 +361,14 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                 {formatMoney(analytics.todaySales)}
               </p>
             </div>
-            <div className="p-2 rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-400 shrink-0">
-              <DollarSign className="w-4 h-4" />
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              <div className="p-2 rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-400">
+                <DollarSign className="w-4 h-4" />
+              </div>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-sky-400 group-hover:text-sky-300">
+                <span>View</span>
+                <ChevronRight className="w-3 h-3" />
+              </span>
             </div>
           </div>
 
@@ -401,11 +432,15 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               <span className="text-slate-500">{trendWindowDays}-day sparkline</span>
             )}
           </div>
-        </div>
+        </button>
 
         {/* 2. Day's Net Profit */}
-        <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => onDrillToReport?.('profit_loss', 'today', 'netprofit')}
+          className="bg-slate-950/80 hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 text-left transition active:scale-[0.99] cursor-pointer group"
+        >
+          <div className="flex items-start justify-between gap-2 w-full">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Net Profit (Today)
@@ -418,14 +453,20 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                 {profitIsNegative ? '-' : ''}{formatMoney(Math.abs(Math.round(analytics.todayNetProfit)))}
               </p>
             </div>
-            <div
-              className={`p-2 rounded-lg border shrink-0 ${
-                profitIsNegative
-                  ? 'bg-rose-500/10 border-rose-500/20 text-rose-400'
-                  : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
-              }`}
-            >
-              <TrendingUp className="w-4 h-4" />
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              <div
+                className={`p-2 rounded-lg border ${
+                  profitIsNegative
+                    ? 'bg-rose-500/10 border-rose-500/20 text-rose-400'
+                    : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                }`}
+              >
+                <TrendingUp className="w-4 h-4" />
+              </div>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400 group-hover:text-emerald-300">
+                <span>View</span>
+                <ChevronRight className="w-3 h-3" />
+              </span>
             </div>
           </div>
 
@@ -488,11 +529,15 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               {analytics.netMarginPct.toFixed(1)}% margin
             </span>
           </div>
-        </div>
+        </button>
 
         {/* 3. Inventory Turnover Rate */}
-        <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => onNavigateToInventory?.('all')}
+          className="bg-slate-950/80 hover:bg-slate-900 border border-slate-800 hover:border-violet-500/50 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 text-left transition active:scale-[0.99] cursor-pointer group"
+        >
+          <div className="flex items-start justify-between gap-2 w-full">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Inventory Turnover Rate
@@ -504,8 +549,14 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                 </span>
               </p>
             </div>
-            <div className="p-2 rounded-lg bg-violet-500/10 border border-violet-500/20 text-violet-400 shrink-0">
-              <RefreshCw className="w-4 h-4" />
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              <div className="p-2 rounded-lg bg-violet-500/10 border border-violet-500/20 text-violet-400">
+                <RefreshCw className="w-4 h-4" />
+              </div>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-violet-400 group-hover:text-violet-300">
+                <span>View</span>
+                <ChevronRight className="w-3 h-3" />
+              </span>
             </div>
           </div>
 
@@ -550,14 +601,59 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
             </ResponsiveContainer>
           </div>
 
-          <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+          <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80 w-full">
             <span>COGS / Stock Cost Value</span>
             <span className="font-semibold text-slate-300 tabular-nums">
               {analytics.todayUnitsSold} / {analytics.totalStockUnits} units
             </span>
           </div>
-        </div>
+        </button>
       </div>
+
+      {/* Clickable Stock Health Alerts (Low Stock & Out of Stock -> ITEMS pre-filtered) */}
+      {(analytics.lowStockCount > 0 || analytics.outOfStockCount > 0) && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => onNavigateToInventory?.('low_stock')}
+            className="bg-slate-950/80 hover:bg-slate-900 border border-amber-500/30 hover:border-amber-400/60 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition active:scale-[0.99] cursor-pointer group"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="p-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-400 shrink-0">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-amber-300 uppercase tracking-wider">Low Stock Alert</p>
+                <p className="text-sm font-extrabold text-white tabular-nums">{analytics.lowStockCount} items running low</p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-0.5 text-xs font-bold text-amber-400 shrink-0">
+              <span>View</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateToInventory?.('out_of_stock')}
+            className="bg-slate-950/80 hover:bg-slate-900 border border-rose-500/30 hover:border-rose-400/60 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition active:scale-[0.99] cursor-pointer group"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="p-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-400 shrink-0">
+                <PackageX className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-rose-300 uppercase tracking-wider">Out of Stock</p>
+                <p className="text-sm font-extrabold text-white tabular-nums">{analytics.outOfStockCount} items at zero stock</p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-0.5 text-xs font-bold text-rose-400 shrink-0">
+              <span>View</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Dedicated Daily Sales Trend Sparkline Chart */}
       <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2.5">

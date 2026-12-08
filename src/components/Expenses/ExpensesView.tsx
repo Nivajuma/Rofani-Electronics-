@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { DollarSign, Plus, Calendar, Tag, CreditCard, Trash2, X, TrendingDown, RefreshCw, Clock, Repeat, Sparkles, AlertTriangle, CheckCircle2, ShieldAlert, Settings2, Mic, MicOff } from 'lucide-react';
+import { DollarSign, Plus, Calendar, Tag, CreditCard, Trash2, X, TrendingDown, RefreshCw, Clock, Repeat, Sparkles, AlertTriangle, CheckCircle2, ShieldAlert, Settings2, Mic, MicOff, ChevronRight, RotateCcw } from 'lucide-react';
 import { Expense, PaymentMethod, User, RecurringFrequency } from '../../types';
 import { detectDuplicateExpenses, deduplicateExpenses, processDueRecurringExpenses, computeNextDueDate } from '../../utils/deduplicate';
 import { hasWorkerPermission } from '../../utils/permissions';
@@ -789,47 +789,116 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
       {/* Summary Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-1">
-          <div className="text-xs text-slate-400 font-medium">Total Recorded Expenses</div>
-          <div className="text-2xl font-extrabold text-rose-400 font-mono">
+        <button
+          type="button"
+          onClick={() => {
+            setFilterCategory('All');
+            setFilterRecurring('All');
+            document.getElementById('expense-audit-records-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className={`bg-slate-900 hover:bg-slate-800/80 border p-4 rounded-2xl space-y-1 text-left transition active:scale-[0.99] cursor-pointer ${
+            filterCategory === 'All' && filterRecurring === 'All'
+              ? 'border-rose-500/60 ring-1 ring-rose-500/30'
+              : 'border-slate-800 hover:border-rose-500/40'
+          }`}
+        >
+          <div className="text-xs text-slate-400 font-medium flex items-center justify-between">
+            <span>Total Recorded Expenses</span>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400">
+              <span>View</span>
+              <ChevronRight className="w-3 h-3" />
+            </span>
+          </div>
+          <div className="text-2xl font-extrabold text-rose-400 font-mono tabular-nums">
             {formatMoney(totalExpenseAmount, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-500">{filteredExpenses.length} transaction entries</div>
-        </div>
+        </button>
 
         {/* Recurring Overheads Est */}
-        <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-1">
-          <div className="text-xs text-slate-400 font-medium flex items-center gap-1">
-            <Repeat className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Est. Monthly Recurring</span>
+        <button
+          type="button"
+          onClick={() => {
+            setFilterRecurring((prev) => (prev === 'Recurring' ? 'All' : 'Recurring'));
+            document.getElementById('expense-audit-records-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className={`bg-slate-900 hover:bg-slate-800/80 border p-4 rounded-2xl space-y-1 text-left transition active:scale-[0.99] cursor-pointer ${
+            filterRecurring === 'Recurring'
+              ? 'border-indigo-500/60 ring-1 ring-indigo-500/30'
+              : 'border-slate-800 hover:border-indigo-500/40'
+          }`}
+        >
+          <div className="text-xs text-slate-400 font-medium flex items-center justify-between">
+            <span className="flex items-center gap-1">
+              <Repeat className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Est. Monthly Recurring</span>
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-400">
+              <span>View</span>
+              <ChevronRight className="w-3 h-3" />
+            </span>
           </div>
-          <div className="text-2xl font-extrabold text-indigo-400 font-mono">
+          <div className="text-2xl font-extrabold text-indigo-400 font-mono tabular-nums">
             {formatMoney(totalRecurringMonthlyEst, { showDecimals: true })}
           </div>
           <div className="text-[11px] text-slate-400">{recurringExpensesList.length} active recurring schedules</div>
-        </div>
+        </button>
 
         {/* Highest Category */}
-        <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-1">
-          <div className="text-xs text-slate-400 font-medium">Top Expense Category</div>
+        <button
+          type="button"
+          onClick={() => {
+            if (topCategory) {
+              setFilterCategory((prev) => (prev === topCategory[0] ? 'All' : topCategory[0]));
+            }
+            document.getElementById('expense-audit-records-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className={`bg-slate-900 hover:bg-slate-800/80 border p-4 rounded-2xl space-y-1 text-left transition active:scale-[0.99] cursor-pointer ${
+            topCategory && filterCategory === topCategory[0]
+              ? 'border-amber-500/60 ring-1 ring-amber-500/30'
+              : 'border-slate-800 hover:border-amber-500/40'
+          }`}
+        >
+          <div className="text-xs text-slate-400 font-medium flex items-center justify-between">
+            <span>Top Expense Category</span>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-400">
+              <span>View</span>
+              <ChevronRight className="w-3 h-3" />
+            </span>
+          </div>
           <div className="text-lg font-bold text-slate-100 truncate">
             {topCategory ? topCategory[0] : 'None'}
           </div>
-          <div className="text-xs font-mono text-amber-400">
+          <div className="text-xs font-mono text-amber-400 tabular-nums">
             {topCategory ? formatMoney(topCategory[1], { showDecimals: true }) : formatMoney(0, { showDecimals: true })}
           </div>
-        </div>
+        </button>
 
         {/* Category Breakdown list */}
         <div className="bg-slate-900 border border-slate-800 p-3 rounded-2xl flex items-center overflow-x-auto">
           <div className="space-y-1 text-xs w-full">
-            <div className="text-slate-400 font-semibold mb-1">Categories Breakdown</div>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px]">
+            <div className="text-slate-400 font-semibold mb-1 flex items-center justify-between">
+              <span>Categories Breakdown</span>
+              <span className="text-[10px] text-sky-400 font-bold">Tap to filter</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 text-[10px]">
               {categoryEntries.slice(0, 4).map(([cat, total]) => (
-                <div key={cat} className="flex justify-between">
-                  <span className="text-slate-400 truncate">{cat}:</span>
-                  <span className="font-mono text-slate-200 ml-1">{formatMoney(total)}</span>
-                </div>
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => {
+                    setFilterCategory((prev) => (prev === cat ? 'All' : cat));
+                    document.getElementById('expense-audit-records-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className={`flex justify-between items-center px-1.5 py-1 rounded-lg border text-left transition cursor-pointer ${
+                    filterCategory === cat
+                      ? 'bg-sky-600/20 border-sky-400 text-sky-200'
+                      : 'bg-slate-950/60 border-slate-800/80 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  <span className="truncate">{cat}</span>
+                  <span className="font-mono ml-1 shrink-0">{formatMoney(total)}</span>
+                </button>
               ))}
             </div>
           </div>
@@ -850,6 +919,19 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
               <h3 className="font-bold text-sm text-slate-200">Expense Audit Records</h3>
+              {(filterCategory !== 'All' || filterRecurring !== 'All') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterCategory('All');
+                    setFilterRecurring('All');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/50 text-sky-300 cursor-pointer transition"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Show All</span>
+                </button>
+              )}
               {filterCategory !== 'All' && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-950/90 border border-sky-500/60 text-sky-300 animate-fadeIn">
                   <span

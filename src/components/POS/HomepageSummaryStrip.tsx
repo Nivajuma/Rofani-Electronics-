@@ -9,6 +9,7 @@ import {
   ShoppingBag,
   ChevronDown,
   ChevronUp,
+  ChevronRight,
 } from 'lucide-react';
 import {
   CashTransaction,
@@ -24,6 +25,16 @@ import { HomepageSummaryCardToggles } from '../../utils/shopProtectionSettings';
 import { useCurrency } from '../../utils/currency';
 import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
 
+export type HomepageSummaryCardKey =
+  | 'cashInHand'
+  | 'toReceiveCredit'
+  | 'toPay'
+  | 'todaysSales'
+  | 'todaysStockIn'
+  | 'todaysProfit'
+  | 'expenses'
+  | 'orders';
+
 interface HomepageSummaryStripProps {
   toggles: HomepageSummaryCardToggles;
   transactions: Transaction[];
@@ -36,6 +47,7 @@ interface HomepageSummaryStripProps {
   cashTransactions?: CashTransaction[];
   canViewProfit: boolean;
   canViewTotalSales?: boolean;
+  onCardClick?: (cardKey: HomepageSummaryCardKey) => void;
 }
 
 const getTodayIsoPrefix = (): string => {
@@ -68,6 +80,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
   cashTransactions = [],
   canViewProfit,
   canViewTotalSales = true,
+  onCardClick,
 }) => {
   const { formatMoney } = useCurrency();
   const [collapsed, setCollapsed] = useState(false);
@@ -228,7 +241,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       border: 'border-cyan-500/25',
     },
   ].filter(Boolean) as Array<{
-    key: string;
+    key: HomepageSummaryCardKey;
     label: string;
     value: string;
     sub: string;
@@ -270,11 +283,13 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
           {visibleCards.map((card) => {
             const Icon = card.icon;
             return (
-              <div
+              <button
                 key={card.key}
-                className={`bg-slate-950/90 border ${card.border} rounded-xl px-2.5 py-2 flex flex-col justify-between min-w-0`}
+                type="button"
+                onClick={() => onCardClick?.(card.key)}
+                className={`bg-slate-950/90 hover:bg-slate-900 border ${card.border} hover:border-slate-500/70 rounded-xl px-2.5 py-2 flex flex-col justify-between min-w-0 text-left transition active:scale-[0.98] cursor-pointer group`}
               >
-                <div className="flex items-center justify-between gap-1">
+                <div className="flex items-center justify-between gap-1 w-full">
                   <span className="text-[10px] font-semibold text-slate-400 truncate">
                     {card.label}
                   </span>
@@ -283,8 +298,14 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
                 <div className={`text-xs sm:text-sm font-black tabular-nums truncate mt-0.5 ${card.accent}`}>
                   {card.value}
                 </div>
-                <div className="text-[10px] text-slate-500 truncate">{card.sub}</div>
-              </div>
+                <div className="flex items-center justify-between gap-1 w-full mt-0.5">
+                  <span className="text-[10px] text-slate-500 truncate">{card.sub}</span>
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-400 group-hover:text-sky-400 transition shrink-0">
+                    <span>View</span>
+                    <ChevronRight className="w-3 h-3" />
+                  </span>
+                </div>
+              </button>
             );
           })}
         </div>

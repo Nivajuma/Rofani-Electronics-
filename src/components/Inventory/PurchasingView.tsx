@@ -20,6 +20,7 @@ import {
   Wallet,
   Scan,
   ChevronDown,
+  ChevronRight,
   X,
 } from 'lucide-react';
 import {
@@ -81,6 +82,12 @@ interface PurchasingViewProps {
   onSaveProduct?: (product: Product) => void;
   onSaveSupplier?: (supplier: Supplier) => void;
   onOpenCategoryManager?: () => void;
+  navIntent?: {
+    nonce: number;
+    subTab?: PurchasingSubTab;
+    statusFilter?: 'all' | 'Pending' | 'Received' | 'Cancelled';
+    showPayablesDueOnly?: boolean;
+  } | null;
 }
 
 export const PurchasingView: React.FC<PurchasingViewProps> = ({
@@ -104,6 +111,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   onSaveProduct,
   onSaveSupplier,
   onOpenCategoryManager,
+  navIntent,
 }) => {
   const { symbol, formatMoney } = useCurrency();
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
@@ -117,8 +125,26 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   const [subTab, setSubTab] = useState<PurchasingSubTab>('pos_list');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'Pending' | 'Received' | 'Cancelled'>('all');
+  const [showPayablesDueOnly, setShowPayablesDueOnly] = useState(false);
+  const contentSectionRef = useRef<HTMLDivElement | null>(null);
   const [formBannerError, setFormBannerError] = useState<string | null>(null);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
+
+  const scrollContentIntoView = () => {
+    window.requestAnimationFrame(() => {
+      contentSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  useEffect(() => {
+    if (!navIntent?.nonce) return;
+    if (navIntent.subTab) setSubTab(navIntent.subTab);
+    if (navIntent.statusFilter) setStatusFilter(navIntent.statusFilter);
+    if (typeof navIntent.showPayablesDueOnly === 'boolean') {
+      setShowPayablesDueOnly(navIntent.showPayablesDueOnly);
+    }
+    scrollContentIntoView();
+  }, [navIntent?.nonce]);
 
   // Dark inline confirmation modal state (replaces window.confirm / alert)
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -295,16 +321,26 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     });
   }, [supplierPayOuts, searchTerm]);
 
+  const suppliersWithPayablesCount = useMemo(
+    () => suppliers.filter((s) => (s.currentBalanceDue || 0) > 0).length,
+    [suppliers]
+  );
+
   const filteredSuppliers = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return suppliers;
-    return suppliers.filter(
+    const base = showPayablesDueOnly
+      ? suppliers
+          .filter((s) => (s.currentBalanceDue || 0) > 0)
+          .sort((a, b) => (b.currentBalanceDue || 0) - (a.currentBalanceDue || 0))
+      : suppliers;
+    if (!q) return base;
+    return base.filter(
       (s) =>
         s.name.toLowerCase().includes(q) ||
         (s.contactPerson || '').toLowerCase().includes(q) ||
         (s.phone || '').toLowerCase().includes(q)
     );
-  }, [suppliers, searchTerm]);
+  }, [suppliers, searchTerm, showPayablesDueOnly]);
 
   // Statistics
   const totalPendingCount = useMemo(
@@ -985,6 +1021,34 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     });
   };
 
+  const handleCancelPO = (po: PurchaseOrder) => {
+    if (po.status === 'Cancelled' || po.status === 'Received') return;
+    setConfirmDialog({
+      title: `Cancel ${po.poNumber}?`,
+      message: `Marks Purchase Order ${po.poNumber} for ${po.supplierName} as Cancelled without adding stock or supplier debt.`,
+      confirmLabel: 'Cancel PO',
+      variant: 'rose',
+      onConfirm: () => {
+        const nowIso = new Date().toISOString();
+        const cancelledOrder: PurchaseOrder = {
+          ...po,
+          status: 'Cancelled',
+          updatedAt: nowIso,
+        };
+        if (onSavePurchaseOrder) {
+          onSavePurchaseOrder(cancelledOrder, { isReceiveStockUpdate: false });
+        } else {
+          setPurchaseOrders((prev) => prev.map((item) => (item.id === po.id ? cancelledOrder : item)));
+        }
+        if (selectedPoDetails && selectedPoDetails.id === po.id) {
+          setSelectedPoDetails(cancelledOrder);
+        }
+        setConfirmDialog(null);
+        setStatusFeedback(`${po.poNumber} marked as Cancelled.`);
+      },
+    });
+  };
+
   const handleDeletePO = (po: PurchaseOrder) => {
     setConfirmDialog({
       title: `Delete ${po.billNumber || po.poNumber}?`,
@@ -1521,76 +1585,157 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
             className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl shadow-lg transition-all text-xs cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>+ Order From Supplier</span>
+            <span>Order From Supplier</span>
           </button>
         </div>
       </div>
 
-      {/* KPI Cards */}
+      {/* Interactive Clickable KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-lg">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400 uppercase">Pending Orders</span>
-            <span className="p-2 bg-amber-500/10 text-amber-400 rounded-xl">
-              <Clock className="w-4 h-4" />
+        <button
+          type="button"
+          onClick={() => {
+            setSubTab('pos_list');
+            setStatusFilter('Pending');
+            setShowPayablesDueOnly(false);
+            scrollContentIntoView();
+          }}
+          className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 flex flex-col justify-between ${
+            subTab === 'pos_list' && statusFilter === 'Pending'
+              ? 'bg-slate-800 border-amber-500/70'
+              : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
+          }`}
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Pending Orders</span>
+              <span className="p-2 bg-amber-500/10 text-amber-400 rounded-xl shrink-0">
+                <Clock className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="text-2xl font-bold text-white mt-3 tabular-nums">
+              {totalPendingCount} POs
+            </div>
+          </div>
+          <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+            <span className="text-xs text-slate-400 font-mono tabular-nums truncate">
+              Value: {formatMoney(totalActivePOs)}
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-amber-400 shrink-0 whitespace-nowrap">
+              View <ChevronRight className="w-3.5 h-3.5" />
             </span>
           </div>
-          <div className="text-2xl font-bold text-white mt-3 tabular-nums">
-            {totalPendingCount} POs
-          </div>
-          <p className="text-xs text-slate-400 mt-1 font-mono">
-            Value: {formatMoney(totalActivePOs)}
-          </p>
-        </div>
+        </button>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-lg">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400 uppercase">Received Stock &amp; Bills</span>
-            <span className="p-2 bg-emerald-500/10 text-emerald-400 rounded-xl">
-              <CheckCircle className="w-4 h-4" />
+        <button
+          type="button"
+          onClick={() => {
+            setSubTab('purchase_bills');
+            setStatusFilter('all');
+            setShowPayablesDueOnly(false);
+            scrollContentIntoView();
+          }}
+          className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 flex flex-col justify-between ${
+            subTab === 'purchase_bills'
+              ? 'bg-slate-800 border-emerald-500/70'
+              : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
+          }`}
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Received Stock &amp; Bills</span>
+              <span className="p-2 bg-emerald-500/10 text-emerald-400 rounded-xl shrink-0">
+                <CheckCircle className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="text-2xl font-bold text-white mt-3 tabular-nums">
+              {formatMoney(totalReceivedValue)}
+            </div>
+          </div>
+          <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+            <span className="text-xs text-emerald-400 truncate tabular-nums">
+              {purchaseBills.length} direct stock-in(s)
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-emerald-400 shrink-0 whitespace-nowrap">
+              View <ChevronRight className="w-3.5 h-3.5" />
             </span>
           </div>
-          <div className="text-2xl font-bold text-white mt-3 tabular-nums">
-            {formatMoney(totalReceivedValue)}
-          </div>
-          <p className="text-xs text-emerald-400 mt-1">
-            {purchaseBills.length} direct stock-in(s) synced
-          </p>
-        </div>
+        </button>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-lg">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400 uppercase">Supplier Payables Due</span>
-            <span className="p-2 bg-blue-500/10 text-blue-400 rounded-xl">
-              <Wallet className="w-4 h-4" />
+        <button
+          type="button"
+          onClick={() => {
+            setSubTab('suppliers');
+            setShowPayablesDueOnly(true);
+            scrollContentIntoView();
+          }}
+          className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 flex flex-col justify-between ${
+            subTab === 'suppliers' && showPayablesDueOnly
+              ? 'bg-slate-800 border-blue-500/70'
+              : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
+          }`}
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Supplier Payables Due</span>
+              <span className="p-2 bg-blue-500/10 text-blue-400 rounded-xl shrink-0">
+                <Wallet className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="text-2xl font-bold text-white mt-3 tabular-nums">
+              {formatMoney(totalPayablesDue)}
+            </div>
+          </div>
+          <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+            <span className="text-xs text-slate-400 truncate tabular-nums">
+              {suppliersWithPayablesCount} unpaid supplier(s)
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-blue-400 shrink-0 whitespace-nowrap">
+              View <ChevronRight className="w-3.5 h-3.5" />
             </span>
           </div>
-          <div className="text-2xl font-bold text-white mt-3 tabular-nums">
-            {formatMoney(totalPayablesDue)}
-          </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Across {suppliers.length} supplier account(s)
-          </p>
-        </div>
+        </button>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-lg">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400 uppercase">Debit Note Returns</span>
-            <span className="p-2 bg-rose-500/10 text-rose-400 rounded-xl">
-              <RotateCcw className="w-4 h-4" />
+        <button
+          type="button"
+          onClick={() => {
+            setSubTab('purchase_returns');
+            setShowPayablesDueOnly(false);
+            scrollContentIntoView();
+          }}
+          className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 flex flex-col justify-between ${
+            subTab === 'purchase_returns'
+              ? 'bg-slate-800 border-rose-500/70'
+              : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
+          }`}
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Debit Note Returns</span>
+              <span className="p-2 bg-rose-500/10 text-rose-400 rounded-xl shrink-0">
+                <RotateCcw className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="text-2xl font-bold text-white mt-3 tabular-nums">
+              {formatMoney(totalReturnValue)}
+            </div>
+          </div>
+          <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+            <span className="text-xs text-rose-300 truncate tabular-nums">
+              {purchaseReturns.length} return(s) logged
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-rose-400 shrink-0 whitespace-nowrap">
+              View <ChevronRight className="w-3.5 h-3.5" />
             </span>
           </div>
-          <div className="text-2xl font-bold text-white mt-3 tabular-nums">
-            {formatMoney(totalReturnValue)}
-          </div>
-          <p className="text-xs text-rose-300 mt-1">
-            {purchaseReturns.length} purchase return(s) logged
-          </p>
-        </div>
+        </button>
       </div>
 
       {/* Sub-Tab Navigation & Filter Controls */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+      <div
+        ref={contentSectionRef}
+        className="scroll-mt-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-900/80 border border-slate-800 rounded-xl p-3"
+      >
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: 'pos_list' as const, label: `Purchase Orders (${regularPOs.length})` },
@@ -1602,7 +1747,13 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
             <button
               key={t.id}
               type="button"
-              onClick={() => setSubTab(t.id)}
+              onClick={() => {
+                setSubTab(t.id);
+                setShowPayablesDueOnly(false);
+                if (t.id === 'pos_list' || t.id === 'purchase_bills') {
+                  setStatusFilter('all');
+                }
+              }}
               className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
                 subTab === t.id
                   ? 'bg-emerald-600 text-white shadow'
@@ -1638,6 +1789,33 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               <option value="Cancelled">Cancelled</option>
             </select>
           )}
+
+          {subTab === 'suppliers' && (
+            <div className="inline-flex items-center bg-slate-950 border border-slate-800 rounded-lg p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => setShowPayablesDueOnly(false)}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                  !showPayablesDueOnly
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                All ({suppliers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPayablesDueOnly(true)}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                  showPayablesDueOnly
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Payables Due ({suppliersWithPayablesCount})
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1645,122 +1823,250 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       {subTab === 'pos_list' && (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
           {filteredPOs.length === 0 ? (
-            <div className="p-12 text-center">
-              <Package className="w-12 h-12 text-slate-600 mx-auto mb-3" />
-              <h3 className="text-lg font-medium text-white">No Purchase Orders Found</h3>
-              <p className="text-sm text-slate-400 mt-1">
-                Place an order from a supplier to start tracking restock inflows.
+            <div className="p-10 sm:p-12 text-center space-y-3">
+              <Package className="w-12 h-12 text-slate-600 mx-auto" />
+              <h3 className="text-lg font-medium text-white">
+                {statusFilter === 'Pending' ? 'No Pending Purchase Orders' : 'No Purchase Orders Found'}
+              </h3>
+              <p className="text-sm text-slate-400">
+                {statusFilter === 'Pending'
+                  ? 'All purchase orders have been received or cancelled. Place a new order or view all orders.'
+                  : 'Place an order from a supplier to start tracking restock inflows.'}
               </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {statusFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter('all')}
+                    className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl cursor-pointer"
+                  >
+                    Show All Statuses
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openCreateModal('po')}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                >
+                  + Order From Supplier
+                </button>
+              </div>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-800 bg-slate-950/60 text-slate-400 text-xs uppercase tracking-wider">
-                    <th className="py-3 px-4">PO Number</th>
-                    <th className="py-3 px-4">Supplier Name</th>
-                    <th className="py-3 px-4">Order Date</th>
-                    <th className="py-3 px-4">Expected Delivery</th>
-                    <th className="py-3 px-4">Total Cost</th>
-                    <th className="py-3 px-4">Payment</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800 text-sm">
-                  {filteredPOs.map((po) => {
-                    const isReceived = po.status === 'Received';
-                    const isCancelled = po.status === 'Cancelled';
-                    const poPaidStatus = po.paymentStatus || 'Unpaid';
-                    const poBal = po.balanceDue ?? (poPaidStatus === 'Paid' ? 0 : po.totalCost);
-                    return (
-                      <tr key={po.id} className="hover:bg-slate-800/40 transition-colors">
-                        <td className="py-3 px-4 font-mono font-medium text-white">{po.poNumber}</td>
-                        <td className="py-3 px-4 text-slate-200 font-medium">{po.supplierName}</td>
-                        <td className="py-3 px-4 text-slate-400 tabular-nums">{po.orderDate}</td>
-                        <td className="py-3 px-4 text-slate-400 tabular-nums">{po.expectedDeliveryDate}</td>
-                        <td className="py-3 px-4 font-semibold text-white tabular-nums">
-                          {formatMoney(po.totalCost)}
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                              poPaidStatus === 'Paid'
-                                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                : poPaidStatus === 'Partial'
-                                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                : 'bg-slate-800 text-slate-300 border border-slate-700'
-                            }`}
-                          >
+            <>
+              {/* Mobile Purchase Orders Card List */}
+              <div className="md:hidden divide-y divide-slate-800">
+                {filteredPOs.map((po) => {
+                  const isReceived = po.status === 'Received';
+                  const isCancelled = po.status === 'Cancelled';
+                  const poPaidStatus = po.paymentStatus || 'Unpaid';
+                  const poBal = po.balanceDue ?? (poPaidStatus === 'Paid' ? 0 : po.totalCost);
+                  return (
+                    <div key={`mob-po-${po.id}`} className="p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-bold text-sm text-white">{po.poNumber}</span>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                                isReceived
+                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                  : isCancelled
+                                  ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                                  : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                              }`}
+                            >
+                              {po.status}
+                            </span>
+                          </div>
+                          <p className="text-sm font-medium text-slate-200 truncate mt-0.5">{po.supplierName}</p>
+                          <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                            Ordered: {po.orderDate} · Due: {po.expectedDeliveryDate || '—'} · {po.items.length} item(s)
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-sm font-bold text-white tabular-nums">{formatMoney(po.totalCost)}</div>
+                          <span className="text-[11px] text-slate-400">
                             {poPaidStatus === 'Paid' ? 'Paid Directly' : poPaidStatus === 'Partial' ? 'Partial' : 'Credit / Unpaid'}
                           </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium ${
-                              isReceived
-                                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                : isCancelled
-                                ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                                : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                            }`}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!isReceived && !isCancelled && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkAsReceived(po)}
+                            className="flex-1 min-h-[40px] px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            {isReceived && <CheckCircle className="w-3 h-3" />}
-                            {isCancelled && <XCircle className="w-3 h-3" />}
-                            {!isReceived && !isCancelled && <Clock className="w-3 h-3" />}
-                            <span>{po.status}</span>
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPoDetails(po)}
-                              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>Receive Stock</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPoDetails(po)}
+                          className="min-h-[40px] px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold cursor-pointer"
+                        >
+                          View Items
+                        </button>
+                        {!isReceived && !isCancelled && (
+                          <button
+                            type="button"
+                            onClick={() => handleCancelPO(po)}
+                            className="min-h-[40px] px-3 py-2 bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-700/50 rounded-xl text-xs font-semibold cursor-pointer"
+                          >
+                            Cancel PO
+                          </button>
+                        )}
+                        {isReceived && poBal > 0 && poPaidStatus !== 'Paid' && po.supplierId !== 'walk-in-cash-supplier' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayOutSupplierId(po.supplierId);
+                              setPayOutBillId(po.id);
+                              setPayOutAmount(String(poBal));
+                              setPayOutRef(po.poNumber);
+                              setShowPaymentOutModal(true);
+                            }}
+                            className="min-h-[40px] px-3 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold cursor-pointer"
+                          >
+                            Payment - Out
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePO(po)}
+                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center text-slate-400 hover:text-rose-400 bg-slate-800 rounded-xl cursor-pointer"
+                          title="Delete PO"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Purchase Orders Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/60 text-slate-400 text-xs uppercase tracking-wider">
+                      <th className="py-3 px-4">PO Number</th>
+                      <th className="py-3 px-4">Supplier Name</th>
+                      <th className="py-3 px-4">Order Date</th>
+                      <th className="py-3 px-4">Expected Delivery</th>
+                      <th className="py-3 px-4">Total Cost</th>
+                      <th className="py-3 px-4">Payment</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-sm">
+                    {filteredPOs.map((po) => {
+                      const isReceived = po.status === 'Received';
+                      const isCancelled = po.status === 'Cancelled';
+                      const poPaidStatus = po.paymentStatus || 'Unpaid';
+                      const poBal = po.balanceDue ?? (poPaidStatus === 'Paid' ? 0 : po.totalCost);
+                      return (
+                        <tr key={po.id} className="hover:bg-slate-800/40 transition-colors">
+                          <td className="py-3 px-4 font-mono font-medium text-white">{po.poNumber}</td>
+                          <td className="py-3 px-4 text-slate-200 font-medium">{po.supplierName}</td>
+                          <td className="py-3 px-4 text-slate-400 tabular-nums">{po.orderDate}</td>
+                          <td className="py-3 px-4 text-slate-400 tabular-nums">{po.expectedDeliveryDate}</td>
+                          <td className="py-3 px-4 font-semibold text-white tabular-nums">
+                            {formatMoney(po.totalCost)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                                poPaidStatus === 'Paid'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                  : poPaidStatus === 'Partial'
+                                  ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                  : 'bg-slate-800 text-slate-300 border border-slate-700'
+                              }`}
                             >
-                              View
-                            </button>
-                            {!isReceived && !isCancelled && (
+                              {poPaidStatus === 'Paid' ? 'Paid Directly' : poPaidStatus === 'Partial' ? 'Partial' : 'Credit / Unpaid'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium ${
+                                isReceived
+                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                  : isCancelled
+                                  ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                                  : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                              }`}
+                            >
+                              {isReceived && <CheckCircle className="w-3 h-3" />}
+                              {isCancelled && <XCircle className="w-3 h-3" />}
+                              {!isReceived && !isCancelled && <Clock className="w-3 h-3" />}
+                              <span>{po.status}</span>
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="flex items-center justify-end gap-2">
                               <button
                                 type="button"
-                                onClick={() => handleMarkAsReceived(po)}
-                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium transition-colors flex items-center gap-1 cursor-pointer"
+                                onClick={() => setSelectedPoDetails(po)}
+                                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
                               >
-                                <CheckCircle className="w-3 h-3" />
-                                <span>Receive</span>
+                                View Items
                               </button>
-                            )}
-                            {isReceived && poBal > 0 && poPaidStatus !== 'Paid' && po.supplierId !== 'walk-in-cash-supplier' && (
+                              {!isReceived && !isCancelled && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleMarkAsReceived(po)}
+                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                >
+                                  <CheckCircle className="w-3 h-3" />
+                                  <span>Receive Stock</span>
+                                </button>
+                              )}
+                              {!isReceived && !isCancelled && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelPO(po)}
+                                  className="px-2.5 py-1.5 bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-700/50 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  Cancel PO
+                                </button>
+                              )}
+                              {isReceived && poBal > 0 && poPaidStatus !== 'Paid' && po.supplierId !== 'walk-in-cash-supplier' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPayOutSupplierId(po.supplierId);
+                                    setPayOutBillId(po.id);
+                                    setPayOutAmount(String(poBal));
+                                    setPayOutRef(po.poNumber);
+                                    setShowPaymentOutModal(true);
+                                  }}
+                                  className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap"
+                                >
+                                  Pay Out
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setPayOutSupplierId(po.supplierId);
-                                  setPayOutBillId(po.id);
-                                  setPayOutAmount(String(poBal));
-                                  setPayOutRef(po.poNumber);
-                                  setShowPaymentOutModal(true);
-                                }}
-                                className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                                onClick={() => handleDeletePO(po)}
+                                className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                                title="Delete PO"
                               >
-                                Pay Out
+                                <Trash2 className="w-4 h-4" />
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleDeletePO(po)}
-                              className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                              title="Delete PO"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}
@@ -1783,92 +2089,156 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-800 bg-slate-950/60 text-slate-400 text-xs uppercase tracking-wider">
-                    <th className="py-3 px-4">Bill #</th>
-                    <th className="py-3 px-4">Supplier</th>
-                    <th className="py-3 px-4">Bill Date</th>
-                    <th className="py-3 px-4 text-right">Bill Total</th>
-                    <th className="py-3 px-4 text-right">Paid</th>
-                    <th className="py-3 px-4 text-right">Balance Due</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800 text-sm">
-                  {filteredBills.map((bill) => {
-                    const bal = bill.balanceDue ?? 0;
-                    const pStatus = bill.paymentStatus || (bal > 0 ? 'Unpaid' : 'Paid');
-                    return (
-                      <tr key={bill.id} className="hover:bg-slate-800/40 transition-colors">
-                        <td className="py-3 px-4 font-mono font-semibold text-blue-300">
-                          {bill.billNumber || bill.poNumber}
-                        </td>
-                        <td className="py-3 px-4 text-white font-medium">{bill.supplierName}</td>
-                        <td className="py-3 px-4 text-slate-400 tabular-nums">{bill.orderDate}</td>
-                        <td className="py-3 px-4 text-right font-semibold text-white tabular-nums">
-                          {formatMoney(bill.totalCost)}
-                        </td>
-                        <td className="py-3 px-4 text-right text-emerald-400 tabular-nums">
-                          {formatMoney(bill.amountPaid ?? bill.totalCost)}
-                        </td>
-                        <td className="py-3 px-4 text-right text-amber-400 font-semibold tabular-nums">
-                          {formatMoney(bal)}
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                              pStatus === 'Paid'
-                                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                : pStatus === 'Partial'
-                                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-                            }`}
-                          >
-                            {pStatus}
+            <>
+              {/* Mobile Stock-Ins / Bills Card List */}
+              <div className="md:hidden divide-y divide-slate-800">
+                {filteredBills.map((bill) => {
+                  const bal = bill.balanceDue ?? 0;
+                  const pStatus = bill.paymentStatus || (bal > 0 ? 'Unpaid' : 'Paid');
+                  return (
+                    <div key={`mob-bill-${bill.id}`} className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono font-bold text-sm text-blue-300">
+                            {bill.billNumber || bill.poNumber}
                           </span>
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPoDetails(bill)}
-                              className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs cursor-pointer"
+                          <p className="text-sm font-medium text-white truncate">{bill.supplierName}</p>
+                          <p className="text-[11px] text-slate-400 font-mono">
+                            {bill.orderDate} · {pStatus === 'Paid' ? 'Paid Directly' : pStatus}
+                            {bill.paymentMethod ? ` (${bill.paymentMethod.toUpperCase()})` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0 font-mono tabular-nums">
+                          <div className="text-sm font-bold text-white">{formatMoney(bill.totalCost)}</div>
+                          {bal > 0 && (
+                            <div className="text-[11px] text-amber-400 font-semibold">Due {formatMoney(bal)}</div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPoDetails(bill)}
+                          className="min-h-[38px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold cursor-pointer"
+                        >
+                          View Items
+                        </button>
+                        {bal > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayOutSupplierId(bill.supplierId);
+                              setPayOutBillId(bill.id);
+                              setPayOutAmount(String(bal));
+                              setPayOutRef(bill.billNumber || bill.poNumber);
+                              setShowPaymentOutModal(true);
+                            }}
+                            className="min-h-[38px] px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold cursor-pointer"
+                          >
+                            Payment - Out
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePO(bill)}
+                          className="ml-auto min-h-[38px] min-w-[38px] inline-flex items-center justify-center text-slate-400 hover:text-rose-400 bg-slate-800 rounded-xl cursor-pointer"
+                          title="Delete Bill"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/60 text-slate-400 text-xs uppercase tracking-wider">
+                      <th className="py-3 px-4">Bill #</th>
+                      <th className="py-3 px-4">Supplier</th>
+                      <th className="py-3 px-4">Bill Date</th>
+                      <th className="py-3 px-4 text-right">Bill Total</th>
+                      <th className="py-3 px-4 text-right">Paid</th>
+                      <th className="py-3 px-4 text-right">Balance Due</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-sm">
+                    {filteredBills.map((bill) => {
+                      const bal = bill.balanceDue ?? 0;
+                      const pStatus = bill.paymentStatus || (bal > 0 ? 'Unpaid' : 'Paid');
+                      return (
+                        <tr key={bill.id} className="hover:bg-slate-800/40 transition-colors">
+                          <td className="py-3 px-4 font-mono font-semibold text-blue-300">
+                            {bill.billNumber || bill.poNumber}
+                          </td>
+                          <td className="py-3 px-4 text-white font-medium">{bill.supplierName}</td>
+                          <td className="py-3 px-4 text-slate-400 tabular-nums">{bill.orderDate}</td>
+                          <td className="py-3 px-4 text-right font-semibold text-white tabular-nums">
+                            {formatMoney(bill.totalCost)}
+                          </td>
+                          <td className="py-3 px-4 text-right text-emerald-400 tabular-nums">
+                            {formatMoney(bill.amountPaid ?? bill.totalCost)}
+                          </td>
+                          <td className="py-3 px-4 text-right text-amber-400 font-semibold tabular-nums">
+                            {formatMoney(bal)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                                pStatus === 'Paid'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                  : pStatus === 'Partial'
+                                  ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                  : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                              }`}
                             >
-                              View
-                            </button>
-                            {bal > 0 && (
+                              {pStatus}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="flex items-center justify-end gap-2">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setPayOutSupplierId(bill.supplierId);
-                                  setPayOutBillId(bill.id);
-                                  setPayOutAmount(String(bal));
-                                  setPayOutRef(bill.billNumber || bill.poNumber);
-                                  setShowPaymentOutModal(true);
-                                }}
-                                className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                                onClick={() => setSelectedPoDetails(bill)}
+                                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs cursor-pointer"
                               >
-                                Pay Out
+                                View
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleDeletePO(bill)}
-                              className="p-1.5 text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                              {bal > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPayOutSupplierId(bill.supplierId);
+                                    setPayOutBillId(bill.id);
+                                    setPayOutAmount(String(bal));
+                                    setPayOutRef(bill.billNumber || bill.poNumber);
+                                    setShowPaymentOutModal(true);
+                                  }}
+                                  className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                                >
+                                  Pay Out
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePO(bill)}
+                                className="p-1.5 text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}
@@ -1944,136 +2314,243 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-800 bg-slate-950/60 text-slate-400 text-xs uppercase tracking-wider">
-                    <th className="py-3 px-4">Debit Note #</th>
-                    <th className="py-3 px-4">Supplier</th>
-                    <th className="py-3 px-4">Date</th>
-                    <th className="py-3 px-4">Reason</th>
-                    <th className="py-3 px-4">Settlement</th>
-                    <th className="py-3 px-4 text-right">Return Value</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800 text-sm">
-                  {filteredReturns.map((ret) => (
-                    <tr key={ret.id} className="hover:bg-slate-800/40">
-                      <td className="py-3 px-4 font-mono font-semibold text-rose-300">
-                        {ret.debitNoteNumber}
-                      </td>
-                      <td className="py-3 px-4 font-medium text-white">{ret.supplierName}</td>
-                      <td className="py-3 px-4 text-slate-400 tabular-nums">{ret.date.slice(0, 10)}</td>
-                      <td className="py-3 px-4 text-slate-300 text-xs">{ret.reason}</td>
-                      <td className="py-3 px-4">
-                        <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 capitalize">
+            <>
+              {/* Mobile Debit Notes Card List */}
+              <div className="md:hidden divide-y divide-slate-800">
+                {filteredReturns.map((ret) => (
+                  <div key={`mob-ret-${ret.id}`} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="font-mono font-bold text-sm text-rose-300">{ret.debitNoteNumber}</span>
+                        <p className="text-sm font-medium text-white truncate">{ret.supplierName}</p>
+                        <p className="text-[11px] text-slate-400 font-mono">
+                          {ret.date.slice(0, 10)} · {ret.reason}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-bold text-white tabular-nums">
+                          {formatMoney(ret.totalReturnAmount)}
+                        </div>
+                        <span className="text-[11px] text-slate-400 capitalize">
                           {ret.settlementMode.replace('_', ' ')}
                         </span>
-                      </td>
-                      <td className="py-3 px-4 text-right font-bold text-white tabular-nums">
-                        {formatMoney(ret.totalReturnAmount)}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedReturnDetails(ret)}
-                            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs cursor-pointer"
-                          >
-                            View
-                          </button>
-                          {onDeletePurchaseReturn && (
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedReturnDetails(ret)}
+                        className="min-h-[38px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold cursor-pointer"
+                      >
+                        View
+                      </button>
+                      {onDeletePurchaseReturn && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDialog({
+                              title: `Delete Debit Note ${ret.debitNoteNumber}?`,
+                              message: 'Removes this return note from store history.',
+                              confirmLabel: 'Delete Note',
+                              variant: 'rose',
+                              onConfirm: () => {
+                                onDeletePurchaseReturn(ret.id);
+                                setConfirmDialog(null);
+                              },
+                            })
+                          }
+                          className="ml-auto min-h-[38px] min-w-[38px] inline-flex items-center justify-center text-slate-400 hover:text-rose-400 bg-slate-800 rounded-xl cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/60 text-slate-400 text-xs uppercase tracking-wider">
+                      <th className="py-3 px-4">Debit Note #</th>
+                      <th className="py-3 px-4">Supplier</th>
+                      <th className="py-3 px-4">Date</th>
+                      <th className="py-3 px-4">Reason</th>
+                      <th className="py-3 px-4">Settlement</th>
+                      <th className="py-3 px-4 text-right">Return Value</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-sm">
+                    {filteredReturns.map((ret) => (
+                      <tr key={ret.id} className="hover:bg-slate-800/40">
+                        <td className="py-3 px-4 font-mono font-semibold text-rose-300">
+                          {ret.debitNoteNumber}
+                        </td>
+                        <td className="py-3 px-4 font-medium text-white">{ret.supplierName}</td>
+                        <td className="py-3 px-4 text-slate-400 tabular-nums">{ret.date.slice(0, 10)}</td>
+                        <td className="py-3 px-4 text-slate-300 text-xs">{ret.reason}</td>
+                        <td className="py-3 px-4">
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 capitalize">
+                            {ret.settlementMode.replace('_', ' ')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold text-white tabular-nums">
+                          {formatMoney(ret.totalReturnAmount)}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="flex items-center justify-end gap-2">
                             <button
                               type="button"
-                              onClick={() =>
-                                setConfirmDialog({
-                                  title: `Delete Debit Note ${ret.debitNoteNumber}?`,
-                                  message: 'Removes this return note from store history.',
-                                  confirmLabel: 'Delete Note',
-                                  variant: 'rose',
-                                  onConfirm: () => {
-                                    onDeletePurchaseReturn(ret.id);
-                                    setConfirmDialog(null);
-                                  },
-                                })
-                              }
-                              className="p-1.5 text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
+                              onClick={() => setSelectedReturnDetails(ret)}
+                              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs cursor-pointer"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              View
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                            {onDeletePurchaseReturn && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmDialog({
+                                    title: `Delete Debit Note ${ret.debitNoteNumber}?`,
+                                    message: 'Removes this return note from store history.',
+                                    confirmLabel: 'Delete Note',
+                                    variant: 'rose',
+                                    onConfirm: () => {
+                                      onDeletePurchaseReturn(ret.id);
+                                      setConfirmDialog(null);
+                                    },
+                                  })
+                                }
+                                className="p-1.5 text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}
 
       {subTab === 'suppliers' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredSuppliers.map((sup) => (
-            <div
-              key={sup.id}
-              className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-white">{sup.name}</h3>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Contact: {sup.contactPerson}
-                    </p>
-                  </div>
-                  <span className="p-2 bg-slate-800 text-emerald-400 rounded-xl">
-                    <Building2 className="w-4 h-4" />
-                  </span>
-                </div>
-
-                <div className="mt-4 space-y-2 text-xs text-slate-300">
-                  <div className="flex items-center gap-2">
-                    <Phone className="w-3.5 h-3.5 text-slate-500" />
-                    <span>{sup.phone}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Mail className="w-3.5 h-3.5 text-slate-500" />
-                    <span className="truncate">{sup.email}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Building2 className="w-3.5 h-3.5 text-slate-500" />
-                    <span className="truncate">{sup.address}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-5 pt-4 border-t border-slate-800 flex items-center justify-between text-xs gap-2">
-                <div>
-                  <span className="text-slate-500 block">Balance Due</span>
-                  <span className="text-amber-400 font-bold tabular-nums">
-                    {formatMoney(sup.currentBalanceDue || 0)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPayOutSupplierId(sup.id);
-                      setPayOutAmount(sup.currentBalanceDue ? String(sup.currentBalanceDue) : '');
-                      setShowPaymentOutModal(true);
-                    }}
-                    className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold cursor-pointer"
-                  >
-                    Pay Out
-                  </button>
-                </div>
-              </div>
+        filteredSuppliers.length === 0 ? (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 sm:p-12 text-center space-y-3 shadow-xl">
+            <Wallet className="w-12 h-12 text-slate-600 mx-auto" />
+            <h3 className="text-lg font-medium text-white">
+              {showPayablesDueOnly ? 'No Supplier Payables Due' : 'No Suppliers Found'}
+            </h3>
+            <p className="text-sm text-slate-400">
+              {showPayablesDueOnly
+                ? 'All supplier accounts are currently settled (KSh 0.00 balance due).'
+                : 'Try adjusting your search or add a new supplier.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {showPayablesDueOnly && (
+                <button
+                  type="button"
+                  onClick={() => setShowPayablesDueOnly(false)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl cursor-pointer"
+                >
+                  Show All Suppliers ({suppliers.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setPayOutSupplierId(suppliers[0]?.id || '');
+                  setPayOutBillId('');
+                  setPayOutAmount('');
+                  setPayOutRef('');
+                  setShowPaymentOutModal(true);
+                }}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                + Record Payment - Out
+              </button>
             </div>
-          ))}
-        </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filteredSuppliers.map((sup) => {
+              const due = sup.currentBalanceDue || 0;
+              return (
+                <div
+                  key={sup.id}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-bold text-white">{sup.name}</h3>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Contact: {sup.contactPerson}
+                        </p>
+                      </div>
+                      <span className="p-2 bg-slate-800 text-emerald-400 rounded-xl">
+                        <Building2 className="w-4 h-4" />
+                      </span>
+                    </div>
+
+                    <div className="mt-4 space-y-2 text-xs text-slate-300">
+                      <div className="flex items-center gap-2">
+                        <Phone className="w-3.5 h-3.5 text-slate-500" />
+                        <span>{sup.phone}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Mail className="w-3.5 h-3.5 text-slate-500" />
+                        <span className="truncate">{sup.email}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Building2 className="w-3.5 h-3.5 text-slate-500" />
+                        <span className="truncate">{sup.address}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-5 pt-4 border-t border-slate-800 flex items-center justify-between text-xs gap-2">
+                    <div>
+                      <span className="text-slate-500 block">Balance Due</span>
+                      <span
+                        className={`font-bold tabular-nums ${
+                          due > 0 ? 'text-amber-400' : 'text-emerald-400'
+                        }`}
+                      >
+                        {formatMoney(due)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayOutSupplierId(sup.id);
+                          setPayOutBillId('');
+                          setPayOutAmount(due > 0 ? String(due) : '');
+                          setPayOutRef('');
+                          setShowPaymentOutModal(true);
+                        }}
+                        className={`px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap transition ${
+                          due > 0
+                            ? 'bg-amber-600 hover:bg-amber-500 text-white shadow'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                        }`}
+                      >
+                        Record Payment (Payment - Out)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
       )}
 
       {/* INLINE CONFIRMATION DIALOG */}
@@ -3356,14 +3833,24 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
             <div className="flex flex-wrap items-center justify-end gap-3 mt-6 pt-4 border-t border-slate-800">
               {selectedPoDetails.status === 'Pending' && (
-                <button
-                  type="button"
-                  onClick={() => handleMarkAsReceived(selectedPoDetails)}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <CheckCircle className="w-4 h-4" />
-                  <span>Mark as Received (Sync Stock)</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleCancelPO(selectedPoDetails)}
+                    className="px-4 py-2 bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-700/50 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <XCircle className="w-4 h-4" />
+                    <span>Cancel PO</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleMarkAsReceived(selectedPoDetails)}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle className="w-4 h-4" />
+                    <span>Mark as Received (Sync Stock)</span>
+                  </button>
+                </>
               )}
               <button
                 type="button"

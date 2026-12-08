@@ -884,6 +884,37 @@ export default function App() {
     safeSetJSON('retail_pos_low_stock_only', inventoryLowStockOnly);
   }, [inventoryLowStockOnly]);
 
+  // Cross-view KPI card drill-down navigation intents
+  const [reportsNavIntent, setReportsNavIntent] = useState<{
+    nonce: number;
+    reportId?: string;
+    datePreset?: 'today' | 'yesterday' | 'week' | 'month' | 'custom';
+    metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit';
+  } | null>(null);
+  const [inventoryNavIntent, setInventoryNavIntent] = useState<{
+    nonce: number;
+    filter: 'all' | 'low_stock' | 'out_of_stock' | 'dead_stock' | 'stock_value' | 'profit_estimate';
+  } | null>(null);
+  const [purchasingNavIntent, setPurchasingNavIntent] = useState<{
+    nonce: number;
+    subTab?: 'pos_list' | 'purchase_bills' | 'payment_out' | 'purchase_returns' | 'suppliers';
+    statusFilter?: 'all' | 'Pending' | 'Received' | 'Cancelled';
+    showPayablesDueOnly?: boolean;
+  } | null>(null);
+  const [cashbookNavIntent, setCashbookNavIntent] = useState<{
+    nonce: number;
+    tab?: 'ledger' | 'loans' | 'payables' | 'denominations' | 'balancesheet';
+    typeFilter?: 'ALL' | 'CASH_IN' | 'CASH_OUT';
+    paymentMethodFilter?: 'ALL' | 'cash' | 'mpesa' | 'bank_transfer' | 'cheque';
+  } | null>(null);
+  const [contactsNavIntent, setContactsNavIntent] = useState<{
+    nonce: number;
+    tab?: 'customers' | 'suppliers' | 'whatsapp';
+    subView?: 'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints';
+    customerFilter?: 'all' | 'debt' | 'clear';
+    supplierFilter?: 'all' | 'payable' | 'clear';
+  } | null>(null);
+
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen().catch(() => {});
@@ -10356,6 +10387,16 @@ export default function App() {
       effectiveCloudStoreId ||
       primaryCloudStoreId ||
       (isOwnerAccount ? firebaseUser?.uid || '' : '');
+    const scopesToClean = Array.from(
+      new Set(
+        [scope, !isDemoScope ? targetCloudStoreId : ''].filter(
+          (s): s is string => Boolean(s) && s !== UNAUTHENTICATED_SCOPE_ID
+        )
+      )
+    );
+    if (scopesToClean.length === 0 && scope) {
+      scopesToClean.push(scope);
+    }
     const nowIso = new Date().toISOString();
     const zeroResetTs = Date.now();
     const idbWrites: Promise<any>[] = [];
@@ -10363,6 +10404,12 @@ export default function App() {
     // 1. Mark store as demo-seed-disabled & record zero-reset timestamp so sleep/refresh never re-seeds or pulls pre-reset snapshots
     safeSetJSON('rofani_pos_zero_reset_at', zeroResetTs);
     safeSetJSON('rofani_pos_demo_seeded_disabled', true);
+    scopesToClean.forEach((s) => {
+      try {
+        localStorage.setItem(resolveTenantStorageKey('rofani_pos_zero_reset_at', s), JSON.stringify(zeroResetTs));
+        localStorage.setItem(resolveTenantStorageKey('rofani_pos_demo_seeded_disabled', s), JSON.stringify(true));
+      } catch {}
+    });
     if (firebaseUser?.uid) {
       try {
         localStorage.setItem(`rofani_pos_migrated_uid_${firebaseUser.uid}`, '1');
@@ -10371,8 +10418,13 @@ export default function App() {
 
     const purgeArrayKey = (baseKey: string) => {
       safeSetJSON(baseKey, []);
-      const scopedKey = resolveTenantStorageKey(baseKey, scope);
-      idbWrites.push(saveToIDB(scopedKey, []).catch(() => {}));
+      scopesToClean.forEach((s) => {
+        const scopedKey = resolveTenantStorageKey(baseKey, s);
+        try {
+          localStorage.setItem(scopedKey, '[]');
+        } catch {}
+        idbWrites.push(saveToIDB(scopedKey, []).catch(() => {}));
+      });
       if (isOwnerAccount || scope === OWNER_PRIMARY_STORE_ID) {
         try {
           localStorage.removeItem(baseKey);
@@ -10383,11 +10435,15 @@ export default function App() {
 
     const purgeArchiveKey = (baseKey: string) => {
       safeRemove(baseKey);
-      const scopedKey = resolveTenantStorageKey(baseKey, scope);
-      idbWrites.push(removeFromIDB(scopedKey).catch(() => {}));
+      scopesToClean.forEach((s) => {
+        const scopedKey = resolveTenantStorageKey(baseKey, s);
+        idbWrites.push(removeFromIDB(scopedKey).catch(() => {}));
+        try {
+          localStorage.removeItem(scopedKey);
+        } catch {}
+      });
       try {
         localStorage.removeItem(baseKey);
-        localStorage.removeItem(scopedKey);
       } catch {}
       idbWrites.push(removeFromIDB(baseKey).catch(() => {}));
     };
@@ -10497,7 +10553,13 @@ export default function App() {
     productsRef.current = zeroedProducts;
     setProducts(zeroedProducts);
     safeSetJSON('retail_pos_products', zeroedProducts);
-    idbWrites.push(saveToIDB(resolveTenantStorageKey('retail_pos_products', scope), zeroedProducts).catch(() => {}));
+    scopesToClean.forEach((s) => {
+      const scopedKey = resolveTenantStorageKey('retail_pos_products', s);
+      try {
+        localStorage.setItem(scopedKey, JSON.stringify(zeroedProducts));
+      } catch {}
+      idbWrites.push(saveToIDB(scopedKey, zeroedProducts).catch(() => {}));
+    });
 
     // 5. Zero customer & supplier debt/payable balances while preserving all contact profiles
     const zeroedCustomers: Customer[] = (customersRef.current || []).map((c) => ({
@@ -10511,7 +10573,13 @@ export default function App() {
     customersRef.current = zeroedCustomers;
     setCustomers(zeroedCustomers);
     safeSetJSON('retail_pos_customers', zeroedCustomers);
-    idbWrites.push(saveToIDB(resolveTenantStorageKey('retail_pos_customers', scope), zeroedCustomers).catch(() => {}));
+    scopesToClean.forEach((s) => {
+      const scopedKey = resolveTenantStorageKey('retail_pos_customers', s);
+      try {
+        localStorage.setItem(scopedKey, JSON.stringify(zeroedCustomers));
+      } catch {}
+      idbWrites.push(saveToIDB(scopedKey, zeroedCustomers).catch(() => {}));
+    });
 
     const zeroedSuppliers: Supplier[] = (suppliersRef.current || []).map((s) => ({
       ...s,
@@ -10523,9 +10591,15 @@ export default function App() {
     suppliersRef.current = zeroedSuppliers;
     setSuppliers(zeroedSuppliers);
     safeSetJSON('retail_pos_suppliers', zeroedSuppliers);
-    idbWrites.push(saveToIDB(resolveTenantStorageKey('retail_pos_suppliers', scope), zeroedSuppliers).catch(() => {}));
+    scopesToClean.forEach((s) => {
+      const scopedKey = resolveTenantStorageKey('retail_pos_suppliers', s);
+      try {
+        localStorage.setItem(scopedKey, JSON.stringify(zeroedSuppliers));
+      } catch {}
+      idbWrites.push(saveToIDB(scopedKey, zeroedSuppliers).catch(() => {}));
+    });
 
-    // 6. Refresh IDB & emergency recovery snapshots so sleep/wake never reverts to pre-zero data
+    // 6. Refresh IDB & emergency recovery snapshots across all cleanable scopes so sleep/wake never reverts to pre-zero data
     const cleanSnapshot = {
       timestamp: zeroResetTs,
       productsCount: zeroedProducts.length,
@@ -10549,13 +10623,40 @@ export default function App() {
       'rofani_pos_pre_import_backup',
     ].forEach((snapKey) => {
       safeSetJSON(snapKey, cleanSnapshot);
-      idbWrites.push(saveToIDB(resolveTenantStorageKey(snapKey, scope), cleanSnapshot).catch(() => {}));
+      scopesToClean.forEach((s) => {
+        const scopedSnapKey = resolveTenantStorageKey(snapKey, s);
+        try {
+          localStorage.setItem(scopedSnapKey, JSON.stringify(cleanSnapshot));
+        } catch {}
+        idbWrites.push(saveToIDB(scopedSnapKey, cleanSnapshot).catch(() => {}));
+      });
       if (isOwnerAccount || scope === OWNER_PRIMARY_STORE_ID) {
         try {
           localStorage.removeItem(snapKey);
         } catch {}
         idbWrites.push(removeFromIDB(snapKey).catch(() => {}));
       }
+    });
+
+    // Mark bundled & primary channels as freshly synced/cached so sleep/wake/secondary loaders never re-pull stale cloud records
+    const resetChannels = [
+      'products',
+      'transactions',
+      'expenses',
+      'customers',
+      'suppliers',
+      'secondary_customer_ledgers',
+      'inventory_ledgers',
+      'purchase_ledgers',
+    ];
+    scopesToClean.forEach((s) => {
+      resetChannels.forEach((ch) => {
+        markFetchedThisSession(s, ch);
+        markLocalCachePresent(s, ch);
+      });
+      recordDeltaCursor(s, 'transactions', nowIso);
+      recordDeltaCursor(s, 'expenses', nowIso);
+      recordDeltaCursor(s, 'products', nowIso);
     });
 
     await Promise.all(idbWrites);
@@ -11113,6 +11214,17 @@ export default function App() {
         effectiveCloudStoreId ||
         primaryCloudStoreId ||
         (isOwnerAccount ? firebaseUser?.uid || '' : '');
+      const scopesToClean = Array.from(
+        new Set(
+          [scope, !isDemoScope ? targetCloudStoreId : ''].filter(
+            (s): s is string => Boolean(s) && s !== UNAUTHENTICATED_SCOPE_ID
+          )
+        )
+      );
+      if (scopesToClean.length === 0 && scope) {
+        scopesToClean.push(scope);
+      }
+      const clearIso = new Date().toISOString();
       const clearTs = Date.now();
       const writes: Promise<any>[] = [];
 
@@ -11126,9 +11238,21 @@ export default function App() {
       if (targetCloudStoreId) {
         safeRemove(`rofani_kra_tot_filings_${targetCloudStoreId}`);
       }
-      writes.push(saveToIDB(resolveTenantStorageKey('retail_pos_transactions', scope), []).catch(() => {}));
-      writes.push(saveToIDB(resolveTenantStorageKey('pos_store_sales', scope), []).catch(() => {}));
-      writes.push(removeFromIDB(resolveTenantStorageKey('pos_store_sales_archive', scope)).catch(() => {}));
+      scopesToClean.forEach((s) => {
+        try {
+          localStorage.setItem(resolveTenantStorageKey('rofani_pos_zero_reset_at', s), JSON.stringify(clearTs));
+          localStorage.setItem(resolveTenantStorageKey('retail_pos_transactions', s), '[]');
+          localStorage.setItem(resolveTenantStorageKey('pos_store_sales', s), '[]');
+          localStorage.removeItem(resolveTenantStorageKey('pos_store_sales_archive', s));
+          localStorage.removeItem(resolveTenantStorageKey('rofani_kra_tot_filings', s));
+        } catch {}
+        writes.push(saveToIDB(resolveTenantStorageKey('retail_pos_transactions', s), []).catch(() => {}));
+        writes.push(saveToIDB(resolveTenantStorageKey('pos_store_sales', s), []).catch(() => {}));
+        writes.push(removeFromIDB(resolveTenantStorageKey('pos_store_sales_archive', s)).catch(() => {}));
+        markFetchedThisSession(s, 'transactions');
+        markLocalCachePresent(s, 'transactions');
+        recordDeltaCursor(s, 'transactions', clearIso);
+      });
       if (isOwnerAccount || scope === OWNER_PRIMARY_STORE_ID) {
         ['retail_pos_transactions', 'pos_store_sales', 'pos_store_sales_archive', 'rofani_kra_tot_filings'].forEach((k) => {
           try {
@@ -11161,7 +11285,13 @@ export default function App() {
           allUsers: allUsersRef.current,
         };
         safeSetJSON(snapKey, cleanSnap);
-        writes.push(saveToIDB(resolveTenantStorageKey(snapKey, scope), cleanSnap).catch(() => {}));
+        scopesToClean.forEach((s) => {
+          const scopedSnapKey = resolveTenantStorageKey(snapKey, s);
+          try {
+            localStorage.setItem(scopedSnapKey, JSON.stringify(cleanSnap));
+          } catch {}
+          writes.push(saveToIDB(scopedSnapKey, cleanSnap).catch(() => {}));
+        });
       });
 
       try {
@@ -11227,6 +11357,17 @@ export default function App() {
         effectiveCloudStoreId ||
         primaryCloudStoreId ||
         (isOwnerAccount ? firebaseUser?.uid || '' : '');
+      const scopesToClean = Array.from(
+        new Set(
+          [scope, !isDemoScope ? targetCloudStoreId : ''].filter(
+            (s): s is string => Boolean(s) && s !== UNAUTHENTICATED_SCOPE_ID
+          )
+        )
+      );
+      if (scopesToClean.length === 0 && scope) {
+        scopesToClean.push(scope);
+      }
+      const clearIso = new Date().toISOString();
       const clearTs = Date.now();
       const writes: Promise<any>[] = [];
 
@@ -11234,7 +11375,16 @@ export default function App() {
       expensesRef.current = [];
       setExpenses([]);
       safeSetJSON('retail_pos_expenses', []);
-      writes.push(saveToIDB(resolveTenantStorageKey('retail_pos_expenses', scope), []).catch(() => {}));
+      scopesToClean.forEach((s) => {
+        try {
+          localStorage.setItem(resolveTenantStorageKey('rofani_pos_zero_reset_at', s), JSON.stringify(clearTs));
+          localStorage.setItem(resolveTenantStorageKey('retail_pos_expenses', s), '[]');
+        } catch {}
+        writes.push(saveToIDB(resolveTenantStorageKey('retail_pos_expenses', s), []).catch(() => {}));
+        markFetchedThisSession(s, 'expenses');
+        markLocalCachePresent(s, 'expenses');
+        recordDeltaCursor(s, 'expenses', clearIso);
+      });
       if (isOwnerAccount || scope === OWNER_PRIMARY_STORE_ID) {
         try {
           localStorage.removeItem('retail_pos_expenses');
@@ -11265,7 +11415,13 @@ export default function App() {
           allUsers: allUsersRef.current,
         };
         safeSetJSON(snapKey, cleanSnap);
-        writes.push(saveToIDB(resolveTenantStorageKey(snapKey, scope), cleanSnap).catch(() => {}));
+        scopesToClean.forEach((s) => {
+          const scopedSnapKey = resolveTenantStorageKey(snapKey, s);
+          try {
+            localStorage.setItem(scopedSnapKey, JSON.stringify(cleanSnap));
+          } catch {}
+          writes.push(saveToIDB(scopedSnapKey, cleanSnap).catch(() => {}));
+        });
       });
 
       try {
@@ -11461,6 +11617,42 @@ export default function App() {
           purchaseOrders={purchaseOrders}
           cashTransactions={cashTransactions}
           customerReturns={customerReturns}
+          onSummaryCardDrillDown={(cardKey) => {
+            const nonce = Date.now();
+            if (cardKey === 'cashInHand') {
+              setCashbookNavIntent({ nonce, tab: 'ledger', typeFilter: 'ALL', paymentMethodFilter: 'cash' });
+              setActiveTab('cashmanagement');
+            } else if (cardKey === 'toReceiveCredit') {
+              setContactsNavIntent({ nonce, tab: 'customers', subView: 'directory', customerFilter: 'debt' });
+              setActiveTab('contacts');
+            } else if (cardKey === 'toPay') {
+              setPurchasingNavIntent({ nonce, subTab: 'suppliers', showPayablesDueOnly: true });
+              setActiveTab('purchasing');
+            } else if (cardKey === 'todaysSales') {
+              setReportsNavIntent({ nonce, reportId: 'sale_report', datePreset: 'today' });
+              setActiveTab('reports');
+            } else if (cardKey === 'todaysStockIn') {
+              setPurchasingNavIntent({ nonce, subTab: 'purchase_bills', statusFilter: 'all', showPayablesDueOnly: false });
+              setActiveTab('purchasing');
+            } else if (cardKey === 'todaysProfit') {
+              setReportsNavIntent({ nonce, reportId: 'profit_loss', datePreset: 'today', metricDetail: 'netprofit' });
+              setActiveTab('reports');
+            } else if (cardKey === 'expenses') {
+              setReportsNavIntent({ nonce, reportId: 'expense_tx_report', datePreset: 'today' });
+              setActiveTab('reports');
+            } else if (cardKey === 'orders') {
+              const pendingOnline = onlineOrders.filter(
+                (o) => o.orderStatus === 'Pending' || o.orderStatus === 'Confirmed' || o.orderStatus === 'Preparing' || o.orderStatus === 'Out for Delivery / Ready'
+              ).length;
+              const pendingPo = purchaseOrders.filter((po) => po.status === 'Pending').length;
+              if (pendingOnline > 0 && pendingPo === 0) {
+                setActiveTab('onlineorders');
+              } else {
+                setPurchasingNavIntent({ nonce, subTab: 'pos_list', statusFilter: 'Pending', showPayablesDueOnly: false });
+                setActiveTab('purchasing');
+              }
+            }
+          }}
         />
       )}
 
@@ -11515,6 +11707,10 @@ export default function App() {
           badStockRecords={badStockRecords}
           onAddBadStock={handleAddBadStockRecord}
           onDeleteBadStock={handleDeleteBadStockRecord}
+          purchaseOrders={purchaseOrders}
+          customerReturns={customerReturns}
+          purchaseReturns={purchaseReturns}
+          navIntent={inventoryNavIntent}
         />
       )}
 
@@ -11540,6 +11736,7 @@ export default function App() {
           onSaveProduct={handleSaveProduct}
           onSaveSupplier={handleSaveSupplier}
           onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
+          navIntent={purchasingNavIntent}
         />
       )}
 
@@ -11582,6 +11779,11 @@ export default function App() {
           onNavigateToRestock={(supplierName) => {
             setActiveTab('inventory');
           }}
+          onNavigateToInventory={() => {
+            setInventoryNavIntent({ nonce: Date.now(), filter: 'all' });
+            setActiveTab('inventory');
+          }}
+          navIntent={contactsNavIntent}
         />
       )}
 
@@ -11604,6 +11806,7 @@ export default function App() {
           onRecordFacilityRepayment={handleRecordFacilityRepayment}
           onDisburseFacilityFunds={handleDisburseFacilityFunds}
           onBack={navigateBack}
+          navIntent={cashbookNavIntent}
         />
       )}
 
@@ -11685,6 +11888,20 @@ export default function App() {
           onOpenMultiBranch={() => setShowMultiBranchModal(true)}
           onSyncDateRangeFromCloud={handleSyncReportDateRange}
           currentUser={currentUser}
+          navIntent={reportsNavIntent}
+          onNavigateToInventory={(filter) => {
+            setInventoryNavIntent({ nonce: Date.now(), filter });
+            setActiveTab('inventory');
+          }}
+          onNavigateToCashbook={(tab, methodFilter) => {
+            setCashbookNavIntent({
+              nonce: Date.now(),
+              tab: tab || 'ledger',
+              typeFilter: 'ALL',
+              paymentMethodFilter: methodFilter || 'ALL',
+            });
+            setActiveTab('cashmanagement');
+          }}
         />
       )}
 
@@ -14654,13 +14871,18 @@ export default function App() {
             setShowHistoryModal(false);
             setSelectedHistoryProduct(null);
           }}
-          product={selectedHistoryProduct}
+          product={products.find((p) => p.id === selectedHistoryProduct.id) || selectedHistoryProduct}
           restockRecords={restockRecords}
           transactions={transactions}
           suppliers={suppliers}
           currentUser={currentUser}
           onAddRestock={handleAddRestockRecord}
           activeStoreId={resolvedSettingsStoreId}
+          purchaseOrders={purchaseOrders}
+          badStockRecords={badStockRecords}
+          customerReturns={customerReturns}
+          purchaseReturns={purchaseReturns}
+          storeName={stores.find((s) => s.id === activeStoreId)?.name || storeProfile?.storeName || 'Rofani POS'}
         />
       )}
 

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Users,
   Building2,
@@ -140,6 +140,14 @@ interface CustomersSuppliersViewProps {
   onImportCustomers: (newCustomers: Customer[]) => void;
   onImportSuppliers: (newSuppliers: Supplier[]) => void;
   onNavigateToRestock?: (supplierName: string) => void;
+  onNavigateToInventory?: () => void;
+  navIntent?: {
+    nonce: number;
+    tab?: 'customers' | 'suppliers' | 'whatsapp';
+    subView?: 'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints';
+    customerFilter?: 'all' | 'debt' | 'clear';
+    supplierFilter?: 'all' | 'payable' | 'clear';
+  } | null;
 }
 
 export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
@@ -167,6 +175,8 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   onImportCustomers,
   onImportSuppliers,
   onNavigateToRestock,
+  onNavigateToInventory,
+  navIntent,
 }) => {
   const { formatMoney, symbol } = useCurrency();
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
@@ -340,6 +350,26 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   const [customerSubView, setCustomerSubView] = useState<
     'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints'
   >('directory');
+  const listSectionRef = useRef<HTMLDivElement>(null);
+
+  const scrollContactsListIntoView = () => {
+    setTimeout(() => {
+      listSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  useEffect(() => {
+    if (!navIntent?.nonce) return;
+    if (navIntent.tab) setActiveTab(navIntent.tab);
+    if (navIntent.subView) setCustomerSubView(navIntent.subView);
+    if (navIntent.customerFilter) setCustomerFilter(navIntent.customerFilter);
+    if (navIntent.supplierFilter) setSupplierFilter(navIntent.supplierFilter);
+    setActiveLetter('ALL');
+    if (navIntent.customerFilter === 'debt' || navIntent.supplierFilter === 'payable') {
+      setSortBy('debt');
+    }
+    scrollContactsListIntoView();
+  }, [navIntent?.nonce]);
   const [complaintStatusFilter, setComplaintStatusFilter] = useState<
     'ALL' | 'Open' | 'In Review' | 'Escalated' | 'Resolved'
   >('ALL');
@@ -758,58 +788,119 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
           {activeTab === 'customers' ? (
           <>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+          <button
+            type="button"
+            onClick={() => {
+              setCustomerSubView('directory');
+              setCustomerFilter('all');
+              setActiveLetter('ALL');
+              scrollContactsListIntoView();
+            }}
+            className={`bg-slate-900 hover:bg-slate-800/80 border p-4 rounded-2xl shadow-sm text-left transition active:scale-[0.99] cursor-pointer ${
+              customerSubView === 'directory' && customerFilter === 'all'
+                ? 'border-sky-500/60 ring-1 ring-sky-500/30'
+                : 'border-slate-800 hover:border-sky-500/40'
+            }`}
+          >
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
               <span>Total Customers</span>
               <Users className="w-4 h-4 text-sky-400" />
             </div>
-            <div className="text-2xl font-black text-slate-100 font-mono mt-1">
+            <div className="text-2xl font-black text-slate-100 font-mono mt-1 tabular-nums">
               {customerMetrics.totalCount.toLocaleString()}
             </div>
-            <span className="text-[10px] text-slate-500 block mt-0.5">Active directory accounts</span>
-          </div>
+            <div className="flex items-center justify-between gap-1 mt-0.5">
+              <span className="text-[10px] text-slate-500 truncate">Active directory accounts</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-sky-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+          </button>
 
-          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+          <button
+            type="button"
+            onClick={() => {
+              setCustomerSubView('directory');
+              setCustomerFilter('debt');
+              setSortBy('debt');
+              setActiveLetter('ALL');
+              scrollContactsListIntoView();
+            }}
+            className={`bg-slate-900 hover:bg-slate-800/80 border p-4 rounded-2xl shadow-sm text-left transition active:scale-[0.99] cursor-pointer ${
+              customerSubView === 'directory' && customerFilter === 'debt'
+                ? 'border-rose-500/60 ring-1 ring-rose-500/30'
+                : 'border-slate-800 hover:border-rose-500/40'
+            }`}
+          >
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
               <span>Outstanding Debt (Credit)</span>
               <AlertTriangle className="w-4 h-4 text-rose-400" />
             </div>
-            <div className="text-2xl font-black text-rose-400 font-mono mt-1">
+            <div className="text-2xl font-black text-rose-400 font-mono mt-1 tabular-nums">
               {formatMoney(customerMetrics.totalDebt, { showDecimals: true })}
             </div>
-            <span className="text-[10px] text-rose-400/80 block mt-0.5">
-              {customerMetrics.debtorsCount} customer{customerMetrics.debtorsCount !== 1 ? 's' : ''} owe credit
-            </span>
-          </div>
+            <div className="flex items-center justify-between gap-1 mt-0.5">
+              <span className="text-[10px] text-rose-400/80 truncate">
+                {customerMetrics.debtorsCount} customer{customerMetrics.debtorsCount !== 1 ? 's' : ''} owe credit
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+          </button>
 
-          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+          <button
+            type="button"
+            onClick={() => {
+              setCustomerSubView('deposits');
+              scrollContactsListIntoView();
+            }}
+            className={`bg-slate-900 hover:bg-slate-800/80 border p-4 rounded-2xl shadow-sm text-left transition active:scale-[0.99] cursor-pointer ${
+              customerSubView === 'deposits'
+                ? 'border-emerald-500/60 ring-1 ring-emerald-500/30'
+                : 'border-slate-800 hover:border-emerald-500/40'
+            }`}
+          >
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
               <span>Deposits &amp; Partial Credit</span>
               <Wallet className="w-4 h-4 text-emerald-400" />
             </div>
-            <div className="text-2xl font-black text-emerald-400 font-mono mt-1">
+            <div className="text-2xl font-black text-emerald-400 font-mono mt-1 tabular-nums">
               {formatMoney(customerMetrics.totalDepositsHeld, { showDecimals: true })}
             </div>
-            <span className="text-[10px] text-slate-500 block mt-0.5">
-              {customerDeposits.length} deposit/partial ledger entries
-            </span>
-          </div>
+            <div className="flex items-center justify-between gap-1 mt-0.5">
+              <span className="text-[10px] text-slate-500 truncate">
+                {customerDeposits.length} deposit/partial entries
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+          </button>
 
-          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+          <button
+            type="button"
+            onClick={() => {
+              setCustomerSubView('returns');
+              scrollContactsListIntoView();
+            }}
+            className={`bg-slate-900 hover:bg-slate-800/80 border p-4 rounded-2xl shadow-sm text-left transition active:scale-[0.99] cursor-pointer ${
+              customerSubView === 'returns' || customerSubView === 'complaints'
+                ? 'border-amber-500/60 ring-1 ring-amber-500/30'
+                : 'border-slate-800 hover:border-amber-500/40'
+            }`}
+          >
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
               <span>Returns &amp; Complaints</span>
               <RotateCcw className="w-4 h-4 text-amber-400" />
             </div>
-            <div className="text-2xl font-black text-amber-300 font-mono mt-1">
+            <div className="text-2xl font-black text-amber-300 font-mono mt-1 tabular-nums">
               {customerReturns.length}{' '}
               <span className="text-xs font-bold text-slate-400">
                 / {customerMetrics.openComplaintsCount} open
               </span>
             </div>
-            <span className="text-[10px] text-emerald-400 block mt-0.5">
-              +{customerMetrics.totalRestockedUnits} returned units added back to stock
-            </span>
-          </div>
+            <div className="flex items-center justify-between gap-1 mt-0.5">
+              <span className="text-[10px] text-emerald-400 truncate">
+                +{customerMetrics.totalRestockedUnits} units restocked
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+          </button>
         </div>
 
         {/* Customers Workspace Sub-Tabs */}
@@ -860,56 +951,110 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
       </>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+          <button
+            type="button"
+            onClick={() => {
+              setSupplierFilter('all');
+              scrollContactsListIntoView();
+            }}
+            className={`bg-slate-900 hover:bg-slate-800/80 border p-4 rounded-2xl shadow-sm text-left transition active:scale-[0.99] cursor-pointer ${
+              supplierFilter === 'all'
+                ? 'border-indigo-500/60 ring-1 ring-indigo-500/30'
+                : 'border-slate-800 hover:border-indigo-500/40'
+            }`}
+          >
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
               <span>Total Registered Vendors</span>
               <Building2 className="w-4 h-4 text-indigo-400" />
             </div>
-            <div className="text-2xl font-black text-slate-100 font-mono mt-1">
+            <div className="text-2xl font-black text-slate-100 font-mono mt-1 tabular-nums">
               {supplierMetrics.totalCount}
             </div>
-            <span className="text-[10px] text-slate-500 block mt-0.5">Approved suppliers</span>
-          </div>
+            <div className="flex items-center justify-between gap-1 mt-0.5">
+              <span className="text-[10px] text-slate-500 truncate">Approved suppliers</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+          </button>
 
-          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+          <button
+            type="button"
+            onClick={() => {
+              setSupplierFilter('payable');
+              setSortBy('debt');
+              scrollContactsListIntoView();
+            }}
+            className={`bg-slate-900 hover:bg-slate-800/80 border p-4 rounded-2xl shadow-sm text-left transition active:scale-[0.99] cursor-pointer ${
+              supplierFilter === 'payable'
+                ? 'border-rose-500/60 ring-1 ring-rose-500/30'
+                : 'border-slate-800 hover:border-rose-500/40'
+            }`}
+          >
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
               <span>Accounts Payable (Owed)</span>
               <AlertTriangle className="w-4 h-4 text-rose-400" />
             </div>
-            <div className="text-2xl font-black text-rose-400 font-mono mt-1">
+            <div className="text-2xl font-black text-rose-400 font-mono mt-1 tabular-nums">
               {formatMoney(supplierMetrics.totalPayable, { showDecimals: true })}
             </div>
-            <span className="text-[10px] text-rose-400/80 block mt-0.5">
-              {supplierMetrics.payablesCount} vendor credit balances
-            </span>
-          </div>
+            <div className="flex items-center justify-between gap-1 mt-0.5">
+              <span className="text-[10px] text-rose-400/80 truncate">
+                {supplierMetrics.payablesCount} vendor credit balances
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+          </button>
 
-          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+          <button
+            type="button"
+            onClick={() => {
+              setSupplierFilter('all');
+              setSortBy('volume');
+              scrollContactsListIntoView();
+            }}
+            className="bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-emerald-500/40 p-4 rounded-2xl shadow-sm text-left transition active:scale-[0.99] cursor-pointer"
+          >
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
               <span>Total Restock Procured</span>
               <Package className="w-4 h-4 text-emerald-400" />
             </div>
-            <div className="text-2xl font-black text-emerald-400 font-mono mt-1">
+            <div className="text-2xl font-black text-emerald-400 font-mono mt-1 tabular-nums">
               {formatMoney(supplierMetrics.totalSupplied, { showDecimals: true })}
             </div>
-            <span className="text-[10px] text-slate-500 block mt-0.5">Total inventory supply value</span>
-          </div>
+            <div className="flex items-center justify-between gap-1 mt-0.5">
+              <span className="text-[10px] text-slate-500 truncate">Total inventory supply value</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+          </button>
 
-          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+          <button
+            type="button"
+            onClick={() => {
+              if (onNavigateToInventory) {
+                onNavigateToInventory();
+              } else {
+                setSupplierFilter('all');
+                scrollContactsListIntoView();
+              }
+            }}
+            className="bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-indigo-500/40 p-4 rounded-2xl shadow-sm text-left transition active:scale-[0.99] cursor-pointer"
+          >
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
               <span>Catalog Coverage</span>
               <Layers className="w-4 h-4 text-indigo-400" />
             </div>
-            <div className="text-2xl font-black text-slate-100 font-mono mt-1">
+            <div className="text-2xl font-black text-slate-100 font-mono mt-1 tabular-nums">
               {products.filter((p) => p.supplierName).length} Products
             </div>
-            <span className="text-[10px] text-slate-500 block mt-0.5">Mapped to suppliers</span>
-          </div>
+            <div className="flex items-center justify-between gap-1 mt-0.5">
+              <span className="text-[10px] text-slate-500 truncate">Mapped to suppliers</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+          </button>
         </div>
       )}
 
       {/* Control Bar: Search, Filters, Sort & Action Buttons */}
-      <div className="bg-slate-900 border border-slate-800 p-4 rounded-3xl space-y-4">
+      <div ref={listSectionRef} className="bg-slate-900 border border-slate-800 p-4 rounded-3xl space-y-4 scroll-mt-4">
         <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
           {/* Instant Search Input Bar */}
           <div className="relative flex-1">
@@ -1087,6 +1232,20 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               >
                 Corporate
               </button>
+              {(customerFilter !== 'all' || activeLetter !== 'ALL' || searchQuery.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerFilter('all');
+                    setActiveLetter('ALL');
+                    setSearchQuery('');
+                  }}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 inline-flex items-center gap-1 transition cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Show All</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1121,6 +1280,19 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               >
                 Fully Paid
               </button>
+              {(supplierFilter !== 'all' || searchQuery.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSupplierFilter('all');
+                    setSearchQuery('');
+                  }}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 inline-flex items-center gap-1 transition cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Show All</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -1913,6 +2085,19 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                           {/* Action Buttons */}
                           <td className="p-4 text-center">
                             <div className="flex items-center justify-center gap-1.5">
+                              {debt > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPayingCustomer(c);
+                                    setIsCustomerPayOpen(true);
+                                  }}
+                                  title="Settle / Receive Credit Payment"
+                                  className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-[11px] font-bold transition flex items-center gap-1 shadow-sm cursor-pointer whitespace-nowrap"
+                                >
+                                  <DollarSign className="w-3.5 h-3.5" /> Settle Debt
+                                </button>
+                              )}
                               <button
                                 onClick={() => {
                                   setDepositModalCustomer(c);

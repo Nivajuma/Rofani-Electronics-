@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   FileText,
   Search,
@@ -143,6 +143,17 @@ interface ReportsViewProps {
   groupBranches?: StoreSubscriptionProfile[];
   onOpenMultiBranch?: () => void;
   onSyncDateRangeFromCloud?: (startIso: string, endIso: string) => Promise<{ salesCount: number; expensesCount: number }>;
+  navIntent?: {
+    nonce: number;
+    reportId?: string;
+    datePreset?: 'today' | 'yesterday' | 'week' | 'month' | 'custom';
+    metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit';
+  } | null;
+  onNavigateToInventory?: (filter: 'all' | 'low_stock' | 'out_of_stock') => void;
+  onNavigateToCashbook?: (
+    tab?: 'ledger' | 'loans' | 'payables' | 'denominations' | 'balancesheet',
+    methodFilter?: 'ALL' | 'cash' | 'mpesa' | 'bank_transfer'
+  ) => void;
 }
 
 interface ReportItem {
@@ -182,6 +193,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   groupBranches = [],
   onOpenMultiBranch,
   onSyncDateRangeFromCloud,
+  navIntent,
+  onNavigateToInventory,
+  onNavigateToCashbook,
 }) => {
   const { dir, t } = useI18n();
   const { symbol, formatMoney } = useCurrency();
@@ -220,6 +234,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [downloadModalContext, setDownloadModalContext] = useState<
     'directory' | 'report' | 'audit' | 'party' | 'tx' | 'sale_date' | 'purchase_date' | null
   >(null);
+  const [reportFilterTag, setReportFilterTag] = useState<'all' | 'low_stock' | 'pending_orders' | 'cash_in' | 'cash_out' | 'customers' | 'suppliers' | 'unpaid_loans' | 'online_orders' | 'supplier_pos'>('all');
+  const reportTableRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollReportTableIntoView = () => {
+    setTimeout(() => {
+      reportTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
 
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
@@ -586,6 +608,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       .filter((group) => group.reports.length > 0);
   }, [searchQuery, groupBranches?.length, isTaxFeatureEnabled, t]);
 
+  useEffect(() => {
+    if (!navIntent?.nonce) return;
+    if (navIntent.datePreset) {
+      setDatePreset(navIntent.datePreset);
+    }
+    if (navIntent.reportId) {
+      for (const group of reportGroups) {
+        const match = group.reports.find((r) => r.id === navIntent.reportId);
+        if (match) {
+          setSelectedReport(match);
+          setModalSearchQuery('');
+          setReportFilterTag('all');
+          setSelectedMetricDetail(navIntent.metricDetail ?? null);
+          break;
+        }
+      }
+    }
+  }, [navIntent?.nonce]);
+
   // Real-time calculations for selected report modal
   const reportData = useMemo(() => {
     if (!selectedReport) return null;
@@ -769,7 +810,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ...c,
           partyType: 'Customer' as const,
           totalSales: custVolume,
-          currentBalanceDue: c.currentBalanceDue || 0,
+          currentBalanceDue: Number(c.currentBalanceDue ?? c.debtBalance) || 0,
         };
       }),
       ...suppliers.map((s) => {
@@ -780,7 +821,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ...s,
           partyType: 'Supplier' as const,
           totalSales: supVolume || s.totalSuppliedValue || 0,
-          currentBalanceDue: s.currentBalanceDue || 0,
+          currentBalanceDue: Number(s.currentBalanceDue ?? s.currentBalance) || 0,
         };
       }),
     ].filter((p) => {
@@ -961,9 +1002,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             taxRatePercent: shopFeatures.taxRatePercent,
           });
         } else if (id === 'balance_sheet' || id === 'trial_balance') {
-          const invVal = reportData.products.reduce((s, p) => s + p.stockQuantity * (p.costPrice || p.sellingPrice), 0);
-          const receivables = customers.reduce((s, c) => s + (c.currentBalanceDue || 0), 0);
-          const payables = suppliers.reduce((s, sup) => s + (sup.currentBalanceDue || 0), 0);
+          const invVal = reportData.products.reduce(
+            (s, p) => s + (Number(p.stockQuantity ?? p.stock) || 0) * (Number(p.costPrice ?? p.buyingPrice ?? p.sellingPrice) || 0),
+            0
+          );
+          const receivables = customers.reduce((s, c) => s + (Number(c.currentBalanceDue ?? c.debtBalance) || 0), 0);
+          const payables = suppliers.reduce((s, sup) => s + (Number(sup.currentBalanceDue ?? sup.currentBalance) || 0), 0);
           const loanBal = reportData.loanRows.reduce((s, r) => s + (r.balance || 0), 0);
           const cashNet = reportData.totalCollected - reportData.totalExpenses;
           const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1064,7 +1108,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             taxRatePercent: shopFeatures.taxRatePercent,
           });
         } else if (id === 'kra_etims_report') {
-          exportKRATaxReportPDF(reportData.transactions, periodLabel, {
+          exportKRATaxReportPDF(transactions, 'ALL PERIODS', {
             storeName: storeName || 'Rofani POS',
             kraPin: storeKraPin,
           });
@@ -1240,9 +1284,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ['Net Cashflow', reportData.totalCollected + extraIn - reportData.totalExpenses - extraOut].join(','),
         ];
       } else if (id === 'balance_sheet' || id === 'trial_balance') {
-        const invVal = reportData.products.reduce((s, p) => s + p.stockQuantity * (p.costPrice || p.sellingPrice), 0);
-        const receivables = customers.reduce((s, c) => s + (c.currentBalanceDue || 0), 0);
-        const payables = suppliers.reduce((s, sup) => s + (sup.currentBalanceDue || 0), 0);
+        const invVal = reportData.products.reduce(
+          (s, p) => s + (Number(p.stockQuantity ?? p.stock) || 0) * (Number(p.costPrice ?? p.buyingPrice ?? p.sellingPrice) || 0),
+          0
+        );
+        const receivables = customers.reduce((s, c) => s + (Number(c.currentBalanceDue ?? c.debtBalance) || 0), 0);
+        const payables = suppliers.reduce((s, sup) => s + (Number(sup.currentBalanceDue ?? sup.currentBalance) || 0), 0);
         const loanBal = reportData.loanRows.reduce((s, r) => s + (r.balance || 0), 0);
         const cashNet = reportData.totalCollected - reportData.totalExpenses;
         csvRows = [
@@ -1568,6 +1615,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           transactions={transactions}
           products={products}
           expenses={expenses}
+          onDrillToReport={(reportId, preset, metricDetail) => {
+            if (preset) setDatePreset(preset);
+            for (const grp of reportGroups) {
+              const found = grp.reports.find((r) => r.id === reportId);
+              if (found) {
+                setSelectedReport(found);
+                setModalSearchQuery('');
+                setReportFilterTag('all');
+                setSelectedMetricDetail(metricDetail ?? null);
+                break;
+              }
+            }
+          }}
+          onNavigateToInventory={onNavigateToInventory}
         />
 
         {filteredGroups.length === 0 ? (
@@ -1588,6 +1649,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     onClick={() => {
                       setSelectedReport(report);
                       setModalSearchQuery('');
+                      setReportFilterTag('all');
                     }}
                     className="w-full text-left p-4 flex items-center justify-between hover:bg-slate-800/80 active:bg-slate-800 transition group cursor-pointer"
                   >
@@ -1653,7 +1715,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           {/* Modal Body - 100% Edge-to-Edge */}
           <div dir={dir} className="w-full min-h-0 flex-1 px-3 sm:px-6 py-4 space-y-5 overflow-y-auto text-xs pb-6 print-unlock-overflow">
             {/* Date Filter Presets & Instant Search Bar (hidden for custom self-filtering reports) */}
-            {selectedReport.id !== 'workers_wages_commissions' && selectedReport.id !== 'multi_branch_combined' && (
+            {selectedReport.id !== 'workers_wages_commissions' &&
+              selectedReport.id !== 'multi_branch_combined' &&
+              selectedReport.id !== 'kra_etims_report' && (
             <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1947,24 +2011,54 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {/* 1. SALES REPORT WITH INTERACTIVE DATE DRILL-DOWNS */}
             {selectedReport.id === 'sale_report' && (
               <div className="w-full space-y-4">
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-400 font-semibold">Total Revenue</div>
-                    <div className="text-base font-extrabold text-blue-400 font-mono">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMetricDetail('revenue')}
+                    className="bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-blue-500/50 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer group"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400 font-semibold">Total Revenue</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-400">
+                        <span>View</span>
+                        <ChevronRight className="w-3 h-3" />
+                      </span>
+                    </div>
+                    <div className="text-base font-extrabold text-blue-400 font-mono mt-0.5">
                       {canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden (Restricted)'}
                     </div>
-                  </div>
-                  <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-400 font-semibold">Transactions Count</div>
-                    <div className="text-base font-extrabold text-slate-100 font-mono">{reportData.txCount} Receipts</div>
-                  </div>
-                  <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-400 font-semibold">Gross Profit</div>
-                    <div className="text-base font-extrabold text-emerald-400 font-mono">{formatMoney(reportData.grossProfit)}</div>
-                  </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={scrollReportTableIntoView}
+                    className="bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-slate-600 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer group"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400 font-semibold">Transactions Count</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-300">
+                        <span>View</span>
+                        <ChevronRight className="w-3 h-3" />
+                      </span>
+                    </div>
+                    <div className="text-base font-extrabold text-slate-100 font-mono mt-0.5">{reportData.txCount} Receipts</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMetricDetail('profit')}
+                    className="bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-emerald-500/50 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer group"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400 font-semibold">Gross Profit</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400">
+                        <span>View</span>
+                        <ChevronRight className="w-3 h-3" />
+                      </span>
+                    </div>
+                    <div className="text-base font-extrabold text-emerald-400 font-mono mt-0.5">{formatMoney(reportData.grossProfit)}</div>
+                  </button>
                 </div>
 
-                <div className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                <div ref={reportTableRef} className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
                   <div className="p-3 bg-slate-900/90 border-b border-slate-800 font-bold text-slate-200 flex items-center justify-between">
                     <span>Daily Sales & Revenue Summary (Tap any date for itemized drill-down)</span>
                     <span className="font-mono text-slate-400">{reportData.salesByDate.length} Days Recorded</span>
@@ -2005,21 +2099,35 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {selectedReport.id === 'purchase_report' && (
               <div className="w-full space-y-4">
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-400 font-semibold">Total Purchases Cost</div>
-                    <div className="text-base font-extrabold text-purple-400 font-mono">
+                  <button
+                    type="button"
+                    onClick={scrollReportTableIntoView}
+                    className="bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-purple-500/50 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400 font-semibold">Total Purchases Cost</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-purple-400">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-purple-400 font-mono mt-0.5">
                       {formatMoney(reportData.purchasesByDate.reduce((s, p) => s + p.totalCost, 0))}
                     </div>
-                  </div>
-                  <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-400 font-semibold">Restock Orders</div>
-                    <div className="text-base font-extrabold text-slate-100 font-mono">
+                  </button>
+                  <button
+                    type="button"
+                    onClick={scrollReportTableIntoView}
+                    className="bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-slate-600 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400 font-semibold">Restock Orders</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-300">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-slate-100 font-mono mt-0.5">
                       {reportData.purchasesByDate.reduce((s, p) => s + p.totalCount, 0)} Orders
                     </div>
-                  </div>
+                  </button>
                 </div>
 
-                <div className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                <div ref={reportTableRef} className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
                   <div className="p-3 bg-slate-900/90 border-b border-slate-800 font-bold text-slate-200 flex items-center justify-between">
                     <span>Daily Purchase Orders Summary (Tap any date for itemized drill-down)</span>
                     <span className="font-mono text-slate-400">{reportData.purchasesByDate.length} Restock Days</span>
@@ -2059,22 +2167,50 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {/* 3. PARTY REPORTS */}
             {(selectedReport.id.includes('party') || selectedReport.id === 'all_parties_report') && (
               <div className="w-full space-y-4">
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Total Registered Parties</div>
-                    <div className="text-base font-extrabold text-blue-600 font-mono">{reportData.parties.length} Parties</div>
-                  </div>
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Customers Active</div>
-                    <div className="text-base font-extrabold text-emerald-600 font-mono">{customers.length} Customers</div>
-                  </div>
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Suppliers Active</div>
-                    <div className="text-base font-extrabold text-purple-600 font-mono">{suppliers.length} Suppliers</div>
-                  </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => { setReportFilterTag('all'); scrollReportTableIntoView(); }}
+                    className={`bg-slate-50 hover:bg-blue-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'all' ? 'border-blue-500 ring-1 ring-blue-500/40' : 'border-slate-200'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Total Registered Parties</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-600">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-blue-600 font-mono mt-0.5">{reportData.parties.length} Parties</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setReportFilterTag('customers'); scrollReportTableIntoView(); }}
+                    className={`bg-slate-50 hover:bg-emerald-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'customers' ? 'border-emerald-500 ring-1 ring-emerald-500/40' : 'border-slate-200'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Customers Active</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-600">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-emerald-600 font-mono mt-0.5">{customers.length} Customers</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setReportFilterTag('suppliers'); scrollReportTableIntoView(); }}
+                    className={`bg-slate-50 hover:bg-purple-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'suppliers' ? 'border-purple-500 ring-1 ring-purple-500/40' : 'border-slate-200'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Suppliers Active</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-purple-600">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-purple-600 font-mono mt-0.5">{suppliers.length} Suppliers</div>
+                  </button>
                 </div>
 
-                <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                {reportFilterTag !== 'all' && (
+                  <div className="flex items-center justify-between bg-blue-50 border border-blue-200 rounded-xl px-3 py-1.5 text-[11px]">
+                    <span className="font-semibold text-blue-800">Showing: {reportFilterTag === 'customers' ? 'Customers only' : 'Suppliers only'}</span>
+                    <button type="button" onClick={() => setReportFilterTag('all')} className="font-bold text-blue-600 hover:underline cursor-pointer">Show All</button>
+                  </div>
+                )}
+
+                <div ref={reportTableRef} className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
                   <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[700px]">
                     <span>Customer / Supplier Name</span>
                     <span>Party Type</span>
@@ -2084,7 +2220,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                   <div className="w-full overflow-x-auto">
                     <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[700px]">
-                      {reportData.parties.map((party, idx) => (
+                      {reportData.parties
+                        .filter((party) =>
+                          reportFilterTag === 'customers'
+                            ? party.partyType === 'Customer'
+                            : reportFilterTag === 'suppliers'
+                            ? party.partyType === 'Supplier'
+                            : true
+                        )
+                        .map((party, idx) => (
                         <div
                           key={idx}
                           onClick={() => setSelectedPartyLedger(party)}
@@ -2116,27 +2260,48 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 {selectedReport.id.includes('loan') ? (
                   <>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                        <div className="text-[11px] text-slate-500 font-semibold">Total Principal</div>
-                        <div className="text-sm font-extrabold text-slate-800 font-mono">
+                      <button
+                        type="button"
+                        onClick={() => { setReportFilterTag('all'); scrollReportTableIntoView(); }}
+                        className="bg-slate-50 hover:bg-slate-100 border border-slate-200 hover:border-slate-400 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 font-semibold">Total Principal</span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-600">View <ChevronRight className="w-3 h-3" /></span>
+                        </div>
+                        <div className="text-sm font-extrabold text-slate-800 font-mono mt-0.5">
                           {formatMoney(reportData.loanRows.reduce((s, r) => s + (r.principal || 0), 0))}
                         </div>
-                      </div>
-                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                        <div className="text-[11px] text-slate-500 font-semibold">Repayments Made</div>
-                        <div className="text-sm font-extrabold text-emerald-600 font-mono">
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setReportFilterTag('all'); scrollReportTableIntoView(); }}
+                        className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-300 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 font-semibold">Repayments Made</span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-600">View <ChevronRight className="w-3 h-3" /></span>
+                        </div>
+                        <div className="text-sm font-extrabold text-emerald-600 font-mono mt-0.5">
                           {formatMoney(reportData.loanRows.reduce((s, r) => s + (r.paid || 0), 0))}
                         </div>
-                      </div>
-                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                        <div className="text-[11px] text-slate-500 font-semibold">Outstanding Balance Due</div>
-                        <div className="text-sm font-extrabold text-rose-600 font-mono">
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setReportFilterTag('unpaid_loans'); scrollReportTableIntoView(); }}
+                        className={`bg-slate-50 hover:bg-rose-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'unpaid_loans' ? 'border-rose-500 ring-1 ring-rose-500/40' : 'border-slate-200'}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 font-semibold">Outstanding Balance Due</span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-600">View <ChevronRight className="w-3 h-3" /></span>
+                        </div>
+                        <div className="text-sm font-extrabold text-rose-600 font-mono mt-0.5">
                           {formatMoney(reportData.loanRows.reduce((s, r) => s + (r.balance || 0), 0))}
                         </div>
-                      </div>
+                      </button>
                     </div>
 
-                    <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                    <div ref={reportTableRef} className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
                       <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-6 gap-2 min-w-[720px]">
                         <span>Worker / Lender</span>
                         <span>Facility / Ref</span>
@@ -2147,12 +2312,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </div>
                       <div className="w-full overflow-x-auto">
                         <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[720px]">
-                          {reportData.loanRows.length === 0 ? (
+                          {reportData.loanRows.filter((r) => reportFilterTag !== 'unpaid_loans' || (r.balance || 0) > 0).length === 0 ? (
                             <div className="p-8 text-center text-slate-500 text-xs">
                               No worker loans or financing facilities recorded for this store.
                             </div>
                           ) : (
-                            reportData.loanRows.map((item) => (
+                            reportData.loanRows
+                              .filter((r) => reportFilterTag !== 'unpaid_loans' || (r.balance || 0) > 0)
+                              .map((item) => (
                               <div key={item.id} className="p-3 grid grid-cols-6 gap-2 items-center hover:bg-slate-100 transition font-mono text-xs w-full">
                                 <span className="font-bold text-slate-800 font-sans">{item.name}</span>
                                 <span className="text-slate-600">{item.accountRef}</span>
@@ -2170,28 +2337,62 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 ) : selectedReport.id === 'bank_statement' ? (
                   <>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                        <div className="text-[11px] text-slate-500 font-semibold">Electronic Inflows (M-Pesa / Card / Bank)</div>
-                        <div className="text-sm font-extrabold text-emerald-600 font-mono">
+                      <button
+                        type="button"
+                        onClick={() => { setReportFilterTag('cash_in'); scrollReportTableIntoView(); }}
+                        className={`bg-slate-50 hover:bg-emerald-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'cash_in' ? 'border-emerald-500 ring-1 ring-emerald-500/40' : 'border-slate-200'}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 font-semibold">Electronic Inflows (M-Pesa / Card / Bank)</span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-600">View <ChevronRight className="w-3 h-3" /></span>
+                        </div>
+                        <div className="text-sm font-extrabold text-emerald-600 font-mono mt-0.5">
                           {formatMoney(reportData.bankTxRows.reduce((s, r) => s + r.inflow, 0))}
                         </div>
-                      </div>
-                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                        <div className="text-[11px] text-slate-500 font-semibold">Electronic Outflows</div>
-                        <div className="text-sm font-extrabold text-rose-600 font-mono">
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setReportFilterTag('cash_out'); scrollReportTableIntoView(); }}
+                        className={`bg-slate-50 hover:bg-rose-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'cash_out' ? 'border-rose-500 ring-1 ring-rose-500/40' : 'border-slate-200'}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 font-semibold">Electronic Outflows</span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-600">View <ChevronRight className="w-3 h-3" /></span>
+                        </div>
+                        <div className="text-sm font-extrabold text-rose-600 font-mono mt-0.5">
                           {formatMoney(reportData.bankTxRows.reduce((s, r) => s + r.outflow, 0))}
                         </div>
-                      </div>
-                      <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                        <div className="text-[11px] text-slate-500 font-semibold">Net Electronic Float</div>
-                        <div className="text-sm font-extrabold text-blue-600 font-mono">
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReportFilterTag('all');
+                          if (onNavigateToCashbook) {
+                            onNavigateToCashbook('ledger', 'mpesa');
+                          } else {
+                            scrollReportTableIntoView();
+                          }
+                        }}
+                        className="bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-400 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500 font-semibold">Net Electronic Float</span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-600">View <ChevronRight className="w-3 h-3" /></span>
+                        </div>
+                        <div className="text-sm font-extrabold text-blue-600 font-mono mt-0.5">
                           {formatMoney(
                             reportData.bankTxRows.reduce((s, r) => s + r.inflow - r.outflow, 0)
                           )}
                         </div>
-                      </div>
+                      </button>
                     </div>
-                    <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                    {reportFilterTag !== 'all' && (
+                      <div className="flex items-center justify-between bg-blue-50 border border-blue-200 rounded-xl px-3 py-1.5 text-[11px]">
+                        <span className="font-semibold text-blue-800">Showing: {reportFilterTag === 'cash_in' ? 'Electronic Inflows only' : 'Electronic Outflows only'}</span>
+                        <button type="button" onClick={() => setReportFilterTag('all')} className="font-bold text-blue-600 hover:underline cursor-pointer">Show All</button>
+                      </div>
+                    )}
+                    <div ref={reportTableRef} className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
                       <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[650px]">
                         <span>Date</span>
                         <span>Channel</span>
@@ -2201,10 +2402,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </div>
                       <div className="w-full overflow-x-auto">
                         <div className="w-full divide-y divide-slate-200 max-h-80 overflow-y-auto min-w-[650px]">
-                          {reportData.bankTxRows.length === 0 ? (
+                          {reportData.bankTxRows.filter((r) => reportFilterTag === 'cash_in' ? r.inflow > 0 : reportFilterTag === 'cash_out' ? r.outflow > 0 : true).length === 0 ? (
                             <div className="p-8 text-center text-slate-500 text-xs">No M-Pesa, card, or bank movements recorded for this period.</div>
                           ) : (
-                            reportData.bankTxRows.map((row) => (
+                            reportData.bankTxRows
+                              .filter((r) => reportFilterTag === 'cash_in' ? r.inflow > 0 : reportFilterTag === 'cash_out' ? r.outflow > 0 : true)
+                              .map((row) => (
                               <div key={row.id} className="p-3 grid grid-cols-5 gap-2 items-center font-mono text-xs">
                                 <span className="text-slate-600">{row.date}</span>
                                 <span className="font-semibold text-blue-700">{row.channel}</span>
@@ -2231,18 +2434,39 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     return (
                       <div className="space-y-4">
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                            <div className="text-[11px] text-slate-500 font-semibold">Total Cash Inflows</div>
-                            <div className="text-base font-extrabold text-emerald-600 font-mono">{formatMoney(totalIn)}</div>
-                          </div>
-                          <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                            <div className="text-[11px] text-slate-500 font-semibold">Total Cash Outflows</div>
-                            <div className="text-base font-extrabold text-rose-600 font-mono">{formatMoney(totalOut)}</div>
-                          </div>
-                          <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                            <div className="text-[11px] text-slate-500 font-semibold">Net Cashflow</div>
-                            <div className={`text-base font-extrabold font-mono ${netCash >= 0 ? 'text-blue-600' : 'text-rose-600'}`}>{formatMoney(netCash)}</div>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onNavigateToCashbook?.('ledger', 'ALL')}
+                            className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-300 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-500 font-semibold">Total Cash Inflows</span>
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-600">View <ChevronRight className="w-3 h-3" /></span>
+                            </div>
+                            <div className="text-base font-extrabold text-emerald-600 font-mono mt-0.5">{formatMoney(totalIn)}</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onNavigateToCashbook?.('ledger', 'ALL')}
+                            className="bg-slate-50 hover:bg-rose-50/70 border border-slate-200 hover:border-rose-300 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-500 font-semibold">Total Cash Outflows</span>
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-600">View <ChevronRight className="w-3 h-3" /></span>
+                            </div>
+                            <div className="text-base font-extrabold text-rose-600 font-mono mt-0.5">{formatMoney(totalOut)}</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onNavigateToCashbook?.('ledger', 'ALL')}
+                            className="bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-500 font-semibold">Net Cashflow</span>
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-600">View <ChevronRight className="w-3 h-3" /></span>
+                            </div>
+                            <div className={`text-base font-extrabold font-mono mt-0.5 ${netCash >= 0 ? 'text-blue-600' : 'text-rose-600'}`}>{formatMoney(netCash)}</div>
+                          </button>
                         </div>
                         <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2 font-mono text-xs">
                           <div className="flex justify-between"><span>POS Sales Collections:</span><span className="font-bold text-emerald-600">+{formatMoney(reportData.totalCollected)}</span></div>
@@ -2265,28 +2489,55 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {selectedReport.id === 'orders_report' && (
               <div className="w-full space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Customer Online Orders</div>
-                    <div className="text-base font-extrabold text-blue-600 font-mono">
+                  <button
+                    type="button"
+                    onClick={() => { setReportFilterTag('online_orders'); scrollReportTableIntoView(); }}
+                    className={`bg-slate-50 hover:bg-blue-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'online_orders' ? 'border-blue-500 ring-1 ring-blue-500/40' : 'border-slate-200'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Customer Online Orders</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-600">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-blue-600 font-mono mt-0.5">
                       {reportData.filteredOnlineOrders.length} ({formatMoney(reportData.filteredOnlineOrders.reduce((s, o) => s + (o.grandTotal || 0), 0))})
                     </div>
-                  </div>
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Supplier Purchase Orders</div>
-                    <div className="text-base font-extrabold text-purple-600 font-mono">
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setReportFilterTag('supplier_pos'); scrollReportTableIntoView(); }}
+                    className={`bg-slate-50 hover:bg-purple-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'supplier_pos' ? 'border-purple-500 ring-1 ring-purple-500/40' : 'border-slate-200'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Supplier Purchase Orders</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-purple-600">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-purple-600 font-mono mt-0.5">
                       {reportData.filteredPurchases.length} ({formatMoney(reportData.filteredPurchases.reduce((s, o) => s + (o.totalCost || 0), 0))})
                     </div>
-                  </div>
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Pending Fulfillment</div>
-                    <div className="text-base font-extrabold text-amber-600 font-mono">
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setReportFilterTag('pending_orders'); scrollReportTableIntoView(); }}
+                    className={`bg-slate-50 hover:bg-amber-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'pending_orders' ? 'border-amber-500 ring-1 ring-amber-500/40' : 'border-slate-200'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Pending Fulfillment</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-600">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-amber-600 font-mono mt-0.5">
                       {reportData.filteredOnlineOrders.filter((o) => o.orderStatus === 'Pending' || o.orderStatus === 'Confirmed').length +
                         reportData.filteredPurchases.filter((p) => p.status === 'Pending').length}{' '}
                       Orders
                     </div>
-                  </div>
+                  </button>
                 </div>
-                <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                {reportFilterTag !== 'all' && (
+                  <div className="flex items-center justify-between bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5 text-[11px]">
+                    <span className="font-semibold text-amber-800">Filtered Orders View</span>
+                    <button type="button" onClick={() => setReportFilterTag('all')} className="font-bold text-amber-700 hover:underline cursor-pointer">Show All</button>
+                  </div>
+                )}
+                <div ref={reportTableRef} className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
                   <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[650px]">
                     <span>Order #</span>
                     <span>Type</span>
@@ -2299,7 +2550,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <div className="p-8 text-center text-slate-500 text-xs">No customer or supplier orders recorded in this date range.</div>
                     ) : (
                       <>
-                        {reportData.filteredOnlineOrders.map((ord) => (
+                        {(reportFilterTag === 'all' || reportFilterTag === 'online_orders' || reportFilterTag === 'pending_orders') &&
+                          reportData.filteredOnlineOrders
+                            .filter((o) => reportFilterTag !== 'pending_orders' || o.orderStatus === 'Pending' || o.orderStatus === 'Confirmed')
+                            .map((ord) => (
                           <div key={ord.id} className="p-3 grid grid-cols-5 gap-2 items-center font-mono text-xs">
                             <span className="font-bold text-blue-700">{ord.orderNumber}</span>
                             <span className="font-sans text-slate-600">Customer Order</span>
@@ -2308,7 +2562,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             <span className="text-right font-bold text-emerald-700">{formatMoney(ord.grandTotal || 0)}</span>
                           </div>
                         ))}
-                        {reportData.filteredPurchases.map((po) => (
+                        {(reportFilterTag === 'all' || reportFilterTag === 'supplier_pos' || reportFilterTag === 'pending_orders') &&
+                          reportData.filteredPurchases
+                            .filter((po) => reportFilterTag !== 'pending_orders' || po.status === 'Pending')
+                            .map((po) => (
                           <div key={po.id} className="p-3 grid grid-cols-5 gap-2 items-center font-mono text-xs">
                             <span className="font-bold text-purple-700">{po.billNumber || po.poNumber}</span>
                             <span className="font-sans text-slate-600">{po.recordType === 'bill' ? 'Purchase Bill' : 'Supplier PO'}</span>
@@ -2376,27 +2633,61 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               selectedReport.id === 'item_report_by_party' ||
               selectedReport.id === 'item_wise_profit_loss') && (
               <div className="w-full space-y-4">
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Total Catalog Items</div>
-                    <div className="text-base font-extrabold text-blue-600 font-mono">{reportData.products.length} Items</div>
-                  </div>
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Low Stock Items</div>
-                    <div className="text-base font-extrabold text-amber-600 font-mono">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => { setReportFilterTag('all'); scrollReportTableIntoView(); }}
+                    className={`bg-slate-50 hover:bg-blue-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'all' ? 'border-blue-500 ring-1 ring-blue-500/40' : 'border-slate-200'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Total Catalog Items</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-600">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-blue-600 font-mono mt-0.5">{reportData.products.length} Items</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onNavigateToInventory) {
+                        onNavigateToInventory('low_stock');
+                      } else {
+                        setReportFilterTag('low_stock');
+                        scrollReportTableIntoView();
+                      }
+                    }}
+                    className={`bg-slate-50 hover:bg-amber-50/70 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer ${reportFilterTag === 'low_stock' ? 'border-amber-500 ring-1 ring-amber-500/40' : 'border-slate-200'}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Low Stock Items</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-600">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-amber-600 font-mono mt-0.5">
                       {reportData.products.filter((p) => p.stockQuantity <= (p.minStockAlert || 5)).length} Items
                     </div>
-                  </div>
-                  <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Total Stock Valuation</div>
-                    <div className="text-base font-extrabold text-purple-600 font-mono">
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onNavigateToInventory) {
+                        onNavigateToInventory('all');
+                      } else {
+                        scrollReportTableIntoView();
+                      }
+                    }}
+                    className="bg-slate-50 hover:bg-purple-50/70 border border-slate-200 hover:border-purple-400 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 font-semibold">Total Stock Valuation</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-purple-600">View <ChevronRight className="w-3 h-3" /></span>
+                    </div>
+                    <div className="text-base font-extrabold text-purple-600 font-mono mt-0.5">
                       {formatMoney(reportData.products.reduce((s, p) => s + p.stockQuantity * (p.costPrice || p.sellingPrice), 0))}
                     </div>
-                  </div>
+                  </button>
                 </div>
 
                 {selectedReport.id === 'item_wise_profit_loss' ? (
-                  <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                  <div ref={reportTableRef} className="w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
                     <div className="p-3 bg-slate-100 border-b border-slate-200 font-bold text-slate-700 grid grid-cols-5 gap-2 min-w-[650px]">
                       <span>Item Name</span>
                       <span className="text-center">Qty Sold</span>
@@ -2669,13 +2960,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
              selectedReport.id !== 'discount_report' && (
               <>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-                  <div
+                  <button
+                    type="button"
                     onClick={() => setSelectedMetricDetail('revenue')}
-                    className="bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs"
+                    className="bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs text-left"
                   >
                     <div className="text-[11px] text-slate-500 font-semibold flex items-center justify-between">
                       <span>Total Revenue</span>
-                      <span className="text-[10px] text-blue-600 font-bold group-hover:underline">Tap &gt;</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-blue-600 font-bold group-hover:underline">View <ChevronRight className="w-3 h-3" /></span>
                     </div>
                     <div className="text-base font-extrabold text-blue-600 font-mono">
                       {canViewTotalSales
@@ -2683,43 +2975,46 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         : 'Hidden (Restricted)'}
                     </div>
                     <div className="text-[10px] text-slate-400">{reportData.txCount} transactions</div>
-                  </div>
+                  </button>
 
-                  <div
+                  <button
+                    type="button"
                     onClick={() => setSelectedMetricDetail('profit')}
-                    className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs"
+                    className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs text-left"
                   >
                     <div className="text-[11px] text-slate-500 font-semibold flex items-center justify-between">
                       <span>Gross Profit</span>
-                      <span className="text-[10px] text-emerald-600 font-bold group-hover:underline">Tap &gt;</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 font-bold group-hover:underline">View <ChevronRight className="w-3 h-3" /></span>
                     </div>
                     <div className="text-base font-extrabold text-emerald-600 font-mono">
                       {formatMoney(reportData.grossProfit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                     <div className="text-[10px] text-slate-400">COGS: {formatMoney(reportData.totalCogs)}</div>
-                  </div>
+                  </button>
 
-                  <div
+                  <button
+                    type="button"
                     onClick={() => setSelectedMetricDetail('discounts')}
-                    className="bg-slate-50 hover:bg-amber-50/70 border border-slate-200 hover:border-amber-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs"
+                    className="bg-slate-50 hover:bg-amber-50/70 border border-slate-200 hover:border-amber-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs text-left"
                   >
                     <div className="text-[11px] text-amber-600 font-semibold flex items-center justify-between">
                       <span>Total Discounts</span>
-                      <span className="text-[10px] text-amber-700 font-bold group-hover:underline">Tap &gt;</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 font-bold group-hover:underline">View <ChevronRight className="w-3 h-3" /></span>
                     </div>
                     <div className="text-base font-extrabold text-amber-600 font-mono">
                       {formatMoney(reportData.totalItemDiscounts, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                     <div className="text-[10px] text-amber-500">Promos & Markdowns</div>
-                  </div>
+                  </button>
 
-                  <div
+                  <button
+                    type="button"
                     onClick={() => setSelectedMetricDetail('netprofit')}
-                    className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs"
+                    className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs text-left"
                   >
                     <div className="text-[11px] text-slate-500 font-semibold flex items-center justify-between">
                       <span>Net Profit</span>
-                      <span className="text-[10px] text-emerald-600 font-bold group-hover:underline">Tap &gt;</span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 font-bold group-hover:underline">View <ChevronRight className="w-3 h-3" /></span>
                     </div>
                     <div className={`text-base font-extrabold font-mono ${reportData.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                       {reportData.totalRev === 0 ? formatMoney(0, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : formatMoney(reportData.netProfit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -2727,13 +3022,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <div className="text-[10px] text-slate-400">
                       {reportData.totalRev === 0 ? 'No sales recorded for this period' : 'After Expenses & Tax'}
                     </div>
-                  </div>
+                  </button>
                 </div>
 
                 {(selectedReport.id === 'balance_sheet' || selectedReport.id === 'trial_balance') && (() => {
-                  const invVal = reportData.products.reduce((s, p) => s + p.stockQuantity * (p.costPrice || p.sellingPrice), 0);
-                  const receivables = customers.reduce((s, c) => s + (c.currentBalanceDue || 0), 0);
-                  const payables = suppliers.reduce((s, sup) => s + (sup.currentBalanceDue || 0), 0);
+                  const invVal = reportData.products.reduce(
+                    (s, p) => s + (Number(p.stockQuantity ?? p.stock) || 0) * (Number(p.costPrice ?? p.buyingPrice ?? p.sellingPrice) || 0),
+                    0
+                  );
+                  const receivables = customers.reduce((s, c) => s + (Number(c.currentBalanceDue ?? c.debtBalance) || 0), 0);
+                  const payables = suppliers.reduce((s, sup) => s + (Number(sup.currentBalanceDue ?? sup.currentBalance) || 0), 0);
                   const loanBal = reportData.loanRows.reduce((s, r) => s + (r.balance || 0), 0);
                   const cashNet = reportData.totalCollected - reportData.totalExpenses;
                   const totalAssets = invVal + receivables + cashNet;

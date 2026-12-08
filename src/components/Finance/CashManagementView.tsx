@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Wallet,
   ArrowUpRight,
@@ -36,7 +36,9 @@ import {
   Smartphone,
   Calendar,
   AlertTriangle,
-  ArrowLeft
+  ArrowLeft,
+  ChevronRight,
+  RotateCcw,
 } from 'lucide-react';
 import {
   CashTransaction,
@@ -78,6 +80,12 @@ interface CashManagementViewProps {
   onRecordFacilityRepayment?: (facilityId: string, repayment: FacilityRepayment, autoLogCashOut?: boolean) => void;
   onDisburseFacilityFunds?: (facilityId: string, amount: number, ref: string, autoLogCashIn?: boolean) => void;
   onBack?: () => void;
+  navIntent?: {
+    nonce: number;
+    tab?: 'ledger' | 'loans' | 'payables' | 'denominations' | 'balancesheet';
+    typeFilter?: 'ALL' | 'CASH_IN' | 'CASH_OUT';
+    paymentMethodFilter?: 'ALL' | 'cash' | 'mpesa' | 'bank_transfer' | 'cheque';
+  } | null;
 }
 
 const safeNum = (val: unknown): number => {
@@ -132,6 +140,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
   onRecordFacilityRepayment,
   onDisburseFacilityFunds,
   onBack,
+  navIntent,
 }) => {
   const { formatMoney, symbol, currency } = useCurrency();
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
@@ -179,6 +188,23 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
   useEffect(() => {
     safeSetJSON('retail_pos_cash_date_filter', dateFilter);
   }, [dateFilter]);
+
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<'ALL' | 'cash' | 'mpesa' | 'bank_transfer' | 'cheque'>('ALL');
+  const cashSectionRef = useRef<HTMLDivElement>(null);
+
+  const scrollCashSectionIntoView = () => {
+    setTimeout(() => {
+      cashSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  useEffect(() => {
+    if (!navIntent?.nonce) return;
+    if (navIntent.tab) setActiveTab(navIntent.tab);
+    if (navIntent.typeFilter) setTypeFilter(navIntent.typeFilter);
+    if (navIntent.paymentMethodFilter) setPaymentMethodFilter(navIntent.paymentMethodFilter);
+    scrollCashSectionIntoView();
+  }, [navIntent?.nonce]);
 
   // Modal States
   const [showCashInModal, setShowCashInModal] = useState<boolean>(() =>
@@ -235,7 +261,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
   const posCashSales = useMemo(() => {
     return transactions
       .filter((t) => String(t.paymentMethod || '').toLowerCase() === 'cash')
-      .reduce((sum, t) => sum + safeNum(t.total ?? (t as any).totalAmount), 0);
+      .reduce((sum, t) => sum + safeNum(t.amountPaid ?? t.grandTotal ?? t.total ?? (t as any).totalAmount), 0);
   }, [transactions]);
 
   // Cash Paid Expenses
@@ -278,7 +304,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
 
   // Supplier Payables Total
   const totalSupplierPayables = useMemo(() => {
-    return suppliers.reduce((sum, s) => sum + safeNum(s.currentBalance), 0);
+    return suppliers.reduce((sum, s) => sum + safeNum(s.currentBalanceDue ?? s.currentBalance), 0);
   }, [suppliers]);
 
   // Outstanding Loan / Chama Debt Total
@@ -288,12 +314,15 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
 
   // Customer Receivables Total
   const totalCustomerReceivables = useMemo(() => {
-    return customers.reduce((sum, c) => sum + safeNum(c.debtBalance ?? c.currentBalanceDue), 0);
+    return customers.reduce((sum, c) => sum + safeNum(c.currentBalanceDue ?? c.debtBalance), 0);
   }, [customers]);
 
   // Inventory Cost Valuation Total
   const totalInventoryCost = useMemo(() => {
-    return products.reduce((sum, p) => sum + safeNum(p.buyingPrice) * safeNum(p.stock), 0);
+    return products.reduce(
+      (sum, p) => sum + safeNum(p.costPrice ?? p.buyingPrice) * safeNum(p.stockQuantity ?? p.stock),
+      0
+    );
   }, [products]);
 
   // Filtered Ledger Transactions
@@ -301,6 +330,15 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
     return cashTransactions.filter((tx) => {
       // Type filter
       if (typeFilter !== 'ALL' && tx.type !== typeFilter) return false;
+
+      // Payment method / channel filter
+      if (paymentMethodFilter !== 'ALL') {
+        const pm = String(tx.paymentMethod || '').toLowerCase();
+        if (paymentMethodFilter === 'cash' && pm !== 'cash' && !pm.includes('drawer')) return false;
+        if (paymentMethodFilter === 'mpesa' && !pm.includes('mpesa') && !pm.includes('till') && !pm.includes('paybill')) return false;
+        if (paymentMethodFilter === 'bank_transfer' && !pm.includes('bank') && !pm.includes('cheque') && !pm.includes('card')) return false;
+        if (paymentMethodFilter === 'cheque' && pm !== 'cheque') return false;
+      }
 
       // Category filter
       if (categoryFilter !== 'ALL' && tx.category !== categoryFilter) return false;
@@ -336,7 +374,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
 
       return true;
     });
-  }, [cashTransactions, typeFilter, categoryFilter, dateFilter, searchTerm]);
+  }, [cashTransactions, typeFilter, paymentMethodFilter, categoryFilter, dateFilter, searchTerm]);
 
   // Quick Preset Handlers for Cash In Modal
   const loadCashInPreset = (preset: 'KCB_LOAN' | 'CHAMA_PAYOUT' | 'SACCO_LOAN' | 'MSHWARI' | 'OWNER_CAPITAL' | 'CUST_DEBT' | 'BANK_DRAW') => {
@@ -643,75 +681,138 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
       {/* ========================================================= */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Net Vault Balance */}
-        <div className="bg-slate-900 border border-slate-800 p-5 rounded-3xl space-y-2 relative overflow-hidden shadow-lg group hover:border-slate-700 transition">
-          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('ledger');
+            setTypeFilter('ALL');
+            setPaymentMethodFilter('ALL');
+            scrollCashSectionIntoView();
+          }}
+          className={`bg-slate-900 border p-5 rounded-3xl space-y-2 relative overflow-hidden shadow-lg group text-left transition active:scale-[0.99] cursor-pointer ${
+            activeTab === 'ledger' && typeFilter === 'ALL' && paymentMethodFilter === 'ALL'
+              ? 'border-emerald-500/60 ring-1 ring-emerald-500/30'
+              : 'border-slate-800 hover:border-emerald-500/40'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold w-full">
             <span>Net Vault & Register Cash</span>
             <div className="p-2 bg-emerald-950/80 border border-emerald-800/80 text-emerald-400 rounded-xl">
               <Wallet className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-3xl font-black text-emerald-400 font-mono tracking-tight">
+          <div className="text-3xl font-black text-emerald-400 font-mono tracking-tight tabular-nums">
             {formatMoney(netVaultBalance, { showDecimals: true })}
           </div>
-          <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1">
-            <span>POS Sales: {formatMoney(posCashSales)}</span>
-            <span className="text-emerald-400 font-bold">Liquid Float</span>
+          <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1 w-full">
+            <span className="truncate">POS Sales: {formatMoney(posCashSales)}</span>
+            <span className="inline-flex items-center gap-0.5 text-emerald-400 font-bold shrink-0">
+              <span>View</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
 
         {/* Total Cash Inflows */}
-        <div className="bg-slate-900 border border-slate-800 p-5 rounded-3xl space-y-2 relative overflow-hidden shadow-lg group hover:border-slate-700 transition">
-          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('ledger');
+            setTypeFilter('CASH_IN');
+            scrollCashSectionIntoView();
+          }}
+          className={`bg-slate-900 border p-5 rounded-3xl space-y-2 relative overflow-hidden shadow-lg group text-left transition active:scale-[0.99] cursor-pointer ${
+            activeTab === 'ledger' && typeFilter === 'CASH_IN'
+              ? 'border-sky-500/60 ring-1 ring-sky-500/30'
+              : 'border-slate-800 hover:border-sky-500/40'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold w-full">
             <span>Total Cash Inflows</span>
             <div className="p-2 bg-sky-950/80 border border-sky-800/80 text-sky-400 rounded-xl">
               <TrendingUp className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-3xl font-black text-sky-400 font-mono tracking-tight">
+          <div className="text-3xl font-black text-sky-400 font-mono tracking-tight tabular-nums">
             {formatMoney(totalCashIn, { showDecimals: true })}
           </div>
-          <div className="text-[11px] text-slate-400 truncate">
-            Loans & Chama: {formatMoney(totalFinancingInflows)}
+          <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1 w-full">
+            <span className="truncate">Loans &amp; Chama: {formatMoney(totalFinancingInflows)}</span>
+            <span className="inline-flex items-center gap-0.5 text-sky-400 font-bold shrink-0">
+              <span>View</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
 
         {/* Total Cash Outflows */}
-        <div className="bg-slate-900 border border-slate-800 p-5 rounded-3xl space-y-2 relative overflow-hidden shadow-lg group hover:border-slate-700 transition">
-          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('ledger');
+            setTypeFilter('CASH_OUT');
+            scrollCashSectionIntoView();
+          }}
+          className={`bg-slate-900 border p-5 rounded-3xl space-y-2 relative overflow-hidden shadow-lg group text-left transition active:scale-[0.99] cursor-pointer ${
+            activeTab === 'ledger' && typeFilter === 'CASH_OUT'
+              ? 'border-rose-500/60 ring-1 ring-rose-500/30'
+              : 'border-slate-800 hover:border-rose-500/40'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold w-full">
             <span>Total Cash Outflows</span>
             <div className="p-2 bg-rose-950/80 border border-rose-800/80 text-rose-400 rounded-xl">
               <TrendingDown className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-3xl font-black text-rose-400 font-mono tracking-tight">
+          <div className="text-3xl font-black text-rose-400 font-mono tracking-tight tabular-nums">
             {formatMoney(totalCashOut, { showDecimals: true })}
           </div>
-          <div className="text-[11px] text-slate-400 truncate">
-            Debt & Chama Repaid: {formatMoney(totalFinancingRepayments)}
+          <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1 w-full">
+            <span className="truncate">Debt &amp; Chama Repaid: {formatMoney(totalFinancingRepayments)}</span>
+            <span className="inline-flex items-center gap-0.5 text-rose-400 font-bold shrink-0">
+              <span>View</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
 
         {/* Bank & Chama Debt Outstanding */}
-        <div className="bg-slate-900 border border-slate-800 p-5 rounded-3xl space-y-2 relative overflow-hidden shadow-lg group hover:border-slate-700 transition">
-          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
-            <span>Bank & Chama Liabilities</span>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('loans');
+            scrollCashSectionIntoView();
+          }}
+          className={`bg-slate-900 border p-5 rounded-3xl space-y-2 relative overflow-hidden shadow-lg group text-left transition active:scale-[0.99] cursor-pointer ${
+            activeTab === 'loans'
+              ? 'border-amber-500/60 ring-1 ring-amber-500/30'
+              : 'border-slate-800 hover:border-amber-500/40'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold w-full">
+            <span>Bank &amp; Chama Liabilities</span>
             <div className="p-2 bg-amber-950/80 border border-amber-800/80 text-amber-400 rounded-xl">
               <Landmark className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-3xl font-black text-amber-400 font-mono tracking-tight">
+          <div className="text-3xl font-black text-amber-400 font-mono tracking-tight tabular-nums">
             {formatMoney(totalOutstandingLoanDebt, { showDecimals: true })}
           </div>
-          <div className="text-[11px] text-slate-400 truncate">
-            {financingFacilities.filter((f) => (f.balanceRemaining || 0) > 0).length} Active Facilities
+          <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1 w-full">
+            <span className="truncate">{financingFacilities.filter((f) => (f.balanceRemaining || 0) > 0).length} Active Facilities</span>
+            <span className="inline-flex items-center gap-0.5 text-amber-400 font-bold shrink-0">
+              <span>View</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
       </div>
 
       {/* ========================================================= */}
       {/* 3. NAVIGATION SUB-TABS */}
       {/* ========================================================= */}
-      <div className="flex items-center gap-2 border-b border-slate-800 pb-2 overflow-x-auto">
+      <div ref={cashSectionRef} className="flex items-center gap-2 border-b border-slate-800 pb-2 overflow-x-auto scroll-mt-4">
         <button
           onClick={() => setActiveTab('ledger')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-extrabold transition shrink-0 ${
@@ -852,6 +953,29 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                 </optgroup>
               </select>
 
+              {/* Payment Channel Quick Filter */}
+              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                {(
+                  [
+                    { key: 'ALL', label: 'All Channels' },
+                    { key: 'cash', label: 'Cash' },
+                    { key: 'mpesa', label: 'M-Pesa' },
+                    { key: 'bank_transfer', label: 'Bank' },
+                  ] as const
+                ).map((ch) => (
+                  <button
+                    key={ch.key}
+                    type="button"
+                    onClick={() => setPaymentMethodFilter(ch.key)}
+                    className={`px-2 py-1 text-[11px] font-bold rounded-lg transition cursor-pointer ${
+                      paymentMethodFilter === ch.key ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {ch.label}
+                  </button>
+                ))}
+              </div>
+
               {/* Date Filter Dropdown */}
               <select
                 value={dateFilter}
@@ -863,6 +987,23 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                 <option value="WEEK">Past 7 Days</option>
                 <option value="MONTH">Past 30 Days</option>
               </select>
+
+              {(typeFilter !== 'ALL' || paymentMethodFilter !== 'ALL' || categoryFilter !== 'ALL' || dateFilter !== 'ALL' || searchTerm.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTypeFilter('ALL');
+                    setPaymentMethodFilter('ALL');
+                    setCategoryFilter('ALL');
+                    setDateFilter('ALL');
+                    setSearchTerm('');
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Show All</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1023,7 +1164,8 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {suppliers.map((sup) => {
-              const owesBalance = (sup.currentBalance || 0) > 0;
+              const supBalance = safeNum(sup.currentBalanceDue ?? sup.currentBalance);
+              const owesBalance = supBalance > 0;
               return (
                 <div
                   key={sup.id}
@@ -1056,7 +1198,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                       <div className="pt-1 border-t border-slate-850 flex justify-between items-center">
                         <span className="text-slate-400 uppercase text-[10px] font-sans font-bold">Outstanding Owed:</span>
                         <strong className={`text-base font-black ${owesBalance ? 'text-rose-400' : 'text-emerald-400'}`}>
-                          {formatMoney(safeNum(sup.currentBalance))}
+                          {formatMoney(supBalance)}
                         </strong>
                       </div>
                     </div>
@@ -1065,7 +1207,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                   <button
                     onClick={() => {
                       setSelectedSupplierForPay(sup);
-                      setSupplierPayAmount((sup.currentBalance || 0).toString());
+                      setSupplierPayAmount(supBalance.toString());
                       setSupplierPayRef(`PV-${Math.floor(1000 + Math.random() * 9000)}`);
                     }}
                     className="w-full bg-rose-600 hover:bg-rose-500 text-white font-extrabold py-2 px-3 rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-lg shadow-rose-600/20"
@@ -1128,30 +1270,53 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
               </div>
 
               <div className="space-y-3 font-mono text-xs">
-                <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800/80 flex justify-between items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('denominations');
+                    scrollCashSectionIntoView();
+                  }}
+                  className="w-full text-left bg-slate-950 hover:bg-slate-900 p-4 rounded-2xl border border-slate-800/80 hover:border-emerald-500/40 flex justify-between items-center transition cursor-pointer"
+                >
                   <div>
-                    <span className="font-bold text-slate-200 block text-sm">Cash in Vault & Drawer Float</span>
+                    <span className="font-bold text-slate-200 block text-sm">Cash in Vault &amp; Drawer Float</span>
                     <span className="text-[10px] text-slate-400 font-sans">Physical and till liquid funds</span>
                   </div>
-                  <strong className="text-emerald-400 text-base font-black">
-                    {formatMoney(netVaultBalance, { showDecimals: true })}
-                  </strong>
-                </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <strong className="text-emerald-400 text-base font-black">
+                      {formatMoney(netVaultBalance, { showDecimals: true })}
+                    </strong>
+                    <ChevronRight className="w-4 h-4 text-slate-500" />
+                  </div>
+                </button>
 
-                <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800/80 flex justify-between items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('ledger');
+                    setCategoryFilter('Customer Debt Payment');
+                    scrollCashSectionIntoView();
+                  }}
+                  className="w-full text-left bg-slate-950 hover:bg-slate-900 p-4 rounded-2xl border border-slate-800/80 hover:border-emerald-500/40 flex justify-between items-center transition cursor-pointer"
+                >
                   <div>
                     <span className="font-bold text-slate-200 block text-sm">Accounts Receivable (Customer Credit)</span>
                     <span className="text-[10px] text-slate-400 font-sans">Debts owed by store customers</span>
                   </div>
-                  <strong className="text-emerald-400 text-base font-black">
-                    {formatMoney(totalCustomerReceivables, { showDecimals: true })}
-                  </strong>
-                </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <strong className="text-emerald-400 text-base font-black">
+                      {formatMoney(totalCustomerReceivables, { showDecimals: true })}
+                    </strong>
+                    <ChevronRight className="w-4 h-4 text-slate-500" />
+                  </div>
+                </button>
 
                 <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800/80 flex justify-between items-center">
                   <div>
                     <span className="font-bold text-slate-200 block text-sm">Merchandise Inventory (At Cost Valuation)</span>
-                    <span className="text-[10px] text-slate-400 font-sans">{products.reduce((s, p) => s + safeNum(p.stock), 0)} items in stock</span>
+                    <span className="text-[10px] text-slate-400 font-sans">
+                      {products.reduce((s, p) => s + safeNum(p.stockQuantity ?? p.stock), 0)} items in stock
+                    </span>
                   </div>
                   <strong className="text-emerald-400 text-base font-black">
                     {formatMoney(totalInventoryCost, { showDecimals: true })}
@@ -1172,25 +1337,45 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
               </div>
 
               <div className="space-y-3 font-mono text-xs">
-                <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800/80 flex justify-between items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('loans');
+                    scrollCashSectionIntoView();
+                  }}
+                  className="w-full text-left bg-slate-950 hover:bg-slate-900 p-4 rounded-2xl border border-slate-800/80 hover:border-rose-500/40 flex justify-between items-center transition cursor-pointer"
+                >
                   <div>
-                    <span className="font-bold text-slate-200 block text-sm">Bank Loans & Chama Borrowings</span>
-                    <span className="text-[10px] text-slate-400 font-sans">KCB, Chamas, SACCOs & Mobile facilities</span>
+                    <span className="font-bold text-slate-200 block text-sm">Bank Loans &amp; Chama Borrowings</span>
+                    <span className="text-[10px] text-slate-400 font-sans">KCB, Chamas, SACCOs &amp; Mobile facilities</span>
                   </div>
-                  <strong className="text-rose-400 text-base font-black">
-                    {formatMoney(totalOutstandingLoanDebt, { showDecimals: true })}
-                  </strong>
-                </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <strong className="text-rose-400 text-base font-black">
+                      {formatMoney(totalOutstandingLoanDebt, { showDecimals: true })}
+                    </strong>
+                    <ChevronRight className="w-4 h-4 text-slate-500" />
+                  </div>
+                </button>
 
-                <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800/80 flex justify-between items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('payables');
+                    scrollCashSectionIntoView();
+                  }}
+                  className="w-full text-left bg-slate-950 hover:bg-slate-900 p-4 rounded-2xl border border-slate-800/80 hover:border-rose-500/40 flex justify-between items-center transition cursor-pointer"
+                >
                   <div>
                     <span className="font-bold text-slate-200 block text-sm">Accounts Payable (Supplier Credit)</span>
                     <span className="text-[10px] text-slate-400 font-sans">Invoices owed to stock suppliers</span>
                   </div>
-                  <strong className="text-rose-400 text-base font-black">
-                    {formatMoney(totalSupplierPayables, { showDecimals: true })}
-                  </strong>
-                </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <strong className="text-rose-400 text-base font-black">
+                      {formatMoney(totalSupplierPayables, { showDecimals: true })}
+                    </strong>
+                    <ChevronRight className="w-4 h-4 text-slate-500" />
+                  </div>
+                </button>
               </div>
 
               {/* NET WORKING CAPITAL CARD */}

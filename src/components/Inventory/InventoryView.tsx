@@ -60,7 +60,8 @@ import {
   ArrowDown,
   ArrowUp,
   CheckSquare,
-  GitMerge
+  GitMerge,
+  MoreVertical
 } from 'lucide-react';
 import {
   Product,
@@ -73,7 +74,11 @@ import {
   OfferDeal,
   StockCountAudit,
   BadStockRecord,
+  PurchaseOrder,
+  CustomerReturnRecord,
+  PurchaseReturnRecord,
 } from '../../types';
+import { computeProductMovementMap } from '../../utils/productHistory';
 import { DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
 import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
 import { calculateProfitMargin } from '../../utils/margin';
@@ -174,6 +179,13 @@ interface InventoryViewProps {
   badStockRecords?: BadStockRecord[];
   onAddBadStock?: (record: Omit<BadStockRecord, 'id'>) => void;
   onDeleteBadStock?: (recordId: string) => void;
+  purchaseOrders?: PurchaseOrder[];
+  customerReturns?: CustomerReturnRecord[];
+  purchaseReturns?: PurchaseReturnRecord[];
+  navIntent?: {
+    nonce: number;
+    filter: 'all' | 'low_stock' | 'out_of_stock' | 'dead_stock' | 'stock_value' | 'profit_estimate';
+  } | null;
 }
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
@@ -220,6 +232,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   badStockRecords = [],
   onAddBadStock,
   onDeleteBadStock,
+  purchaseOrders = [],
+  customerReturns = [],
+  purchaseReturns = [],
+  navIntent,
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
@@ -347,24 +363,34 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   }, [showLowStockOnly]);
 
   const [showOutOfStockOnly, setShowOutOfStockOnly] = useState<boolean>(false);
+  const [showDeadStockOnly, setShowDeadStockOnly] = useState<boolean>(false);
+  const [stockSortMode, setStockSortMode] = useState<'default' | 'stock_value' | 'profit_estimate'>('default');
+  const itemListTopRef = useRef<HTMLDivElement>(null);
   const [showMoreToolsDrawer, setShowMoreToolsDrawer] = useState<boolean>(false);
   const [showInsightsDrawer, setShowInsightsDrawer] = useState<boolean>(false);
 
-  const inventoryStockCounts = React.useMemo(() => {
-    const canViewOut = hasWorkerPermission(currentUser, 'canViewOutOfStock');
-    let allCount = 0;
-    let lowCount = 0;
-    let outCount = 0;
-    products.forEach((p) => {
-      const qty = Number(p.stockQuantity ?? p.stock ?? 0);
-      const minAlert = Number(p.minStockAlert ?? 5);
-      if (!canViewOut && qty <= 0) return;
-      allCount += 1;
-      if (qty <= 0) outCount += 1;
-      if (qty <= minAlert) lowCount += 1;
-    });
-    return { allCount, lowCount, outCount };
-  }, [products, currentUser]);
+  const scrollItemListIntoView = () => {
+    setTimeout(() => {
+      itemListTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  useEffect(() => {
+    if (!navIntent?.nonce) return;
+    setActiveInventoryTab('stock');
+    setShowExpiringOnly(false);
+    setShowLowStockOnly(navIntent.filter === 'low_stock');
+    setShowOutOfStockOnly(navIntent.filter === 'out_of_stock');
+    setShowDeadStockOnly(navIntent.filter === 'dead_stock');
+    setStockSortMode(
+      navIntent.filter === 'stock_value'
+        ? 'stock_value'
+        : navIntent.filter === 'profit_estimate'
+        ? 'profit_estimate'
+        : 'default'
+    );
+    scrollItemListIntoView();
+  }, [navIntent?.nonce]);
 
   const [performanceFilter, setPerformanceFilter] = useState<'All' | 'high_sales_high_profit' | 'low_sales' | 'high_sales_low_profit' | 'low_sales_high_profit' | 'unranked_no_sales'>(() =>
     safeGetJSON('retail_pos_inv_perf_filter', 'All')
@@ -419,6 +445,51 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const performanceSummary = React.useMemo(() => {
     return computePerformanceSummary(performanceMap);
   }, [performanceMap]);
+
+  const movementMap = React.useMemo(
+    () =>
+      computeProductMovementMap(
+        products,
+        transactions,
+        restockRecords,
+        purchaseOrders,
+        badStockRecords,
+        customerReturns,
+        purchaseReturns
+      ),
+    [products, transactions, restockRecords, purchaseOrders, badStockRecords, customerReturns, purchaseReturns]
+  );
+
+  const inventoryStockCounts = React.useMemo(() => {
+    const canViewOut = hasWorkerPermission(currentUser, 'canViewOutOfStock');
+    let allCount = 0;
+    let lowCount = 0;
+    let outCount = 0;
+    let stockValueTotal = 0;
+    let profitEstimateTotal = 0;
+    let deadStockCount = 0;
+    products.forEach((p) => {
+      const qty = Number(p.stockQuantity ?? p.stock ?? 0);
+      const minAlert = Number(p.minStockAlert ?? 5);
+      const unitCost = Math.max(0, Number(p.costPrice ?? p.buyingPrice ?? 0));
+      const unitPrice = Math.max(0, Number(p.sellingPrice ?? 0));
+      if (!canViewOut && qty <= 0) return;
+      allCount += 1;
+      if (qty <= 0) outCount += 1;
+      else if (qty <= minAlert) lowCount += 1;
+      if (qty > 0) {
+        stockValueTotal += unitCost * qty;
+        profitEstimateTotal += (unitPrice - unitCost) * qty;
+        const mov = movementMap[p.id];
+        if ((mov?.outQty || 0) === 0) {
+          deadStockCount += 1;
+        }
+      }
+    });
+    return { allCount, lowCount, outCount, stockValueTotal, profitEstimateTotal, deadStockCount };
+  }, [products, currentUser, movementMap]);
+
+  const [actionSheetProduct, setActionSheetProduct] = useState<Product | null>(null);
 
   // AI Predictive Replenishment & Stock Velocity Runway Analysis
   const replenishmentAnalysis = React.useMemo(() => {
@@ -736,7 +807,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     safeSetJSON('retail_pos_inv_current_page', currentPage);
   }, [currentPage]);
 
-  const itemListTopRef = useRef<HTMLDivElement>(null);
   const itemListBottomRef = useRef<HTMLDivElement>(null);
   const itemListMenuRef = useRef<HTMLDivElement>(null);
   const [showItemListQuickMenu, setShowItemListQuickMenu] = useState(false);
@@ -2332,8 +2402,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       const minAlertVal = Number(p.minStockAlert ?? 5);
       const matchesCat = selectedCategory === 'All' || p.category === selectedCategory;
       const matchesSubCat = selectedSubcategory === 'All' || p.subcategory === selectedSubcategory;
-      const matchesLowStock = !showLowStockOnly || qtyVal <= minAlertVal;
+      const matchesLowStock = !showLowStockOnly || (qtyVal > 0 && qtyVal <= minAlertVal);
       const matchesOutOfStockOnly = !showOutOfStockOnly || qtyVal <= 0;
+      const matchesDeadStockOnly = !showDeadStockOnly || (qtyVal > 0 && (movementMap[p.id]?.outQty || 0) === 0);
       const matchesExpiring = !showExpiryUI || !showExpiringOnly || (() => {
         const exp = evaluateProductExpiry(p.expiryDate, expiryAlertDays);
         return exp.status === 'expired' || exp.status === 'expiring_soon';
@@ -2375,11 +2446,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         matchesPerf = perf?.tier === 'unranked_no_sales';
       }
 
+      const matchesSortModeStock =
+        (stockSortMode !== 'stock_value' && stockSortMode !== 'profit_estimate') || qtyVal > 0;
+
       if (
         matchesCat &&
         matchesSubCat &&
         matchesLowStock &&
         matchesOutOfStockOnly &&
+        matchesDeadStockOnly &&
+        matchesSortModeStock &&
         matchesExpiring &&
         matchesOutOfStockPerm &&
         matchesSupplier &&
@@ -2391,9 +2467,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       }
     });
 
-    // If active search query, sort by relevance score descending so exact/best matches appear first
+    // Sort by search score first if searching, else apply KPI valuation/profit sort if active
     if (debouncedSearchTerm.trim()) {
       scoredList.sort((a, b) => b.score - a.score);
+    } else if (stockSortMode === 'stock_value') {
+      scoredList.sort((a, b) => {
+        const valA = Math.max(0, Number(a.product.stockQuantity ?? a.product.stock ?? 0)) * Math.max(0, Number(a.product.costPrice ?? a.product.buyingPrice ?? 0));
+        const valB = Math.max(0, Number(b.product.stockQuantity ?? b.product.stock ?? 0)) * Math.max(0, Number(b.product.costPrice ?? b.product.buyingPrice ?? 0));
+        return valB - valA;
+      });
+    } else if (stockSortMode === 'profit_estimate') {
+      scoredList.sort((a, b) => {
+        const qtyA = Math.max(0, Number(a.product.stockQuantity ?? a.product.stock ?? 0));
+        const qtyB = Math.max(0, Number(b.product.stockQuantity ?? b.product.stock ?? 0));
+        const profA = (Math.max(0, Number(a.product.sellingPrice ?? 0)) - Math.max(0, Number(a.product.costPrice ?? a.product.buyingPrice ?? 0))) * qtyA;
+        const profB = (Math.max(0, Number(b.product.sellingPrice ?? 0)) - Math.max(0, Number(b.product.costPrice ?? b.product.buyingPrice ?? 0))) * qtyB;
+        return profB - profA;
+      });
     }
 
     return scoredList.map((item) => item.product);
@@ -2404,6 +2494,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     selectedSubcategory,
     showLowStockOnly,
     showOutOfStockOnly,
+    showDeadStockOnly,
+    stockSortMode,
     showExpiringOnly,
     showExpiryUI,
     expiryAlertDays,
@@ -2413,13 +2505,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     productAge,
     performanceFilter,
     performanceMap,
+    movementMap,
     checkProductSearchMatch,
   ]);
 
   // Critical UX Fix: Always reset pagination page to 1 whenever search query or filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [debouncedSearchTerm, selectedCategory, selectedSubcategory, showLowStockOnly, showOutOfStockOnly, showExpiringOnly, selectedSupplier, priceRange, productAge, performanceFilter]);
+  }, [debouncedSearchTerm, selectedCategory, selectedSubcategory, showLowStockOnly, showOutOfStockOnly, showDeadStockOnly, stockSortMode, showExpiringOnly, selectedSupplier, priceRange, productAge, performanceFilter]);
 
   // 1-Click Reset All Filters & Search
   const handleResetAllSearchAndFilters = () => {
@@ -2429,6 +2522,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setSelectedSubcategory('All');
     setShowLowStockOnly(false);
     setShowOutOfStockOnly(false);
+    setShowDeadStockOnly(false);
+    setStockSortMode('default');
     setShowExpiringOnly(false);
     setSelectedSupplier('All');
     setPriceRange('all');
@@ -2707,6 +2802,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     selectedSubcategory !== 'All' ||
     showLowStockOnly ||
     showOutOfStockOnly ||
+    showDeadStockOnly ||
+    stockSortMode !== 'default' ||
     showExpiringOnly ||
     selectedSupplier !== 'All' ||
     priceRange !== 'all' ||
@@ -2766,28 +2863,92 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <>
       {/* 1. Compact Top Summary Strip & Primary Actions (First Screen) */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2.5 shadow-lg">
-        {/* Compact 3-Stat Strip: All Items / Low Stock / Out of Stock */}
-        <div className="grid grid-cols-3 gap-2">
+        {/* Interactive 6-KPI Summary Strip: All Items / Stock Value / Profit Estimate / Low Stock / Out of Stock / Dead Stock */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           <button
             type="button"
             id="btn-inventory-stat-all"
             onClick={() => {
               setShowLowStockOnly(false);
               setShowOutOfStockOnly(false);
+              setShowDeadStockOnly(false);
+              setStockSortMode('default');
               setShowExpiringOnly(false);
               if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
                 setInventoryViewMode('standard');
               }
+              scrollItemListIntoView();
             }}
-            className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-1.5 ${
-              !showLowStockOnly && !showOutOfStockOnly && !showExpiringOnly
+            className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
+              !showLowStockOnly && !showOutOfStockOnly && !showDeadStockOnly && stockSortMode === 'default' && !showExpiringOnly
                 ? 'bg-sky-600/20 border-sky-400 text-white shadow-sm'
                 : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:bg-slate-800/70 hover:text-white'
             }`}
           >
-            <span className="text-[11px] sm:text-xs font-semibold truncate">All Items</span>
-            <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-white shrink-0">
-              ({inventoryStockCounts.allCount})
+            <div className="flex items-center justify-between gap-1 w-full">
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">All Items</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-sky-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+            <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-white">
+              {inventoryStockCounts.allCount} items
+            </span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-inventory-stat-value"
+            onClick={() => {
+              setShowLowStockOnly(false);
+              setShowOutOfStockOnly(false);
+              setShowDeadStockOnly(false);
+              setShowExpiringOnly(false);
+              setStockSortMode((prev) => (prev === 'stock_value' ? 'default' : 'stock_value'));
+              if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
+                setInventoryViewMode('standard');
+              }
+              scrollItemListIntoView();
+            }}
+            className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
+              stockSortMode === 'stock_value'
+                ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200 shadow-sm'
+                : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-indigo-500/50 hover:text-indigo-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1 w-full">
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">Stock Value</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+            <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-indigo-300 truncate">
+              {formatMoney(inventoryStockCounts.stockValueTotal)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-inventory-stat-profit"
+            onClick={() => {
+              setShowLowStockOnly(false);
+              setShowOutOfStockOnly(false);
+              setShowDeadStockOnly(false);
+              setShowExpiringOnly(false);
+              setStockSortMode((prev) => (prev === 'profit_estimate' ? 'default' : 'profit_estimate'));
+              if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
+                setInventoryViewMode('standard');
+              }
+              scrollItemListIntoView();
+            }}
+            className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
+              stockSortMode === 'profit_estimate'
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-sm'
+                : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-emerald-500/50 hover:text-emerald-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1 w-full">
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">Profit Est.</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+            <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-emerald-300 truncate">
+              {formatMoney(inventoryStockCounts.profitEstimateTotal)}
             </span>
           </button>
 
@@ -2796,25 +2957,31 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             id="btn-inventory-stat-low"
             onClick={() => {
               setShowOutOfStockOnly(false);
+              setShowDeadStockOnly(false);
+              setStockSortMode('default');
               setShowExpiringOnly(false);
               setShowLowStockOnly((prev) => !prev);
               if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
                 setInventoryViewMode('standard');
               }
+              scrollItemListIntoView();
             }}
-            className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-1.5 ${
+            className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
               showLowStockOnly
                 ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-sm'
                 : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-amber-500/50 hover:text-amber-200'
             }`}
           >
-            <span className="text-[11px] sm:text-xs font-semibold truncate">Low Stock</span>
+            <div className="flex items-center justify-between gap-1 w-full">
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">Low Stock</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
             <span
-              className={`text-xs sm:text-sm font-extrabold font-mono tabular-nums shrink-0 ${
+              className={`text-xs sm:text-sm font-extrabold font-mono tabular-nums ${
                 inventoryStockCounts.lowCount > 0 ? 'text-amber-400' : 'text-slate-400'
               }`}
             >
-              {inventoryStockCounts.lowCount}
+              {inventoryStockCounts.lowCount} items
             </span>
           </button>
 
@@ -2823,25 +2990,64 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             id="btn-inventory-stat-out"
             onClick={() => {
               setShowLowStockOnly(false);
+              setShowDeadStockOnly(false);
+              setStockSortMode('default');
               setShowExpiringOnly(false);
               setShowOutOfStockOnly((prev) => !prev);
               if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
                 setInventoryViewMode('standard');
               }
+              scrollItemListIntoView();
             }}
-            className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-1.5 ${
+            className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
               showOutOfStockOnly
                 ? 'bg-rose-500/20 border-rose-400 text-rose-200 shadow-sm'
                 : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-rose-500/50 hover:text-rose-200'
             }`}
           >
-            <span className="text-[11px] sm:text-xs font-semibold truncate">Out of Stock</span>
+            <div className="flex items-center justify-between gap-1 w-full">
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">Out of Stock</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
             <span
-              className={`text-xs sm:text-sm font-extrabold font-mono tabular-nums shrink-0 ${
+              className={`text-xs sm:text-sm font-extrabold font-mono tabular-nums ${
                 inventoryStockCounts.outCount > 0 ? 'text-rose-400' : 'text-slate-400'
               }`}
             >
-              {inventoryStockCounts.outCount}
+              {inventoryStockCounts.outCount} items
+            </span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-inventory-stat-dead"
+            onClick={() => {
+              setShowLowStockOnly(false);
+              setShowOutOfStockOnly(false);
+              setStockSortMode('default');
+              setShowExpiringOnly(false);
+              setShowDeadStockOnly((prev) => !prev);
+              if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
+                setInventoryViewMode('standard');
+              }
+              scrollItemListIntoView();
+            }}
+            className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
+              showDeadStockOnly
+                ? 'bg-purple-500/20 border-purple-400 text-purple-200 shadow-sm'
+                : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-purple-500/50 hover:text-purple-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1 w-full">
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">Dead Stock</span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-purple-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+            </div>
+            <span
+              className={`text-xs sm:text-sm font-extrabold font-mono tabular-nums ${
+                inventoryStockCounts.deadStockCount > 0 ? 'text-purple-300' : 'text-slate-400'
+              }`}
+            >
+              {inventoryStockCounts.deadStockCount} items
             </span>
           </button>
         </div>
@@ -3576,15 +3782,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             />
           </button>
 
-          <div className="flex items-center gap-2 text-[11px] text-slate-400 ml-auto">
+          <div ref={itemListTopRef} className="flex items-center gap-2 text-[11px] text-slate-400 ml-auto scroll-mt-4">
             {hasAnyActiveFilter && (
               <button
                 type="button"
                 onClick={handleResetAllSearchAndFilters}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 font-bold inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Clear Filters</span>
+                <span>Show All</span>
               </button>
             )}
             <span className="font-mono tabular-nums whitespace-nowrap">
@@ -4460,53 +4666,55 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                             <span className="bg-slate-800 text-slate-400 border border-slate-700 px-2 py-0.5 rounded text-[10px] font-bold">
                                               Hidden
                                             </span>
-                                          ) : isOut ? (
-                                            <span className="bg-rose-950 text-rose-300 border border-rose-800 px-2 py-0.5 rounded text-[10px] font-extrabold">
-                                              OUT OF STOCK
-                                            </span>
-                                          ) : isLow ? (
-                                            <span className="bg-amber-950 text-amber-300 border border-amber-800 px-2 py-0.5 rounded text-[10px] font-extrabold">
-                                              LOW ({p.stockQuantity} {p.unit})
-                                            </span>
                                           ) : (
-                                            <span className="bg-emerald-950 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded text-[10px] font-bold">
-                                              {p.stockQuantity} {p.unit}
-                                            </span>
+                                            <div className="space-y-1">
+                                              <span
+                                                className={`px-2 py-0.5 rounded text-[10px] font-bold inline-block ${
+                                                  isOut
+                                                    ? 'bg-rose-950 text-rose-300 border border-rose-800 font-extrabold'
+                                                    : isLow
+                                                    ? 'bg-amber-950 text-amber-300 border border-amber-800 font-extrabold'
+                                                    : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                                                }`}
+                                              >
+                                                {isOut ? 'OUT OF STOCK' : isLow ? `LOW (${p.stockQuantity} ${p.unit})` : `${p.stockQuantity} ${p.unit}`}
+                                              </span>
+                                              {(() => {
+                                                const mv = movementMap[p.id];
+                                                if (!mv) return null;
+                                                return (
+                                                  <div className="text-[9px] font-mono tabular-nums text-slate-400 flex items-center justify-center gap-1.5">
+                                                    <span className="text-emerald-400">IN {mv.inQty}</span>
+                                                    <span>·</span>
+                                                    <span className="text-sky-400">OUT {mv.outQty}</span>
+                                                    <span>·</span>
+                                                    <span className="text-rose-400">BAD {mv.badQty}</span>
+                                                  </div>
+                                                );
+                                              })()}
+                                            </div>
                                           )}
                                         </td>
                                         <td className="p-2.5 text-right">
                                           <div className="flex items-center justify-end gap-1">
-                                            {showBarcodeUI && (
-                                              <button
-                                                onClick={() => setQrModalProduct(p)}
-                                                title="Generate Manager Audit QR Code (History, Stock & Batches)"
-                                                className="p-1 hover:bg-slate-800 text-sky-400 hover:text-sky-300 rounded transition cursor-pointer"
-                                              >
-                                                <QrCode className="w-3.5 h-3.5" />
-                                              </button>
-                                            )}
                                             {onViewProductHistory && (
                                               <button
+                                                type="button"
                                                 onClick={() => onViewProductHistory(p)}
-                                                title="View Item Audit Logs & Sales History"
-                                                className="p-1 hover:bg-slate-800 text-slate-400 hover:text-sky-400 rounded transition"
+                                                title="Product History & Analysis"
+                                                className="p-1.5 hover:bg-slate-800 text-slate-300 hover:text-sky-400 rounded transition cursor-pointer"
                                               >
                                                 <History className="w-3.5 h-3.5" />
                                               </button>
                                             )}
                                             <button
-                                              onClick={() => handleOpenEditModal(p)}
-                                              title="Edit Item Details"
-                                              className="p-1 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded transition"
+                                              type="button"
+                                              onClick={() => setActionSheetProduct(p)}
+                                              aria-label={`Manage ${p.name}`}
+                                              title={`Manage ${p.name}`}
+                                              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center hover:bg-slate-800 text-slate-300 hover:text-white rounded-lg transition cursor-pointer"
                                             >
-                                              <Edit2 className="w-3.5 h-3.5" />
-                                            </button>
-                                            <button
-                                              onClick={() => handleDeleteProductWithRoleCheck(p.id, p.name)}
-                                              title="Delete Item"
-                                              className="p-1 hover:bg-slate-800 text-slate-400 hover:text-rose-400 rounded transition"
-                                            >
-                                              <Trash2 className="w-3.5 h-3.5" />
+                                              <MoreVertical className="w-4 h-4" />
                                             </button>
                                           </div>
                                         </td>
@@ -4934,104 +5142,112 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Pricing & Stock Details */}
-                      <div className="bg-slate-900 border border-slate-700 rounded-xl p-2.5 space-y-1.5">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-[10px] text-slate-400 uppercase font-mono">Retail Price</span>
-                          <div className="text-right">
-                            <span className={`text-base font-black font-mono ${p.costPrice > 0 && p.sellingPrice < p.costPrice ? 'text-rose-400' : 'text-emerald-400'}`}>
-                              {formatMoney(p.sellingPrice)}
-                            </span>
-                            {showWholesaleUI && Number(p.wholesalePrice) > 0 && (
-                              <div className="text-[10px] text-amber-300 font-mono font-bold">
-                                Wholesale: {formatMoney(Number(p.wholesalePrice))}
+                      {/* Pricing & Stock Movement Stats (BP, SP, IN, OUT, BAD, BALANCE) */}
+                      {(() => {
+                        const mv = movementMap[p.id] || {
+                          inQty: 0,
+                          outQty: 0,
+                          badQty: 0,
+                          balance: Number(p.stockQuantity ?? p.stock ?? 0) || 0,
+                        };
+                        return (
+                          <div className="bg-slate-900 border border-slate-700 rounded-xl p-2.5 space-y-2">
+                            <div className="grid grid-cols-2 gap-2 items-start">
+                              <div>
+                                <span className="text-[10px] text-slate-400 font-mono block">BP (Buying)</span>
+                                <span className="text-xs font-bold font-mono tabular-nums text-slate-200">
+                                  {formatMoney(p.costPrice)}
+                                </span>
                               </div>
-                            )}
-                            {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
-                              <div className="text-[9px] font-bold text-rose-300">Below Cost!</div>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                          <span>Cost: {formatMoney(p.costPrice)}</span>
-                          <span className="text-sky-300 font-bold">{margin.marginPercent.toFixed(0)}% Margin</span>
-                        </div>
-                        <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono pt-1 border-t border-slate-800">
-                          <span>
-                            Stock:{' '}
-                            <strong className="text-slate-300">
-                              {canViewStockQty ? `${p.stockQuantity} ${p.unit}` : 'Hidden'}
-                            </strong>
-                          </span>
-                          <span>Min Alert: {p.minStockAlert}</span>
-                        </div>
-                      </div>
+                              <div className="text-right">
+                                <span className="text-[10px] text-slate-400 font-mono block">SP (Selling)</span>
+                                <span
+                                  className={`text-sm font-black font-mono tabular-nums ${
+                                    p.costPrice > 0 && p.sellingPrice < p.costPrice ? 'text-rose-400' : 'text-emerald-400'
+                                  }`}
+                                >
+                                  {formatMoney(p.sellingPrice)}
+                                </span>
+                                {showWholesaleUI && Number(p.wholesalePrice) > 0 && (
+                                  <div className="text-[10px] text-amber-300 font-mono font-bold">
+                                    WS: {formatMoney(Number(p.wholesalePrice))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
 
-                      {/* Store Manager QR Code Generator Button & Actions */}
+                            {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
+                              <div className="text-[10px] font-bold text-rose-300">Below Cost!</div>
+                            )}
+
+                            <div className="grid grid-cols-4 gap-1 pt-2 border-t border-slate-800 text-center font-mono tabular-nums">
+                              <div>
+                                <span className="text-[9px] text-slate-400 block">IN</span>
+                                <span className="text-[11px] font-bold text-emerald-400">{mv.inQty}</span>
+                              </div>
+                              <div>
+                                <span className="text-[9px] text-slate-400 block">OUT</span>
+                                <span className="text-[11px] font-bold text-sky-400">{mv.outQty}</span>
+                              </div>
+                              <div>
+                                <span className="text-[9px] text-slate-400 block">BAD</span>
+                                <span className="text-[11px] font-bold text-rose-400">{mv.badQty}</span>
+                              </div>
+                              <div>
+                                <span className="text-[9px] text-slate-400 block">BALANCE</span>
+                                <span className="text-[11px] font-bold text-white">
+                                  {canViewStockQty ? mv.balance : '—'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Actions Row with Three-Dot Sheet Trigger (⋮) */}
                       <div className="space-y-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => openQuickRestockModal(p)}
-                          className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                          title="Interactive Stock Adjustment / Quick Restock"
-                        >
-                          <Package className="w-4 h-4" />
-                          <span>+ Edit / Add Stock</span>
-                        </button>
-                        {showBarcodeUI && (
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setQrModalProduct(p)}
-                            className="w-full py-2 px-3 rounded-xl bg-sky-950 hover:bg-sky-900 text-sky-300 hover:text-white border border-sky-700 hover:border-sky-400 text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                            title="Generate Store Manager QR Code: Scan to view item history, stock level & recent restock batches"
+                            onClick={() => openQuickRestockModal(p)}
+                            className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            title="Interactive Stock Adjustment / Quick Restock"
                           >
-                            <QrCode className="w-4 h-4 text-sky-400" />
-                            <span>Generate QR Code</span>
+                            <Package className="w-4 h-4 shrink-0" />
+                            <span className="truncate">+ Stock</span>
                           </button>
-                        )}
 
-                        <div className="flex items-center justify-between pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setActionSheetProduct(p)}
+                            aria-label={`Open actions menu for ${p.name}`}
+                            title={`Manage ${p.name}`}
+                            className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-900 hover:bg-slate-700 border border-slate-700 text-slate-200 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-0.5 text-[11px]">
                           <button
                             type="button"
                             onClick={() => {
-                              if (onOpenItemAuditMiniPage) onOpenItemAuditMiniPage(p);
-                              else setLocalAuditProduct(p);
+                              if (onViewProductHistory) {
+                                onViewProductHistory(p);
+                              } else {
+                                setLocalAuditProduct(p);
+                              }
                             }}
-                            className="text-[11px] font-semibold text-slate-400 hover:text-emerald-400 flex items-center gap-1 transition cursor-pointer"
-                            title="Open Manager Stock & Batches Mini-Page"
+                            className="font-semibold text-sky-400 hover:text-sky-300 flex items-center gap-1 transition cursor-pointer"
+                            title="Open Product History & Analysis"
                           >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Audit Mini-Page</span>
+                            <History className="w-3.5 h-3.5" />
+                            <span>History</span>
                           </button>
 
-                          <div className="flex items-center gap-1">
-                            {showBarcodeUI && (
-                              <button
-                                type="button"
-                                onClick={() => setQrModalProduct(p)}
-                                className="p-1.5 hover:bg-slate-800 text-sky-400 hover:text-sky-300 rounded-lg transition cursor-pointer"
-                                title="Generate & Print QR Code Shelf Tag (QR + Price or QR Only)"
-                              >
-                                <QrCode className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditModal(p)}
-                              className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-amber-400 rounded-lg transition cursor-pointer"
-                              title="Edit Details"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteProductWithRoleCheck(p.id, p.name)}
-                              className="p-1.5 hover:bg-slate-800 text-slate-500 hover:text-rose-400 rounded-lg transition cursor-pointer"
-                              title="Delete Item"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                          <span className="text-slate-400 font-mono text-[10px] tabular-nums">
+                            {margin.marginPercent.toFixed(0)}% margin
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -5237,7 +5453,152 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto flex-1">
+        {/* Mobile-Friendly Product Row List (< md) */}
+        <div className="md:hidden divide-y divide-slate-800 flex-1">
+          {paginatedProducts.length === 0 ? (
+            <div className="p-8 text-center text-slate-400 space-y-3">
+              <Package className="w-9 h-9 mx-auto text-slate-600" />
+              <p className="font-bold text-slate-200 text-sm">
+                {searchTerm.trim() ? `No items found matching "${searchTerm}"` : 'No products matching current filters'}
+              </p>
+              <button
+                type="button"
+                onClick={handleResetAllSearchAndFilters}
+                className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold transition inline-flex items-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Clear Filters ({products.length})</span>
+              </button>
+            </div>
+          ) : (
+            paginatedProducts.map((p) => {
+              const isLow = p.stockQuantity <= p.minStockAlert;
+              const isOut = p.stockQuantity <= 0;
+              const mv = movementMap[p.id] || {
+                inQty: 0,
+                outQty: 0,
+                badQty: 0,
+                balance: Number(p.stockQuantity ?? p.stock ?? 0) || 0,
+              };
+              const isRowSelected = selectedProductIds.has(p.id);
+              return (
+                <div
+                  key={`mob-row-${p.id}`}
+                  className={`p-3.5 space-y-2.5 transition ${isRowSelected ? 'bg-sky-950/30' : 'bg-slate-900'}`}
+                >
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      {canBulkEditInventory && (
+                        <input
+                          type="checkbox"
+                          checked={isRowSelected}
+                          onChange={() => toggleProductSelection(p.id)}
+                          aria-label={`Select ${p.name}`}
+                          className="w-4 h-4 rounded border-slate-600 bg-slate-950 text-sky-500 shrink-0 cursor-pointer"
+                        />
+                      )}
+                      {showImageUI && (
+                        <div className="w-11 h-11 rounded-xl bg-slate-950 border border-slate-800 overflow-hidden flex items-center justify-center shrink-0">
+                          {p.imageUrl ? (
+                            <img
+                              src={p.imageUrl}
+                              alt={p.name}
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <Package className="w-5 h-5 text-slate-500" />
+                          )}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onViewProductHistory) {
+                              onViewProductHistory(p);
+                            } else {
+                              setLocalAuditProduct(p);
+                            }
+                          }}
+                          className="text-left font-bold text-sm text-white hover:text-sky-400 transition line-clamp-1 block w-full cursor-pointer"
+                        >
+                          {p.name}
+                        </button>
+                        <div className="text-[11px] text-slate-400 font-mono truncate">
+                          {p.sku || 'No SKU'} · {p.category || 'General'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onViewProductHistory) {
+                            onViewProductHistory(p);
+                          } else {
+                            setLocalAuditProduct(p);
+                          }
+                        }}
+                        title="Product History & Analysis"
+                        aria-label={`View history for ${p.name}`}
+                        className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-400 flex items-center justify-center cursor-pointer"
+                      >
+                        <History className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActionSheetProduct(p)}
+                        aria-label={`Manage ${p.name}`}
+                        title={`Manage ${p.name}`}
+                        className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* BP, SP & IN / OUT / BAD / BALANCE Row */}
+                  <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                    <div className="flex items-center gap-3">
+                      <span className="text-slate-400">
+                        BP <strong className="text-slate-200">{formatMoney(p.costPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</strong>
+                      </span>
+                      <span className="text-slate-400">
+                        SP <strong className="text-emerald-400">{formatMoney(p.sellingPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</strong>
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-emerald-400">IN {mv.inQty}</span>
+                      <span className="text-slate-600">·</span>
+                      <span className="text-sky-400">OUT {mv.outQty}</span>
+                      <span className="text-slate-600">·</span>
+                      <span className="text-rose-400">BAD {mv.badQty}</span>
+                      <span className="text-slate-600">·</span>
+                      <span
+                        className={`font-bold ${
+                          !canViewStockQty
+                            ? 'text-slate-400'
+                            : isOut
+                            ? 'text-rose-400'
+                            : isLow
+                            ? 'text-amber-400'
+                            : 'text-white'
+                        }`}
+                      >
+                        BAL {canViewStockQty ? mv.balance : '—'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto flex-1">
           <table className="w-full text-left text-xs text-slate-300">
             <thead className="bg-slate-950 text-slate-400 font-semibold uppercase tracking-wider border-b border-slate-800">
               <tr>
@@ -5513,64 +5874,64 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         )}
                       </td>
 
-                      {/* Stock Level Badge */}
+                      {/* Stock Level & Movement Indicators (IN, OUT, BAD, BALANCE) */}
                       <td className="p-3.5 text-center">
                         {canViewStockQty ? (
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold font-mono ${
-                              isOut
-                                ? 'bg-red-950/80 text-red-400 border border-red-800'
-                                : isLow
-                                ? 'bg-amber-950/80 text-amber-400 border border-amber-800'
-                                : 'bg-emerald-950/80 text-emerald-400 border border-emerald-800'
-                            }`}
-                          >
-                            {isLow && <AlertTriangle className="w-3 h-3" />}
-                            {p.stockQuantity} {p.unit}
-                          </span>
+                          <div className="space-y-1">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold font-mono tabular-nums ${
+                                isOut
+                                  ? 'bg-red-950/80 text-red-400 border border-red-800'
+                                  : isLow
+                                  ? 'bg-amber-950/80 text-amber-400 border border-amber-800'
+                                  : 'bg-emerald-950/80 text-emerald-400 border border-emerald-800'
+                              }`}
+                            >
+                              {isLow && <AlertTriangle className="w-3 h-3" />}
+                              BAL {p.stockQuantity} {p.unit}
+                            </span>
+                            {(() => {
+                              const mv = movementMap[p.id];
+                              if (!mv) return null;
+                              return (
+                                <div className="text-[10px] font-mono tabular-nums text-slate-400 flex items-center justify-center gap-1.5">
+                                  <span className="text-emerald-400">IN {mv.inQty}</span>
+                                  <span>·</span>
+                                  <span className="text-sky-400">OUT {mv.outQty}</span>
+                                  <span>·</span>
+                                  <span className="text-rose-400">BAD {mv.badQty}</span>
+                                </div>
+                              );
+                            })()}
+                          </div>
                         ) : (
                           <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
                             Hidden
                           </span>
                         )}
-                        <div className="text-[9px] text-slate-500 mt-0.5">Min Alert: {p.minStockAlert}</div>
                       </td>
 
                       {/* Actions */}
                       <td className="p-3.5 text-right">
                         <div className="flex items-center justify-end gap-1">
-                          {showBarcodeUI && (
+                          {onViewProductHistory && (
                             <button
-                              onClick={() => setQrModalProduct(p)}
-                              title="Generate Product Audit QR Code (Scan for History, Stock & Batches)"
-                              className="p-1.5 hover:bg-slate-800 text-sky-400 hover:text-sky-300 rounded-lg transition cursor-pointer"
+                              type="button"
+                              onClick={() => onViewProductHistory(p)}
+                              title="Product History & Analysis"
+                              className="p-2 hover:bg-slate-800 text-slate-300 hover:text-sky-400 rounded-lg transition cursor-pointer"
                             >
-                              <QrCode className="w-4 h-4" />
+                              <History className="w-4 h-4" />
                             </button>
                           )}
                           <button
-                            onClick={() => {
-                              if (onOpenItemAuditMiniPage) onOpenItemAuditMiniPage(p);
-                              else setLocalAuditProduct(p);
-                            }}
-                            title="Open Manager Stock & Batches Mini-Page"
-                            className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-emerald-400 rounded-lg transition cursor-pointer"
+                            type="button"
+                            onClick={() => setActionSheetProduct(p)}
+                            aria-label={`Manage ${p.name}`}
+                            title={`Manage ${p.name}`}
+                            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center hover:bg-slate-800 text-slate-300 hover:text-white rounded-lg transition cursor-pointer"
                           >
-                            <Eye className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleOpenEditModal(p)}
-                            title="Edit Item Details"
-                            className="p-1.5 hover:bg-slate-800 text-slate-300 hover:text-sky-400 rounded-lg transition cursor-pointer"
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteProductWithRoleCheck(p.id, p.name)}
-                            title="Delete Item"
-                            className="p-1.5 hover:bg-slate-800 text-slate-500 hover:text-rose-400 rounded-lg transition cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
+                            <MoreVertical className="w-4 h-4" />
                           </button>
                         </div>
                       </td>
@@ -7242,23 +7603,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         />
       )}
 
-      {/* Product QR Code Generator Modal for Store Managers */}
-      {showBarcodeUI && (
-        <ProductQrCodeModal
-          isOpen={Boolean(qrModalProduct)}
-          onClose={() => setQrModalProduct(null)}
-          product={qrModalProduct}
-          storeName={storeName}
-          onOpenMiniPage={(p) => {
-            setQrModalProduct(null);
-            if (onOpenItemAuditMiniPage) {
-              onOpenItemAuditMiniPage(p);
-            } else {
-              setLocalAuditProduct(p);
-            }
-          }}
-        />
-      )}
+      {/* Product QR / Barcode Generator Modal */}
+      <ProductQrCodeModal
+        isOpen={Boolean(qrModalProduct)}
+        onClose={() => setQrModalProduct(null)}
+        product={qrModalProduct}
+        storeName={storeName}
+        onOpenMiniPage={(p) => {
+          setQrModalProduct(null);
+          if (onOpenItemAuditMiniPage) {
+            onOpenItemAuditMiniPage(p);
+          } else {
+            setLocalAuditProduct(p);
+          }
+        }}
+      />
 
       {/* Item Audit Mini-Page Terminal (showing history, current stock level, and recent restock batches) */}
       {localAuditProduct && (
@@ -7477,6 +7836,171 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           }}
         />
       )}
+
+      {/* Sleek Dark-Mode Three-Dot Action Sheet (Manage [Product Name]) */}
+      {actionSheetProduct && (() => {
+        const sheetProd = actionSheetProduct;
+        const sheetMv = movementMap[sheetProd.id] || {
+          inQty: 0,
+          outQty: 0,
+          badQty: 0,
+          balance: Number(sheetProd.stockQuantity ?? sheetProd.stock ?? 0) || 0,
+        };
+        return (
+          <div
+            className="fixed inset-0 z-[95] bg-slate-950/80 flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setActionSheetProduct(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Manage ${sheetProd.name}`}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md bg-slate-900 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 space-y-4 text-slate-100"
+            >
+              {/* Drag Handle on Mobile */}
+              <div className="w-10 h-1.5 bg-slate-700 rounded-full mx-auto sm:hidden" />
+
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-800">
+                <div className="flex items-center gap-3 min-w-0">
+                  {showImageUI && sheetProd.imageUrl ? (
+                    <img
+                      src={sheetProd.imageUrl}
+                      alt={sheetProd.name}
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 rounded-xl object-cover border border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-sky-400 shrink-0">
+                      <Package className="w-5 h-5" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                      Manage {sheetProd.name}
+                    </h3>
+                    <div className="text-[11px] font-mono text-slate-400 tabular-nums flex items-center gap-1.5 flex-wrap">
+                      <span>BP {formatMoney(sheetProd.costPrice)}</span>
+                      <span>·</span>
+                      <span className="text-emerald-400">SP {formatMoney(sheetProd.sellingPrice)}</span>
+                      <span>·</span>
+                      <span>BAL {sheetMv.balance} {sheetProd.unit || 'pcs'}</span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActionSheetProduct(null)}
+                  aria-label="Close menu"
+                  className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Action Rows */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = sheetProd;
+                    setActionSheetProduct(null);
+                    if (onViewProductHistory) {
+                      onViewProductHistory(target);
+                    } else {
+                      setLocalAuditProduct(target);
+                    }
+                  }}
+                  className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center">
+                      <History className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span className="text-sm font-bold text-white block">Product History</span>
+                      <span className="text-[11px] text-slate-400">
+                        Sales, IN, Bad stock, charts &amp; profit analysis
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = sheetProd;
+                    setActionSheetProduct(null);
+                    handleOpenEditModal(target);
+                  }}
+                  className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center">
+                      <Edit2 className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span className="text-sm font-bold text-white block">Edit</span>
+                      <span className="text-[11px] text-slate-400">
+                        Update name, prices, photo, category &amp; stock alert
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = sheetProd;
+                    setActionSheetProduct(null);
+                    setQrModalProduct(target);
+                  }}
+                  className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+                      <Barcode className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span className="text-sm font-bold text-white block">Generate Barcode</span>
+                      <span className="text-[11px] text-slate-400">
+                        Create &amp; print barcode / QR shelf label tags
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = sheetProd;
+                    setActionSheetProduct(null);
+                    handleDeleteProductWithRoleCheck(target.id, target.name);
+                  }}
+                  className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-rose-950/50 hover:bg-rose-950 border border-rose-800/70 text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center">
+                      <Trash2 className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span className="text-sm font-bold text-rose-300 block">Delete</span>
+                      <span className="text-[11px] text-rose-400/80">
+                        Remove item from active store catalog
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-rose-400" />
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Permanently Mounted Hidden File Inputs for Device Camera & File Picker */}
       <input

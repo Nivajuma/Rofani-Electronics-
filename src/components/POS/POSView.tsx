@@ -247,6 +247,7 @@ interface POSViewProps {
   purchaseOrders?: PurchaseOrder[];
   cashTransactions?: CashTransaction[];
   customerReturns?: CustomerReturnRecord[];
+  onSummaryCardDrillDown?: (cardKey: import('./HomepageSummaryStrip').HomepageSummaryCardKey) => void;
 }
 
 export const POSView: React.FC<POSViewProps> = ({
@@ -286,6 +287,7 @@ export const POSView: React.FC<POSViewProps> = ({
   purchaseOrders = [],
   cashTransactions = [],
   customerReturns = [],
+  onSummaryCardDrillDown,
 }) => {
   const { dir, t } = useI18n();
   const { symbol, formatMoney } = useCurrency();
@@ -4290,6 +4292,7 @@ export const POSView: React.FC<POSViewProps> = ({
           cashTransactions={cashTransactions}
           canViewProfit={canViewCostAndProfit}
           canViewTotalSales={canViewTotalSales}
+          onCardClick={onSummaryCardDrillDown}
         />
       )}
 

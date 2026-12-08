@@ -388,6 +388,9 @@ export interface PurchaseOrder {
   notes?: string;
   receivedAt?: string;
   receivedBy?: string;
+  signatureDataUrl?: string;
+  signerName?: string;
+  signedAt?: string;
   createdAt: string;
   updatedAt?: string;
   storeId?: string;

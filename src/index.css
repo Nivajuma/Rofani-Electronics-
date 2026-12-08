@@ -106,5 +106,33 @@
   body.printing-wages-statement .print-hide-on-wages-print {
     display: none !important;
   }
+
+  body.printing-po-receipt * {
+    visibility: hidden !important;
+  }
+
+  body.printing-po-receipt .print-po-modal-card,
+  body.printing-po-receipt .print-po-modal-card * {
+    visibility: visible !important;
+  }
+
+  body.printing-po-receipt .print-po-modal-card {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+
+  body.printing-po-receipt .print-po-hide {
+    display: none !important;
+  }
 }
 

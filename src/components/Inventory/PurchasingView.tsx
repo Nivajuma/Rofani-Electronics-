@@ -22,6 +22,8 @@ import {
   ChevronDown,
   ChevronRight,
   X,
+  PenTool,
+  Printer,
 } from 'lucide-react';
 import {
   PurchaseOrder,
@@ -51,6 +53,7 @@ import {
 import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 import { AddEditProductModal } from './AddEditProductModal';
 import { BarcodeScannerModal } from '../POS/BarcodeScannerModal';
+import { DeliverySignaturePad, convertSignatureForWhitePaperPdf } from './DeliverySignaturePad';
 
 type PurchasingSubTab = 'pos_list' | 'purchase_bills' | 'payment_out' | 'purchase_returns' | 'suppliers';
 
@@ -220,6 +223,13 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   };
 
   const [newPoNotes, setNewPoNotes] = useState('');
+  const [newPoSignerName, setNewPoSignerName] = useState('');
+  const [newPoSignatureDataUrl, setNewPoSignatureDataUrl] = useState('');
+  const [receivePoTarget, setReceivePoTarget] = useState<PurchaseOrder | null>(null);
+  const [receivePoNotes, setReceivePoNotes] = useState('');
+  const [receivePoSignerName, setReceivePoSignerName] = useState('');
+  const [receivePoSignatureDataUrl, setReceivePoSignatureDataUrl] = useState('');
+  const [isReceiveInputFocused, setIsReceiveInputFocused] = useState(false);
   const [poItems, setPoItems] = useState<
     { productId: string; quantityOrdered: number; unitCost: number }[]
   >([]);
@@ -699,6 +709,9 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setSplitMpesaAmount('');
     lastEditedSplitRef.current = 'cash';
     setLogCashOutflow(true);
+    setNewPoNotes('');
+    setNewPoSignerName('');
+    setNewPoSignatureDataUrl('');
     setOpenProductDropdown(null);
     setIsModalInputFocused(false);
     setPoItems(
@@ -843,6 +856,15 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       items: orderItems,
       totalCost,
       notes: newPoNotes.trim() || undefined,
+      ...(isBill && newPoSignatureDataUrl
+        ? {
+            signatureDataUrl: newPoSignatureDataUrl,
+            signerName: newPoSignerName.trim() || currentUser.name,
+            signedAt: nowIso,
+          }
+        : isBill && newPoSignerName.trim()
+        ? { signerName: newPoSignerName.trim() }
+        : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -937,6 +959,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setNewPoSupplierId('');
     setPoItems([]);
     setNewPoNotes('');
+    setNewPoSignerName('');
+    setNewPoSignatureDataUrl('');
     setPaymentRefCode('');
     setSplitCashAmount('');
     setSplitMpesaAmount('');
@@ -949,13 +973,29 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   };
 
   // Mark PO as Received -> Automate Stock Inflow Sync
-  const executeMarkAsReceived = (po: PurchaseOrder) => {
+  const executeMarkAsReceived = (
+    po: PurchaseOrder,
+    signOff?: { notes?: string; signerName?: string; signatureDataUrl?: string }
+  ) => {
     const nowIso = new Date().toISOString();
+    const cleanedNotes = signOff?.notes?.trim();
+    const cleanedSigner = signOff?.signerName?.trim();
+    const sigUrl = signOff?.signatureDataUrl || '';
     const updatedOrder: PurchaseOrder = {
       ...po,
       status: 'Received',
       receivedAt: nowIso,
       receivedBy: currentUser.name,
+      notes: cleanedNotes ? cleanedNotes : po.notes,
+      ...(sigUrl
+        ? {
+            signatureDataUrl: sigUrl,
+            signerName: cleanedSigner || currentUser.name,
+            signedAt: nowIso,
+          }
+        : cleanedSigner
+        ? { signerName: cleanedSigner }
+        : {}),
       updatedAt: nowIso,
       items: po.items.map((i) => ({ ...i, quantityReceived: i.quantityOrdered })),
     };
@@ -1009,16 +1049,40 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       setFormBannerError(`${po.poNumber} has already been marked as received.`);
       return;
     }
-    setConfirmDialog({
-      title: `Receive ${po.poNumber}?`,
-      message: `This will add all ${po.items.length} item(s) from ${po.supplierName} into store stock and update buying cost prices.`,
-      confirmLabel: 'Receive & Sync Stock',
-      variant: 'emerald',
-      onConfirm: () => {
-        executeMarkAsReceived(po);
-        setConfirmDialog(null);
-      },
+    setReceivePoTarget(po);
+    setReceivePoNotes(po.notes || '');
+    setReceivePoSignerName('');
+    setReceivePoSignatureDataUrl('');
+    setIsReceiveInputFocused(false);
+  };
+
+  const handleSubmitReceivePo = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!receivePoTarget) return;
+    executeMarkAsReceived(receivePoTarget, {
+      notes: receivePoNotes,
+      signerName: receivePoSignerName,
+      signatureDataUrl: receivePoSignatureDataUrl,
     });
+    setReceivePoTarget(null);
+    setReceivePoNotes('');
+    setReceivePoSignerName('');
+    setReceivePoSignatureDataUrl('');
+    setIsReceiveInputFocused(false);
+  };
+
+  const handlePrintPoReceipt = () => {
+    if (!selectedPoDetails || typeof document === 'undefined') return;
+    document.body.classList.add('printing-po-receipt');
+    const cleanup = () => {
+      document.body.classList.remove('printing-po-receipt');
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    window.setTimeout(() => {
+      window.print();
+      window.setTimeout(cleanup, 1200);
+    }, 60);
   };
 
   const handleCancelPO = (po: PurchaseOrder) => {
@@ -2106,6 +2170,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                           <p className="text-[11px] text-slate-400 font-mono">
                             {bill.orderDate} · {pStatus === 'Paid' ? 'Paid Directly' : pStatus}
                             {bill.paymentMethod ? ` (${bill.paymentMethod.toUpperCase()})` : ''}
+                            {bill.signatureDataUrl ? ' · Signed' : ''}
                           </p>
                         </div>
                         <div className="text-right shrink-0 font-mono tabular-nums">
@@ -2173,7 +2238,17 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                       return (
                         <tr key={bill.id} className="hover:bg-slate-800/40 transition-colors">
                           <td className="py-3 px-4 font-mono font-semibold text-blue-300">
-                            {bill.billNumber || bill.poNumber}
+                            <div className="flex items-center gap-1.5">
+                              <span>{bill.billNumber || bill.poNumber}</span>
+                              {bill.signatureDataUrl && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 text-[10px] text-emerald-400 font-sans font-semibold"
+                                  title={bill.signerName ? `Signed by ${bill.signerName}` : 'Signed delivery receipt'}
+                                >
+                                  <PenTool className="w-3 h-3" />
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3 px-4 text-white font-medium">{bill.supplierName}</td>
                           <td className="py-3 px-4 text-slate-400 tabular-nums">{bill.orderDate}</td>
@@ -3225,11 +3300,24 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 <textarea
                   rows={2}
                   value={newPoNotes}
+                  onFocus={(e) => handleModalInputFocus(e.currentTarget, true)}
+                  onBlur={handleModalInputBlur}
                   onChange={(e) => setNewPoNotes(e.target.value)}
                   placeholder="Delivery notes, supplier invoice memo..."
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white"
                 />
               </div>
+
+              {createMode === 'bill' && (
+                <DeliverySignaturePad
+                  signerName={newPoSignerName}
+                  onSignerNameChange={setNewPoSignerName}
+                  signatureDataUrl={newPoSignatureDataUrl}
+                  onSignatureChange={setNewPoSignatureDataUrl}
+                  onInputFocus={(el) => handleModalInputFocus(el, true)}
+                  onInputBlur={handleModalInputBlur}
+                />
+              )}
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-800">
                 <div className="text-sm font-bold text-white tabular-nums">
@@ -3718,18 +3806,143 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
         </div>
       )}
 
+      {/* RECEIVE PURCHASE ORDER MODAL (WITH DELIVERY SIGN-OFF SIGNATURE PAD) */}
+      {receivePoTarget && (
+        <div className="fixed inset-0 z-[55] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            className={`bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-2xl p-5 sm:p-6 ${
+              isReceiveInputFocused ? 'pb-48' : 'pb-6'
+            }`}
+          >
+            <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-4">
+              <div>
+                <span className="text-xs font-mono text-emerald-400">{receivePoTarget.poNumber}</span>
+                <h2 className="text-lg sm:text-xl font-bold text-white">Receive Purchase Order</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Add {receivePoTarget.items.length} item(s) from {receivePoTarget.supplierName} into stock &amp; capture optional delivery sign-off.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsReceiveInputFocused(false);
+                  setReceivePoTarget(null);
+                }}
+                className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                aria-label="Close modal"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitReceivePo} className="space-y-4">
+              <div className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-300">Items to Sync to Inventory</span>
+                  <span className="font-mono text-slate-400">
+                    {receivePoTarget.paymentStatus === 'Paid'
+                      ? 'Paid Directly'
+                      : receivePoTarget.paymentStatus || 'Credit / Unpaid'}
+                  </span>
+                </div>
+                <div className="max-h-40 overflow-y-auto divide-y divide-slate-800/80 text-xs">
+                  {receivePoTarget.items.map((item, idx) => (
+                    <div key={idx} className="px-3.5 py-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-medium text-white truncate">{item.productName}</div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {item.quantityOrdered} × {formatMoney(item.unitCost)}
+                        </div>
+                      </div>
+                      <span className="font-semibold text-emerald-400 tabular-nums shrink-0">
+                        {formatMoney(item.totalCost)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Notes</label>
+                <textarea
+                  rows={2}
+                  value={receivePoNotes}
+                  onFocus={(e) => {
+                    setIsReceiveInputFocused(true);
+                    const el = e.currentTarget;
+                    window.setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }), 180);
+                  }}
+                  onBlur={() => window.setTimeout(() => setIsReceiveInputFocused(false), 160)}
+                  onChange={(e) => setReceivePoNotes(e.target.value)}
+                  placeholder="Delivery condition, batch notes, supplier memo..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white"
+                />
+              </div>
+
+              <DeliverySignaturePad
+                signerName={receivePoSignerName}
+                onSignerNameChange={setReceivePoSignerName}
+                signatureDataUrl={receivePoSignatureDataUrl}
+                onSignatureChange={setReceivePoSignatureDataUrl}
+                onInputFocus={(el) => {
+                  setIsReceiveInputFocused(true);
+                  window.setTimeout(() => el?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 180);
+                }}
+                onInputBlur={() => window.setTimeout(() => setIsReceiveInputFocused(false), 160)}
+              />
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-800">
+                <div className="text-sm font-bold text-white tabular-nums">
+                  Total:{' '}
+                  <span className="text-emerald-400">{formatMoney(receivePoTarget.totalCost)}</span>
+                </div>
+                <div className="flex items-center justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsReceiveInputFocused(false);
+                      setReceivePoTarget(null);
+                    }}
+                    className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-medium cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-6 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-sm font-semibold shadow-lg flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle className="w-4 h-4" />
+                    <span>Receive &amp; Sync Stock</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* PO / BILL DETAILS MODAL */}
       {selectedPoDetails && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-4">
+          <div className="print-po-modal-card bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl print:bg-white print:text-slate-900 print:border-0 print:shadow-none">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-800 print:border-slate-300 mb-4">
               <div>
-                <span className="text-xs font-mono text-emerald-400">
+                <span className="text-xs font-mono text-emerald-400 print:text-slate-600">
+                  {selectedPoDetails.recordType === 'bill' ? 'STOCK-IN / DELIVERY RECEIPT • ' : 'PURCHASE ORDER • '}
                   {selectedPoDetails.billNumber || selectedPoDetails.poNumber}
                 </span>
-                <h3 className="text-lg font-bold text-white">{selectedPoDetails.supplierName}</h3>
+                <h3 className="text-lg font-bold text-white print:text-slate-900">{selectedPoDetails.supplierName}</h3>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 print-po-hide">
+                <button
+                  type="button"
+                  onClick={handlePrintPoReceipt}
+                  className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                  title="Print Delivery Receipt"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span className="hidden sm:inline">Print Receipt</span>
+                </button>
                 <HeaderDownloadButton
                   onClick={() => setDownloadModalTarget('po_details')}
                   isBusy={isExportBusy}
@@ -3744,25 +3957,25 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               </div>
             </div>
 
-            <div className="space-y-4 text-sm text-slate-300">
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 bg-slate-950 p-4 rounded-xl border border-slate-800">
+            <div className="space-y-4 text-sm text-slate-300 print:text-slate-800">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 bg-slate-950 print:bg-slate-50 p-4 rounded-xl border border-slate-800 print:border-slate-300">
                 <div>
                   <span className="text-xs text-slate-500 block">Order / Stock-In Date</span>
-                  <span className="font-medium text-white">{selectedPoDetails.orderDate}</span>
+                  <span className="font-medium text-white print:text-slate-900">{selectedPoDetails.orderDate}</span>
                 </div>
                 <div>
                   <span className="text-xs text-slate-500 block">Expected Delivery</span>
-                  <span className="font-medium text-white">
+                  <span className="font-medium text-white print:text-slate-900">
                     {selectedPoDetails.expectedDeliveryDate}
                   </span>
                 </div>
                 <div>
                   <span className="text-xs text-slate-500 block">Stock Status</span>
-                  <span className="font-semibold text-emerald-400">{selectedPoDetails.status}</span>
+                  <span className="font-semibold text-emerald-400 print:text-slate-900">{selectedPoDetails.status}</span>
                 </div>
                 <div>
                   <span className="text-xs text-slate-500 block">Payment Status</span>
-                  <span className="font-semibold text-white">
+                  <span className="font-semibold text-white print:text-slate-900">
                     {selectedPoDetails.paymentStatus === 'Paid'
                       ? 'Paid Directly'
                       : selectedPoDetails.paymentStatus || 'Unpaid'}
@@ -3778,13 +3991,13 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 </div>
                 <div>
                   <span className="text-xs text-slate-500 block">Total Cost</span>
-                  <span className="font-semibold text-white tabular-nums">
+                  <span className="font-semibold text-white print:text-slate-900 tabular-nums">
                     {formatMoney(selectedPoDetails.totalCost)}
                   </span>
                 </div>
                 <div>
                   <span className="text-xs text-slate-500 block">Balance Due</span>
-                  <span className="font-semibold text-amber-400 tabular-nums">
+                  <span className="font-semibold text-amber-400 print:text-slate-900 tabular-nums">
                     {formatMoney(
                       selectedPoDetails.balanceDue ??
                         (selectedPoDetails.paymentStatus === 'Paid' ? 0 : selectedPoDetails.totalCost)
@@ -3793,9 +4006,9 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 </div>
               </div>
 
-              <div className="border border-slate-800 rounded-xl overflow-hidden">
+              <div className="border border-slate-800 print:border-slate-300 rounded-xl overflow-hidden">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-950 text-slate-400 uppercase">
+                  <thead className="bg-slate-950 print:bg-slate-100 text-slate-400 print:text-slate-700 uppercase">
                     <tr>
                       <th className="py-2.5 px-3">Product</th>
                       <th className="py-2.5 px-3 text-right">Qty</th>
@@ -3803,10 +4016,10 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                       <th className="py-2.5 px-3 text-right">Total</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800">
+                  <tbody className="divide-y divide-slate-800 print:divide-slate-200">
                     {selectedPoDetails.items.map((item, idx) => (
                       <tr key={idx}>
-                        <td className="py-2.5 px-3 font-medium text-white">
+                        <td className="py-2.5 px-3 font-medium text-white print:text-slate-900">
                           {item.productName}
                           <div className="text-[10px] text-slate-500 font-mono">SKU: {item.sku}</div>
                         </td>
@@ -3814,7 +4027,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                         <td className="py-2.5 px-3 text-right tabular-nums">
                           {formatMoney(item.unitCost)}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-semibold text-white tabular-nums">
+                        <td className="py-2.5 px-3 text-right font-semibold text-white print:text-slate-900 tabular-nums">
                           {formatMoney(item.totalCost)}
                         </td>
                       </tr>
@@ -3824,14 +4037,66 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               </div>
 
               {selectedPoDetails.notes && (
-                <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
+                <div className="bg-slate-950 print:bg-slate-50 p-3 rounded-xl border border-slate-800 print:border-slate-300">
                   <span className="text-xs text-slate-500 block mb-1">Notes</span>
-                  <p className="text-xs text-slate-300">{selectedPoDetails.notes}</p>
+                  <p className="text-xs text-slate-300 print:text-slate-800">{selectedPoDetails.notes}</p>
+                </div>
+              )}
+
+              {(selectedPoDetails.signatureDataUrl ||
+                selectedPoDetails.signerName ||
+                selectedPoDetails.signedAt ||
+                selectedPoDetails.receivedAt) && (
+                <div className="bg-slate-950 print:bg-slate-50 p-4 rounded-xl border border-slate-800 print:border-slate-300 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <PenTool className="w-3.5 h-3.5 text-emerald-400 print:text-slate-700" />
+                      <span className="text-xs font-semibold text-slate-200 print:text-slate-900">
+                        Delivery / Receiving Sign-Off
+                      </span>
+                    </div>
+                    {(selectedPoDetails.signedAt || selectedPoDetails.receivedAt) && (
+                      <span className="text-[11px] font-mono text-slate-400 print:text-slate-600">
+                        {new Date(
+                          selectedPoDetails.signedAt || selectedPoDetails.receivedAt || ''
+                        ).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">Signer Name / Role</span>
+                      <span className="font-semibold text-white print:text-slate-900">
+                        {selectedPoDetails.signerName ||
+                          selectedPoDetails.receivedBy ||
+                          'Receiving Staff'}
+                      </span>
+                    </div>
+                    {selectedPoDetails.receivedBy && (
+                      <div>
+                        <span className="text-[11px] text-slate-500 block">Recorded By</span>
+                        <span className="font-medium text-slate-300 print:text-slate-800">
+                          {selectedPoDetails.receivedBy}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {selectedPoDetails.signatureDataUrl && (
+                    <div className="bg-slate-900 border border-slate-700 rounded-xl p-3 print:bg-white print:border-slate-300">
+                      <img
+                        src={selectedPoDetails.signatureDataUrl}
+                        alt={`Delivery signature by ${selectedPoDetails.signerName || 'signer'}`}
+                        className="max-h-28 w-auto mx-auto object-contain print:invert"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-3 mt-6 pt-4 border-t border-slate-800">
+            <div className="print-po-hide flex flex-wrap items-center justify-end gap-3 mt-6 pt-4 border-t border-slate-800">
               {selectedPoDetails.status === 'Pending' && (
                 <>
                   <button
@@ -3848,10 +4113,18 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <CheckCircle className="w-4 h-4" />
-                    <span>Mark as Received (Sync Stock)</span>
+                    <span>Receive &amp; Sync Stock</span>
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                onClick={handlePrintPoReceipt}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print Receipt</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setSelectedPoDetails(null)}
@@ -4012,7 +4285,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
         }}
         onExportPdf={() => {
           if (downloadModalTarget === 'po_details' && selectedPoDetails) {
-            void runLockedAction('po-pdf', () => {
+            void runLockedAction('po-pdf', async () => {
               const po = selectedPoDetails;
               const doc = new jsPDF();
               doc.setFillColor(15, 23, 42);
@@ -4020,7 +4293,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               doc.setTextColor(255, 255, 255);
               doc.setFontSize(14);
               doc.setFont('helvetica', 'bold');
-              doc.text(`${po.recordType === 'bill' ? 'PURCHASE BILL' : 'PURCHASE ORDER'}: ${po.billNumber || po.poNumber}`, 14, 12);
+              doc.text(`${po.recordType === 'bill' ? 'STOCK-IN / DELIVERY RECEIPT' : 'PURCHASE ORDER'}: ${po.billNumber || po.poNumber}`, 14, 12);
               doc.setFontSize(9);
               doc.setFont('helvetica', 'normal');
               doc.setTextColor(203, 213, 225);
@@ -4039,6 +4312,44 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255] },
                 styles: { fontSize: 9 },
               });
+              let cursorY = ((doc as any).lastAutoTable?.finalY ?? 60) + 8;
+              doc.setFontSize(10);
+              doc.setFont('helvetica', 'bold');
+              doc.setTextColor(15, 23, 42);
+              doc.text(`Total Cost: ${formatMoney(po.totalCost, { showDecimals: true })}`, 14, cursorY);
+              cursorY += 7;
+              if (po.notes) {
+                doc.setFontSize(9);
+                doc.setFont('helvetica', 'normal');
+                doc.setTextColor(71, 85, 105);
+                doc.text(`Notes: ${po.notes}`, 14, cursorY, { maxWidth: 180 });
+                cursorY += 10;
+              }
+              if (po.signatureDataUrl || po.signerName || po.signedAt || po.receivedAt) {
+                if (cursorY > 235) {
+                  doc.addPage();
+                  cursorY = 20;
+                }
+                doc.setDrawColor(203, 213, 225);
+                doc.setFillColor(248, 250, 252);
+                doc.roundedRect(14, cursorY, 182, po.signatureDataUrl ? 44 : 20, 2, 2, 'FD');
+                doc.setFontSize(9);
+                doc.setFont('helvetica', 'bold');
+                doc.setTextColor(15, 23, 42);
+                doc.text('DELIVERY / RECEIVING SIGN-OFF', 18, cursorY + 7);
+                doc.setFont('helvetica', 'normal');
+                doc.setTextColor(71, 85, 105);
+                const sigMeta = `Signer: ${po.signerName || po.receivedBy || 'Receiving Staff'}${
+                  po.signedAt || po.receivedAt
+                    ? `  |  Time: ${new Date(po.signedAt || po.receivedAt || '').toLocaleString()}`
+                    : ''
+                }`;
+                doc.text(sigMeta, 18, cursorY + 13);
+                if (po.signatureDataUrl) {
+                  const darkInkSig = await convertSignatureForWhitePaperPdf(po.signatureDataUrl);
+                  doc.addImage(darkInkSig, 'PNG', 18, cursorY + 16, 75, 24);
+                }
+              }
               doc.save(`${po.billNumber || po.poNumber}.pdf`);
             });
           } else if (downloadModalTarget === 'return_details' && selectedReturnDetails) {

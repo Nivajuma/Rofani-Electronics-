@@ -442,6 +442,9 @@
         "amountPaid": { "type": "number" },
         "balanceDue": { "type": "number" },
         "totalCost": { "type": "number" },
+        "signatureDataUrl": { "type": "string", "maxLength": 150000 },
+        "signerName": { "type": "string", "maxLength": 160 },
+        "signedAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },

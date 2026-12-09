@@ -596,7 +596,6 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
       'contacts',
       'cashmanagement',
       'cashinhand',
-      'bankaccounts',
       'expenses',
       'attendance',
       'reports',
@@ -699,7 +698,7 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
   'Expenses Role': {
     label: 'Expenses Role (Expense Tracker)',
     description: 'Can add expenses, log daily payouts, and edit daily expense entries.',
-    allowedTabs: ['expenses', 'cashmanagement', 'cashinhand', 'bankaccounts'],
+    allowedTabs: ['expenses', 'cashmanagement'],
     canManageStaff: false,
     canViewStaffPins: false,
     canViewGrossProfit: false,
@@ -1024,6 +1023,37 @@ export function isShopOwnerRole(user?: User | null): boolean {
 }
 
 /**
+ * Strictly validates a Store Owner PIN (Admin/Owner user PIN or Store Master PIN).
+ * Does NOT accept Branch Manager or Worker PINs.
+ */
+export function verifyStoreOwnerPin(
+  pin: string,
+  allUsers: User[] = [],
+  masterPin?: string
+): { valid: boolean; authorizedBy?: User } {
+  const cleanPin = (pin || '').trim();
+  if (!cleanPin) return { valid: false };
+
+  const ownerUsers = allUsers.filter(
+    (u) => isShopOwnerRole(u) && u.status !== 'inactive'
+  );
+  const matchedUser = ownerUsers.find((u) => (u.pin || '').trim() === cleanPin);
+  if (matchedUser) {
+    return { valid: true, authorizedBy: matchedUser };
+  }
+
+  const cleanMaster = (masterPin || '').trim();
+  if (cleanMaster && cleanPin === cleanMaster) {
+    return {
+      valid: true,
+      authorizedBy: ownerUsers[0],
+    };
+  }
+
+  return { valid: false };
+}
+
+/**
  * 8 Core store classifications and department bundle roles
  */
 export const PRIMARY_ROLES: Role[] = [
@@ -1302,13 +1332,19 @@ export function hasWorkerPermission(
 export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean {
   if (tab === 'about' || tab === 'menu') return true;
   if (typeof roleOrUser === 'string') {
+    if (tab === 'bankaccounts') {
+      return roleOrUser === 'Admin' || roleOrUser === 'Owner';
+    }
     const config = ROLE_CONFIGURATIONS[roleOrUser];
     if (!config) return false;
     return config.allowedTabs.includes(tab);
   }
 
   const user = roleOrUser;
-  if (hasRole(user, 'Admin')) return true;
+  if (tab === 'bankaccounts') {
+    return isShopOwnerRole(user);
+  }
+  if (hasRole(user, 'Admin') || isShopOwnerRole(user)) return true;
 
   // Check all assigned roles (case-insensitive lookup against ROLE_CONFIGURATIONS)
   const roles = getUserRoles(user);

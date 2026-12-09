@@ -61,6 +61,7 @@ import { useNetworkStatus, SyncRetryResult } from '../../utils/offlineSync';
 import { findRecoverableBackups } from '../../utils/backupRecovery';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { isShopOwnerRole, verifyStoreOwnerPin } from '../../utils/permissions';
 
 interface CloudSyncModalProps {
   isOpen: boolean;
@@ -97,6 +98,9 @@ interface CloudSyncModalProps {
   firebaseUser?: { email?: string | null; emailVerified?: boolean; uid?: string } | null;
   activeStoreId?: string;
   activeStoreName?: string;
+  isSuperAdmin?: boolean;
+  isShopOwner?: boolean;
+  currentUser?: User | null;
 }
 
 export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
@@ -126,6 +130,9 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   firebaseUser = null,
   activeStoreId,
   activeStoreName,
+  isSuperAdmin = false,
+  isShopOwner,
+  currentUser = null,
 }) => {
   const { isOnline, pendingCount, queuedItems, isSimulated, toggleSimulatedOffline, checkConnection } = useNetworkStatus();
   const [copied, setCopied] = useState(false);
@@ -168,14 +175,33 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [isEditingUrl, setIsEditingUrl] = useState(false);
   const [urlInput, setUrlInput] = useState<string>(getCleanShareUrl());
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
-  const [showQrCode, setShowQrCode] = useState(true);
+  const [showQrCode, setShowQrCode] = useState(false);
   const [showPinOnScreen, setShowPinOnScreen] = useState(false);
   const [includePinInWhatsApp, setIncludePinInWhatsApp] = useState(false);
+  const [ownerUnlocked, setOwnerUnlocked] = useState(false);
+  const [ownerPinInput, setOwnerPinInput] = useState('');
+  const [ownerPinError, setOwnerPinError] = useState('');
 
-  // Generate QR Code dynamically
+  const hasOwnerAccess =
+    Boolean(isSuperAdmin) ||
+    (isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : true)) ||
+    ownerUnlocked;
+
+  useEffect(() => {
+    if (!isOpen) {
+      setOwnerUnlocked(false);
+      setOwnerPinInput('');
+      setOwnerPinError('');
+    }
+  }, [isOpen]);
+
+  // Generate QR Code dynamically only when explicitly revealed
   useEffect(() => {
     let isMounted = true;
-    if (!shareUrl) return;
+    if (!isOpen || !showQrCode || !shareUrl) {
+      setQrCodeDataUrl('');
+      return;
+    }
 
     QRCode.toDataURL(shareUrl, {
       width: 240,
@@ -195,7 +221,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [shareUrl]);
+  }, [isOpen, showQrCode, shareUrl]);
 
   if (!isOpen) return null;
 
@@ -679,6 +705,56 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         </div>
 
         {/* Scrollable Content Body */}
+        {!hasOwnerAccess ? (
+          <div className="p-5 sm:p-6 space-y-4">
+            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 text-center space-y-3">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center">
+                <Lock className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-sm font-extrabold text-white">Store Owner PIN Required</h4>
+                <p className="text-xs text-slate-400 leading-relaxed max-w-sm mx-auto">
+                  Cloud Sync controls, Worker Pairing QR codes, Master Passcodes, and Emergency Rollbacks are restricted to the Store Owner.
+                </p>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const res = verifyStoreOwnerPin(ownerPinInput, allUsers, masterPin);
+                  if (res.valid) {
+                    setOwnerPinError('');
+                    setOwnerUnlocked(true);
+                  } else {
+                    setOwnerPinError('Invalid Store Owner PIN.');
+                    setOwnerPinInput('');
+                  }
+                }}
+                className="max-w-xs mx-auto space-y-2.5 pt-1"
+              >
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  value={ownerPinInput}
+                  onChange={(e) => {
+                    setOwnerPinError('');
+                    setOwnerPinInput(e.target.value);
+                  }}
+                  placeholder="Enter Store Owner PIN"
+                  className="w-full bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl px-3.5 py-2.5 text-center text-sm font-mono tracking-widest text-white focus:outline-none"
+                />
+                {ownerPinError && (
+                  <p className="text-[11px] font-semibold text-rose-400">{ownerPinError}</p>
+                )}
+                <button
+                  type="submit"
+                  className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs rounded-xl transition cursor-pointer"
+                >
+                  Unlock Sync &amp; Pairing Hub
+                </button>
+              </form>
+            </div>
+          </div>
+        ) : (
         <div className="p-4 sm:p-6 space-y-4 sm:space-y-5 overflow-y-auto flex-1">
           {/* Offline Visual Indicator Banner */}
           {!isOnline && (
@@ -737,28 +813,44 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                 <div className="space-y-1.5 flex-1 min-w-0">
                   <div className="text-xs font-bold text-amber-200 flex items-center gap-2 flex-wrap">
-                    <span>Firestore Daily Free Read Quota Reached</span>
+                    <span>{isSuperAdmin ? 'Firestore Daily Free Read Quota Reached' : 'Offline Safe Mode Active'}</span>
                     <span className="bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] px-2 py-0.5 rounded-full font-mono font-bold">
                       Offline Storage Safe
                     </span>
                   </div>
                   <p className="text-xs text-amber-200/90 leading-relaxed">
-                    The Google Cloud free tier daily read limit (50,000 reads/day) has been reached for this project. <strong>Store POS terminal remains 100% active in Offline Local Storage Mode</strong>. All sales, receipts, worker loans, and inventory continue saving safely to this device.
+                    {isSuperAdmin ? (
+                      <>
+                        The Google Cloud free tier daily read limit (50,000 reads/day) has been reached for this project. <strong>Store POS terminal remains 100% active in Offline Local Storage Mode</strong>. All sales, receipts, worker loans, and inventory continue saving safely to this device.
+                      </>
+                    ) : (
+                      <>
+                        Cloud sync is temporarily paused while your store runs smoothly in <strong>Offline Local Storage Mode</strong>. All sales, receipts, and inventory updates continue saving safely to this device.
+                      </>
+                    )}
                   </p>
-                  <p className="text-[11px] text-amber-300/80">
-                    Free quota resets automatically tomorrow at midnight UTC. To enable unlimited continuous sync now, upgrade to the Blaze pay-as-you-go plan in the Firebase Console.
-                  </p>
-                  <div className="pt-1">
-                    <a
-                      href={FIREBASE_UPGRADE_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Upgrade Plan in Firebase Console</span>
-                    </a>
-                  </div>
+                  {isSuperAdmin ? (
+                    <>
+                      <p className="text-[11px] text-amber-300/80">
+                        Free quota resets automatically tomorrow at midnight UTC. To enable unlimited continuous sync now, upgrade to the Blaze pay-as-you-go plan in the Firebase Console.
+                      </p>
+                      <div className="pt-1">
+                        <a
+                          href={FIREBASE_UPGRADE_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Upgrade Plan in Firebase Console</span>
+                        </a>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-[11px] text-amber-300/80">
+                      Cloud sync will resume automatically once daily cloud capacity resets. Need immediate support? Contact +254 734 128 888 or rofanipos@gmail.com.
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -903,61 +995,73 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               </div>
 
               {unauthorizedDomainInfo && (
-                <div className="bg-amber-950/75 border-2 border-amber-500/75 p-3.5 sm:p-4 rounded-2xl space-y-3 text-xs">
-                  <div className="flex items-start gap-2.5">
-                    <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-                    <div className="space-y-1 flex-1 min-w-0">
-                      <div className="font-extrabold text-amber-200">
-                        Action Needed: Authorize Your Vercel Domain in Firebase Console
+                isSuperAdmin ? (
+                  <div className="bg-amber-950/75 border-2 border-amber-500/75 p-3.5 sm:p-4 rounded-2xl space-y-3 text-xs">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1 flex-1 min-w-0">
+                        <div className="font-extrabold text-amber-200">
+                          Action Needed: Authorize Your Vercel Domain in Firebase Console
+                        </div>
+                        <p className="text-[11px] text-amber-100/90 leading-relaxed">
+                          Firebase blocks Google Sign-In on new deployment URLs until the domain is allowlisted:
+                        </p>
+                        <ol className="list-decimal list-inside space-y-1 text-[11px] text-amber-100/90 pt-0.5">
+                          <li>Copy your exact domain below.</li>
+                          <li>Open <strong>Firebase Auth Settings</strong> → scroll to <strong>Authorized domains</strong> → click <strong>Add domain</strong>.</li>
+                          <li>Paste the domain (and optionally <code className="bg-slate-900 px-1 rounded text-amber-300">vercel.app</code>) and click <strong>Add</strong>, then retry sign-in.</li>
+                        </ol>
                       </div>
-                      <p className="text-[11px] text-amber-100/90 leading-relaxed">
-                        Firebase blocks Google Sign-In on new deployment URLs until the domain is allowlisted:
-                      </p>
-                      <ol className="list-decimal list-inside space-y-1 text-[11px] text-amber-100/90 pt-0.5">
-                        <li>Copy your exact domain below.</li>
-                        <li>Open <strong>Firebase Auth Settings</strong> → scroll to <strong>Authorized domains</strong> → click <strong>Add domain</strong>.</li>
-                        <li>Paste the domain (and optionally <code className="bg-slate-900 px-1 rounded text-amber-300">vercel.app</code>) and click <strong>Add</strong>, then retry sign-in.</li>
-                      </ol>
+                    </div>
+
+                    <div className="flex items-center gap-2 bg-slate-950 border border-amber-700/60 rounded-xl px-3 py-2 font-mono text-[11px] text-amber-200">
+                      <span className="truncate flex-1 select-all">{unauthorizedDomainInfo.hostname}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(unauthorizedDomainInfo.hostname);
+                          setCopiedHost(true);
+                          setTimeout(() => setCopiedHost(false), 2000);
+                        }}
+                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-sans font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedHost ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedHost ? 'Copied!' : 'Copy Domain'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <a
+                        href={unauthorizedDomainInfo.consoleUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Firebase Auth Settings</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={handleGoogleSignIn}
+                        disabled={isSigningInGoogle}
+                        className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl border border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isSigningInGoogle ? 'animate-spin' : ''}`} />
+                        <span>Try Sign-In Again</span>
+                      </button>
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-2 bg-slate-950 border border-amber-700/60 rounded-xl px-3 py-2 font-mono text-[11px] text-amber-200">
-                    <span className="truncate flex-1 select-all">{unauthorizedDomainInfo.hostname}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(unauthorizedDomainInfo.hostname);
-                        setCopiedHost(true);
-                        setTimeout(() => setCopiedHost(false), 2000);
-                      }}
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-sans font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
-                    >
-                      {copiedHost ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedHost ? 'Copied!' : 'Copy Domain'}</span>
-                    </button>
+                ) : (
+                  <div className="bg-amber-950/75 border border-amber-500/60 p-3.5 rounded-2xl text-xs text-amber-100 space-y-1.5">
+                    <div className="font-bold text-amber-200 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span>Sign-In Domain Pending Configuration</span>
+                    </div>
+                    <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                      Sign-in for this store domain is being configured. Please contact Rofani POS Support (+254 734 128 888 / rofanipos@gmail.com) if sign-in is unavailable.
+                    </p>
                   </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <a
-                      href={unauthorizedDomainInfo.consoleUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Open Firebase Auth Settings</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={handleGoogleSignIn}
-                      disabled={isSigningInGoogle}
-                      className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl border border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isSigningInGoogle ? 'animate-spin' : ''}`} />
-                      <span>Try Sign-In Again</span>
-                    </button>
-                  </div>
-                </div>
+                )
               )}
             </div>
           ) : (
@@ -1125,36 +1229,44 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   </div>
                 </div>
 
-                {/* Connected Managed Firestore Database ID Verification Row */}
-                <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-[10px] text-slate-400 flex items-center gap-1.5 flex-wrap">
-                        <span>Connected Firestore Database</span>
-                        <span className="text-slate-500">• Project:</span>
-                        <span className="font-mono text-sky-300">{activeProjectId}</span>
-                      </div>
-                      <div className="font-mono text-[11px] font-bold text-emerald-300 truncate select-all">
-                        {activeDbId}
+                {/* Connected Managed Firestore Database ID Verification Row (Super Admin only) */}
+                {isSuperAdmin && (
+                  <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[10px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                          <span>Connected Firestore Database</span>
+                          <span className="text-slate-500">• Project:</span>
+                          <span className="font-mono text-sky-300">{activeProjectId}</span>
+                          {activeStoreId && (
+                            <>
+                              <span className="text-slate-500">• Store:</span>
+                              <span className="font-mono text-slate-200">{activeStoreId}</span>
+                            </>
+                          )}
+                        </div>
+                        <div className="font-mono text-[11px] font-bold text-emerald-300 truncate select-all">
+                          {activeDbId}
+                        </div>
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (navigator.clipboard && window.isSecureContext) {
+                          navigator.clipboard.writeText(activeDbId).catch(() => {});
+                        }
+                        setCopiedDbId(true);
+                        window.setTimeout(() => setCopiedDbId(false), 2000);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer self-start sm:self-center"
+                    >
+                      {copiedDbId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-sky-400" />}
+                      <span>{copiedDbId ? 'Copied' : 'Copy DB ID'}</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (navigator.clipboard && window.isSecureContext) {
-                        navigator.clipboard.writeText(activeDbId).catch(() => {});
-                      }
-                      setCopiedDbId(true);
-                      window.setTimeout(() => setCopiedDbId(false), 2000);
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer self-start sm:self-center"
-                  >
-                    {copiedDbId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-sky-400" />}
-                    <span>{copiedDbId ? 'Copied' : 'Copy DB ID'}</span>
-                  </button>
-                </div>
+                )}
               </div>
             );
           })()}
@@ -1277,22 +1389,49 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
 
           {/* Quick Connect & Scan QR Code Section */}
           <div className="bg-slate-950 border border-slate-800 p-4 sm:p-5 rounded-2xl space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-extrabold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
                 <Smartphone className="w-4 h-4 text-sky-400" />
                 Connect Worker Phones & Sync
               </h4>
               <button
-                onClick={() => setShowQrCode(!showQrCode)}
-                className="text-xs text-sky-400 hover:text-sky-300 font-semibold flex items-center gap-1 cursor-pointer"
+                type="button"
+                id="btn-toggle-worker-sync-qr"
+                aria-expanded={showQrCode}
+                onClick={() => setShowQrCode((prev) => !prev)}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-sky-400 hover:text-sky-300 font-semibold flex items-center gap-1.5 cursor-pointer transition shrink-0"
               >
                 <QrCode className="w-3.5 h-3.5" />
-                <span>{showQrCode ? 'Hide QR' : 'Show QR Code'}</span>
+                <span>{showQrCode ? 'Hide QR' : 'Show QR'}</span>
               </button>
             </div>
 
-            {/* QR Code Card Display for instant mobile camera scanning */}
-            {showQrCode && (
+            {/* QR Code Card Display (hidden by default to avoid accidental exposure/screenshots) */}
+            {!showQrCode ? (
+              <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 text-sky-400 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-xs font-bold text-slate-200">
+                      Worker Pairing QR Hidden
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Tap <strong className="text-slate-200">Show QR</strong> only when a staff phone is ready to scan and pair with {activeStoreName || 'this store'}.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowQrCode(true)}
+                  className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition active:scale-95"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>Show QR</span>
+                </button>
+              </div>
+            ) : (
               <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
                 {qrCodeDataUrl ? (
                   <div className="p-2 bg-white rounded-xl shadow-md shrink-0">
@@ -1315,7 +1454,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <p className="text-xs text-slate-300 leading-relaxed">
                     Open your iPhone or Android camera and point it at this QR code. Tap the banner that pops up to open the live store terminal on your phone.
                   </p>
-                  <div className="flex items-center gap-2 text-[11px] text-sky-300 font-mono">
+                  <div className="flex items-center justify-center sm:justify-start gap-2 text-[11px] text-sky-300 font-mono">
                     <span>Master Passcode:</span>
                     <strong className="text-white font-bold bg-slate-800/90 px-1.5 py-0.5 rounded tracking-widest">
                       {showPinOnScreen ? masterPin : '••••'}
@@ -1509,6 +1648,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             </ul>
           </div>
         </div>
+        )}
 
         {/* Sticky Footer */}
         <div className="px-4 sm:px-6 py-3 border-t border-slate-800 bg-slate-900/95 flex items-center justify-between text-[11px] text-slate-400 shrink-0">

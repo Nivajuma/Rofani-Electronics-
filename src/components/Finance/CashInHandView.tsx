@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCircle2,
   Landmark,
+  Lock,
   Search,
   SlidersHorizontal,
   Smartphone,
@@ -16,6 +17,8 @@ import {
 import { BankAccount, CashTransaction, Expense, Transaction, User } from '../../types';
 import { useCurrency } from '../../utils/currency';
 import { computeCashInHandSummary, CashInHandMovement } from '../../utils/cashInHand';
+import { isShopOwnerRole } from '../../utils/permissions';
+import { OwnerPinPromptModal } from '../Auth/OwnerPinPromptModal';
 
 interface CashInHandViewProps {
   transactions: Transaction[];
@@ -23,6 +26,8 @@ interface CashInHandViewProps {
   cashTransactions: CashTransaction[];
   bankAccounts?: BankAccount[];
   currentUser: User;
+  allUsers?: User[];
+  masterPin?: string;
   storeName?: string;
   activeStoreId?: string;
   inPhoneFrame?: boolean;
@@ -82,6 +87,8 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
   cashTransactions,
   bankAccounts = [],
   currentUser,
+  allUsers = [],
+  masterPin,
   storeName,
   activeStoreId,
   inPhoneFrame = false,
@@ -99,6 +106,13 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
   const [directionFilter, setDirectionFilter] = useState<'all' | 'in' | 'out'>('all');
+
+  // Owner PIN gate for Cash Adjustments, Bank Transfers & Deletions
+  const [ownerUnlocked, setOwnerUnlocked] = useState(false);
+  const [pendingOwnerAction, setPendingOwnerAction] = useState<
+    null | { type: 'bank_transfer' } | { type: 'adjust_cash' } | { type: 'delete_tx'; txId: string }
+  >(null);
+  const canManageOwnerCash = isShopOwnerRole(currentUser) || ownerUnlocked;
 
   // Modals
   const [showBankTransferModal, setShowBankTransferModal] = useState(false);
@@ -193,7 +207,7 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
     setTimeout(() => setToastMsg(null), 3200);
   };
 
-  const openBankTransferModal = () => {
+  const launchBankTransferModal = () => {
     const firstBank = bankAccounts[0] || null;
     setTransferDirection('cash_to_bank');
     setTransferChannel(
@@ -209,13 +223,29 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
     setShowBankTransferModal(true);
   };
 
-  const openAdjustCashModal = () => {
+  const launchAdjustCashModal = () => {
     setAdjustMode('add');
     setAdjustAmount('');
     setAdjustDate(getTodayYmd());
     setAdjustReason('');
     setAdjustError('');
     setShowAdjustCashModal(true);
+  };
+
+  const openBankTransferModal = () => {
+    if (!canManageOwnerCash) {
+      setPendingOwnerAction({ type: 'bank_transfer' });
+      return;
+    }
+    launchBankTransferModal();
+  };
+
+  const openAdjustCashModal = () => {
+    if (!canManageOwnerCash) {
+      setPendingOwnerAction({ type: 'adjust_cash' });
+      return;
+    }
+    launchAdjustCashModal();
   };
 
   const handleSaveBankTransfer = (e: React.FormEvent) => {
@@ -732,7 +762,13 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteTxId(m.originalCashTxId!)}
+                            onClick={() => {
+                              if (!canManageOwnerCash) {
+                                setPendingOwnerAction({ type: 'delete_tx', txId: m.originalCashTxId! });
+                                return;
+                              }
+                              setConfirmDeleteTxId(m.originalCashTxId!);
+                            }}
                             className="p-1 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-slate-800 transition cursor-pointer"
                             title="Delete cash entry"
                             aria-label="Delete cash entry"
@@ -764,6 +800,7 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
           >
             <Landmark className="w-4 h-4 text-sky-400 shrink-0" />
             <span>Bank Transfer</span>
+            {!canManageOwnerCash && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           </button>
 
           <button
@@ -773,6 +810,7 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
           >
             <SlidersHorizontal className="w-4 h-4 shrink-0" />
             <span>Adjust Cash</span>
+            {!canManageOwnerCash && <Lock className="w-3.5 h-3.5 text-amber-200 shrink-0" />}
           </button>
         </div>
       </div>
@@ -1266,6 +1304,30 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
           </div>
         </div>
       )}
+
+      <OwnerPinPromptModal
+        isOpen={Boolean(pendingOwnerAction)}
+        onClose={() => setPendingOwnerAction(null)}
+        allUsers={allUsers}
+        masterPin={masterPin}
+        title="Store Owner PIN Required"
+        description={
+          pendingOwnerAction?.type === 'bank_transfer'
+            ? 'Enter the Store Owner PIN to transfer cash between Cash In-Hand and Bank/M-Pesa.'
+            : pendingOwnerAction?.type === 'adjust_cash'
+            ? 'Enter the Store Owner PIN to add or reduce register cash adjustments.'
+            : 'Enter the Store Owner PIN to delete a cash movement entry.'
+        }
+        onAuthorized={() => {
+          const action = pendingOwnerAction;
+          setOwnerUnlocked(true);
+          setPendingOwnerAction(null);
+          if (!action) return;
+          if (action.type === 'bank_transfer') launchBankTransferModal();
+          else if (action.type === 'adjust_cash') launchAdjustCashModal();
+          else if (action.type === 'delete_tx') setConfirmDeleteTxId(action.txId);
+        }}
+      />
     </div>
   );
 };

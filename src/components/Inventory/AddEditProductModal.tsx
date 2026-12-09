@@ -30,7 +30,7 @@ import {
 import { Product, Supplier, User, BusinessTypeId } from '../../types';
 import { DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
 import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
-import { hasWorkerPermission } from '../../utils/permissions';
+import { hasWorkerPermission, canViewGrossProfit, canEditCostPrices } from '../../utils/permissions';
 import { ImageGeneratorModal } from './ImageGeneratorModal';
 import { optimizeImageFile, captureResizedVideoFrame } from '../../utils/imageOptimizer';
 import {
@@ -2022,7 +2022,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   </div>
                 )}
 
-                {/* Cost Price */}
+                {/* Cost Price (shown only for roles with cost/profit permission) */}
+                {(!currentUser || canViewGrossProfit(currentUser) || canEditCostPrices(currentUser)) && (
                 <div>
                   <label className="block text-slate-300 font-semibold mb-1">Cost Price ({symbol})</label>
                   <input
@@ -2118,8 +2119,10 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-sky-500"
                   />
                 </div>
+                )}
 
-                {/* Profit Margin (%) Calculator Widget */}
+                {/* Profit Margin (%) Calculator Widget (shown only for roles allowed to view profit) */}
+                {(!currentUser || canViewGrossProfit(currentUser)) && (
                 <div className="sm:col-span-2 bg-slate-950/80 border border-slate-800 p-3.5 rounded-2xl space-y-3">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
@@ -2200,6 +2203,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                     </div>
                   </div>
                 </div>
+                )}
 
                 {/* Selling Price */}
                 <div>
@@ -2305,7 +2309,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   </div>
                 )}
 
-                {(() => {
+                {(!currentUser || canViewGrossProfit(currentUser)) && (() => {
                   const previewCost = parseFloat(String(editingProduct.costPrice)) || 0;
                   const previewSell = parseFloat(String(editingProduct.sellingPrice)) || 0;
                   return (

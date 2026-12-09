@@ -25,26 +25,19 @@ export default async function handler(req: any, res: any) {
     }
 
     const consumerKey =
-      req.query?.consumerKey ||
       req.body?.consumerKey ||
-      process.env.VITE_MPESA_CONSUMER_KEY ||
       process.env.MPESA_CONSUMER_KEY ||
       process.env.DARAJA_CONSUMER_KEY;
 
     const consumerSecret =
-      req.query?.consumerSecret ||
       req.body?.consumerSecret ||
-      process.env.VITE_MPESA_CONSUMER_SECRET ||
       process.env.MPESA_CONSUMER_SECRET ||
       process.env.DARAJA_CONSUMER_SECRET;
 
     const passkey =
-      req.query?.passkey ||
       req.body?.passkey ||
-      process.env.VITE_MPESA_PASSKEY ||
       process.env.MPESA_PASSKEY ||
-      process.env.DARAJA_PASSKEY ||
-      'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919';
+      process.env.DARAJA_PASSKEY;
 
     const storeNumber =
       req.query?.storeNumber ||
@@ -60,7 +53,7 @@ export default async function handler(req: any, res: any) {
     const businessShortCode = (shortcodeType === 'till' && storeNumber ? storeNumber : (storeNumber || tillNumber || '1365369')).trim();
     const environment = (req.query?.environment || req.body?.environment || 'production') as string;
 
-    if (!consumerKey || !consumerSecret) {
+    if (!consumerKey || !consumerSecret || !passkey) {
       res.status(200).json({
         checkoutRequestId,
         status: 'PENDING',

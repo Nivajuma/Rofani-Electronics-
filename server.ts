@@ -1067,19 +1067,28 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
       const merchantRequestId = `REQ_${Date.now()}`;
 
       // Check if real Daraja keys exist (from request body or server environment variables)
-      const consumerKey = req.body.consumerKey || process.env.MPESA_CONSUMER_KEY || process.env.VITE_MPESA_CONSUMER_KEY;
-      const consumerSecret = req.body.consumerSecret || process.env.MPESA_CONSUMER_SECRET || process.env.VITE_MPESA_CONSUMER_SECRET;
-      const passkey = req.body.passkey || process.env.MPESA_PASSKEY || process.env.VITE_MPESA_PASSKEY;
-      const shortcode = req.body.tillNumber || process.env.MPESA_SHORTCODE || process.env.VITE_MPESA_SHORTCODE || tillNumber;
+      const consumerKey =
+        req.body.consumerKey ||
+        process.env.MPESA_CONSUMER_KEY ||
+        process.env.DARAJA_CONSUMER_KEY;
+      const consumerSecret =
+        req.body.consumerSecret ||
+        process.env.MPESA_CONSUMER_SECRET ||
+        process.env.DARAJA_CONSUMER_SECRET;
+      const passkey =
+        req.body.passkey ||
+        process.env.MPESA_PASSKEY ||
+        process.env.DARAJA_PASSKEY;
+      const shortcode = req.body.tillNumber || process.env.MPESA_SHORTCODE || tillNumber;
       const storeNumber = req.body.storeNumber || shortcode;
 
-      const environment = req.body.environment || process.env.VITE_MPESA_ENV || 'production';
+      const environment = req.body.environment || process.env.MPESA_ENV || 'production';
 
       if (mode === 'live_daraja') {
-        if (!consumerKey || !consumerSecret) {
+        if (!consumerKey || !consumerSecret || !passkey) {
           res.status(400).json({
             success: false,
-            error: 'Missing Daraja API Credentials. Please enter your Safaricom Consumer Key and Consumer Secret in M-PESA settings.',
+            error: 'Missing Daraja API Credentials. Configure MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, and MPESA_PASSKEY on the server or in M-PESA settings.',
           });
           return;
         }
@@ -1115,7 +1124,7 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
             .slice(0, 14); // YYYYMMDDHHmmss
 
           const businessShortCode = (shortcodeType === 'till' && storeNumber ? storeNumber : shortcode).trim();
-          const effectivePasskey = passkey ? passkey.trim() : 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919';
+          const effectivePasskey = passkey.trim();
           const password = Buffer.from(`${businessShortCode}${effectivePasskey}${timestamp}`).toString('base64');
 
           // Callback URL (Safaricom requirement: Must be a public, valid HTTPS URL)
@@ -1254,28 +1263,24 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
         return;
       }
 
-      // Gather Daraja credentials from existing record or incoming request
+      // Gather Daraja credentials from existing record, POST body, or server env
       const consumerKey =
         tx?.consumerKey ||
-        req.query?.consumerKey ||
         req.body?.consumerKey ||
         process.env.MPESA_CONSUMER_KEY ||
-        process.env.VITE_MPESA_CONSUMER_KEY;
+        process.env.DARAJA_CONSUMER_KEY;
 
       const consumerSecret =
         tx?.consumerSecret ||
-        req.query?.consumerSecret ||
         req.body?.consumerSecret ||
         process.env.MPESA_CONSUMER_SECRET ||
-        process.env.VITE_MPESA_CONSUMER_SECRET;
+        process.env.DARAJA_CONSUMER_SECRET;
 
       const passkey =
         tx?.passkey ||
-        req.query?.passkey ||
         req.body?.passkey ||
         process.env.MPESA_PASSKEY ||
-        process.env.VITE_MPESA_PASSKEY ||
-        'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919';
+        process.env.DARAJA_PASSKEY;
 
       const storeNumber =
         tx?.storeNumber ||
@@ -1293,7 +1298,7 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
       const environment = (tx?.environment || req.query?.environment || req.body?.environment || 'production') as string;
 
       // Active live query against Safaricom Daraja API
-      if (consumerKey && consumerSecret && businessShortCode) {
+      if (consumerKey && consumerSecret && passkey && businessShortCode) {
         try {
           const queryResult = await querySafaricomDarajaStatus(checkoutRequestId, {
             businessShortCode,

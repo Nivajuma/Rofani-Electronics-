@@ -48,6 +48,7 @@ interface StoreManagerModalProps {
   onTransferStock: (transfer: Omit<StockTransferRecord, 'id' | 'createdAt' | 'transferNumber'>) => void;
   onUpdateTransferStatus: (transferId: string, status: StockTransferRecord['status']) => void;
   isShopOwner?: boolean;
+  isSuperAdmin?: boolean;
 }
 
 export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
@@ -64,7 +65,8 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
   onSelectActiveStore,
   onTransferStock,
   onUpdateTransferStatus,
-  isShopOwner = true
+  isShopOwner = true,
+  isSuperAdmin = false
 }) => {
   const [activeTab, setActiveTab] = useState<'outlets' | 'transfers'>(() =>
     safeGetJSON<'outlets' | 'transfers'>('retail_pos_store_mgr_tab', 'outlets', (val) => val === 'outlets' || val === 'transfers')
@@ -1128,12 +1130,14 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
                 {stores.find((s) => s.id === activeStoreId)?.name || 'All'}
               </strong>
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-emerald-500/30 text-[10px] font-mono text-emerald-300 max-w-full truncate">
-              <Database className="w-3 h-3 shrink-0 text-emerald-400" />
-              <span className="truncate">
-                DB: {firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID}
+            {isSuperAdmin && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-emerald-500/30 text-[10px] font-mono text-emerald-300 max-w-full truncate">
+                <Database className="w-3 h-3 shrink-0 text-emerald-400" />
+                <span className="truncate">
+                  DB: {firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID}
+                </span>
               </span>
-            </span>
+            )}
           </div>
           <button
             onClick={onClose}

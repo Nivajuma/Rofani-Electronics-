@@ -90,8 +90,9 @@ import {
   exportKRATaxReportPDF,
   exportReceiptPDF,
 } from '../../utils/pdfGenerator';
-import { hasWorkerPermission } from '../../utils/permissions';
+import { hasWorkerPermission, canViewGrossProfit } from '../../utils/permissions';
 import { ReceiptModal } from '../POS/ReceiptModal';
+import { OwnerPinPromptModal } from '../Auth/OwnerPinPromptModal';
 
 const formatReportPaymentMethod = (method?: string): string => {
   switch (method) {
@@ -237,6 +238,55 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const isTaxFeatureEnabled = Boolean(shopFeatures.enableTax);
   const canViewTotalSales = !currentUser || hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
   const canReprint = !currentUser || hasWorkerPermission(currentUser, 'canReprintReceipt');
+  const [ownerProfitUnlocked, setOwnerProfitUnlocked] = useState(false);
+  const [pendingOwnerProfitAction, setPendingOwnerProfitAction] = useState<
+    | { type: 'report'; report: ReportItem; metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit' | null }
+    | { type: 'metric'; metric: 'profit' | 'netprofit' }
+    | { type: 'unlock_only' }
+    | null
+  >(null);
+  const canViewProfit = !currentUser || canViewGrossProfit(currentUser) || ownerProfitUnlocked;
+  const PROFIT_REPORT_IDS = useMemo(
+    () => new Set(['profit_loss', 'bill_wise_profit', 'item_wise_profit_loss', 'party_wp_loss']),
+    []
+  );
+
+  useEffect(() => {
+    setOwnerProfitUnlocked(false);
+    setPendingOwnerProfitAction(null);
+  }, [currentUser?.id]);
+
+  const openReportWithOwnerGate = (
+    report: ReportItem,
+    metricDetail: 'revenue' | 'profit' | 'discounts' | 'netprofit' | null = null
+  ) => {
+    const needsOwnerGate =
+      !canViewProfit &&
+      (PROFIT_REPORT_IDS.has(report.id) || metricDetail === 'profit' || metricDetail === 'netprofit');
+    if (needsOwnerGate) {
+      setPendingOwnerProfitAction({ type: 'report', report, metricDetail });
+      return;
+    }
+    setSelectedReport(report);
+    setModalSearchQuery('');
+    setReportFilterTag('all');
+    setSelectedMetricDetail(metricDetail);
+    setMetricDrillSearch('');
+    setMetricPaymentFilter('all');
+    setExpandedMetricTxId(null);
+  };
+
+  const openMetricDetailWithOwnerGate = (
+    metric: 'revenue' | 'profit' | 'discounts' | 'netprofit'
+  ) => {
+    if (!canViewProfit && (metric === 'profit' || metric === 'netprofit')) {
+      setPendingOwnerProfitAction({ type: 'metric', metric });
+      return;
+    }
+    setSelectedMetricDetail(metric);
+    setExpandedMetricTxId(null);
+  };
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedReport, setSelectedReport] = useState<ReportItem | null>(null);
   const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
@@ -653,13 +703,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       for (const group of reportGroups) {
         const match = group.reports.find((r) => r.id === navIntent.reportId);
         if (match) {
-          setSelectedReport(match);
-          setModalSearchQuery('');
-          setReportFilterTag('all');
-          setSelectedMetricDetail(navIntent.metricDetail ?? null);
-          setMetricDrillSearch('');
-          setMetricPaymentFilter('all');
-          setExpandedMetricTxId(null);
+          openReportWithOwnerGate(match, navIntent.metricDetail ?? null);
           break;
         }
       }
@@ -1079,6 +1123,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const periodLabel = buildPeriodLabel();
       try {
         if (id === 'profit_loss') {
+          if (!canViewProfit) {
+            setPendingOwnerProfitAction({ type: 'unlock_only' });
+            return;
+          }
           exportProfitReportPDF(reportData.transactions, reportData.expenses, periodLabel, {
             enableTax: isTaxFeatureEnabled,
             taxRatePercent: shopFeatures.taxRatePercent,
@@ -1296,9 +1344,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             head: [['Metric', 'Value']],
             body: [
               ['Total Revenue', formatMoney(reportData.totalRev)],
-              ['Gross Profit', formatMoney(reportData.grossProfit)],
+              ...(canViewProfit ? [['Gross Profit', formatMoney(reportData.grossProfit)]] : []),
               ['Operating Expenses', formatMoney(reportData.totalExpenses)],
-              ['Net Profit', formatMoney(reportData.netProfit)],
+              ...(canViewProfit ? [['Net Profit', formatMoney(reportData.netProfit)]] : []),
               ['Transactions Count', String(reportData.txCount)],
             ],
           });
@@ -1418,12 +1466,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ),
         ];
       } else if (id.includes('item') || id.includes('stock') || id.includes('category')) {
-        csvRows = [
-          ['Item Name', 'SKU', 'Barcode', 'Category', 'Stock Qty', `Cost Price (${symbol})`, `Selling Price (${symbol})`].join(','),
-          ...reportData.products.map((p) =>
-            [esc(p.name), esc(p.sku), esc(p.barcode || ''), esc(p.category), p.stockQuantity, p.costPrice || 0, p.sellingPrice].join(',')
-          ),
-        ];
+        csvRows = canViewProfit
+          ? [
+              ['Item Name', 'SKU', 'QR / Barcode', 'Category', 'Stock Qty', `Cost Price (${symbol})`, `Selling Price (${symbol})`].join(','),
+              ...reportData.products.map((p) =>
+                [esc(p.name), esc(p.sku), esc(p.barcode || ''), esc(p.category), p.stockQuantity, p.costPrice || 0, p.sellingPrice].join(',')
+              ),
+            ]
+          : [
+              ['Item Name', 'SKU', 'QR / Barcode', 'Category', 'Stock Qty', `Selling Price (${symbol})`].join(','),
+              ...reportData.products.map((p) =>
+                [esc(p.name), esc(p.sku), esc(p.barcode || ''), esc(p.category), p.stockQuantity, p.sellingPrice].join(',')
+              ),
+            ];
       } else {
         csvRows = [
           ['Receipt #', 'Date', 'Customer', 'Payment Mode', `Grand Total (${symbol})`, `Paid (${symbol})`, `Balance (${symbol})`].join(','),
@@ -1452,7 +1507,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const id = selectedReport.id;
       const summaryLine =
         id === 'multi_branch_combined' && multiBranchReport
-          ? `Combined Sales: ${formatMoney(Number(multiBranchReport.totals.salesTotal || 0))}\nNet Profit: ${formatMoney(Number(multiBranchReport.totals.netProfit || 0))}\nBranches: ${multiBranchReport.branches.length}`
+          ? canViewProfit
+            ? `Combined Sales: ${formatMoney(Number(multiBranchReport.totals.salesTotal || 0))}\nNet Profit: ${formatMoney(Number(multiBranchReport.totals.netProfit || 0))}\nBranches: ${multiBranchReport.branches.length}`
+            : `Combined Sales: ${formatMoney(Number(multiBranchReport.totals.salesTotal || 0))}\nBranches: ${multiBranchReport.branches.length}`
           : id === 'orders_report'
           ? `Online Orders: ${reportData.filteredOnlineOrders.length}\nSupplier POs/Bills: ${reportData.filteredPurchases.length}`
           : id.includes('loan')
@@ -1466,7 +1523,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           : id === 'purchase_report'
           ? `Total Purchases: ${formatMoney(reportData.purchasesByDate.reduce((s, p) => s + p.totalCost, 0))}`
           : id === 'profit_loss'
-          ? `Revenue: ${formatMoney(reportData.totalRev)}\nGross Profit: ${formatMoney(reportData.grossProfit)}\nExpenses: ${formatMoney(reportData.totalExpenses)}\nNet Profit: ${formatMoney(reportData.netProfit)}`
+          ? canViewProfit
+            ? `Revenue: ${formatMoney(reportData.totalRev)}\nGross Profit: ${formatMoney(reportData.grossProfit)}\nExpenses: ${formatMoney(reportData.totalExpenses)}\nNet Profit: ${formatMoney(reportData.netProfit)}`
+            : `Revenue: ${formatMoney(reportData.totalRev)}\nExpenses: ${formatMoney(reportData.totalExpenses)}`
           : `Revenue: ${formatMoney(reportData.totalRev)} (${reportData.txCount} receipts)`;
 
       const rawText = `📊 ${storeName || 'Rofani POS'} - ${selectedReport.title}\nPeriod: ${buildPeriodLabel()}\n${summaryLine}`;
@@ -1698,15 +1757,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           products={products}
           expenses={expenses}
           cashTransactions={cashTransactions}
+          canViewProfit={canViewProfit}
+          onRequestOwnerUnlock={() => setPendingOwnerProfitAction({ type: 'unlock_only' })}
           onDrillToReport={(reportId, preset, metricDetail) => {
             if (preset) setDatePreset(preset);
             for (const grp of reportGroups) {
               const found = grp.reports.find((r) => r.id === reportId);
               if (found) {
-                setSelectedReport(found);
-                setModalSearchQuery('');
-                setReportFilterTag('all');
-                setSelectedMetricDetail(metricDetail ?? null);
+                openReportWithOwnerGate(found, metricDetail ?? null);
                 break;
               }
             }
@@ -1727,35 +1785,41 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </h3>
 
               <div className="bg-slate-900 rounded-2xl shadow-sm border border-slate-800 overflow-hidden divide-y divide-slate-800">
-                {group.reports.map((report) => (
-                  <button
-                    key={report.id}
-                    onClick={() => {
-                      setSelectedReport(report);
-                      setModalSearchQuery('');
-                      setReportFilterTag('all');
-                    }}
-                    className="w-full text-left p-4 flex items-center justify-between hover:bg-slate-800/80 active:bg-slate-800 transition group cursor-pointer"
-                  >
-                    <div className="space-y-0.5 pr-4">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-slate-100 group-hover:text-blue-400 transition">
-                          {report.title}
-                        </span>
-                        <span className="text-[10px] font-bold text-blue-400 opacity-0 group-hover:opacity-100 transition bg-blue-950/80 px-2 py-0.5 rounded-md">
-                          Tap to View Specialized View &gt;
-                        </span>
+                {group.reports.map((report) => {
+                  const isLockedProfitReport = !canViewProfit && PROFIT_REPORT_IDS.has(report.id);
+                  return (
+                    <button
+                      key={report.id}
+                      onClick={() => openReportWithOwnerGate(report, null)}
+                      className="w-full text-left p-4 flex items-center justify-between hover:bg-slate-800/80 active:bg-slate-800 transition group cursor-pointer"
+                    >
+                      <div className="space-y-0.5 pr-4">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm text-slate-100 group-hover:text-blue-400 transition">
+                            {report.title}
+                          </span>
+                          {isLockedProfitReport ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-md">
+                              <Lock className="w-3 h-3" />
+                              <span>Owner PIN</span>
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-bold text-blue-400 opacity-0 group-hover:opacity-100 transition bg-blue-950/80 px-2 py-0.5 rounded-md">
+                              Tap to View Specialized View &gt;
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-400 leading-relaxed line-clamp-1">
+                          {report.description}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-400 leading-relaxed line-clamp-1">
-                        {report.description}
-                      </p>
-                    </div>
 
-                    <div className="w-7 h-7 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition shrink-0">
-                      <ChevronRight className="w-4 h-4" />
-                    </div>
-                  </button>
-                ))}
+                      <div className="w-7 h-7 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition shrink-0">
+                        {isLockedProfitReport ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <ChevronRight className="w-4 h-4" />}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ))
@@ -1944,10 +2008,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </div>
                       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
                         <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Combined Net Profit</p>
-                        <p className={`text-base sm:text-lg font-black font-mono mt-1 ${multiBranchReport.totals.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {formatMoney(Math.round(multiBranchReport.totals.netProfit))}
-                        </p>
-                        <p className="text-[10px] text-slate-400 mt-0.5">After COGS, expenses &amp; wages</p>
+                        {canViewProfit ? (
+                          <>
+                            <p className={`text-base sm:text-lg font-black font-mono mt-1 ${multiBranchReport.totals.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {formatMoney(Math.round(multiBranchReport.totals.netProfit))}
+                            </p>
+                            <p className="text-[10px] text-slate-400 mt-0.5">After COGS, expenses &amp; wages</p>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setPendingOwnerProfitAction({ type: 'unlock_only' })}
+                            className="mt-1 inline-flex items-center gap-1.5 text-xs font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Owner PIN Locked</span>
+                          </button>
+                        )}
                       </div>
                       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
                         <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Group Stock Valuation</p>
@@ -2029,9 +2106,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                 </div>
                                 <div>
                                   <p className="text-[10px] text-slate-400">Net Profit</p>
-                                  <p className={`font-mono font-bold ${branchSummary.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                    {formatMoney(Math.round(branchSummary.netProfit))}
-                                  </p>
+                                  {canViewProfit ? (
+                                    <p className={`font-mono font-bold ${branchSummary.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                      {formatMoney(Math.round(branchSummary.netProfit))}
+                                    </p>
+                                  ) : (
+                                    <p className="text-[11px] font-bold text-amber-300 inline-flex items-center gap-1">
+                                      <Lock className="w-3 h-3" />
+                                      <span>Locked</span>
+                                    </p>
+                                  )}
                                 </div>
                               </div>
 
@@ -2128,17 +2212,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedMetricDetail('profit')}
+                    onClick={() => openMetricDetailWithOwnerGate('profit')}
                     className="bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-emerald-500/50 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer group"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-400 font-semibold">Gross Profit</span>
                       <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400">
-                        <span>View</span>
-                        <ChevronRight className="w-3 h-3" />
+                        {canViewProfit ? (
+                          <>
+                            <span>View</span>
+                            <ChevronRight className="w-3 h-3" />
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3 h-3 text-amber-400" />
+                            <span className="text-amber-300">Owner PIN</span>
+                          </>
+                        )}
                       </span>
                     </div>
-                    <div className="text-base font-extrabold text-emerald-400 font-mono mt-0.5">{formatMoney(reportData.grossProfit)}</div>
+                    <div className={`text-base font-extrabold font-mono mt-0.5 ${canViewProfit ? 'text-emerald-400' : 'text-amber-300'}`}>
+                      {canViewProfit ? formatMoney(reportData.grossProfit) : 'Locked'}
+                    </div>
                   </button>
                 </div>
 
@@ -3063,17 +3158,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setSelectedMetricDetail('profit')}
+                    onClick={() => openMetricDetailWithOwnerGate('profit')}
                     className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs text-left"
                   >
                     <div className="text-[11px] text-slate-500 font-semibold flex items-center justify-between">
                       <span>Gross Profit</span>
-                      <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 font-bold group-hover:underline">View <ChevronRight className="w-3 h-3" /></span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 font-bold group-hover:underline">
+                        {canViewProfit ? (
+                          <>View <ChevronRight className="w-3 h-3" /></>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-amber-600"><Lock className="w-3 h-3" /> Owner PIN</span>
+                        )}
+                      </span>
                     </div>
-                    <div className="text-base font-extrabold text-emerald-600 font-mono">
-                      {formatMoney(reportData.grossProfit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <div className={`text-base font-extrabold font-mono ${canViewProfit ? 'text-emerald-600' : 'text-amber-600'}`}>
+                      {canViewProfit
+                        ? formatMoney(reportData.grossProfit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                        : 'Locked'}
                     </div>
-                    <div className="text-[10px] text-slate-400">COGS: {formatMoney(reportData.totalCogs)}</div>
+                    <div className="text-[10px] text-slate-400">
+                      {canViewProfit ? `COGS: ${formatMoney(reportData.totalCogs)}` : 'Tap to unlock with Store Owner PIN'}
+                    </div>
                   </button>
 
                   <button
@@ -3093,18 +3198,32 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setSelectedMetricDetail('netprofit')}
+                    onClick={() => openMetricDetailWithOwnerGate('netprofit')}
                     className="bg-slate-50 hover:bg-emerald-50/70 border border-slate-200 hover:border-emerald-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs text-left"
                   >
                     <div className="text-[11px] text-slate-500 font-semibold flex items-center justify-between">
                       <span>Net Profit</span>
-                      <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 font-bold group-hover:underline">View <ChevronRight className="w-3 h-3" /></span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 font-bold group-hover:underline">
+                        {canViewProfit ? (
+                          <>View <ChevronRight className="w-3 h-3" /></>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-amber-600"><Lock className="w-3 h-3" /> Owner PIN</span>
+                        )}
+                      </span>
                     </div>
-                    <div className={`text-base font-extrabold font-mono ${reportData.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                      {reportData.totalRev === 0 ? formatMoney(0, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : formatMoney(reportData.netProfit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <div className={`text-base font-extrabold font-mono ${!canViewProfit ? 'text-amber-600' : reportData.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {!canViewProfit
+                        ? 'Locked'
+                        : reportData.totalRev === 0
+                        ? formatMoney(0, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                        : formatMoney(reportData.netProfit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                     <div className="text-[10px] text-slate-400">
-                      {reportData.totalRev === 0 ? 'No sales recorded for this period' : 'After Expenses & Tax'}
+                      {!canViewProfit
+                        ? 'Restricted to Store Owner'
+                        : reportData.totalRev === 0
+                        ? 'No sales recorded for this period'
+                        : 'After Expenses & Tax'}
                     </div>
                   </button>
                 </div>
@@ -3305,7 +3424,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
               <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                 <div className="text-slate-500 font-semibold">Cost Price (COGS)</div>
-                <div className="text-sm font-bold text-slate-700 font-mono">{formatMoney(selectedProductAudit.costPrice || 0)}</div>
+                <div className="text-sm font-bold text-slate-700 font-mono">
+                  {canViewProfit ? formatMoney(selectedProductAudit.costPrice || 0) : 'Owner Only'}
+                </div>
               </div>
               <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                 <div className="text-slate-500 font-semibold">Current Stock Qty</div>
@@ -3313,7 +3434,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
               <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                 <div className="text-slate-500 font-semibold">Stock Valuation</div>
-                <div className="text-sm font-bold text-purple-600 font-mono">{formatMoney(selectedProductAudit.stockQuantity * (selectedProductAudit.costPrice || selectedProductAudit.sellingPrice))}</div>
+                <div className="text-sm font-bold text-purple-600 font-mono">
+                  {canViewProfit
+                    ? formatMoney(selectedProductAudit.stockQuantity * (selectedProductAudit.costPrice || selectedProductAudit.sellingPrice))
+                    : 'Owner Only'}
+                </div>
               </div>
             </div>
 
@@ -3517,7 +3642,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 w-full">
                 <div className="flex justify-between font-bold text-slate-300 border-b border-slate-800 pb-2">
                   <span>Item Description</span>
-                  <span>Qty × Price (Profit)</span>
+                  <span>{canViewProfit ? 'Qty × Price (Profit)' : 'Qty × Price'}</span>
                 </div>
                 {selectedTransactionDetail.items.map((item, idx) => {
                   const fallbackProd = products.find((p) => p.id === item.product?.id);
@@ -3531,16 +3656,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <div className="min-w-0">
                         <div className="font-bold text-white">{item.product?.name || 'Product'}</div>
                         <div className="text-[10px] text-slate-400 font-mono">
-                          SKU: {item.product?.sku || '-'} • Cost: {formatMoney(unitCost)}/ea
+                          SKU: {item.product?.sku || '-'}
+                          {canViewProfit ? ` • Cost: ${formatMoney(unitCost)}/ea` : ''}
                         </div>
                       </div>
                       <div className="font-mono text-right shrink-0">
                         <div className="text-slate-200">
                           {qty} × {formatMoney(unitPrice)} = <span className="font-bold text-blue-400">{formatMoney(lineTotal)}</span>
                         </div>
-                        <div className={`text-[10px] font-semibold ${lineProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          Profit: {formatMoney(lineProfit)}
-                        </div>
+                        {canViewProfit && (
+                          <div className={`text-[10px] font-semibold ${lineProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            Profit: {formatMoney(lineProfit)}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -3562,14 +3690,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <span className="font-bold text-amber-400">{formatMoney(selectedTransactionDetail.balanceDue)}</span>
                   </div>
                 )}
-                <div className="flex justify-between">
-                  <span className="text-slate-300">Estimated Cost (COGS):</span>
-                  <span className="font-bold text-rose-400">- {formatMoney(txCogs)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-300">Sale Profit:</span>
-                  <span className={`font-bold ${txProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{formatMoney(txProfit)}</span>
-                </div>
+                {canViewProfit && (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Estimated Cost (COGS):</span>
+                      <span className="font-bold text-rose-400">- {formatMoney(txCogs)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Sale Profit:</span>
+                      <span className={`font-bold ${txProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{formatMoney(txProfit)}</span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between border-t border-slate-700 pt-2 font-bold text-sm">
                   <span className="text-slate-200">Grand Total:</span>
                   <span className="text-blue-400">{formatMoney(selectedTransactionDetail.grandTotal)}</span>
@@ -3747,23 +3879,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     { id: 'netprofit', label: 'Net Profit' },
                     { id: 'discounts', label: 'Discounts' },
                   ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedMetricDetail(tab.id);
-                      setExpandedMetricTxId(null);
-                    }}
-                    className={`flex-1 min-w-[85px] px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                      selectedMetricDetail === tab.id
-                        ? 'bg-emerald-600 text-white shadow'
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+                ).map((tab) => {
+                  const lockedTab = !canViewProfit && (tab.id === 'profit' || tab.id === 'netprofit');
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => openMetricDetailWithOwnerGate(tab.id)}
+                      className={`flex-1 min-w-[85px] px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer inline-flex items-center justify-center gap-1 ${
+                        selectedMetricDetail === tab.id
+                          ? 'bg-emerald-600 text-white shadow'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      {lockedTab && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
               </div>
 
               {/* High-Contrast Primary Summary Card */}
@@ -3790,7 +3923,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     </div>
                   </>
                 )}
-                {selectedMetricDetail === 'profit' && (
+                {selectedMetricDetail === 'profit' && !canViewProfit && (
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 py-1">
+                    <div>
+                      <div className="text-sm font-bold text-amber-300 font-sans flex items-center gap-1.5">
+                        <Lock className="w-4 h-4 text-amber-400" />
+                        <span>Gross Profit Breakdown Locked</span>
+                      </div>
+                      <p className="text-xs text-slate-300 font-sans mt-0.5">
+                        Enter the Store Owner PIN to view COGS and profit margin details.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingOwnerProfitAction({ type: 'metric', metric: 'profit' })}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-sans font-bold text-xs cursor-pointer shrink-0"
+                    >
+                      Unlock with Owner PIN
+                    </button>
+                  </div>
+                )}
+                {selectedMetricDetail === 'profit' && canViewProfit && (
                   <>
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-slate-300 font-sans font-medium">Total Revenue:</span>
@@ -3831,7 +3984,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     </div>
                   </>
                 )}
-                {selectedMetricDetail === 'netprofit' && (
+                {selectedMetricDetail === 'netprofit' && !canViewProfit && (
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 py-1">
+                    <div>
+                      <div className="text-sm font-bold text-amber-300 font-sans flex items-center gap-1.5">
+                        <Lock className="w-4 h-4 text-amber-400" />
+                        <span>Net Profit Summary Locked</span>
+                      </div>
+                      <p className="text-xs text-slate-300 font-sans mt-0.5">
+                        Enter the Store Owner PIN to view Net Profit and operating margin breakdown.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingOwnerProfitAction({ type: 'metric', metric: 'netprofit' })}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-sans font-bold text-xs cursor-pointer shrink-0"
+                    >
+                      Unlock with Owner PIN
+                    </button>
+                  </div>
+                )}
+                {selectedMetricDetail === 'netprofit' && canViewProfit && (
                   <>
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-slate-300 font-sans font-medium">Gross Profit:</span>
@@ -3938,12 +4111,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                 </button>
                 <div className="col-span-2 sm:col-span-1 rounded-xl p-3 bg-slate-900 border border-slate-800">
-                  <div className="text-[11px] font-medium text-slate-400">Gross Margin %</div>
+                  <div className="text-[11px] font-medium text-slate-400">
+                    {canViewProfit ? 'Gross Margin %' : 'Items Sold'}
+                  </div>
                   <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
-                    {grossMarginPct.toFixed(1)}%{' '}
-                    <span className="text-[10px] text-slate-400 font-normal">
-                      • {totalItemsSold} qty
-                    </span>
+                    {canViewProfit ? (
+                      <>
+                        {grossMarginPct.toFixed(1)}%{' '}
+                        <span className="text-[10px] text-slate-400 font-normal">
+                          • {totalItemsSold} qty
+                        </span>
+                      </>
+                    ) : (
+                      <span>{totalItemsSold} qty</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -4077,13 +4258,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                 <div className="text-sm font-bold text-blue-400 tabular-nums">
                                   {canViewTotalSales ? formatMoney(txTotal) : 'Hidden'}
                                 </div>
-                                <div
-                                  className={`text-[11px] font-semibold tabular-nums ${
-                                    txProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                                  }`}
-                                >
-                                  Profit: {formatMoney(txProfit)} ({txMargin.toFixed(0)}%)
-                                </div>
+                                {canViewProfit && (
+                                  <div
+                                    className={`text-[11px] font-semibold tabular-nums ${
+                                      txProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                    }`}
+                                  >
+                                    Profit: {formatMoney(txProfit)} ({txMargin.toFixed(0)}%)
+                                  </div>
+                                )}
                               </div>
                               {isExpanded ? (
                                 <ChevronDown className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -4102,9 +4285,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                       <th className="py-1.5 pr-2">Item</th>
                                       <th className="py-1.5 px-2 text-right">Qty</th>
                                       <th className="py-1.5 px-2 text-right">Unit Price</th>
-                                      <th className="py-1.5 px-2 text-right">Cost (COGS)</th>
+                                      {canViewProfit && <th className="py-1.5 px-2 text-right">Cost (COGS)</th>}
                                       <th className="py-1.5 px-2 text-right">Total</th>
-                                      <th className="py-1.5 pl-2 text-right">Line Profit</th>
+                                      {canViewProfit && <th className="py-1.5 pl-2 text-right">Line Profit</th>}
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-slate-800/70">
@@ -4141,19 +4324,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                           <td className="py-2 px-2 text-right font-mono tabular-nums">
                                             {formatMoney(unitPrice)}
                                           </td>
-                                          <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-300">
-                                            {formatMoney(lineCost)}
-                                          </td>
+                                          {canViewProfit && (
+                                            <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-300">
+                                              {formatMoney(lineCost)}
+                                            </td>
+                                          )}
                                           <td className="py-2 px-2 text-right font-mono font-semibold text-blue-400 tabular-nums">
                                             {formatMoney(lineRevenue)}
                                           </td>
-                                          <td
-                                            className={`py-2 pl-2 text-right font-mono font-bold tabular-nums ${
-                                              lineProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                                            }`}
-                                          >
-                                            {formatMoney(lineProfit)}
-                                          </td>
+                                          {canViewProfit && (
+                                            <td
+                                              className={`py-2 pl-2 text-right font-mono font-bold tabular-nums ${
+                                                lineProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                              }`}
+                                            >
+                                              {formatMoney(lineProfit)}
+                                            </td>
+                                          )}
                                         </tr>
                                       );
                                     })}
@@ -4163,7 +4350,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
                               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800 text-[11px]">
                                 <div className="flex flex-wrap items-center gap-3 font-mono text-slate-300">
-                                  <span>COGS: {formatMoney(txCost)}</span>
+                                  {canViewProfit && <span>COGS: {formatMoney(txCost)}</span>}
                                   <span>Paid: {formatMoney(tx.amountPaid)}</span>
                                   {tx.cashierName && <span>Cashier: {tx.cashierName}</span>}
                                 </div>
@@ -5002,6 +5189,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           onClose={() => setReprintPreviewTx(null)}
         />
       )}
+
+      <OwnerPinPromptModal
+        isOpen={Boolean(pendingOwnerProfitAction)}
+        onClose={() => setPendingOwnerProfitAction(null)}
+        allUsers={allUsers}
+        masterPin={masterPin}
+        title="Store Owner PIN Required"
+        description="Enter the Store Owner PIN to view Gross/Net Profit, COGS, and margin reports."
+        onAuthorized={() => {
+          const action = pendingOwnerProfitAction;
+          setOwnerProfitUnlocked(true);
+          setPendingOwnerProfitAction(null);
+          if (!action) return;
+          if (action.type === 'report') {
+            setSelectedReport(action.report);
+            setModalSearchQuery('');
+            setReportFilterTag('all');
+            setSelectedMetricDetail(action.metricDetail ?? null);
+            setMetricDrillSearch('');
+            setMetricPaymentFilter('all');
+            setExpandedMetricTxId(null);
+          } else if (action.type === 'metric') {
+            setSelectedMetricDetail(action.metric);
+            setExpandedMetricTxId(null);
+          }
+        }}
+      />
     </div>
   );
 };

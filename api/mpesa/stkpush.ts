@@ -51,33 +51,36 @@ export default async function handler(req: any, res: any) {
     const checkoutRequestId = clientReqId || `ws_CO_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
     const merchantRequestId = `REQ_${Date.now()}`;
 
-    // Read keys from request body OR Vercel environment variables
+    // Read keys from request body OR server environment variables
     const consumerKey =
       clientConsumerKey ||
-      process.env.VITE_MPESA_CONSUMER_KEY ||
       process.env.MPESA_CONSUMER_KEY ||
       process.env.DARAJA_CONSUMER_KEY;
 
     const consumerSecret =
       clientConsumerSecret ||
-      process.env.VITE_MPESA_CONSUMER_SECRET ||
       process.env.MPESA_CONSUMER_SECRET ||
       process.env.DARAJA_CONSUMER_SECRET;
 
     const passkey =
       clientPasskey ||
-      process.env.VITE_MPESA_PASSKEY ||
       process.env.MPESA_PASSKEY ||
       process.env.DARAJA_PASSKEY;
 
     const shortcode =
       tillNumber ||
-      process.env.VITE_MPESA_TILL ||
       process.env.MPESA_SHORTCODE ||
       '1833804';
 
     // If live Daraja mode and keys are supplied, call Safaricom Daraja API
     if (consumerKey && consumerSecret) {
+      if (!passkey) {
+        res.status(400).json({
+          success: false,
+          error: 'Missing Daraja Passkey. Configure MPESA_PASSKEY in Vercel Environment Variables or M-PESA settings.',
+        });
+        return;
+      }
       try {
         const isProd = environment === 'production' || !consumerKey.toLowerCase().includes('sandbox');
         const baseUrl = isProd ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
@@ -110,7 +113,7 @@ export default async function handler(req: any, res: any) {
 
         const storeNumber = req.body.storeNumber || shortcode;
         const businessShortCode = (shortcodeType === 'till' && storeNumber ? storeNumber : shortcode).trim();
-        const effectivePasskey = passkey ? passkey.trim() : 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919';
+        const effectivePasskey = passkey.trim();
         const password = Buffer.from(`${businessShortCode}${effectivePasskey}${timestamp}`).toString('base64');
 
         // Callback URL (Safaricom requirement: Must be a public, valid HTTPS URL)

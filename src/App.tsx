@@ -12338,6 +12338,7 @@ export default function App() {
           currentTab={activeTab as TabKey}
           currentUser={currentUser}
           allUsers={allUsers}
+          masterPin={masterPin}
           onBack={navigateBack}
           onNavigateToAllowedTab={(tab) => {
             setActiveTab(tab);
@@ -12612,6 +12613,8 @@ export default function App() {
           cashTransactions={cashTransactions}
           financingFacilities={financingFacilities}
           currentUser={currentUser}
+          allUsers={allUsers}
+          masterPin={masterPin}
           products={products}
           customers={customers}
           suppliers={suppliers}
@@ -12639,6 +12642,8 @@ export default function App() {
           cashTransactions={cashTransactions}
           bankAccounts={bankAccounts}
           currentUser={currentUser}
+          allUsers={allUsers}
+          masterPin={masterPin}
           storeName={displayedStoreName}
           activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
           inPhoneFrame={deviceFormat === 'phone'}
@@ -12664,6 +12669,8 @@ export default function App() {
           purchaseOrders={purchaseOrders}
           cashTransactions={cashTransactions}
           currentUser={currentUser}
+          allUsers={allUsers}
+          masterPin={masterPin}
           storeName={displayedStoreName}
           activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
           inPhoneFrame={deviceFormat === 'phone'}
@@ -12936,6 +12943,7 @@ export default function App() {
           onLoadRecommendedCategories={(bt) => handleLoadRecommendedCategories(bt)}
           currentUser={currentUser}
           isShopOwner={isShopOwner}
+          isSuperAdmin={isSuperAdmin}
           storeProfile={activeBranchProfile || storeProfile}
           isClientDemoMode={isClientDemoMode}
           storeFeatures={storeProfile?.features}
@@ -13489,6 +13497,9 @@ export default function App() {
           firebaseUser={firebaseUser}
           activeStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
           activeStoreName={displayedStoreName}
+          isSuperAdmin={isSuperAdmin}
+          isShopOwner={isShopOwner}
+          currentUser={currentUser}
         />
 
         <SubscriptionPlansModal
@@ -13608,6 +13619,7 @@ export default function App() {
           onTransferStock={handleTransferStock}
           onUpdateTransferStatus={handleUpdateTransferStatus}
           isShopOwner={isShopOwner}
+          isSuperAdmin={isSuperAdmin}
         />
 
         {/* Category & Subcategory Management Modal (Phone Format Mode) */}
@@ -14167,7 +14179,7 @@ export default function App() {
                     </button>
                   )}
 
-                  {canCashMgmtTab && (
+                  {isShopOwner && (
                     <button
                       type="button"
                       onClick={() => {
@@ -14697,7 +14709,7 @@ export default function App() {
           <div className="print:hidden">
             <OfflineSyncBanner
               onTriggerSync={syncPendingQueueToCloud}
-              onOpenCloudSync={() => setShowCloudSyncModal(true)}
+              onOpenCloudSync={isShopOwner ? () => setShowCloudSyncModal(true) : undefined}
               conflictCount={syncConflicts.length}
               onOpenConflictAssistant={() => setIsConflictModalOpen(true)}
             />
@@ -14709,27 +14721,41 @@ export default function App() {
           <div className="bg-amber-500 text-slate-950 px-4 py-2 text-xs font-semibold flex items-center justify-between shadow-sm z-30 shrink-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="flex items-center gap-1 bg-slate-950 text-amber-300 px-2 py-0.5 rounded text-[11px] font-bold">
-                <AlertTriangle className="w-3.5 h-3.5" /> Quota Notice
+                <AlertTriangle className="w-3.5 h-3.5" /> {isSuperAdmin ? 'Quota Notice' : 'Offline Safe Mode'}
               </span>
               <span>
-                Firebase daily free read units limit reached (resets tomorrow at midnight UTC). <strong>POS is running safely in Offline Local Storage Mode</strong>.
+                {isSuperAdmin ? (
+                  <>
+                    Firebase daily free read units limit reached (resets tomorrow at midnight UTC). <strong>POS is running safely in Offline Local Storage Mode</strong>.
+                  </>
+                ) : (
+                  <>
+                    <strong>POS is running safely in Offline Local Storage Mode</strong>. All sales and stock updates remain saved on this device.
+                  </>
+                )}
               </span>
-              <a
-                href={FIREBASE_UPGRADE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline font-extrabold text-slate-950 hover:text-black ml-1 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>Upgrade in Firebase Console</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-              <span className="text-slate-950/60 font-normal">|</span>
-              <button
-                onClick={() => setShowCloudSyncModal(true)}
-                className="underline font-bold text-slate-950 hover:text-black cursor-pointer"
-              >
-                View Details
-              </button>
+              {isSuperAdmin && (
+                <a
+                  href={FIREBASE_UPGRADE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-extrabold text-slate-950 hover:text-black ml-1 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Upgrade in Firebase Console</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+              {isShopOwner && (
+                <>
+                  <span className="text-slate-950/60 font-normal">|</span>
+                  <button
+                    onClick={() => setShowCloudSyncModal(true)}
+                    className="underline font-bold text-slate-950 hover:text-black cursor-pointer"
+                  >
+                    View Details
+                  </button>
+                </>
+              )}
             </div>
             <button
               onClick={() => setShowQuotaBanner(false)}
@@ -15742,6 +15768,9 @@ export default function App() {
         firebaseUser={firebaseUser}
         activeStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
         activeStoreName={displayedStoreName}
+        isSuperAdmin={isSuperAdmin}
+        isShopOwner={isShopOwner}
+        currentUser={currentUser}
       />
 
       {/* Subscription Plans & M-Pesa Payment Modal */}
@@ -15809,6 +15838,7 @@ export default function App() {
         onTransferStock={handleTransferStock}
         onUpdateTransferStatus={handleUpdateTransferStatus}
         isShopOwner={isShopOwner}
+        isSuperAdmin={isSuperAdmin}
       />
 
       {/* Restock & Sales History Audit Modal */}

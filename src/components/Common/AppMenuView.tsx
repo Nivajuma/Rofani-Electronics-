@@ -905,6 +905,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                   </button>
 
+                  {isShopOwner && (
                   <button
                     type="button"
                     onClick={() => onSelectTab('bankaccounts')}
@@ -923,6 +924,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                       <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                     </div>
                   </button>
+                  )}
 
                   <button
                     type="button"

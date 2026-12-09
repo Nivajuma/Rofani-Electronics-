@@ -154,6 +154,7 @@ interface SettingsDashboardViewProps {
   ) => { addedCategoriesCount: number; addedSubcategoriesCount: number } | void;
   currentUser?: User;
   isShopOwner?: boolean;
+  isSuperAdmin?: boolean;
   storeProfile?: StoreSubscriptionProfile | null;
   confirmedBackupEmail?: string;
   onConfirmBackupEmail?: (email: string, autoBackupEnabled?: boolean) => Promise<void> | void;
@@ -446,6 +447,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   onLoadRecommendedCategories,
   currentUser,
   isShopOwner,
+  isSuperAdmin = false,
   storeProfile,
   confirmedBackupEmail,
   onConfirmBackupEmail,
@@ -2432,7 +2434,9 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                   )}
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Connected Firestore Database ID, Live Sync, Phone/Email Backups, Restore &amp; Store Reset
+                  {isSuperAdmin
+                    ? 'Connected Firestore Database ID, Live Sync, Phone/Email Backups, Restore & Store Reset'
+                    : 'Live Sync, Phone/Email Backups, Restore & Store Reset'}
                 </p>
               </div>
             </div>

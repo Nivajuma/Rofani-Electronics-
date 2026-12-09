@@ -180,6 +180,7 @@ interface DataManagementViewProps {
   ) => { addedCategoriesCount: number; addedSubcategoriesCount: number } | void;
   currentUser?: User;
   isShopOwner?: boolean;
+  isSuperAdmin?: boolean;
   storeProfile?: StoreSubscriptionProfile | null;
   isClientDemoMode?: boolean;
   storeFeatures?: ShopFeaturesConfig;
@@ -270,6 +271,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onLoadRecommendedCategories,
   currentUser,
   isShopOwner,
+  isSuperAdmin = false,
   storeProfile = null,
   isClientDemoMode = false,
   storeFeatures,
@@ -1120,12 +1122,14 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             <p className="text-xs text-sky-200 mt-1 max-w-2xl">
               All inventory, prices, sales, and stock counts automatically sync in real-time across every worker&apos;s phone or computer. Share the app URL or QR code with staff to keep everyone in sync.
             </p>
-            <div className="mt-2 inline-flex flex-wrap items-center gap-2 bg-slate-950/60 border border-sky-400/25 rounded-xl px-2.5 py-1 text-[10px] font-mono text-sky-200">
-              <Database className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span>Project: <strong className="text-white">{firebaseConfig.projectId || MANAGED_FIREBASE_PROJECT_ID}</strong></span>
-              <span className="text-slate-500">|</span>
-              <span>Database ID: <strong className="text-emerald-300 select-all">{firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID}</strong></span>
-            </div>
+            {isSuperAdmin && (
+              <div className="mt-2 inline-flex flex-wrap items-center gap-2 bg-slate-950/60 border border-sky-400/25 rounded-xl px-2.5 py-1 text-[10px] font-mono text-sky-200">
+                <Database className="w-3 h-3 text-emerald-400 shrink-0" />
+                <span>Project: <strong className="text-white">{firebaseConfig.projectId || MANAGED_FIREBASE_PROJECT_ID}</strong></span>
+                <span className="text-slate-500">|</span>
+                <span>Database ID: <strong className="text-emerald-300 select-all">{firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID}</strong></span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1541,30 +1545,32 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            id="btn-download-backup-phone"
-            data-feedback="backup"
-            disabled={isExportBusy}
-            aria-busy={isActionActive('backup-json')}
-            onClick={handleExportFullDatabaseJSON}
-            className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-60 text-white p-4 rounded-xl border border-emerald-400/50 shadow-lg shadow-emerald-950/50 transition text-left space-y-1.5 cursor-pointer disabled:cursor-not-allowed group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="p-2 rounded-lg bg-white/15">
-                <Download className="w-5 h-5 text-white group-hover:translate-y-0.5 transition" />
+          {canManageShop && (
+            <button
+              type="button"
+              id="btn-download-backup-phone"
+              data-feedback="backup"
+              disabled={isExportBusy}
+              aria-busy={isActionActive('backup-json')}
+              onClick={handleExportFullDatabaseJSON}
+              className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-60 text-white p-4 rounded-xl border border-emerald-400/50 shadow-lg shadow-emerald-950/50 transition text-left space-y-1.5 cursor-pointer disabled:cursor-not-allowed group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="p-2 rounded-lg bg-white/15">
+                  <Download className="w-5 h-5 text-white group-hover:translate-y-0.5 transition" />
+                </div>
+                <span className="text-[10px] font-black font-mono bg-slate-950/40 px-2 py-0.5 rounded-full text-emerald-100">
+                  .JSON FILE
+                </span>
               </div>
-              <span className="text-[10px] font-black font-mono bg-slate-950/40 px-2 py-0.5 rounded-full text-emerald-100">
-                .JSON FILE
-              </span>
-            </div>
-            <div className="font-extrabold text-sm text-white">
-              {isActionActive('backup-json') ? <DownProgressLabel text="JSON..." /> : 'Backup to Phone'}
-            </div>
-            <div className="text-[11px] text-emerald-100/90">
-              Save complete store backup directly to Downloads (~{estimatedStorageKb} KB)
-            </div>
-          </button>
+              <div className="font-extrabold text-sm text-white">
+                {isActionActive('backup-json') ? <DownProgressLabel text="JSON..." /> : 'Backup to Phone'}
+              </div>
+              <div className="text-[11px] text-emerald-100/90">
+                Save complete store backup directly to Downloads (~{estimatedStorageKb} KB)
+              </div>
+            </button>
+          )}
 
           {canManageShop && (
             <button
@@ -2011,11 +2017,15 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             }
           }, 80);
         }}
-        onExportFullBackup={handleExportFullDatabaseJSON}
-        onOpenEmailBackup={() => {
-          setShareFeedback(null);
-          setShowShareEmailModal(true);
-        }}
+        onExportFullBackup={canManageShop ? handleExportFullDatabaseJSON : undefined}
+        onOpenEmailBackup={
+          canManageShop
+            ? () => {
+                setShareFeedback(null);
+                setShowShareEmailModal(true);
+              }
+            : undefined
+        }
         storeKraPin={kraPin}
         onUpdateStoreKraPin={async (nextPin) => {
           const cleanPin = nextPin.trim().toUpperCase();
@@ -2068,6 +2078,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         onLoadRecommendedCategories={onLoadRecommendedCategories}
         currentUser={currentUser}
         isShopOwner={canManageShop}
+        isSuperAdmin={isSuperAdmin}
         storeProfile={storeProfile}
         confirmedBackupEmail={confirmedBackupEmail}
         onConfirmBackupEmail={onConfirmBackupEmail}
@@ -2078,7 +2089,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         stockAuditsCount={stockAuditsCount}
         badStockCount={badStockCount}
         cameraPermissionsSlot={<CameraPermissionsCard />}
-        dataSyncSection={dataSyncSectionContent}
+        dataSyncSection={canManageShop ? dataSyncSectionContent : undefined}
         dataSyncSectionBadge={`${totalDbRecords} Records`}
         openDataSectionSignal={openDataSectionSignal}
       />

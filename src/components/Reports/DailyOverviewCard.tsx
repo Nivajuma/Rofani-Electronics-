@@ -19,6 +19,7 @@ import {
   AlertTriangle,
   PackageX,
   Wallet,
+  Lock,
 } from 'lucide-react';
 import { Transaction, Product, Expense, CashTransaction } from '../../types';
 import { useCurrency } from '../../utils/currency';
@@ -45,6 +46,8 @@ interface DailyOverviewCardProps {
   ) => void;
   onNavigateToInventory?: (filter: 'all' | 'low_stock' | 'out_of_stock') => void;
   onOpenCashInHand?: () => void;
+  canViewProfit?: boolean;
+  onRequestOwnerUnlock?: () => void;
 }
 
 interface DailyTrendPoint {
@@ -76,6 +79,8 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
   onDrillToReport,
   onNavigateToInventory,
   onOpenCashInHand,
+  canViewProfit = true,
+  onRequestOwnerUnlock,
 }) => {
   const { symbol, formatMoney } = useCurrency();
   const [trendWindowDays, setTrendWindowDays] = useState<7 | 14 | 30>(14);
@@ -248,16 +253,29 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
 
   const handleExportOverviewCsv = () =>
     runLockedAction('excel', () => {
-      const headers = ['Date', 'Label', `Sales (${symbol})`, `Net Profit (${symbol})`, 'Transactions', 'Units Sold', 'Turnover Rate'];
-      const rows = analytics.dailyTrendData.map((pt) => [
-        pt.dateKey,
-        pt.dateLabel,
-        Number(pt.sales || 0).toFixed(2),
-        Number(pt.netProfit || 0).toFixed(2),
-        Number(pt.txCount || 0),
-        Number(pt.units || 0),
-        `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
-      ]);
+      const headers = canViewProfit
+        ? ['Date', 'Label', `Sales (${symbol})`, `Net Profit (${symbol})`, 'Transactions', 'Units Sold', 'Turnover Rate']
+        : ['Date', 'Label', `Sales (${symbol})`, 'Transactions', 'Units Sold', 'Turnover Rate'];
+      const rows = analytics.dailyTrendData.map((pt) =>
+        canViewProfit
+          ? [
+              pt.dateKey,
+              pt.dateLabel,
+              Number(pt.sales || 0).toFixed(2),
+              Number(pt.netProfit || 0).toFixed(2),
+              Number(pt.txCount || 0),
+              Number(pt.units || 0),
+              `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
+            ]
+          : [
+              pt.dateKey,
+              pt.dateLabel,
+              Number(pt.sales || 0).toFixed(2),
+              Number(pt.txCount || 0),
+              Number(pt.units || 0),
+              `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
+            ]
+      );
       const csv = [headers, ...rows]
         .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
         .join('\n');
@@ -272,27 +290,47 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       doc.setTextColor(255, 255, 255);
       doc.setFontSize(14);
       doc.setFont('helvetica', 'bold');
-      doc.text(`DAILY OVERVIEW & PROFIT SUMMARY (${trendWindowDays}D)`, 14, 12);
+      doc.text(
+        canViewProfit
+          ? `DAILY OVERVIEW & PROFIT SUMMARY (${trendWindowDays}D)`
+          : `DAILY OVERVIEW SUMMARY (${trendWindowDays}D)`,
+        14,
+        12
+      );
       doc.setFontSize(9);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(203, 213, 225);
       doc.text(
-        `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} | Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))} | Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`,
+        canViewProfit
+          ? `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} | Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))} | Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`
+          : `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} | Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`,
         14,
         20
       );
 
       autoTable(doc, {
         startY: 32,
-        head: [['Date', 'Sales', 'Net Profit', 'Receipts', 'Units', 'Turnover %']],
-        body: analytics.dailyTrendData.map((pt) => [
-          pt.dateKey,
-          formatMoney(Number(pt.sales || 0)),
-          formatMoney(Number(pt.netProfit || 0)),
-          String(Number(pt.txCount || 0)),
-          String(Number(pt.units || 0)),
-          `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
-        ]),
+        head: canViewProfit
+          ? [['Date', 'Sales', 'Net Profit', 'Receipts', 'Units', 'Turnover %']]
+          : [['Date', 'Sales', 'Receipts', 'Units', 'Turnover %']],
+        body: analytics.dailyTrendData.map((pt) =>
+          canViewProfit
+            ? [
+                pt.dateKey,
+                formatMoney(Number(pt.sales || 0)),
+                formatMoney(Number(pt.netProfit || 0)),
+                String(Number(pt.txCount || 0)),
+                String(Number(pt.units || 0)),
+                `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
+              ]
+            : [
+                pt.dateKey,
+                formatMoney(Number(pt.sales || 0)),
+                String(Number(pt.txCount || 0)),
+                String(Number(pt.units || 0)),
+                `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
+              ]
+        ),
         theme: 'striped',
         headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
         styles: { fontSize: 8, cellPadding: 2.5 },
@@ -302,7 +340,10 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
 
   const handleShareOverview = () =>
     runLockedAction('share', async () => {
-      const text = `*Daily Overview (${analytics.formattedDate})*\nToday Sales: ${formatMoney(Number(analytics.todaySales || 0))} (${analytics.todayTxCount} receipts)\nToday Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))}\nToday Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}\n${trendWindowDays}-Day Total Sales: ${formatMoney(Number(analytics.periodTotalSales || 0))}`;
+      const profitLine = canViewProfit
+        ? `\nToday Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))}`
+        : '';
+      const text = `*Daily Overview (${analytics.formattedDate})*\nToday Sales: ${formatMoney(Number(analytics.todaySales || 0))} (${analytics.todayTxCount} receipts)${profitLine}\nToday Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}\n${trendWindowDays}-Day Total Sales: ${formatMoney(Number(analytics.periodTotalSales || 0))}`;
       await triggerNativeOrWhatsAppShare({
         title: `Daily Overview - ${analytics.formattedDate}`,
         text,
@@ -448,102 +489,137 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           </div>
         </button>
 
-        {/* 2. Day's Net Profit */}
-        <button
-          type="button"
-          onClick={() => onDrillToReport?.('profit_loss', 'today', 'netprofit')}
-          className="bg-slate-950/80 hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 text-left transition active:scale-[0.99] cursor-pointer group"
-        >
-          <div className="flex items-start justify-between gap-2 w-full">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Net Profit (Today)
-              </p>
-              <p
-                className={`text-lg sm:text-xl font-extrabold tabular-nums mt-0.5 ${
+        {/* 2. Day's Net Profit (Gated behind Store Owner PIN for non-privileged roles) */}
+        {canViewProfit ? (
+          <button
+            type="button"
+            onClick={() => onDrillToReport?.('profit_loss', 'today', 'netprofit')}
+            className="bg-slate-950/80 hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 text-left transition active:scale-[0.99] cursor-pointer group"
+          >
+            <div className="flex items-start justify-between gap-2 w-full">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Net Profit (Today)
+                </p>
+                <p
+                  className={`text-lg sm:text-xl font-extrabold tabular-nums mt-0.5 ${
+                    profitIsNegative ? 'text-rose-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {profitIsNegative ? '-' : ''}{formatMoney(Math.abs(Math.round(analytics.todayNetProfit)))}
+                </p>
+              </div>
+              <div className="flex flex-col items-end gap-1 shrink-0">
+                <div
+                  className={`p-2 rounded-lg border ${
+                    profitIsNegative
+                      ? 'bg-rose-500/10 border-rose-500/20 text-rose-400'
+                      : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                  }`}
+                >
+                  <TrendingUp className="w-4 h-4" />
+                </div>
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400 group-hover:text-emerald-300">
+                  <span>View</span>
+                  <ChevronRight className="w-3 h-3" />
+                </span>
+              </div>
+            </div>
+
+            <div className="h-14 w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart
+                  data={analytics.dailyTrendData}
+                  margin={{ top: 4, right: 2, left: 2, bottom: 2 }}
+                >
+                  <defs>
+                    <linearGradient id="daily-overview-profit-grad" x1="0" y1="0" x2="0" y2="1">
+                      <stop
+                        offset="5%"
+                        stopColor={profitIsNegative ? '#fb7185' : '#34d399'}
+                        stopOpacity={0.45}
+                      />
+                      <stop
+                        offset="95%"
+                        stopColor={profitIsNegative ? '#fb7185' : '#34d399'}
+                        stopOpacity={0.02}
+                      />
+                    </linearGradient>
+                  </defs>
+                  <XAxis dataKey="dateLabel" hide />
+                  <YAxis hide domain={['auto', 'auto']} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0f172a',
+                      borderColor: '#334155',
+                      borderRadius: '0.5rem',
+                      fontSize: '11px',
+                      color: '#f8fafc',
+                      padding: '6px 8px',
+                    }}
+                    labelStyle={{ color: '#94a3b8', fontWeight: 600 }}
+                    formatter={(value: any) => [
+                      formatMoney(Number(value || 0)),
+                      'Daily Net Profit',
+                    ]}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="netProfit"
+                    stroke={profitIsNegative ? '#fb7185' : '#34d399'}
+                    strokeWidth={2}
+                    fill="url(#daily-overview-profit-grad)"
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+              <span>After COGS, exp &amp; 1.5% TOT</span>
+              <span
+                className={`font-semibold tabular-nums ${
                   profitIsNegative ? 'text-rose-400' : 'text-emerald-400'
                 }`}
               >
-                {profitIsNegative ? '-' : ''}{formatMoney(Math.abs(Math.round(analytics.todayNetProfit)))}
-              </p>
+                {analytics.netMarginPct.toFixed(1)}% margin
+              </span>
             </div>
-            <div className="flex flex-col items-end gap-1 shrink-0">
-              <div
-                className={`p-2 rounded-lg border ${
-                  profitIsNegative
-                    ? 'bg-rose-500/10 border-rose-500/20 text-rose-400'
-                    : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
-                }`}
-              >
-                <TrendingUp className="w-4 h-4" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onRequestOwnerUnlock?.()}
+            className="bg-slate-950/80 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/50 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 text-left transition active:scale-[0.99] cursor-pointer group"
+          >
+            <div className="flex items-start justify-between gap-2 w-full">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Net Profit (Today)
+                </p>
+                <p className="text-base sm:text-lg font-extrabold text-amber-300 mt-1 flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Owner PIN Locked</span>
+                </p>
               </div>
-              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400 group-hover:text-emerald-300">
-                <span>View</span>
+              <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-400 shrink-0">
+                <Lock className="w-4 h-4" />
+              </div>
+            </div>
+
+            <div className="h-14 w-full rounded-lg bg-slate-900/70 border border-slate-800/80 flex items-center justify-center text-[11px] text-slate-400 px-3 text-center">
+              Tap to unlock profit &amp; margin analytics with Store Owner PIN
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-amber-400 font-semibold pt-1 border-t border-slate-800/80">
+              <span>Restricted to Store Owner</span>
+              <span className="inline-flex items-center gap-0.5">
+                <span>Unlock</span>
                 <ChevronRight className="w-3 h-3" />
               </span>
             </div>
-          </div>
-
-          <div className="h-14 w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={analytics.dailyTrendData}
-                margin={{ top: 4, right: 2, left: 2, bottom: 2 }}
-              >
-                <defs>
-                  <linearGradient id="daily-overview-profit-grad" x1="0" y1="0" x2="0" y2="1">
-                    <stop
-                      offset="5%"
-                      stopColor={profitIsNegative ? '#fb7185' : '#34d399'}
-                      stopOpacity={0.45}
-                    />
-                    <stop
-                      offset="95%"
-                      stopColor={profitIsNegative ? '#fb7185' : '#34d399'}
-                      stopOpacity={0.02}
-                    />
-                  </linearGradient>
-                </defs>
-                <XAxis dataKey="dateLabel" hide />
-                <YAxis hide domain={['auto', 'auto']} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    borderColor: '#334155',
-                    borderRadius: '0.5rem',
-                    fontSize: '11px',
-                    color: '#f8fafc',
-                    padding: '6px 8px',
-                  }}
-                  labelStyle={{ color: '#94a3b8', fontWeight: 600 }}
-                  formatter={(value: any) => [
-                    formatMoney(Number(value || 0)),
-                    'Daily Net Profit',
-                  ]}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="netProfit"
-                  stroke={profitIsNegative ? '#fb7185' : '#34d399'}
-                  strokeWidth={2}
-                  fill="url(#daily-overview-profit-grad)"
-                  isAnimationActive={false}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-
-          <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
-            <span>After COGS, exp &amp; 1.5% TOT</span>
-            <span
-              className={`font-semibold tabular-nums ${
-                profitIsNegative ? 'text-rose-400' : 'text-emerald-400'
-              }`}
-            >
-              {analytics.netMarginPct.toFixed(1)}% margin
-            </span>
-          </div>
-        </button>
+          </button>
+        )}
 
         {/* 3. Inventory Turnover Rate */}
         <button
@@ -616,7 +692,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           </div>
 
           <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80 w-full">
-            <span>COGS / Stock Cost Value</span>
+            <span>{canViewProfit ? 'COGS / Stock Cost Value' : 'Units Sold / Stock On Hand'}</span>
             <span className="font-semibold text-slate-300 tabular-nums">
               {analytics.todayUnitsSold} / {analytics.totalStockUnits} units
             </span>

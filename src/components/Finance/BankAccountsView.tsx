@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Landmark,
+  Lock,
   Pencil,
   Plus,
   Search,
@@ -30,6 +31,8 @@ import {
   BankAccountMovement,
   computeBankAccountsSummary,
 } from '../../utils/bankAccounts';
+import { isShopOwnerRole } from '../../utils/permissions';
+import { OwnerPinPromptModal } from '../Auth/OwnerPinPromptModal';
 
 interface BankAccountsViewProps {
   bankAccounts: BankAccount[];
@@ -38,6 +41,8 @@ interface BankAccountsViewProps {
   purchaseOrders?: PurchaseOrder[];
   cashTransactions: CashTransaction[];
   currentUser: User;
+  allUsers?: User[];
+  masterPin?: string;
   storeName?: string;
   activeStoreId?: string;
   inPhoneFrame?: boolean;
@@ -106,6 +111,8 @@ export const BankAccountsView: React.FC<BankAccountsViewProps> = ({
   purchaseOrders = [],
   cashTransactions,
   currentUser,
+  allUsers = [],
+  masterPin,
   storeName,
   activeStoreId,
   inPhoneFrame = false,
@@ -118,6 +125,9 @@ export const BankAccountsView: React.FC<BankAccountsViewProps> = ({
   onOpenCashInHand,
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const [ownerUnlocked, setOwnerUnlocked] = useState(false);
+  const [showOwnerPinModal, setShowOwnerPinModal] = useState(false);
+  const hasOwnerBankAccess = isShopOwnerRole(currentUser) || ownerUnlocked;
 
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [accountSearchQuery, setAccountSearchQuery] = useState('');
@@ -537,7 +547,52 @@ export const BankAccountsView: React.FC<BankAccountsViewProps> = ({
       )}
 
       {/* Main Content */}
-      {selectedSummary ? (
+      {!hasOwnerBankAccess ? (
+        <div className="flex-1 w-full max-w-md mx-auto px-4 py-12 flex items-center justify-center">
+          <div className="w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+              <Lock className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-base font-extrabold text-white">Bank Accounts Locked</h2>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Store bank balances, Paybill/Till accounts, and bank transfers require the Store Owner PIN.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowOwnerPinModal(true)}
+                className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Unlock with Store Owner PIN</span>
+              </button>
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer transition"
+                >
+                  Go Back
+                </button>
+              )}
+            </div>
+          </div>
+          <OwnerPinPromptModal
+            isOpen={showOwnerPinModal}
+            onClose={() => setShowOwnerPinModal(false)}
+            allUsers={allUsers}
+            masterPin={masterPin}
+            title="Unlock Bank Accounts"
+            description="Enter the Store Owner PIN to access store bank accounts and transfers."
+            onAuthorized={() => {
+              setOwnerUnlocked(true);
+              setShowOwnerPinModal(false);
+            }}
+          />
+        </div>
+      ) : selectedSummary ? (
         /* ========================================================= */
         /* SELECTED BANK ACCOUNT DRILL-DOWN LEDGER                    */
         /* ========================================================= */
@@ -1117,7 +1172,7 @@ export const BankAccountsView: React.FC<BankAccountsViewProps> = ({
       )}
 
       {/* Centered + Add Bank Pill Button Above Bottom Navigation Bar */}
-      {!selectedSummary && (
+      {hasOwnerBankAccess && !selectedSummary && (
         <div
           className={`sticky z-30 mt-auto px-4 pb-3 flex justify-center pointer-events-none ${
             inPhoneFrame ? 'bottom-[70px]' : 'bottom-[72px] lg:bottom-5'

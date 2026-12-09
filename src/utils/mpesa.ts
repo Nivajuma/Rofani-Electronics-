@@ -56,9 +56,9 @@ export const DEFAULT_MPESA_CONFIG: MpesaConfig = {
   storeNumber: env.VITE_MPESA_STORE_NUMBER || '1365369',
   shortcodeType: (env.VITE_MPESA_SHORTCODE_TYPE as any) || 'till',
   storeDisplayName: env.VITE_STORE_NAME || 'Rofani POS',
-  passkey: env.VITE_MPESA_PASSKEY || env.VITE_DARAJA_PASSKEY || 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919',
-  consumerKey: env.VITE_MPESA_CONSUMER_KEY || env.VITE_DARAJA_CONSUMER_KEY || env.MPESA_CONSUMER_KEY || '',
-  consumerSecret: env.VITE_MPESA_CONSUMER_SECRET || env.VITE_DARAJA_CONSUMER_SECRET || env.MPESA_CONSUMER_SECRET || '',
+  passkey: '',
+  consumerKey: '',
+  consumerSecret: '',
   environment: (env.VITE_MPESA_ENV as any) || 'production',
   mode: (env.VITE_MPESA_MODE as any) || 'live_daraja',
   autoSimulatePinDelaySeconds: 4,
@@ -219,9 +219,9 @@ export const requestMpesaStkPush = async (
         tillNumber: config.shortcode,
         storeNumber: config.storeNumber || config.shortcode,
         shortcodeType: config.shortcodeType,
-        consumerKey: config.consumerKey,
-        consumerSecret: config.consumerSecret,
-        passkey: config.passkey,
+        ...(config.consumerKey?.trim() ? { consumerKey: config.consumerKey.trim() } : {}),
+        ...(config.consumerSecret?.trim() ? { consumerSecret: config.consumerSecret.trim() } : {}),
+        ...(config.passkey?.trim() ? { passkey: config.passkey.trim() } : {}),
         checkoutRequestId,
         merchantRequestId,
         mode: config.mode,
@@ -275,26 +275,24 @@ export const queryMpesaStkStatus = async (
 ): Promise<StkStatusResponse | null> => {
   if (!checkoutRequestId) return null;
   const currentConfig = config || loadMpesaConfig();
-  const queryParams = new URLSearchParams({
-    checkoutRequestId,
-    consumerKey: currentConfig.consumerKey || '',
-    consumerSecret: currentConfig.consumerSecret || '',
-    passkey: currentConfig.passkey || '',
-    storeNumber: currentConfig.storeNumber || currentConfig.shortcode || '1365369',
-    tillNumber: currentConfig.shortcode || '1833804',
-    shortcodeType: currentConfig.shortcodeType || 'till',
-    environment: currentConfig.environment || 'production',
-    mode: currentConfig.mode || 'live_daraja',
-    amount: amount ? String(amount) : '',
-  });
 
   try {
-    // Try primary path /api/mpesa/query/:checkoutRequestId with query parameters
-    let res = await fetch(`/api/mpesa/query/${encodeURIComponent(checkoutRequestId)}?${queryParams.toString()}`);
-    if (!res.ok && res.status === 404) {
-      // Fallback for serverless query route
-      res = await fetch(`/api/mpesa/query?${queryParams.toString()}`);
-    }
+    const res = await fetch('/api/mpesa/query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        checkoutRequestId,
+        ...(currentConfig.consumerKey?.trim() ? { consumerKey: currentConfig.consumerKey.trim() } : {}),
+        ...(currentConfig.consumerSecret?.trim() ? { consumerSecret: currentConfig.consumerSecret.trim() } : {}),
+        ...(currentConfig.passkey?.trim() ? { passkey: currentConfig.passkey.trim() } : {}),
+        storeNumber: currentConfig.storeNumber || currentConfig.shortcode || '1365369',
+        tillNumber: currentConfig.shortcode || '1833804',
+        shortcodeType: currentConfig.shortcodeType || 'till',
+        environment: currentConfig.environment || 'production',
+        mode: currentConfig.mode || 'live_daraja',
+        amount: amount ? String(amount) : '',
+      }),
+    });
     if (res.ok) {
       const data = await res.json();
       return data;

@@ -1,22 +1,28 @@
 import React, { useState } from 'react';
 import { ShieldAlert, Lock, ArrowLeft, KeyRound, CheckCircle2, User as UserIcon } from 'lucide-react';
 import { User } from '../../types';
-import { TabKey, TAB_LABELS, getRoleBadgeStyle } from '../../utils/permissions';
+import { TabKey, TAB_LABELS, getRoleBadgeStyle, isShopOwnerRole, verifyStoreOwnerPin } from '../../utils/permissions';
 
 interface AccessRestrictedViewProps {
   currentTab: TabKey;
   currentUser: User;
   allUsers: User[];
+  masterPin?: string;
+  ownerOnly?: boolean;
   onNavigateToAllowedTab: (tab: TabKey) => void;
   onTemporaryUnlock?: (authorizedBy: User) => void;
   onSwitchUser?: (authorizedUser: User) => void;
   onBack?: () => void;
 }
 
+const OWNER_ONLY_TABS: TabKey[] = ['bankaccounts', 'settings', 'cashinhand', 'cashmanagement', 'reports'];
+
 export const AccessRestrictedView: React.FC<AccessRestrictedViewProps> = ({
   currentTab,
   currentUser,
   allUsers,
+  masterPin,
+  ownerOnly,
   onNavigateToAllowedTab,
   onTemporaryUnlock,
   onSwitchUser,
@@ -27,31 +33,56 @@ export const AccessRestrictedView: React.FC<AccessRestrictedViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Eligible supervisors who can unlock this section (Admin, Owner, or Manager)
-  const supervisors = allUsers.filter(
-    (u) => (u.role === 'Admin' || u.role === 'Owner' || u.role === 'Manager') && (u.status !== 'inactive')
-  );
+  const requiresStoreOwner = ownerOnly || OWNER_ONLY_TABS.includes(currentTab);
+
+  // Eligible authorizers: Store Owners (Admin/Owner) only for ownerOnly tabs, or Managers+ for operational tabs
+  const supervisors = allUsers.filter((u) => {
+    if (u.status === 'inactive') return false;
+    if (requiresStoreOwner) {
+      return isShopOwnerRole(u);
+    }
+    return isShopOwnerRole(u) || u.role === 'Manager';
+  });
 
   const roleStyle = getRoleBadgeStyle(currentUser.role);
   const tabName = TAB_LABELS[currentTab] || currentTab;
 
+  const verifyPinMatch = (candidatePin: string): User | undefined => {
+    const clean = candidatePin.trim();
+    if (!clean) return undefined;
+    if (requiresStoreOwner) {
+      if (selectedAdminId) {
+        const target = supervisors.find((s) => s.id === selectedAdminId);
+        if (target && (target.pin || '').trim() === clean) return target;
+        return undefined;
+      }
+      const res = verifyStoreOwnerPin(clean, allUsers, masterPin);
+      if (res.valid) {
+        return res.authorizedBy || { ...currentUser, id: 'store-owner-pin', name: 'Store Owner', role: 'Admin' };
+      }
+      return undefined;
+    }
+
+    if (selectedAdminId) {
+      const target = supervisors.find((s) => s.id === selectedAdminId);
+      if (target && (target.pin || '').trim() === clean) return target;
+      return undefined;
+    }
+    return supervisors.find((s) => (s.pin || '').trim() === clean);
+  };
+
   const handleAuthorize = () => {
     setErrorMsg('');
     if (!pinInput.trim()) {
-      setErrorMsg('Please enter a 4-digit supervisor PIN.');
+      setErrorMsg(
+        requiresStoreOwner
+          ? 'Please enter the Store Owner PIN.'
+          : 'Please enter a 4-digit supervisor PIN.'
+      );
       return;
     }
 
-    // Find any supervisor matching this PIN (or the selected supervisor)
-    let authorizedUser: User | undefined;
-    if (selectedAdminId) {
-      const target = supervisors.find((s) => s.id === selectedAdminId);
-      if (target && target.pin === pinInput.trim()) {
-        authorizedUser = target;
-      }
-    } else {
-      authorizedUser = supervisors.find((s) => s.pin === pinInput.trim());
-    }
+    const authorizedUser = verifyPinMatch(pinInput);
 
     if (authorizedUser) {
       setSuccessMsg(`Access granted by ${authorizedUser.name} (${authorizedUser.role})!`);
@@ -63,7 +94,11 @@ export const AccessRestrictedView: React.FC<AccessRestrictedViewProps> = ({
         }
       }, 700);
     } else {
-      setErrorMsg('Invalid Supervisor PIN. Please check with your Store Manager or Owner.');
+      setErrorMsg(
+        requiresStoreOwner
+          ? 'Invalid Store Owner PIN. Please check with the Store Owner.'
+          : 'Invalid Supervisor PIN. Please check with your Store Manager or Owner.'
+      );
       setPinInput('');
     }
   };
@@ -72,9 +107,8 @@ export const AccessRestrictedView: React.FC<AccessRestrictedViewProps> = ({
     if (pinInput.length < 6) {
       const next = pinInput + val;
       setPinInput(next);
-      if (next.length === 4 && supervisors.some((s) => s.pin === next)) {
-        // Auto-verify on 4th digit if matches
-        const matched = supervisors.find((s) => s.pin === next);
+      if (next.length >= 4) {
+        const matched = verifyPinMatch(next);
         if (matched) {
           setSuccessMsg(`Access verified by ${matched.name} (${matched.role})!`);
           setTimeout(() => {
@@ -123,7 +157,8 @@ export const AccessRestrictedView: React.FC<AccessRestrictedViewProps> = ({
           </div>
           <h2 className="text-xl font-extrabold tracking-tight">Access Restricted</h2>
           <p className="text-xs text-slate-300 mt-1 max-w-xs mx-auto">
-            The <span className="font-bold text-amber-300">{tabName}</span> module requires Manager or Administrator privileges.
+            The <span className="font-bold text-amber-300">{tabName}</span> module requires{' '}
+            {requiresStoreOwner ? 'Store Owner privileges' : 'Manager or Store Owner privileges'}.
           </p>
 
           <div className="mt-4 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-800/80 border border-slate-700 text-xs">
@@ -152,7 +187,7 @@ export const AccessRestrictedView: React.FC<AccessRestrictedViewProps> = ({
           <div className="relative flex py-1 items-center">
             <div className="flex-grow border-t border-slate-200"></div>
             <span className="flex-shrink mx-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Or Supervisor PIN Override
+              {requiresStoreOwner ? 'Or Store Owner PIN Override' : 'Or Supervisor PIN Override'}
             </span>
             <div className="flex-grow border-t border-slate-200"></div>
           </div>
@@ -162,7 +197,7 @@ export const AccessRestrictedView: React.FC<AccessRestrictedViewProps> = ({
             <div className="flex items-center justify-between text-xs">
               <label className="font-semibold text-slate-700 flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-amber-600" />
-                <span>Enter Admin / Manager PIN</span>
+                <span>{requiresStoreOwner ? 'Enter Store Owner PIN' : 'Enter Admin / Manager PIN'}</span>
               </label>
               {supervisors.length > 0 && (
                 <span className="text-[11px] text-slate-500">

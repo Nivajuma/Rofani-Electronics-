@@ -520,7 +520,7 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
                   <label className="text-[10px] text-slate-400 block mb-0.5">Daraja Passkey (Optional for Production Buy Goods)</label>
                   <input
                     type="password"
-                    placeholder="Enter Passkey (or leave default)"
+                    placeholder="Enter Passkey (or leave blank for server env)"
                     value={config.passkey || ''}
                     onChange={(e) => setConfig({ ...config, passkey: e.target.value })}
                     className="w-full bg-slate-900 border border-slate-800 px-2.5 py-1.5 rounded-lg text-[11px] font-mono text-slate-200 focus:border-emerald-500 focus:outline-none"

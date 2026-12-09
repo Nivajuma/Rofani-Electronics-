@@ -61,7 +61,8 @@ import {
   ArrowUp,
   CheckSquare,
   GitMerge,
-  MoreVertical
+  MoreVertical,
+  Lock
 } from 'lucide-react';
 import {
   Product,
@@ -82,7 +83,13 @@ import { computeProductMovementMap } from '../../utils/productHistory';
 import { DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
 import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
 import { calculateProfitMargin } from '../../utils/margin';
-import { canDeleteInventory, canEditInventory, hasWorkerPermission } from '../../utils/permissions';
+import {
+  canDeleteInventory,
+  canEditInventory,
+  hasWorkerPermission,
+  canViewGrossProfit,
+  canEditCostPrices,
+} from '../../utils/permissions';
 import { SpreadsheetImportModal } from './SpreadsheetImportModal';
 import { ExcelSpreadsheetView } from './ExcelSpreadsheetView';
 import { StockDensityHeatmap } from './StockDensityHeatmap';
@@ -259,6 +266,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const canManageOffers = hasWorkerPermission(currentUser, 'canCreateOffers');
   const canDoStockCounts = hasWorkerPermission(currentUser, 'canCountUpdateStockBalance');
   const canRecordBadStock = hasWorkerPermission(currentUser, 'canAddBadStock');
+  const canViewProfit = !currentUser || canViewGrossProfit(currentUser);
+  const canSeeCost = !currentUser || canViewGrossProfit(currentUser) || canEditCostPrices(currentUser);
   const [activeInventoryTab, setActiveInventoryTab] = useState<'stock' | 'offers' | 'stock_counts' | 'bad_stock'>('stock');
   const [showExpiringOnly, setShowExpiringOnly] = useState(false);
 
@@ -2900,63 +2909,79 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </span>
           </button>
 
-          <button
-            type="button"
-            id="btn-inventory-stat-value"
-            onClick={() => {
-              setShowLowStockOnly(false);
-              setShowOutOfStockOnly(false);
-              setShowDeadStockOnly(false);
-              setShowExpiringOnly(false);
-              setStockSortMode((prev) => (prev === 'stock_value' ? 'default' : 'stock_value'));
-              if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
-                setInventoryViewMode('standard');
-              }
-              scrollItemListIntoView();
-            }}
-            className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
-              stockSortMode === 'stock_value'
-                ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200 shadow-sm'
-                : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-indigo-500/50 hover:text-indigo-200'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1 w-full">
-              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">Stock Value</span>
-              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
-            </div>
-            <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-indigo-300 truncate">
-              {formatMoney(inventoryStockCounts.stockValueTotal)}
-            </span>
-          </button>
+          {canSeeCost && (
+            <button
+              type="button"
+              id="btn-inventory-stat-value"
+              onClick={() => {
+                setShowLowStockOnly(false);
+                setShowOutOfStockOnly(false);
+                setShowDeadStockOnly(false);
+                setShowExpiringOnly(false);
+                setStockSortMode((prev) => (prev === 'stock_value' ? 'default' : 'stock_value'));
+                if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
+                  setInventoryViewMode('standard');
+                }
+                scrollItemListIntoView();
+              }}
+              className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
+                stockSortMode === 'stock_value'
+                  ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200 shadow-sm'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-indigo-500/50 hover:text-indigo-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 w-full">
+                <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">Stock Value</span>
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+              </div>
+              <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-indigo-300 truncate">
+                {formatMoney(inventoryStockCounts.stockValueTotal)}
+              </span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            id="btn-inventory-stat-profit"
-            onClick={() => {
-              setShowLowStockOnly(false);
-              setShowOutOfStockOnly(false);
-              setShowDeadStockOnly(false);
-              setShowExpiringOnly(false);
-              setStockSortMode((prev) => (prev === 'profit_estimate' ? 'default' : 'profit_estimate'));
-              if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
-                setInventoryViewMode('standard');
-              }
-              scrollItemListIntoView();
-            }}
-            className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
-              stockSortMode === 'profit_estimate'
-                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-sm'
-                : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-emerald-500/50 hover:text-emerald-200'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1 w-full">
-              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">Profit Est.</span>
-              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+          {canViewProfit ? (
+            <button
+              type="button"
+              id="btn-inventory-stat-profit"
+              onClick={() => {
+                setShowLowStockOnly(false);
+                setShowOutOfStockOnly(false);
+                setShowDeadStockOnly(false);
+                setShowExpiringOnly(false);
+                setStockSortMode((prev) => (prev === 'profit_estimate' ? 'default' : 'profit_estimate'));
+                if (inventoryViewMode === 'heatmap' || inventoryViewMode === 'scan_history') {
+                  setInventoryViewMode('standard');
+                }
+                scrollItemListIntoView();
+              }}
+              className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1 ${
+                stockSortMode === 'profit_estimate'
+                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-sm'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-emerald-500/50 hover:text-emerald-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 w-full">
+                <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider truncate">Profit Est.</span>
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+              </div>
+              <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-emerald-300 truncate">
+                {formatMoney(inventoryStockCounts.profitEstimateTotal)}
+              </span>
+            </button>
+          ) : (
+            <div
+              id="btn-inventory-stat-profit-locked"
+              className="px-2.5 py-2 rounded-xl border bg-slate-950/60 border-slate-800 text-slate-500 flex flex-col justify-between gap-1"
+              title="Profit estimate is restricted to Store Owner & Manager roles"
+            >
+              <div className="flex items-center justify-between gap-1 w-full">
+                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider truncate">Profit Est.</span>
+                <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+              </div>
+              <span className="text-[11px] font-bold text-amber-300/90 truncate">Owner Only</span>
             </div>
-            <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums text-emerald-300 truncate">
-              {formatMoney(inventoryStockCounts.profitEstimateTotal)}
-            </span>
-          </button>
+          )}
 
           <button
             type="button"
@@ -3241,7 +3266,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </button>
               )}
 
-              {showAdvancedTools && canBulkEditInventory && (
+              {showAdvancedTools && canBulkEditInventory && canViewProfit && (
                 <button
                   type="button"
                   id="btn-inventory-auditor"
@@ -4484,9 +4509,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                 </span>
                               </div>
 
-                              <div className="text-[11px] text-slate-400 font-mono flex items-center gap-3">
+                                      <div className="text-[11px] text-slate-400 font-mono flex items-center gap-3">
                                 <span>Stock: <strong className="text-emerald-400">{canViewStockQty ? `${subStockTotal} pcs` : 'Hidden'}</strong></span>
-                                <span>Valuation: <strong className="text-sky-300">{canViewStockQty ? formatMoney(subValuation) : 'Hidden'}</strong></span>
+                                {canSeeCost && (
+                                  <span>Valuation: <strong className="text-sky-300">{canViewStockQty ? formatMoney(subValuation) : 'Hidden'}</strong></span>
+                                )}
                               </div>
                             </div>
 
@@ -4520,10 +4547,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                     <th className="p-2.5">Product & SKU</th>
                                     <th className="p-2.5">Variant / Size</th>
                                     {showBarcodeUI && <th className="p-2.5">QR Code</th>}
-                                    <th className="p-2.5 text-right">Cost Price</th>
+                                    {canSeeCost && <th className="p-2.5 text-right">Cost Price</th>}
                                     <th className="p-2.5 text-right">Selling Price</th>
-                                    <th className="p-2.5 text-center">Margin %</th>
-                                    <th className="p-2.5 text-center">Sales & Profit Tier</th>
+                                    {canViewProfit && <th className="p-2.5 text-center">Margin %</th>}
+                                    {canViewProfit && <th className="p-2.5 text-center">Sales & Profit Tier</th>}
                                     <th className="p-2.5 text-center">Stock Level</th>
                                     <th className="p-2.5 text-right">Actions</th>
                                   </tr>
@@ -4637,9 +4664,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                             </div>
                                           </td>
                                         )}
-                                        <td className="p-2.5 text-right font-mono text-slate-400">
-                                          {formatMoney(p.costPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                                        </td>
+                                        {canSeeCost && (
+                                          <td className="p-2.5 text-right font-mono text-slate-400">
+                                            {formatMoney(p.costPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                          </td>
+                                        )}
                                         <td className="p-2.5 text-right font-mono font-bold text-sky-400">
                                           <div>
                                             {formatMoney(p.sellingPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
@@ -4649,40 +4678,44 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                               WS: {formatMoney(Number(p.wholesalePrice), { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                                             </div>
                                           )}
-                                          {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
+                                          {canSeeCost && p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
                                             <span className="inline-block mt-0.5 text-[9px] px-1.5 py-0.2 rounded bg-rose-950 text-rose-300 border border-rose-500/40 font-bold">
                                               Below Cost
                                             </span>
                                           )}
                                         </td>
-                                        <td className="p-2.5 text-center font-mono font-bold text-[11px]">
-                                          <span className={`px-2 py-0.5 rounded border text-[10px] ${marginInfo.badgeBg} ${marginInfo.badgeText} ${marginInfo.badgeBorder}`}>
-                                            {marginInfo.marginPercent.toFixed(1)}%
-                                          </span>
-                                        </td>
-                                        <td className="p-2.5 text-center">
-                                          {perf && perf.tier !== 'unranked_no_sales' ? (
-                                            <div className="inline-flex flex-col items-center gap-1">
-                                              <span
-                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border shadow-sm ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
-                                                title={perf.description}
-                                              >
-                                                {perf.tier === 'high_sales_high_profit' && <Star className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400 shrink-0" />}
-                                                {perf.tier === 'low_sales_low_profit' && <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" />}
-                                                {perf.tier === 'high_sales_low_profit' && <Zap className="w-2.5 h-2.5 text-sky-400 shrink-0" />}
-                                                {perf.tier === 'low_sales_high_profit' && <Gem className="w-2.5 h-2.5 text-purple-400 shrink-0" />}
-                                                <span>{perf.tierShortLabel}</span>
-                                              </span>
-                                              <span className="text-[9px] font-mono text-slate-400">
-                                                {perf.unitsSold} sold • {formatMoney(perf.totalProfit)}
-                                              </span>
-                                            </div>
-                                          ) : (
-                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] bg-slate-800 text-slate-400 border border-slate-700 font-mono">
-                                              0 sold
+                                        {canViewProfit && (
+                                          <td className="p-2.5 text-center font-mono font-bold text-[11px]">
+                                            <span className={`px-2 py-0.5 rounded border text-[10px] ${marginInfo.badgeBg} ${marginInfo.badgeText} ${marginInfo.badgeBorder}`}>
+                                              {marginInfo.marginPercent.toFixed(1)}%
                                             </span>
-                                          )}
-                                        </td>
+                                          </td>
+                                        )}
+                                        {canViewProfit && (
+                                          <td className="p-2.5 text-center">
+                                            {perf && perf.tier !== 'unranked_no_sales' ? (
+                                              <div className="inline-flex flex-col items-center gap-1">
+                                                <span
+                                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border shadow-sm ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
+                                                  title={perf.description}
+                                                >
+                                                  {perf.tier === 'high_sales_high_profit' && <Star className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400 shrink-0" />}
+                                                  {perf.tier === 'low_sales_low_profit' && <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" />}
+                                                  {perf.tier === 'high_sales_low_profit' && <Zap className="w-2.5 h-2.5 text-sky-400 shrink-0" />}
+                                                  {perf.tier === 'low_sales_high_profit' && <Gem className="w-2.5 h-2.5 text-purple-400 shrink-0" />}
+                                                  <span>{perf.tierShortLabel}</span>
+                                                </span>
+                                                <span className="text-[9px] font-mono text-slate-400">
+                                                  {perf.unitsSold} sold • {formatMoney(perf.totalProfit)}
+                                                </span>
+                                              </div>
+                                            ) : (
+                                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] bg-slate-800 text-slate-400 border border-slate-700 font-mono">
+                                                0 sold
+                                              </span>
+                                            )}
+                                          </td>
+                                        )}
                                         <td className="p-2.5 text-center">
                                           {!canViewStockQty ? (
                                             <span className="bg-slate-800 text-slate-400 border border-slate-700 px-2 py-0.5 rounded text-[10px] font-bold">
@@ -5040,7 +5073,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             </span>
                           )}
 
-                          {perf && perf.tier !== 'unranked_no_sales' && (
+                          {canViewProfit && perf && perf.tier !== 'unranked_no_sales' && (
                             <span
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold border ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
                               title={perf.description}
@@ -5080,7 +5113,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               <Sparkles className="w-3 h-3 fill-slate-950" /> New
                             </span>
                           )}
-                          {perf && perf.tier !== 'unranked_no_sales' && (
+                          {canViewProfit && perf && perf.tier !== 'unranked_no_sales' && (
                             <span
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold border ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
                               title={perf.description}
@@ -5183,17 +5216,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         return (
                           <div className="bg-slate-900 border border-slate-700 rounded-xl p-2.5 space-y-2">
                             <div className="grid grid-cols-2 gap-2 items-start">
-                              <div>
-                                <span className="text-[10px] text-slate-400 font-mono block">BP (Buying)</span>
-                                <span className="text-xs font-bold font-mono tabular-nums text-slate-200">
-                                  {formatMoney(p.costPrice)}
-                                </span>
-                              </div>
+                              {canSeeCost ? (
+                                <div>
+                                  <span className="text-[10px] text-slate-400 font-mono block">BP (Buying)</span>
+                                  <span className="text-xs font-bold font-mono tabular-nums text-slate-200">
+                                    {formatMoney(p.costPrice)}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div>
+                                  <span className="text-[10px] text-slate-400 font-mono block">Unit</span>
+                                  <span className="text-xs font-bold font-mono text-slate-300">
+                                    {p.unit || 'pcs'}
+                                  </span>
+                                </div>
+                              )}
                               <div className="text-right">
                                 <span className="text-[10px] text-slate-400 font-mono block">SP (Selling)</span>
                                 <span
                                   className={`text-sm font-black font-mono tabular-nums ${
-                                    p.costPrice > 0 && p.sellingPrice < p.costPrice ? 'text-rose-400' : 'text-emerald-400'
+                                    canSeeCost && p.costPrice > 0 && p.sellingPrice < p.costPrice ? 'text-rose-400' : 'text-emerald-400'
                                   }`}
                                 >
                                   {formatMoney(p.sellingPrice)}
@@ -5206,7 +5248,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               </div>
                             </div>
 
-                            {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
+                            {canSeeCost && p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
                               <div className="text-[10px] font-bold text-rose-300">Below Cost!</div>
                             )}
 
@@ -5592,9 +5634,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {/* BP, SP & IN / OUT / BAD / BALANCE Row */}
                   <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
                     <div className="flex items-center gap-3">
-                      <span className="text-slate-400">
-                        BP <strong className="text-slate-200">{formatMoney(p.costPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</strong>
-                      </span>
+                      {canSeeCost && (
+                        <span className="text-slate-400">
+                          BP <strong className="text-slate-200">{formatMoney(p.costPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</strong>
+                        </span>
+                      )}
                       <span className="text-slate-400">
                         SP <strong className="text-emerald-400">{formatMoney(p.sellingPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</strong>
                       </span>
@@ -5663,10 +5707,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <th className="p-3.5 w-16 text-center">Photo</th>
                 <th className="p-3.5">Product & SKU</th>
                 <th className="p-3.5">Category & Size</th>
-                <th className="p-3.5">QR Code</th>
-                <th className="p-3.5 text-right">Cost Price</th>
+                {showBarcodeUI && <th className="p-3.5">QR Code</th>}
+                {canSeeCost && <th className="p-3.5 text-right">Cost Price</th>}
                 <th className="p-3.5 text-right">Selling Price</th>
-                <th className="p-3.5 text-center">Sales & Profit Tier</th>
+                {canViewProfit && <th className="p-3.5 text-center">Sales & Profit Tier</th>}
                 <th className="p-3.5 text-center">Stock Level</th>
                 <th className="p-3.5 text-right">Actions</th>
               </tr>
@@ -5858,9 +5902,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       )}
 
                       {/* Cost Price */}
-                      <td className="p-3.5 text-right font-mono font-medium text-slate-400">
-                        {formatMoney(p.costPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                      </td>
+                      {canSeeCost && (
+                        <td className="p-3.5 text-right font-mono font-medium text-slate-400">
+                          {formatMoney(p.costPrice, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                        </td>
+                      )}
 
                       {/* Selling Price */}
                       <td className="p-3.5 text-right font-mono font-bold text-slate-100 text-sm">
@@ -5872,7 +5918,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             WS: {formatMoney(Number(p.wholesalePrice), { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                           </div>
                         )}
-                        {p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
+                        {canSeeCost && p.costPrice > 0 && p.sellingPrice > 0 && p.sellingPrice < p.costPrice && (
                           <span className="inline-block mt-0.5 text-[9px] px-1.5 py-0.2 rounded bg-rose-950 text-rose-300 border border-rose-500/40 font-bold">
                             Below Cost
                           </span>
@@ -5880,29 +5926,31 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </td>
 
                       {/* Sales & Profit Tier Badge */}
-                      <td className="p-3.5 text-center">
-                        {perf && perf.tier !== 'unranked_no_sales' ? (
-                          <div className="inline-flex flex-col items-center gap-1">
-                            <span
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black border shadow-sm ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
-                              title={perf.description}
-                            >
-                              {perf.tier === 'high_sales_high_profit' && <Star className="w-3.5 h-3.5 fill-emerald-400 text-emerald-400 shrink-0" />}
-                              {perf.tier === 'low_sales_low_profit' && <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
-                              {perf.tier === 'high_sales_low_profit' && <Zap className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
-                              {perf.tier === 'low_sales_high_profit' && <Gem className="w-3.5 h-3.5 text-purple-400 shrink-0" />}
-                              <span>{perf.tierLabel}</span>
+                      {canViewProfit && (
+                        <td className="p-3.5 text-center">
+                          {perf && perf.tier !== 'unranked_no_sales' ? (
+                            <div className="inline-flex flex-col items-center gap-1">
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black border shadow-sm ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
+                                title={perf.description}
+                              >
+                                {perf.tier === 'high_sales_high_profit' && <Star className="w-3.5 h-3.5 fill-emerald-400 text-emerald-400 shrink-0" />}
+                                {perf.tier === 'low_sales_low_profit' && <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                                {perf.tier === 'high_sales_low_profit' && <Zap className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                                {perf.tier === 'low_sales_high_profit' && <Gem className="w-3.5 h-3.5 text-purple-400 shrink-0" />}
+                                <span>{perf.tierLabel}</span>
+                              </span>
+                              <span className="text-[10px] font-mono text-slate-400">
+                                <strong className="text-slate-200">{perf.unitsSold} sold</strong> • {perf.marginPercent.toFixed(0)}% margin
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] bg-slate-800/80 text-slate-400 border border-slate-700 font-mono">
+                              0 sold (Unranked)
                             </span>
-                            <span className="text-[10px] font-mono text-slate-400">
-                              <strong className="text-slate-200">{perf.unitsSold} sold</strong> • {perf.marginPercent.toFixed(0)}% margin
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] bg-slate-800/80 text-slate-400 border border-slate-700 font-mono">
-                            0 sold (Unranked)
-                          </span>
-                        )}
-                      </td>
+                          )}
+                        </td>
+                      )}
 
                       {/* Stock Level & Movement Indicators (IN, OUT, BAD, BALANCE) */}
                       <td className="p-3.5 text-center">
@@ -7916,11 +7964,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       Manage {sheetProd.name}
                     </h3>
                     <div className="text-[11px] font-mono text-slate-400 tabular-nums flex items-center gap-1.5 flex-wrap">
-                      <span>BP {formatMoney(sheetProd.costPrice)}</span>
-                      <span>·</span>
+                      {canSeeCost && (
+                        <>
+                          <span>BP {formatMoney(sheetProd.costPrice)}</span>
+                          <span>·</span>
+                        </>
+                      )}
                       <span className="text-emerald-400">SP {formatMoney(sheetProd.sellingPrice)}</span>
                       <span>·</span>
-                      <span>BAL {sheetMv.balance} {sheetProd.unit || 'pcs'}</span>
+                      <span>BAL {canViewStockQty ? `${sheetMv.balance} ${sheetProd.unit || 'pcs'}` : 'Hidden'}</span>
                     </div>
                   </div>
                 </div>

@@ -38,6 +38,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ChevronRight,
+  Lock,
   RotateCcw,
 } from 'lucide-react';
 import {
@@ -62,11 +63,15 @@ import { computeCashInHandSummary } from '../../utils/cashInHand';
 import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { isShopOwnerRole } from '../../utils/permissions';
+import { OwnerPinPromptModal } from '../Auth/OwnerPinPromptModal';
 
 interface CashManagementViewProps {
   cashTransactions: CashTransaction[];
   financingFacilities?: FinancingFacility[];
   currentUser: User;
+  allUsers?: User[];
+  masterPin?: string;
   products?: Product[];
   customers?: Customer[];
   suppliers?: Supplier[];
@@ -131,6 +136,8 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
   cashTransactions,
   financingFacilities = [],
   currentUser,
+  allUsers = [],
+  masterPin,
   products = [],
   customers = [],
   suppliers = [],
@@ -152,13 +159,21 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
   const { formatMoney, symbol, currency } = useCurrency();
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+  const [ownerUnlocked, setOwnerUnlocked] = useState(false);
+  const [pendingOwnerAction, setPendingOwnerAction] = useState<
+    null | { type: 'cash_in' } | { type: 'cash_out' } | { type: 'balancesheet' } | { type: 'delete_tx'; txId: string }
+  >(null);
+  const canManageOwnerCash = isShopOwnerRole(currentUser) || ownerUnlocked;
+
   // Main Tab Navigation
   const VALID_CASH_TABS = ['ledger', 'loans', 'payables', 'denominations', 'balancesheet'] as const;
   type CashTab = (typeof VALID_CASH_TABS)[number];
 
-  const [activeTab, setActiveTab] = useState<CashTab>(() =>
-    safeGetJSON<CashTab>('retail_pos_cash_active_tab', 'ledger', (val) => VALID_CASH_TABS.includes(val))
-  );
+  const [activeTab, setActiveTab] = useState<CashTab>(() => {
+    const saved = safeGetJSON<CashTab>('retail_pos_cash_active_tab', 'ledger', (val) => VALID_CASH_TABS.includes(val));
+    if (saved === 'balancesheet' && !isShopOwnerRole(currentUser)) return 'ledger';
+    return saved;
+  });
   useEffect(() => {
     safeSetJSON('retail_pos_cash_active_tab', activeTab);
   }, [activeTab]);
@@ -207,7 +222,13 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
 
   useEffect(() => {
     if (!navIntent?.nonce) return;
-    if (navIntent.tab) setActiveTab(navIntent.tab);
+    if (navIntent.tab) {
+      if (navIntent.tab === 'balancesheet' && !canManageOwnerCash) {
+        setPendingOwnerAction({ type: 'balancesheet' });
+      } else {
+        setActiveTab(navIntent.tab);
+      }
+    }
     if (navIntent.typeFilter) setTypeFilter(navIntent.typeFilter);
     if (navIntent.paymentMethodFilter) setPaymentMethodFilter(navIntent.paymentMethodFilter);
     scrollCashSectionIntoView();
@@ -679,24 +700,34 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
 
           <button
             onClick={() => {
+              if (!canManageOwnerCash) {
+                setPendingOwnerAction({ type: 'cash_in' });
+                return;
+              }
               setInRefNo(`DISB-${Math.floor(1000 + Math.random() * 9000)}`);
               setShowCashInModal(true);
             }}
-            className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-4 py-2.5 rounded-2xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/25 active:scale-95"
+            className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-4 py-2.5 rounded-2xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/25 active:scale-95 cursor-pointer"
           >
             <ArrowDownLeft className="w-4 h-4" />
             <span>+ Record Cash In</span>
+            {!canManageOwnerCash && <Lock className="w-3.5 h-3.5 text-amber-200" />}
           </button>
 
           <button
             onClick={() => {
+              if (!canManageOwnerCash) {
+                setPendingOwnerAction({ type: 'cash_out' });
+                return;
+              }
               setOutRefNo(`PV-${Math.floor(1000 + Math.random() * 9000)}`);
               setShowCashOutModal(true);
             }}
-            className="bg-rose-600 hover:bg-rose-500 text-white font-extrabold px-4 py-2.5 rounded-2xl text-xs transition flex items-center gap-2 shadow-lg shadow-rose-600/25 active:scale-95"
+            className="bg-rose-600 hover:bg-rose-500 text-white font-extrabold px-4 py-2.5 rounded-2xl text-xs transition flex items-center gap-2 shadow-lg shadow-rose-600/25 active:scale-95 cursor-pointer"
           >
             <ArrowUpRight className="w-4 h-4" />
             <span>- Record Cash Out</span>
+            {!canManageOwnerCash && <Lock className="w-3.5 h-3.5 text-amber-200" />}
           </button>
 
           <HeaderDownloadButton
@@ -905,15 +936,22 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
         </button>
 
         <button
-          onClick={() => setActiveTab('balancesheet')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-extrabold transition shrink-0 ${
+          onClick={() => {
+            if (!canManageOwnerCash) {
+              setPendingOwnerAction({ type: 'balancesheet' });
+              return;
+            }
+            setActiveTab('balancesheet');
+          }}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-extrabold transition shrink-0 cursor-pointer ${
             activeTab === 'balancesheet'
               ? 'bg-sky-600 text-white shadow-lg shadow-sky-600/20'
               : 'text-slate-400 hover:text-slate-200 hover:bg-slate-850'
           }`}
         >
           <Scale className="w-4 h-4 text-indigo-400" />
-          <span>Balance Sheet & Financial Position</span>
+          <span>Balance Sheet &amp; Financial Position</span>
+          {!canManageOwnerCash && <Lock className="w-3.5 h-3.5 text-amber-400" />}
         </button>
       </div>
 
@@ -1138,8 +1176,14 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
                               </button>
 
                               <button
-                                onClick={() => onDeleteCashTransaction(tx.id)}
-                                className="p-1.5 hover:bg-rose-950/60 text-slate-500 hover:text-rose-400 rounded-lg transition"
+                                onClick={() => {
+                                  if (!canManageOwnerCash) {
+                                    setPendingOwnerAction({ type: 'delete_tx', txId: tx.id });
+                                    return;
+                                  }
+                                  onDeleteCashTransaction(tx.id);
+                                }}
+                                className="p-1.5 hover:bg-rose-950/60 text-slate-500 hover:text-rose-400 rounded-lg transition cursor-pointer"
                                 title="Delete Transaction"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -2053,6 +2097,37 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
             await triggerNativeOrWhatsAppShare({ title: 'Cashflow & Vault Summary', text });
           })
         }
+      />
+      <OwnerPinPromptModal
+        isOpen={Boolean(pendingOwnerAction)}
+        onClose={() => setPendingOwnerAction(null)}
+        allUsers={allUsers}
+        masterPin={masterPin}
+        title="Store Owner PIN Required"
+        description={
+          pendingOwnerAction?.type === 'balancesheet'
+            ? 'Enter the Store Owner PIN to view the Balance Sheet & Financial Position.'
+            : pendingOwnerAction?.type === 'delete_tx'
+            ? 'Enter the Store Owner PIN to delete a cash transaction.'
+            : 'Enter the Store Owner PIN to record cash inflows, withdrawals, or drawer adjustments.'
+        }
+        onAuthorized={() => {
+          const action = pendingOwnerAction;
+          setOwnerUnlocked(true);
+          setPendingOwnerAction(null);
+          if (!action) return;
+          if (action.type === 'cash_in') {
+            setInRefNo(`DISB-${Math.floor(1000 + Math.random() * 9000)}`);
+            setShowCashInModal(true);
+          } else if (action.type === 'cash_out') {
+            setOutRefNo(`PV-${Math.floor(1000 + Math.random() * 9000)}`);
+            setShowCashOutModal(true);
+          } else if (action.type === 'balancesheet') {
+            setActiveTab('balancesheet');
+          } else if (action.type === 'delete_tx') {
+            onDeleteCashTransaction(action.txId);
+          }
+        }}
       />
     </div>
   );

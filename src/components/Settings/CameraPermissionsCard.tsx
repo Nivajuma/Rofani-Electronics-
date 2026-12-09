@@ -92,7 +92,7 @@ export const CameraPermissionsCard: React.FC = () => {
           </div>
           <div>
             <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2">
-              <span>Phone Camera & Barcode Auto-Permission</span>
+              <span>Phone Camera & QR Scanner Auto-Permission</span>
               <span className="text-[10px] bg-sky-950 text-sky-300 border border-sky-800 font-mono px-1.5 py-0.5 rounded font-bold">
                 Persistent Access
               </span>
@@ -154,7 +154,7 @@ export const CameraPermissionsCard: React.FC = () => {
             )}
           </div>
           <p className="text-xs text-slate-400 leading-relaxed max-w-xl">
-            Pre-authorizes the phone camera when opening Rofani so cashiers can scan barcodes instantly without repeated permission dialogs.
+            Pre-authorizes the phone camera when opening Rofani so cashiers can scan QR codes instantly without repeated permission dialogs.
           </p>
         </div>
 

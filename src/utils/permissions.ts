@@ -200,10 +200,10 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
   },
   {
     key: 'canGenerateBarcode',
-    label: 'Generate Barcodes',
+    label: 'Generate QR Codes',
     category: 'other',
     categoryLabel: 'Stock & Suppliers',
-    description: 'Auto-generate EAN/Code128 barcodes and batch print sticky product labels.',
+    description: 'Auto-generate unique QR codes and batch print sticky product QR labels.',
   },
   {
     key: 'canPreviewReceipt',
@@ -686,7 +686,7 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
   },
   'Stock Setup Role': {
     label: 'Stock Setup Role (Catalog & Counting)',
-    description: 'Can add new products, create offers, view out of stock, count & update stock balance, and print barcodes.',
+    description: 'Can add new products, create offers, view out of stock, count & update stock balance, and print QR labels.',
     allowedTabs: ['inventory', 'stocktake'],
     canManageStaff: false,
     canViewStaffPins: false,
@@ -910,10 +910,10 @@ export const ALL_21_GRANULAR_ROLES: GranularRoleInfo[] = [
   {
     role: 'Can generate barcode',
     key: 'canGenerateBarcode',
-    label: 'Generate Barcodes',
+    label: 'Generate QR Codes',
     category: 'other',
     categoryLabel: 'Expenses & Guards',
-    description: 'Auto-generate EAN/Code128 barcodes and batch print sticky product labels.',
+    description: 'Auto-generate unique QR codes and batch print sticky product QR labels.',
   },
   {
     role: 'Can previer receipt',
@@ -960,7 +960,7 @@ const ROLE_DISPLAY_LABEL_MAP: Record<string, string> = {
   'Can delete daily entries': 'Delete Daily Entries',
   'Can backdate entries': 'Backdate Entries',
   'Can return stocks': 'Return Stocks',
-  'Can generate barcode': 'Generate Barcodes',
+  'Can generate barcode': 'Generate QR Codes',
   'Can previer receipt': 'Preview Receipt',
 };
 
@@ -1560,11 +1560,11 @@ export const ALL_SELECTABLE_ROLES: SelectableRoleOption[] = [
   },
   {
     role: 'Stock Setup Role',
-    label: 'Stock Setup Role (Catalog & Barcodes)',
+    label: 'Stock Setup Role (Catalog & QR Codes)',
     badge: 'Stock Setup',
     category: 'stock',
-    description: 'Responsible for adding new items, discount promotions, viewing out-of-stock items, physical counts, and barcodes.',
-    permissionsSummary: 'Add Products, Offers, Out-of-Stock View, Stock Balance, Barcodes',
+    description: 'Responsible for adding new items, discount promotions, viewing out-of-stock items, physical counts, and QR codes.',
+    permissionsSummary: 'Add Products, Offers, Out-of-Stock View, Stock Balance, QR Codes',
   },
   {
     role: 'Expenses Role',
@@ -1588,7 +1588,7 @@ export const ALL_SELECTABLE_ROLES: SelectableRoleOption[] = [
     badge: 'Storekeeper',
     category: 'primary',
     description: 'Warehouse storekeeper managing arrivals, physical counts, supplier goods, and catalog updates.',
-    permissionsSummary: 'Stock In, Supplier Orders, Supplies, Bad Stock, Add Products, Counts, Barcodes',
+    permissionsSummary: 'Stock In, Supplier Orders, Supplies, Bad Stock, Add Products, Counts, QR Codes',
   },
   {
     role: 'Manager',

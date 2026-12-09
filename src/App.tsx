@@ -12529,6 +12529,7 @@ export default function App() {
           customerReturns={customerReturns}
           purchaseReturns={purchaseReturns}
           navIntent={inventoryNavIntent}
+          onOpenQrGenerator={() => setShowPrintBarcodesModal(true)}
         />
       )}
 
@@ -15498,7 +15499,7 @@ export default function App() {
             <div className="relative hidden sm:block">
               <input
                 type="text"
-                placeholder="Scan barcode or search items..."
+                placeholder="Scan QR code or search items..."
                 onClick={() => setActiveTab('pos')}
                 className="w-56 bg-slate-100 border-none rounded-xl px-10 py-2 text-xs focus:ring-2 focus:ring-blue-500 focus:bg-white text-slate-800 transition"
               />

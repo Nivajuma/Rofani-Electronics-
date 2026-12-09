@@ -129,11 +129,11 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
     safeSetJSON('retail_pos_print_label_counts', labelCounts);
   }, [labelCounts]);
 
-  const [sheetTitle, setSheetTitle] = useState(`${storeName} Barcode Labels Sheet`);
+  const [sheetTitle, setSheetTitle] = useState(`${storeName} QR Code Labels Sheet`);
   const [previewItemId, setPreviewItemId] = useState<string | null>(null);
 
   const [includePrice, setIncludePrice] = useState(() =>
-    safeGetJSON<boolean>('retail_pos_print_include_price', false, (val) => typeof val === 'boolean')
+    safeGetJSON<boolean>('retail_pos_print_include_price', true, (val) => typeof val === 'boolean')
   );
   useEffect(() => {
     safeSetJSON('retail_pos_print_include_price', includePrice);
@@ -312,20 +312,24 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
     return items;
   }, [scanLogs, productsByBarcode, scanTimeFilter]);
 
-  // Catalog items list
+  // Catalog items list (supports all store items via barcode, SKU, or ID)
   const catalogItems = useMemo<PrintableItem[]>(() => {
     return products
-      .filter((p) => p.barcode && p.barcode.trim() !== '')
-      .map((p) => ({
-        id: p.id,
-        name: p.name,
-        barcode: p.barcode.trim(),
-        sku: p.sku || p.barcode.trim(),
-        price: p.sellingPrice || 0,
-        category: p.category || 'General',
-        stockQuantity: p.stockQuantity || 0,
-        source: 'catalog' as const,
-      }));
+      .map((p) => {
+        const code = (p.barcode || p.sku || p.id || '').trim();
+        if (!code) return null;
+        return {
+          id: p.id,
+          name: p.name,
+          barcode: code,
+          sku: (p.sku || code).trim(),
+          price: p.sellingPrice || 0,
+          category: p.category || 'General',
+          stockQuantity: p.stockQuantity || 0,
+          source: 'catalog' as const,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
   }, [products]);
 
   // Unified available items from both catalog & scan history
@@ -598,7 +602,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
     }
 
     const batchData = buildSelectedBatchData();
-    const finalTitle = sheetTitle.trim() || `${storeName} Barcode Labels`;
+    const finalTitle = sheetTitle.trim() || `${storeName} QR Code Labels`;
     printBatchBarcodes(
       batchData,
       finalTitle,
@@ -611,7 +615,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
 
   const handleExportLabelsPdf = (mode: 'download' | 'share') => {
     if (selectedItemsList.length === 0) {
-      showLabelNotice('Select at least one product to generate an A4 label sheet.');
+      showLabelNotice('Select at least one product to generate an A4 QR label sheet.');
       return;
     }
     const actionKey = mode === 'download' ? 'pdf' : 'share';
@@ -620,7 +624,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
       async () => {
         try {
           const batchData = buildSelectedBatchData();
-          const finalTitle = sheetTitle.trim() || `${storeName} Barcode Labels`;
+          const finalTitle = sheetTitle.trim() || `${storeName} QR Code Labels`;
           const { blob, filename, pageCount, totalLabels } = await buildBatchBarcodeLabelsPdfBlob({
             items: batchData,
             title: finalTitle,
@@ -637,11 +641,11 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
               (navigator as any).canShare({ files: [pdfFile] });
             if (canShareFiles) {
               await navigator.share({
-                title: `${storeName} — ${activePreset.sizeTierLabel || activePreset.shortName} Labels`,
-                text: `${totalLabels} barcode labels arranged on ${pageCount} A4 page(s).`,
+                title: `${storeName} — ${activePreset.sizeTierLabel || activePreset.shortName} QR Labels`,
+                text: `${totalLabels} QR code labels arranged on ${pageCount} A4 page(s).`,
                 files: [pdfFile],
               });
-              showLabelNotice(`Shared ${totalLabels} labels (${pageCount} page${pageCount > 1 ? 's' : ''})!`);
+              showLabelNotice(`Shared ${totalLabels} QR labels (${pageCount} page${pageCount > 1 ? 's' : ''})!`);
               return;
             }
           }
@@ -782,14 +786,14 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-sm sm:text-lg font-black tracking-tight text-white truncate">
-                  Batch QR Code Label Printer
+                  QR Generator &amp; Label Printer
                 </h2>
                 <span className="hidden sm:inline-block text-[10px] bg-sky-500/20 text-sky-300 border border-sky-400/40 px-2 py-0.5 rounded-full font-mono font-bold">
-                  QR Utility
+                  QR Generator
                 </span>
               </div>
               <p className="hidden sm:block text-xs text-slate-400 mt-0.5 truncate">
-                Generate and print sticky QR code sheets from scan history or catalog products (QR + Price or QR Only)
+                Select products, set copy counts, and lay out printable A4 or sticker QR label sheets (QR + name, SKU &amp; price)
               </p>
             </div>
           </div>
@@ -855,7 +859,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Search products by name, barcode, SKU..."
+                  placeholder="Search products by name, QR code, SKU..."
                   className="w-full bg-slate-900 border border-slate-700/80 rounded-xl pl-8 sm:pl-9 pr-7 py-1.5 sm:py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500 shadow-inner"
                 />
                 {searchTerm && (
@@ -1245,7 +1249,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                         Why 64 Labels (48.5×16.9 mm)?
                       </div>
                       <p className="text-[11px] text-slate-300 leading-relaxed">
-                        Since you are printing <strong>only Product Name + Barcode (no prices)</strong>, the 16.9 mm height is optimal. You get 64 stickers per A4 page (4 columns × 16 rows), minimizing paper cost.
+                        Since you are printing <strong>Product Name + QR Code (compact)</strong>, the 16.9 mm height is optimal. You get 64 stickers per A4 page (4 columns × 16 rows), minimizing paper cost.
                       </p>
                     </div>
 
@@ -1437,7 +1441,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                                     )}
                                   </div>
 
-                                  <div className="w-full flex-1 flex items-center justify-center overflow-hidden min-h-0 py-0.5">
+                                  <div className="w-full flex-1 flex flex-col items-center justify-center overflow-hidden min-h-0 py-0.5">
                                     {barcodeUrl ? (
                                       <img
                                         src={barcodeUrl}
@@ -1446,12 +1450,12 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                                           height: '100%',
                                           maxHeight:
                                             activePreset.heightMm <= 18
-                                              ? '22px'
+                                              ? '20px'
                                               : activePreset.heightMm <= 28
-                                              ? '32px'
+                                              ? '30px'
                                               : activePreset.heightMm <= 52
-                                              ? '48px'
-                                              : '60px',
+                                              ? '44px'
+                                              : '56px',
                                           maxWidth: '98%',
                                           width: '100%',
                                           objectFit: 'contain',
@@ -1464,6 +1468,9 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                                         {item.barcode}
                                       </div>
                                     )}
+                                  </div>
+                                  <div className="text-[6.5px] font-mono font-bold text-slate-600 truncate w-full leading-none flex-shrink-0">
+                                    {item.sku || item.barcode}
                                   </div>
                                 </>
                               ) : (
@@ -1612,15 +1619,15 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                             </div>
                           )}
 
-                          {/* Barcode Graphic */}
+                          {/* QR Code Graphic & SKU/Code Caption */}
                           {previewBarcodeUrl ? (
                             <div className="w-full flex-1 flex flex-col items-center justify-center my-0.5 overflow-hidden min-h-0">
                               <img
                                 src={previewBarcodeUrl}
-                                alt={activePreviewItem?.barcode || 'Barcode'}
+                                alt={activePreviewItem?.barcode || 'QR Code'}
                                 style={{
                                   height: '100%',
-                                  maxHeight: activePreset.heightMm <= 18 ? '36px' : activePreset.heightMm <= 26 ? '48px' : '56px',
+                                  maxHeight: activePreset.heightMm <= 18 ? '34px' : activePreset.heightMm <= 26 ? '44px' : '54px',
                                   maxWidth: '98%',
                                   width: '100%',
                                   objectFit: 'contain',
@@ -1628,10 +1635,15 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                                 }}
                                 className="block"
                               />
+                              <div className="text-[9px] font-mono font-bold text-slate-600 text-center leading-none mt-1 truncate w-full px-1">
+                                {activePreviewItem?.sku && activePreviewItem.sku !== activePreviewItem.barcode
+                                  ? `${activePreviewItem.sku} • ${activePreviewItem.barcode}`
+                                  : activePreviewItem?.barcode || activePreviewItem?.sku}
+                              </div>
                             </div>
                           ) : (
                             <div className="h-7 flex items-center justify-center text-[10px] text-slate-400 font-mono">
-                              [Barcode Preview]
+                              [QR Preview]
                             </div>
                           )}
                         </div>
@@ -1794,7 +1806,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
         <div className="flex-1 overflow-y-auto p-2 sm:p-4 space-y-2 min-h-0">
           {displayedItems.length === 0 ? (
             <div className="h-64 flex flex-col items-center justify-center text-center p-6 text-slate-400 border-2 border-dashed border-slate-800 rounded-2xl">
-              <Barcode className="w-12 h-12 text-slate-600 mb-3" />
+              <QrCode className="w-12 h-12 text-slate-600 mb-3" />
               <p className="text-sm font-bold text-slate-300">
                 {filterSelectedOnly
                   ? 'No items selected yet'
@@ -1804,10 +1816,10 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                 {filterSelectedOnly
                   ? 'You are viewing the "Selected Only" filter. Switch back to "Catalog" or "Scans" to choose items to print.'
                   : searchTerm.trim()
-                  ? `No items matched "${searchTerm}". Try a different keyword or barcode.`
+                  ? `No items matched "${searchTerm}". Try a different keyword, SKU, or QR code.`
                   : activeSource === 'scan_history'
-                  ? 'There are no barcode scans matching your filter. Switch to "Catalog" to print labels for any product in inventory.'
-                  : 'No inventory items with barcodes found in your store.'}
+                  ? 'There are no QR scans matching your filter. Switch to "Catalog" to print labels for any product in inventory.'
+                  : 'No inventory items found in your store yet.'}
               </p>
               <div className="flex items-center gap-2 mt-4 flex-wrap justify-center">
                 {filterSelectedOnly && (
@@ -2480,7 +2492,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
                 }`}
               >
                 <Printer className="w-4 h-4" />
-                <span>Print Barcodes ({totalLabelsCount})</span>
+                <span>Print QR Labels ({totalLabelsCount})</span>
               </button>
             </>
           )}

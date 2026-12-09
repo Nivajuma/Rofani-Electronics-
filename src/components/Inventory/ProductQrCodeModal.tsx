@@ -14,12 +14,14 @@ import {
   AlertCircle,
   CheckCircle2,
   Layers,
-  FileDown
+  Save,
+  Wand2
 } from 'lucide-react';
 import { Product } from '../../types';
 import { formatKSh, useCurrency } from '../../utils/currency';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { generateAutoQrCode } from '../../utils/barcode';
 import QRCode from 'qrcode';
 
 interface ProductQrCodeModalProps {
@@ -28,6 +30,8 @@ interface ProductQrCodeModalProps {
   product: Product | null;
   storeName?: string;
   onOpenMiniPage?: (product: Product) => void;
+  onUpdateProduct?: (updatedProduct: Product) => void;
+  onOpenBatchQrGenerator?: () => void;
   initialMode?: 'qr_price' | 'qr_only';
 }
 
@@ -103,15 +107,20 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
   product,
   storeName = 'Rofani POS',
   onOpenMiniPage,
+  onUpdateProduct,
+  onOpenBatchQrGenerator,
   initialMode = 'qr_price',
 }) => {
   const { symbol } = useCurrency();
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   // Mode selection: 'qr_price' ("Show QR + Price") vs 'qr_only' ("QR Code Only")
   const [exportMode, setExportMode] = useState<'qr_price' | 'qr_only'>(initialMode);
+  // QR payload mode: 'item_code' (fast compact SKU/QR value) vs 'audit_link' (full audit URL)
+  const [qrPayloadType, setQrPayloadType] = useState<'item_code' | 'audit_link'>('item_code');
+  const [editableQrCode, setEditableQrCode] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [rawQrDataUrl, setRawQrDataUrl] = useState<string>('');
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [toastMessage, setToastMessage] = useState<{
     type: 'success' | 'warning' | 'error';
     text: string;
@@ -119,12 +128,22 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  useEffect(() => {
+    if (!product) return;
+    setEditableQrCode((product.barcode || product.sku || product.id || '').trim());
+  }, [product]);
+
   // Auto-dismiss toast feedback after 3.5 seconds
   useEffect(() => {
     if (!toastMessage) return;
     const timer = setTimeout(() => setToastMessage(null), 3500);
     return () => clearTimeout(timer);
   }, [toastMessage]);
+
+  const activeItemCode = useMemo(() => {
+    if (!product) return '';
+    return (editableQrCode || product.barcode || product.sku || product.id || '').trim();
+  }, [editableQrCode, product]);
 
   // Construct direct audit URL
   const auditUrl = useMemo(() => {
@@ -136,14 +155,22 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
     return `?itemAudit=${encodeURIComponent(product.id)}`;
   }, [product]);
 
+  const activeQrPayload = qrPayloadType === 'audit_link' ? auditUrl : activeItemCode || auditUrl;
+  const isCodeDirty = Boolean(
+    product &&
+    onUpdateProduct &&
+    editableQrCode.trim() &&
+    editableQrCode.trim() !== (product.barcode || '').trim()
+  );
+
   // Generate base QR code Data URL
   useEffect(() => {
-    if (!isOpen || !product || !auditUrl) return;
+    if (!isOpen || !product || !activeQrPayload) return;
 
     let isMounted = true;
     setIsGenerating(true);
 
-    QRCode.toDataURL(auditUrl, {
+    QRCode.toDataURL(activeQrPayload, {
       width: 480,
       margin: 1,
       color: {
@@ -171,7 +198,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, product, auditUrl]);
+  }, [isOpen, product, activeQrPayload]);
 
   // Render to canvas whenever raw QR or export mode changes
   useEffect(() => {
@@ -203,7 +230,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
         const qrY = (canvas.height - qrSize) / 2;
         ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
       } else {
-        // --- 2. SHOW QR + PRICE MODE (Complete Shelf Label with Item Name, SKU & Price in KSh) ---
+        // --- 2. SHOW QR + PRICE MODE (Complete Shelf Label with Item Name, SKU/QR Code & Price) ---
         canvas.width = 600;
         canvas.height = 760;
 
@@ -251,7 +278,10 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
         // 4. SKU & QR Code Row
         ctx.fillStyle = '#334155';
         ctx.font = '700 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-        const skuLine = product.sku ? `SKU: ${product.sku}` : `QR CODE: ${product.barcode}`;
+        const skuParts = [];
+        if (product.sku) skuParts.push(`SKU: ${product.sku}`);
+        if (activeItemCode && activeItemCode !== product.sku) skuParts.push(`QR: ${activeItemCode}`);
+        const skuLine = skuParts.join('  •  ') || `QR: ${activeItemCode}`;
         ctx.fillText(skuLine, canvas.width / 2, nextY + 28);
 
         // 5. Price & Stock Pill Badge Container
@@ -268,7 +298,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
-        // Price Text in Kenyan Shillings (KSh)
+        // Price Text
         ctx.fillStyle = '#15803d';
         ctx.font = '900 28px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
         ctx.textAlign = 'left';
@@ -301,11 +331,21 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
         ctx.fillStyle = '#475569';
         ctx.font = '700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('STORE MANAGER AUDIT QR • SCAN FOR HISTORY & RESTOCK BATCHES', canvas.width / 2, qrY + qrSize + 32);
+        ctx.fillText(
+          qrPayloadType === 'audit_link'
+            ? 'ITEM AUDIT QR • SCAN FOR HISTORY & RESTOCK BATCHES'
+            : 'SCAN QR AT POS, STOCK-IN OR PURCHASE ORDER',
+          canvas.width / 2,
+          qrY + qrSize + 32
+        );
 
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-        ctx.fillText(auditUrl, canvas.width / 2, qrY + qrSize + 48);
+        ctx.fillStyle = '#64748b';
+        ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+        ctx.fillText(
+          qrPayloadType === 'audit_link' ? auditUrl : activeItemCode,
+          canvas.width / 2,
+          qrY + qrSize + 50
+        );
       }
 
       setIsGenerating(false);
@@ -326,16 +366,48 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [isOpen, product, rawQrDataUrl, exportMode, storeName, auditUrl]);
+  }, [isOpen, product, rawQrDataUrl, exportMode, storeName, auditUrl, activeItemCode, qrPayloadType]);
 
   if (!isOpen || !product) return null;
 
+  const handleSaveCustomQrCode = () => {
+    const cleaned = editableQrCode.trim();
+    if (!cleaned) {
+      setToastMessage({
+        type: 'warning',
+        text: 'Enter a valid QR code value or tap Auto-Generate.',
+      });
+      return;
+    }
+    if (onUpdateProduct) {
+      onUpdateProduct({
+        ...product,
+        barcode: cleaned,
+      });
+      setToastMessage({
+        type: 'success',
+        text: `Saved QR Code "${cleaned}" to "${product.name}".`,
+      });
+    }
+  };
+
+  const handleAutoGenerateQrValue = () => {
+    const freshCode = generateAutoQrCode();
+    setEditableQrCode(freshCode);
+    if (onUpdateProduct) {
+      onUpdateProduct({
+        ...product,
+        barcode: freshCode,
+      });
+      setToastMessage({
+        type: 'success',
+        text: `Generated & saved new unique QR Code: ${freshCode}`,
+      });
+    }
+  };
+
   /**
-   * Primary PNG Export Handler Function:
-   * 1. Targets the generated QR code <canvas> element via canvasRef
-   * 2. Converts element into high-resolution PNG image blob using canvas.toDataURL('image/png') or URL.createObjectURL()
-   * 3. Programmatically triggers an automatic file download using a temporary <a> element with [SKU]-QRCode.png (e.g. SKU-88912-QRCode.png)
-   * 4. Gracefully displays a toast or alert message indicating the QR code is still generating if canvas isn't rendered yet
+   * Primary PNG Export Handler Function
    */
   const downloadQRCode = () => {
     const canvas = canvasRef.current;
@@ -352,8 +424,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
       () =>
         new Promise<void>((resolve) => {
           try {
-            // Requirement: Filename pattern set to [SKU]-QRCode.png (e.g., SKU-88912-QRCode.png)
-            const rawSku = product.sku ? product.sku.trim() : 'PROD';
+            const rawSku = product.sku ? product.sku.trim() : activeItemCode || 'PROD';
             const sanitizedSku = rawSku.replace(/[^a-zA-Z0-9_-]/g, '_');
             const downloadFileName = `${sanitizedSku}-QRCode.png`;
 
@@ -366,7 +437,6 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
               document.body.removeChild(link);
             };
 
-            // Convert using Blob & URL.createObjectURL with fallback to canvas.toDataURL('image/png')
             if (typeof canvas.toBlob === 'function') {
               canvas.toBlob(
                 (blob) => {
@@ -431,13 +501,13 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
     );
   };
 
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(auditUrl).then(() => {
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2500);
+  const handleCopyPayload = () => {
+    navigator.clipboard.writeText(activeQrPayload).then(() => {
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2500);
       setToastMessage({
         type: 'success',
-        text: 'Audit link copied to clipboard!',
+        text: qrPayloadType === 'audit_link' ? 'Audit link copied to clipboard!' : 'QR code value copied to clipboard!',
       });
     });
   };
@@ -447,12 +517,12 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
       'whatsapp',
       () => {
         const text = encodeURIComponent(
-          `*ITEM AUDIT QR CODE - ${storeName}*\n` +
+          `*PRODUCT QR CODE - ${storeName}*\n` +
           `Product: *${product.name}*\n` +
-          `SKU: ${product.sku} | Barcode: ${product.barcode}\n` +
+          `SKU: ${product.sku || activeItemCode} | QR Code: ${activeItemCode}\n` +
           `Current Stock: ${product.stockQuantity} ${product.unit}\n` +
           `Price: ${formatKSh(product.sellingPrice, { showDecimals: true })}\n\n` +
-          `Scan QR or tap to inspect history, stock level & recent restock batches:\n${auditUrl}`
+          `Scan QR or open link to inspect stock & batches:\n${auditUrl}`
         );
         const link = document.createElement('a');
         link.href = `https://wa.me/?text=${text}`;
@@ -477,7 +547,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Shelf Tag - ${product.sku || product.name}</title>
+          <title>QR Shelf Tag - ${product.sku || product.name}</title>
           <style>
             @page { size: auto; margin: 6mm; }
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 12px; color: #0f172a; text-align: center; }
@@ -488,8 +558,8 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
         </head>
         <body>
           <div class="container">
-            ${tagDataUrl ? `<img src="${tagDataUrl}" alt="Shelf Tag" />` : ''}
-            <div class="hint">Print Quality: 300 DPI • Scan to Audit Item</div>
+            ${tagDataUrl ? `<img src="${tagDataUrl}" alt="QR Shelf Tag" />` : ''}
+            <div class="hint">Print Quality: 300 DPI • Scan QR at POS or Stock-In</div>
           </div>
           <script>
             window.onload = function() { window.print(); window.close(); }
@@ -502,20 +572,19 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col text-slate-100 animate-in fade-in zoom-in-95 duration-200">
-        
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col text-slate-100 animate-in fade-in zoom-in-95 duration-200 max-h-[94vh]">
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-800 bg-slate-950/80 flex items-center justify-between gap-3">
+        <div className="p-4 sm:p-5 border-b border-slate-800 bg-slate-950/80 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
               <QrCode className="w-5 h-5" />
             </div>
             <div>
               <h3 className="font-extrabold text-sm sm:text-base text-white">
-                Store Manager Audit QR Code
+                Product QR Code
               </h3>
               <p className="text-[10px] text-slate-400 font-mono">
-                Direct link to item history, stock level & restock batches
+                Instant QR label for Sell (POS), Stock-In &amp; Item Audit
               </p>
             </div>
           </div>
@@ -529,8 +598,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-5 sm:p-6 space-y-4">
-          
+        <div className="p-4 sm:p-6 space-y-4 overflow-y-auto">
           {/* Toast / Error Alert Message Banner */}
           {toastMessage && (
             <div
@@ -577,10 +645,10 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
             )}
             <div className="flex-1 min-w-0">
               <h4 className="font-bold text-white text-xs sm:text-sm truncate">{product.name}</h4>
-              <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 mt-0.5">
-                <span>SKU: <strong className="text-slate-200">{product.sku}</strong></span>
+              <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 mt-0.5 flex-wrap">
+                <span>SKU: <strong className="text-slate-200">{product.sku || 'N/A'}</strong></span>
                 <span>•</span>
-                <span>QR Code: <strong className="text-sky-300">{product.barcode}</strong></span>
+                <span>QR Code: <strong className="text-sky-300">{activeItemCode}</strong></span>
               </div>
               <div className="flex items-center gap-3 text-xs mt-1">
                 <span className="font-mono font-bold text-emerald-400 text-xs">
@@ -593,56 +661,123 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
             </div>
           </div>
 
-          {/* Mode Switcher Tabs: Show QR + Price vs QR Code Only */}
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-bold text-slate-400">Export Layout:</span>
-            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-              <button
-                type="button"
-                id="btn-qr-mode-price"
-                onClick={() => setExportMode('qr_price')}
-                className={`py-1.5 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                  exportMode === 'qr_price'
-                    ? 'bg-sky-600 text-white shadow-md'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-                title={`Includes Item Name, SKU, and Price in ${symbol} on the shelf tag`}
-              >
-                <Tag className="w-3.5 h-3.5" />
-                <span>QR Code + Price ({symbol})</span>
-              </button>
+          {/* Inline Custom / Auto-Generated QR Value Editor */}
+          {onUpdateProduct && (
+            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
+                  <QrCode className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Unique Item QR Code</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAutoGenerateQrValue}
+                  className="text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1 cursor-pointer"
+                >
+                  <Wand2 className="w-3 h-3" />
+                  <span>Auto-Generate</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={editableQrCode}
+                  onChange={(e) => setEditableQrCode(e.target.value)}
+                  placeholder="Enter custom SKU or QR value..."
+                  className="flex-1 min-w-0 bg-slate-900 border border-slate-700 focus:border-sky-500 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none"
+                />
+                {isCodeDirty && (
+                  <button
+                    type="button"
+                    onClick={handleSaveCustomQrCode}
+                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
-              <button
-                type="button"
-                id="btn-qr-mode-only"
-                onClick={() => setExportMode('qr_only')}
-                className={`py-1.5 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                  exportMode === 'qr_only'
-                    ? 'bg-sky-600 text-white shadow-md'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-                title="Only the clean QR code graphic"
-              >
-                <QrCode className="w-3.5 h-3.5" />
-                <span>QR Code Only</span>
-              </button>
+          {/* Mode & Payload Switcher */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-bold text-slate-400">QR Target:</span>
+              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setQrPayloadType('item_code')}
+                  className={`py-1 px-2.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    qrPayloadType === 'item_code'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Item QR (POS &amp; Stock-In)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrPayloadType('audit_link')}
+                  className={`py-1 px-2.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    qrPayloadType === 'audit_link'
+                      ? 'bg-indigo-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Audit Link QR
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-bold text-slate-400">Export Layout:</span>
+              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                <button
+                  type="button"
+                  id="btn-qr-mode-price"
+                  onClick={() => setExportMode('qr_price')}
+                  className={`py-1.5 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                    exportMode === 'qr_price'
+                      ? 'bg-sky-600 text-white shadow-md'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                  title={`Includes Item Name, SKU, and Price in ${symbol} on the shelf tag`}
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                  <span>QR + Price ({symbol})</span>
+                </button>
+
+                <button
+                  type="button"
+                  id="btn-qr-mode-only"
+                  onClick={() => setExportMode('qr_only')}
+                  className={`py-1.5 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                    exportMode === 'qr_only'
+                      ? 'bg-sky-600 text-white shadow-md'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                  title="Only the clean QR code graphic"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>QR Only</span>
+                </button>
+              </div>
             </div>
           </div>
 
           {/* Live High-Resolution QR Canvas Container */}
           <div className="bg-gradient-to-b from-slate-950 to-slate-900 border border-slate-800 rounded-3xl p-4 text-center space-y-3 shadow-inner relative overflow-hidden">
             <div className="relative inline-block max-w-full">
-              {/* HTML5 Canvas Element targeted by downloadQRCode() */}
               <canvas
                 ref={canvasRef}
                 id="product-qr-canvas"
-                className={`max-w-full h-auto max-h-[300px] object-contain rounded-2xl shadow-xl border border-slate-200 transition ${
+                className={`max-w-full h-auto max-h-[290px] object-contain rounded-2xl shadow-xl border border-slate-200 transition ${
                   isGenerating ? 'opacity-30 blur-xs' : 'opacity-100'
                 }`}
                 style={{ imageRendering: 'crisp-edges' }}
               />
 
-              {/* Generating Loading Overlay */}
               {isGenerating && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/70 rounded-2xl backdrop-blur-xs text-sky-400">
                   <QrCode className="w-8 h-8 animate-pulse text-sky-400" />
@@ -658,33 +793,35 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
                 <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                 <span>
                   {exportMode === 'qr_price'
-                    ? `Shelf Tag Preview (Name, SKU, ${symbol} Price & QR)`
-                    : 'Pure Symbol Preview (Direct Audit Target)'}
+                    ? `QR Shelf Tag (Name, SKU, ${symbol} Price & QR)`
+                    : 'Pure QR Code Graphic'}
                 </span>
               </div>
               <p className="text-[10px] text-slate-400 max-w-sm mx-auto">
-                Scan with any mobile camera to view stock level, recent restock batches, and transaction history.
+                {qrPayloadType === 'audit_link'
+                  ? 'Scan with camera to open item stock level, restock batches, and transaction history.'
+                  : 'Scan with Rofani QR Scanner on Sell, Stock-In, or Purchase Orders to add this item instantly.'}
               </p>
             </div>
 
-            {/* Direct Audit Link Bar */}
+            {/* Encoded QR Payload Copy Bar */}
             <div className="bg-slate-950 border border-slate-800/80 rounded-xl p-2 flex items-center justify-between gap-2 text-left">
-              <span className="text-[10px] font-mono text-slate-400 truncate max-w-[270px]">
-                {auditUrl}
+              <span className="text-[10px] font-mono text-slate-300 truncate max-w-[270px]">
+                {activeQrPayload}
               </span>
               <button
                 type="button"
-                onClick={handleCopyLink}
+                onClick={handleCopyPayload}
                 className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[10px] font-bold transition flex items-center gap-1 shrink-0 cursor-pointer"
-                title="Copy URL"
+                title="Copy QR code value"
               >
-                {copiedLink ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                <span>{copiedLink ? 'Copied' : 'Copy'}</span>
+                {copiedCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedCode ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
           </div>
 
-          {/* PRIMARY ACTION: "📥 Download PNG" / "Export QR Code" Button */}
+          {/* PRIMARY ACTION: Download PNG */}
           <div>
             <button
               type="button"
@@ -693,17 +830,16 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
               disabled={isGenerating || isExportBusy}
               aria-busy={isActionActive('png')}
               className="w-full py-3 px-4 bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-2xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg shadow-sky-600/30 transition cursor-pointer disabled:cursor-not-allowed active:scale-95 group"
-              title={`Download high-resolution PNG image named ${product.sku || 'ITEM'}-QRCode.png`}
+              title={`Download high-resolution PNG image named ${product.sku || activeItemCode || 'ITEM'}-QRCode.png`}
             >
               {isActionActive('png') ? (
                 <DownProgressLabel text="PNG..." />
               ) : (
                 <>
                   <Download className="w-4 h-4 text-white group-hover:translate-y-0.5 transition" />
-                  <span>📥 Download PNG</span>
-                  <span className="text-sky-100 font-bold">• Export QR Code</span>
+                  <span>Download QR PNG</span>
                   <span className="text-sky-200 text-xs font-mono font-normal">
-                    ({product.sku ? `${product.sku}-QRCode.png` : 'QRCode.png'})
+                    ({product.sku || activeItemCode ? `${product.sku || activeItemCode}-QRCode.png` : 'QRCode.png'})
                   </span>
                 </>
               )}
@@ -711,7 +847,32 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
           </div>
 
           {/* Secondary Action Grid */}
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={handlePrintShelfTag}
+              className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+              title="Print QR Tag"
+            >
+              <Printer className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Print QR</span>
+            </button>
+
+            {onOpenBatchQrGenerator && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenBatchQrGenerator();
+                }}
+                className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                title="Open QR Generator for A4 sticker sheets"
+              >
+                <Layers className="w-3.5 h-3.5 text-sky-400" />
+                <span>QR Sheet</span>
+              </button>
+            )}
+
             {onOpenMiniPage && (
               <button
                 type="button"
@@ -720,22 +881,12 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
                   onOpenMiniPage(product);
                 }}
                 className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
-                title="Open Manager Stock & Batches Mini-Page"
+                title="Open Item Stock & Batches Audit Page"
               >
                 <Eye className="w-3.5 h-3.5 text-sky-400" />
-                <span>Mini-Page</span>
+                <span>Audit Page</span>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={handlePrintShelfTag}
-              className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
-              title="Print Physical Shelf Tag"
-            >
-              <Printer className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Print Tag</span>
-            </button>
 
             <button
               type="button"
@@ -758,9 +909,9 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-3.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between text-xs">
+        <div className="p-3.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between text-xs shrink-0">
           <span className="text-slate-500 font-mono text-[11px] truncate max-w-[280px]">
-            {storeName} • PNG QR Export Terminal
+            {storeName} • QR Code Export
           </span>
           <button
             onClick={onClose}
@@ -773,3 +924,4 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
     </div>
   );
 };
+

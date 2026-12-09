@@ -117,7 +117,7 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
               )}
             </div>
             <div className="text-[10px] text-slate-400 font-mono truncate">
-              SKU: {p.sku}{showBarcode && p.barcode ? ` | Barcode: ${p.barcode}` : ''}
+              SKU: {p.sku}{showBarcode && p.barcode ? ` | QR: ${p.barcode}` : ''}
             </div>
           </div>
         </div>

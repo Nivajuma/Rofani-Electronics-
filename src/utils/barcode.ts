@@ -617,8 +617,8 @@ export async function buildBatchBarcodeLabelsPdfBlob(params: {
 }): Promise<{ blob: Blob; filename: string; pageCount: number; totalLabels: number }> {
   const {
     items,
-    title = 'Rofani POS Barcode Labels',
-    includePrice = false,
+    title = 'Rofani POS QR Code Labels',
+    includePrice = true,
     formatId = 'a4_40',
     fontSize = 'medium',
     storeName,
@@ -636,7 +636,7 @@ export async function buildBatchBarcodeLabelsPdfBlob(params: {
   });
 
   if (expanded.length === 0) {
-    throw new Error('No valid barcode labels to export.');
+    throw new Error('No valid QR code labels to export.');
   }
 
   // Generate crisp PNG QR data URLs per unique code (jsPDF natively embeds PNGs cleanly)

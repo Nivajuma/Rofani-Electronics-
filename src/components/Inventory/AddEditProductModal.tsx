@@ -1383,7 +1383,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                       <span>AI Item Image Scanner</span>
                     </div>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      Snap packaging or upload a photo to extract item name, category, barcode, unit &amp; notes for review before applying.
+                      Snap packaging or upload a photo to extract item name, category, QR/SKU code, unit &amp; notes for review before applying.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1568,7 +1568,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                          Barcode (if visible)
+                          QR Code / Item Code (if visible)
                         </label>
                         <input
                           type="text"
@@ -2879,7 +2879,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   />
                 </div>
 
-                {/* Bulk Barcode Image Generator & PDF Label Download Integration */}
+                {/* Bulk QR Code Image Generator & PDF Label Download Integration */}
                 {showBarcodeUI && (
                   <div className="sm:col-span-2 bg-slate-950/90 border border-sky-900/60 rounded-2xl p-4 space-y-3 shadow-lg">
                     <div className="flex items-center justify-between flex-wrap gap-2">
@@ -2888,8 +2888,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                           <QrCode className="w-4 h-4" />
                         </div>
                         <div>
-                          <h4 className="font-bold text-slate-200 text-xs">Barcode & PDF Label Generator</h4>
-                          <p className="text-[11px] text-slate-400">Instantly generate barcodes and download printable PDF sheets for this product or newly added stock</p>
+                          <h4 className="font-bold text-slate-200 text-xs">QR Code &amp; PDF Label Generator</h4>
+                          <p className="text-[11px] text-slate-400">Instantly generate QR codes and download printable PDF sheets for this product or newly added stock</p>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -2899,26 +2899,26 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                           aria-busy={isActionActive('label-pdf')}
                           onClick={() => {
                             void runLockedAction('label-pdf', () => {
-                              const code = editingProduct.sku || editingProduct.barcode || generateAutoBarcode();
+                              const code = editingProduct.barcode || editingProduct.sku || generateAutoBarcode();
                               if (!editingProduct.sku && !editingProduct.barcode) {
                                 setEditingProduct((prev) => (prev ? { ...prev, sku: code, barcode: code } : prev));
                               }
                               printBatchBarcodes(
-                                [{ name: editingProduct.name || 'New Product', price: editingProduct.sellingPrice || 0, barcode: code, count: 1 }],
-                                `${editingProduct.name || 'Product'} Barcode Label`,
+                                [{ name: editingProduct.name || 'New Product', price: editingProduct.sellingPrice || 0, barcode: code, sku: editingProduct.sku, count: 1 }],
+                                `${editingProduct.name || 'Product'} QR Label`,
                                 true,
                                 safeGetJSON<string>('retail_pos_print_format_id', 'a4_40')
                               );
                             });
                           }}
                           className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:cursor-not-allowed"
-                          title="Download printable PDF label for this item"
+                          title="Download printable PDF QR label for this item"
                         >
                           {isActionActive('label-pdf') ? (
                             <DownProgressLabel text="PDF..." />
                           ) : (
                             <>
-                              <Download className="w-3.5 h-3.5" /> Download PDF Label
+                              <Download className="w-3.5 h-3.5" /> Download QR PDF
                             </>
                           )}
                         </button>
@@ -2931,32 +2931,33 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                               const batchData = products.slice(0, 20).map((p) => ({
                                 name: p.name,
                                 price: p.sellingPrice,
-                                barcode: p.sku || p.barcode,
+                                barcode: p.barcode || p.sku || p.id,
+                                sku: p.sku,
                                 count: 1,
                               }));
                               printBatchBarcodes(
                                 batchData,
-                                `Inventory Bulk Barcode Labels (${products.length} Items)`,
+                                `Inventory Bulk QR Labels (${products.length} Items)`,
                                 true,
                                 safeGetJSON<string>('retail_pos_print_format_id', 'a4_40')
                               );
                             });
                           }}
                           className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer disabled:cursor-not-allowed"
-                          title="Download bulk PDF sheets for all recent inventory products"
+                          title="Print bulk QR PDF sheets for recent inventory products"
                         >
                           {isActionActive('bulk-label-pdf') ? (
                             <DownProgressLabel text="PDF..." />
                           ) : (
                             <>
-                              <Layers className="w-3.5 h-3.5 text-sky-400" /> Bulk PDF Sheet
+                              <Layers className="w-3.5 h-3.5 text-sky-400" /> Bulk QR Sheet
                             </>
                           )}
                         </button>
                       </div>
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-slate-400 bg-slate-900/80 px-3 py-2 rounded-xl border border-slate-800 font-mono">
-                      <span>SKU / Barcode: <strong className="text-sky-300">{editingProduct.sku || editingProduct.barcode || 'Will auto-generate on save'}</strong></span>
+                      <span>QR / SKU: <strong className="text-sky-300">{editingProduct.barcode || editingProduct.sku || 'Will auto-generate on save'}</strong></span>
                       <span>Retail Price: <strong className="text-emerald-400">{formatMoney(editingProduct.sellingPrice || 0)}</strong></span>
                     </div>
                   </div>

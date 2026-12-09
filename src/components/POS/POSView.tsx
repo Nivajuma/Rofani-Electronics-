@@ -2162,11 +2162,23 @@ export const POSView: React.FC<POSViewProps> = ({
     let barcode = (barcodeRaw || '').trim();
     if (!barcode) return;
 
-    if (barcode.includes('itemAudit=')) {
+    if (barcode.startsWith('{') && barcode.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(barcode);
+        const jsonCode = parsed?.qr || parsed?.code || parsed?.sku || parsed?.barcode || parsed?.id || parsed?.itemAudit;
+        if (typeof jsonCode === 'string' && jsonCode.trim()) {
+          barcode = jsonCode.trim();
+        }
+      } catch (_) {}
+    } else if (barcode.includes('itemAudit=') || barcode.includes('qr=') || barcode.includes('code=') || barcode.includes('sku=')) {
       try {
         const urlObj = new URL(barcode, window.location.origin);
-        const auditParam = urlObj.searchParams.get('itemAudit');
-        if (auditParam) barcode = auditParam;
+        const extracted =
+          urlObj.searchParams.get('itemAudit') ||
+          urlObj.searchParams.get('qr') ||
+          urlObj.searchParams.get('code') ||
+          urlObj.searchParams.get('sku');
+        if (extracted) barcode = extracted.trim();
       } catch (_) {}
     }
 
@@ -2190,7 +2202,7 @@ export const POSView: React.FC<POSViewProps> = ({
         id: `scan-pos-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         barcode,
         productId: found?.id,
-        productName: found ? found.name : `Unregistered Barcode (${barcode})`,
+        productName: found ? found.name : `Unregistered QR Code (${barcode})`,
         category: found?.category || 'General',
         sku: found?.sku,
         sellingPrice: found?.sellingPrice,
@@ -2204,7 +2216,7 @@ export const POSView: React.FC<POSViewProps> = ({
         scanLocation: 'pos',
         deviceType: 'camera',
         actionTaken: found ? 'added_to_cart' : 'lookup_failed',
-        notes: found ? `Scanned at POS checkout: added to cart` : `Barcode not found in catalog`,
+        notes: found ? `Scanned QR at POS checkout: added to cart` : `QR code not found in catalog`,
       });
     }
 
@@ -3330,7 +3342,7 @@ export const POSView: React.FC<POSViewProps> = ({
             <ShoppingBag className="w-8 h-8 text-slate-600 mx-auto" />
             <div>
               <p className="text-xs text-slate-400 font-medium">Cart is empty</p>
-              <p className="text-[11px] text-slate-500">Scan barcode, tap products, or use AI camera scan to build receipt</p>
+              <p className="text-[11px] text-slate-500">Scan QR code, tap products, or use AI camera scan to build receipt</p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <button
@@ -4416,8 +4428,8 @@ export const POSView: React.FC<POSViewProps> = ({
                   type="button"
                   onClick={() => setShowScanner(true)}
                   className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-3.5 py-2.5 rounded-xl text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Open barcode & QR camera scanner to add items to the current transaction"
-                  aria-label="Quick Scan barcode or QR code"
+                  title="Open QR code camera scanner to add items to the current transaction"
+                  aria-label="Quick Scan QR code"
                 >
                   <Scan className="w-4 h-4 shrink-0" />
                   <span>Quick Scan</span>
@@ -5361,7 +5373,7 @@ export const POSView: React.FC<POSViewProps> = ({
                   </p>
                   {debouncedSearchTerm === searchTerm && (
                     <p className="text-xs text-slate-500">
-                      {enableBarcode ? 'Check spelling or try searching by SKU or Barcode' : 'Check spelling or try searching by item name or SKU'}
+                      {enableBarcode ? 'Check spelling or try searching by SKU or QR code' : 'Check spelling or try searching by item name or SKU'}
                     </p>
                   )}
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -6333,8 +6345,8 @@ export const POSView: React.FC<POSViewProps> = ({
           sampleBarcodes={products.map((p) => ({ name: `${p.name} (${formatMoney(p.sellingPrice)})`, barcode: p.barcode }))}
           products={products}
           onSwitchToAiScanner={() => setShowAiReceiptScanner(true)}
-          title="Quick Scan — Barcode & QR Scanner"
-          subtitle="Scan any product barcode or QR code to add it directly to the current transaction"
+          title="Quick Scan — QR Code Scanner"
+          subtitle="Scan any product QR code to add it directly to the current transaction"
         />
       )}
 

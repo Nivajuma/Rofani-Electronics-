@@ -442,15 +442,33 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   const lookupProductByCode = (codeRaw: string): Product | undefined => {
     const norm = (s?: string) => (s || '').trim().toLowerCase();
     const strip0 = (s?: string) => norm(s).replace(/^0+/, '');
-    let targetCode = norm(codeRaw);
+    const rawTrimmed = (codeRaw || '').trim();
+    let targetCode = norm(rawTrimmed);
     if (!targetCode) return undefined;
-    try {
-      if (codeRaw.includes('itemAudit=')) {
-        const urlObj = new URL(codeRaw, window.location.origin);
-        const auditParam = urlObj.searchParams.get('itemAudit');
-        if (auditParam) targetCode = norm(auditParam);
-      }
-    } catch {}
+    if (rawTrimmed.startsWith('{') && rawTrimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(rawTrimmed);
+        const jsonCode = parsed?.qr || parsed?.code || parsed?.sku || parsed?.barcode || parsed?.id || parsed?.itemAudit;
+        if (typeof jsonCode === 'string' && jsonCode.trim()) targetCode = norm(jsonCode);
+      } catch {}
+    } else {
+      try {
+        if (
+          rawTrimmed.includes('itemAudit=') ||
+          rawTrimmed.includes('qr=') ||
+          rawTrimmed.includes('code=') ||
+          rawTrimmed.includes('sku=')
+        ) {
+          const urlObj = new URL(rawTrimmed, window.location.origin);
+          const extracted =
+            urlObj.searchParams.get('itemAudit') ||
+            urlObj.searchParams.get('qr') ||
+            urlObj.searchParams.get('code') ||
+            urlObj.searchParams.get('sku');
+          if (extracted) targetCode = norm(extracted);
+        }
+      } catch {}
+    }
     return products.find((p) => {
       const pId = norm(p.id);
       const pCode = norm(p.barcode);
@@ -3090,7 +3108,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                         className="px-3 py-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-sky-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                       >
                         <Scan className="w-3.5 h-3.5" />
-                        <span>Scan QR / Barcode</span>
+                        <span>Scan QR</span>
                       </button>
                     )}
                     <button
@@ -3114,7 +3132,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
                 {poItems.length === 0 ? (
                   <p className="text-xs text-slate-500 italic py-4 text-center border border-dashed border-slate-800 rounded-xl">
-                    No items added yet. Scan a QR/Barcode, click + New, or click Add Line above.
+                    No items added yet. Scan a QR code, click + New, or click Add Line above.
                   </p>
                 ) : (
                   <div className="space-y-3">
@@ -3160,7 +3178,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                             )}
                             <div className="flex-1 w-full relative">
                               <label className="block text-[10px] text-slate-400 mb-1">
-                                Product (Search Name / SKU / Barcode)
+                                Product (Search Name / SKU / QR Code)
                               </label>
                               <div className="flex items-center gap-1.5">
                                 <div className="relative flex-1">
@@ -3177,7 +3195,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                       setProductSearchQueries((prev) => ({ ...prev, [idx]: e.target.value }));
                                       setOpenProductDropdown(idx);
                                     }}
-                                    placeholder="Search product, SKU or barcode..."
+                                    placeholder="Search product, SKU or QR code..."
                                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white pr-7 focus:outline-none focus:border-emerald-500"
                                   />
                                   <Search className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 pointer-events-none" />
@@ -3189,7 +3207,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                       setScannerTargetLineIndex(idx);
                                       setShowBarcodeScannerModal(true);
                                     }}
-                                    title="Scan QR / Barcode for this line"
+                                    title="Scan QR code for this line"
                                     className="p-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-400 rounded-lg shrink-0 cursor-pointer"
                                   >
                                     <Scan className="w-3.5 h-3.5" />
@@ -4501,10 +4519,10 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           defaultContinuous={scannerTargetLineIndex === null}
           title={
             createMode === 'bill'
-              ? 'Scan QR / Barcode for Stock-In'
-              : 'Scan QR / Barcode for Order'
+              ? 'Scan QR for Stock-In'
+              : 'Scan QR for Order'
           }
-          subtitle="Scan product QR or barcode to add or create catalog item"
+          subtitle="Scan product QR code to add or create catalog item"
         />
       )}
 

@@ -445,7 +445,7 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter transaction rules (e.g. Prefix, Barcode, Profit, Round Off, Passcode)..."
+                placeholder="Filter transaction rules (e.g. Prefix, QR Code, Profit, Round Off, Passcode)..."
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-10 pr-9 py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
               {searchQuery && (
@@ -741,10 +741,10 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
 
               {renderToggleRow({
                 id: 'barcode_scanning_items',
-                title: 'Barcode scanning for items',
-                info: 'Shows instant camera & hardware barcode scanner triggers right inside the POS Sale terminal.',
+                title: 'QR code scanning for items',
+                info: 'Shows instant camera & QR scanner triggers right inside the POS Sale terminal.',
                 checked: settings.enableBarcodeScanning,
-                onToggle: () => toggleBoolean('enableBarcodeScanning', 'Barcode scanning'),
+                onToggle: () => toggleBoolean('enableBarcodeScanning', 'QR code scanning'),
                 accent: 'emerald',
               })}
             </div>

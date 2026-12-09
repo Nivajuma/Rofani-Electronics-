@@ -689,7 +689,7 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Search stock items by name, SKU, or barcode..."
+                  placeholder="Search stock items by name, SKU, or QR code..."
                   className="w-full bg-slate-950 border border-slate-800 pl-10 pr-9 py-2.5 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500 text-xs font-medium"
                 />
                 {searchTerm && (
@@ -713,7 +713,7 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
                       className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-md shadow-emerald-600/30 transition cursor-pointer active:scale-95"
                     >
                       <Scan className="w-4 h-4 text-emerald-200" />
-                      <span>Scan Barcode (+1)</span>
+                      <span>Scan QR (+1)</span>
                     </button>
 
                     <button
@@ -874,7 +874,7 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
                               <div>
                                 <div className="font-bold text-slate-100">{item.productName}</div>
                                 <div className="text-[10px] text-slate-400 font-mono">
-                                  SKU: {item.sku} | Barcode: {item.barcode}
+                                  SKU: {item.sku} | QR: {item.barcode}
                                 </div>
                               </div>
                             </div>
@@ -999,8 +999,8 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
       {/* Camera Barcode / QR Scanner Modal */}
       {showScannerModal && (
         <BarcodeScannerModal
-          title="Stocktaking Barcode / QR Scanner"
-          subtitle="Align barcode or QR inside Green Square • Sound & haptic confirmation active"
+          title="Stocktaking QR Scanner"
+          subtitle="Align QR code inside Green Square • Sound & haptic confirmation active"
           mode="stocktake"
           defaultContinuous={true}
           products={products}

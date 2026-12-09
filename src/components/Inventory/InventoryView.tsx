@@ -187,6 +187,7 @@ interface InventoryViewProps {
     filter: 'all' | 'low_stock' | 'out_of_stock' | 'dead_stock' | 'stock_value' | 'profit_estimate';
     openImport?: boolean;
   } | null;
+  onOpenQrGenerator?: () => void;
 }
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
@@ -237,6 +238,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   customerReturns = [],
   purchaseReturns = [],
   navIntent,
+  onOpenQrGenerator,
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
@@ -3166,10 +3168,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   type="button"
                   id="btn-inventory-print-barcodes"
                   onClick={() => {
+                    if (onOpenQrGenerator) {
+                      onOpenQrGenerator();
+                      setShowMoreToolsDrawer(false);
+                      return;
+                    }
                     const batchData = filteredProducts.map((p) => ({
                       name: p.name,
                       price: p.sellingPrice,
-                      barcode: p.sku || p.barcode,
+                      barcode: p.barcode || p.sku || p.id,
+                      sku: p.sku,
                       count: 1,
                     }));
                     printBatchBarcodes(
@@ -3182,7 +3190,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   className="bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 font-semibold px-3 py-2 rounded-xl text-xs transition flex items-center gap-2 cursor-pointer whitespace-nowrap"
                 >
                   <QrCode className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <span className="truncate">Print All QR Codes</span>
+                  <span className="truncate">QR Generator</span>
                 </button>
               )}
 
@@ -3264,8 +3272,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   className="bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 font-semibold px-3 py-2 rounded-xl text-xs transition flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <span className="flex items-center gap-2 min-w-0">
-                    <Barcode className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                    <span className="truncate">Scan Log</span>
+                    <QrCode className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span className="truncate">QR Scan Log</span>
                   </span>
                   <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
                     {scanLogs.length}
@@ -3380,8 +3388,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
                   }`}
                 >
-                  <Barcode className="w-3.5 h-3.5" />
-                  <span>Scan History</span>
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>QR Scan History</span>
                 </button>
               )}
               {showAdvancedTools && (
@@ -3557,7 +3565,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             <input
               ref={searchInputRef}
               type="text"
-              placeholder={showBarcodeUI ? "Search Name, SKU, Barcode, Category..." : "Search Name, SKU, Category..."}
+              placeholder={showBarcodeUI ? "Search Name, SKU, QR Code, Category..." : "Search Name, SKU, Category..."}
               value={searchTerm}
               onFocus={() => {
                 setIsSearchFocused(true);
@@ -4511,7 +4519,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                     )}
                                     <th className="p-2.5">Product & SKU</th>
                                     <th className="p-2.5">Variant / Size</th>
-                                    {showBarcodeUI && <th className="p-2.5">Barcode</th>}
+                                    {showBarcodeUI && <th className="p-2.5">QR Code</th>}
                                     <th className="p-2.5 text-right">Cost Price</th>
                                     <th className="p-2.5 text-right">Selling Price</th>
                                     <th className="p-2.5 text-center">Margin %</th>
@@ -4616,7 +4624,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                         </td>
                                         {showBarcodeUI && (
                                           <td className="p-2.5 font-mono text-[11px] text-slate-400">
-                                            {p.barcode}
+                                            <div className="flex items-center gap-1.5">
+                                              <span className="truncate max-w-[110px]">{p.barcode || p.sku}</span>
+                                              <button
+                                                type="button"
+                                                onClick={() => setQrModalProduct(p)}
+                                                title="Preview & Print QR Code"
+                                                className="p-1 hover:bg-slate-800 text-sky-400 hover:text-sky-300 rounded transition cursor-pointer shrink-0"
+                                              >
+                                                <QrCode className="w-3.5 h-3.5" />
+                                              </button>
+                                            </div>
                                           </td>
                                         )}
                                         <td className="p-2.5 text-right font-mono text-slate-400">
@@ -4880,7 +4898,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {searchTerm.trim() ? `No items found matching "${searchTerm}"` : 'No items found matching current filters'}
                 </p>
                 <p className="text-xs text-slate-400 mt-1">
-                  Try checking spelling, or searching by SKU, barcode, capacity/size, or supplier.
+                  Try checking spelling, or searching by SKU, QR code, capacity/size, or supplier.
                 </p>
               </div>
 
@@ -5116,13 +5134,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           {p.name}
                         </h3>
 
-                        {/* SKU & Barcode */}
+                        {/* SKU & QR Code */}
                         <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 mt-1 flex-wrap">
                           <span className="truncate">SKU: <strong className="text-slate-300">{p.sku}</strong></span>
                           {showBarcodeUI && (
                             <>
                               <span>•</span>
-                              <span className="truncate">Code: <strong className="text-sky-300">{p.barcode}</strong></span>
+                              <button
+                                type="button"
+                                onClick={() => setQrModalProduct(p)}
+                                className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200 hover:underline truncate cursor-pointer"
+                                title="View or print QR code"
+                              >
+                                <QrCode className="w-3 h-3 shrink-0" />
+                                <span className="truncate">QR: <strong>{p.barcode || p.sku}</strong></span>
+                              </button>
                             </>
                           )}
                           {showExpiryUI && p.expiryDate && (() => {
@@ -5637,7 +5663,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <th className="p-3.5 w-16 text-center">Photo</th>
                 <th className="p-3.5">Product & SKU</th>
                 <th className="p-3.5">Category & Size</th>
-                <th className="p-3.5">Barcode</th>
+                <th className="p-3.5">QR Code</th>
                 <th className="p-3.5 text-right">Cost Price</th>
                 <th className="p-3.5 text-right">Selling Price</th>
                 <th className="p-3.5 text-center">Sales & Profit Tier</th>
@@ -5656,7 +5682,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           {searchTerm.trim() ? `No items found matching "${searchTerm}"` : 'No products matching current search filters'}
                         </p>
                         <p className="text-xs text-slate-500 mt-1">
-                          Try searching with fewer words, or search by SKU, barcode, or size/capacity.
+                          Try searching with fewer words, or search by SKU, QR code, or size/capacity.
                         </p>
                       </div>
 
@@ -6522,7 +6548,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     </div>
                     <h4 className="text-base font-bold text-white">No Exact Auto-Detected Duplicates</h4>
                     <p className="text-xs text-slate-400 max-w-md mx-auto">
-                      No exact barcode, SKU, or identical name matches found. If you have items with slightly different names or barcodes that you still want to merge or delete, use <strong className="text-sky-300">Manual Merge</strong>.
+                      No exact QR code, SKU, or identical name matches found. If you have items with slightly different names or codes that you still want to merge or delete, use <strong className="text-sky-300">Manual Merge</strong>.
                     </p>
                     <button
                       type="button"
@@ -6695,7 +6721,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           type="text"
                           value={manualMergeSearch}
                           onChange={(e) => setManualMergeSearch(e.target.value)}
-                          placeholder="Search items by name, SKU, barcode, or category..."
+                          placeholder="Search items by name, SKU, QR code, or category..."
                           className="w-full bg-slate-950 border border-slate-800 focus:border-sky-500 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
                         />
                       </div>
@@ -6830,7 +6856,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                   <div className="min-w-0">
                                     <div className="font-semibold text-slate-100 truncate">{item.name}</div>
                                     <div className="text-[10px] text-slate-400 font-mono truncate">
-                                      {item.category} • SKU: {item.sku} • Barcode: {item.barcode}
+                                      {item.category} • SKU: {item.sku} • QR: {item.barcode}
                                     </div>
                                   </div>
                                 </div>
@@ -7607,12 +7633,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         />
       )}
 
-      {/* Product QR / Barcode Generator Modal */}
+      {/* Product QR Code Modal */}
       <ProductQrCodeModal
         isOpen={Boolean(qrModalProduct)}
         onClose={() => setQrModalProduct(null)}
         product={qrModalProduct}
         storeName={storeName}
+        onUpdateProduct={(updatedProd) => {
+          onSaveProduct(updatedProd);
+          setQrModalProduct(updatedProd);
+        }}
+        onOpenBatchQrGenerator={onOpenQrGenerator}
         onOpenMiniPage={(p) => {
           setQrModalProduct(null);
           if (onOpenItemAuditMiniPage) {
@@ -7966,12 +7997,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 >
                   <div className="flex items-center gap-3">
                     <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
-                      <Barcode className="w-4 h-4" />
+                      <QrCode className="w-4 h-4" />
                     </div>
                     <div>
-                      <span className="text-sm font-bold text-white block">Generate Barcode</span>
+                      <span className="text-sm font-bold text-white block">Generate QR Code</span>
                       <span className="text-[11px] text-slate-400">
-                        Create &amp; print barcode / QR shelf label tags
+                        View, customize &amp; print QR shelf label tags
                       </span>
                     </div>
                   </div>

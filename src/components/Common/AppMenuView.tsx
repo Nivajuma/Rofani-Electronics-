@@ -1319,7 +1319,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   >
                     <span className="font-medium flex items-center gap-2">
                       <QrCode className="w-3.5 h-3.5 text-slate-300" />
-                      Barcode Generator
+                      QR Generator
                     </span>
                     <ChevronRight className="w-4 h-4 text-slate-500" />
                   </button>

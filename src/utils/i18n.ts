@@ -162,7 +162,7 @@ const EN_DICT = {
   'pos.salesRep': 'Sales Rep',
   'pos.status': 'Status',
   'pos.offlineMode': 'Offline Mode (Syncs upon reconnect)',
-  'pos.searchPlaceholder': 'Scan barcode or search items...',
+  'pos.searchPlaceholder': 'Scan QR code or search items...',
   'pos.subtotal': 'Subtotal',
   'pos.discount': 'Discount',
 
@@ -830,7 +830,7 @@ export const TRANSLATIONS: Record<AppLanguageCode, Partial<Record<TranslationKey
     'pos.salesRep': 'Verkäufer',
     'pos.status': 'Status',
     'pos.offlineMode': 'Offline-Modus (Synchronisiert bei Verbindung)',
-    'pos.searchPlaceholder': 'Barcode scannen oder Artikel suchen...',
+    'pos.searchPlaceholder': 'QR-Code scannen oder Artikel suchen...',
     'pos.subtotal': 'Zwischensumme',
     'pos.discount': 'Rabatt',
 

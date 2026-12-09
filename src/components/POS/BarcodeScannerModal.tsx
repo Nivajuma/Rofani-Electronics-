@@ -71,12 +71,50 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   const html5QrcodeRef = useRef<Html5Qrcode | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastDecodedRef = useRef<{ code: string; at: number } | null>(null);
   const scannerContainerId = 'html5-qr-code-scanner-viewport';
 
   // Optimized solely for QR Code detection to maximize scanning speed, reliability, and battery life
   const formatsToSupport = [
     Html5QrcodeSupportedFormats.QR_CODE,
   ];
+
+  // Extract normalized item code from raw QR payload (supports raw code/SKU, ?itemAudit=/qr=/code=/sku= URLs, or JSON)
+  const extractQrPayloadCode = (rawInput: string): string => {
+    const trimmed = (rawInput || '').trim();
+    if (!trimmed) return '';
+
+    // 1. JSON payload check (e.g. {"code":"...","sku":"...","id":"..."})
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        const extracted = parsed?.code || parsed?.qr || parsed?.barcode || parsed?.sku || parsed?.id;
+        if (typeof extracted === 'string' && extracted.trim()) {
+          return extracted.trim();
+        }
+      } catch (_) {}
+    }
+
+    // 2. URL query param check (?itemAudit=, ?qr=, ?code=, ?sku=)
+    if (
+      trimmed.includes('itemAudit=') ||
+      trimmed.includes('qr=') ||
+      trimmed.includes('code=') ||
+      trimmed.includes('sku=')
+    ) {
+      try {
+        const urlObj = new URL(trimmed, window.location.origin);
+        const param =
+          urlObj.searchParams.get('itemAudit') ||
+          urlObj.searchParams.get('qr') ||
+          urlObj.searchParams.get('code') ||
+          urlObj.searchParams.get('sku');
+        if (param && param.trim()) return param.trim();
+      } catch (_) {}
+    }
+
+    return trimmed;
+  };
 
   // Synthesized audio & haptic vibration feedback for successful scans
   const triggerFeedback = () => {
@@ -129,22 +167,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  // Find product with barcode normalization (handles leading zeros, EAN vs UPC, and QR audit links)
+  // Find product with QR code / SKU / ID normalization
   const lookupProduct = (codeRaw: string): Product | null => {
     if (!products || products.length === 0) return null;
     const norm = (s?: string) => (s || '').trim().toLowerCase();
     const strip0 = (s?: string) => norm(s).replace(/^0+/, '');
-    const code = norm(codeRaw);
-    if (!code) return null;
-
-    let targetCode = code;
-    try {
-      if (codeRaw.includes('itemAudit=')) {
-        const urlObj = new URL(codeRaw, window.location.origin);
-        const auditParam = urlObj.searchParams.get('itemAudit');
-        if (auditParam) targetCode = norm(auditParam);
-      }
-    } catch (_) {}
+    const extracted = extractQrPayloadCode(codeRaw);
+    const targetCode = norm(extracted);
+    if (!targetCode) return null;
 
     return (
       products.find((p) => {
@@ -160,36 +190,38 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     );
   };
 
-  // Central handler when any barcode is decoded (live camera or photo)
-  const handleBarcodeDecoded = (decodedTextRaw: string) => {
+  // Central handler when any QR code is decoded (live camera, photo, or manual entry)
+  const handleBarcodeDecoded = (decodedTextRaw: string, bypassCooldown = false) => {
     const code = decodedTextRaw.trim();
     if (!code) return;
 
+    const passCode = extractQrPayloadCode(code);
+    const now = Date.now();
+    if (
+      !bypassCooldown &&
+      lastDecodedRef.current &&
+      lastDecodedRef.current.code.toLowerCase() === passCode.toLowerCase() &&
+      now - lastDecodedRef.current.at < 1200
+    ) {
+      return;
+    }
+    lastDecodedRef.current = { code: passCode, at: now };
+
     triggerFeedback();
-    setLastScanned(code);
+    setLastScanned(passCode);
     setScanCount((prev) => prev + 1);
 
     const match = lookupProduct(code);
     setScannedProduct(match);
-    setUnmatchedCode(match ? null : code);
+    setUnmatchedCode(match ? null : passCode);
 
-    // If QR code contained itemAudit URL, pass either product's barcode or ID
-    let passCode = code;
-    if (code.includes('itemAudit=')) {
-      try {
-        const urlObj = new URL(code, window.location.origin);
-        const auditParam = urlObj.searchParams.get('itemAudit');
-        if (auditParam) passCode = auditParam;
-      } catch (_) {}
-    }
-
-    // Trigger parent callback
+    // Trigger parent callback with resolved item code / SKU / ID
     onScan(passCode);
 
     if (autoCloseOnScan) {
       setTimeout(() => {
         onClose();
-      }, 700);
+      }, 600);
     }
   };
 
@@ -385,7 +417,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (manualBarcode.trim()) {
-      handleBarcodeDecoded(manualBarcode.trim());
+      handleBarcodeDecoded(manualBarcode.trim(), true);
       setManualBarcode('');
     }
   };
@@ -664,7 +696,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             >
               <Camera className="w-4 h-4 text-sky-400" />
               <span>
-                {isProcessingPhoto ? 'Analyzing QR Code Photo...' : '📸 Snap High-Res Photo to Scan QR'}
+                {isProcessingPhoto ? 'Analyzing QR Code Photo...' : 'Snap High-Res Photo to Scan QR'}
               </span>
             </button>
             {photoError && (
@@ -778,7 +810,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   <button
                     key={item.barcode}
                     type="button"
-                    onClick={() => handleBarcodeDecoded(item.barcode)}
+                    onClick={() => handleBarcodeDecoded(item.barcode, true)}
                     className="text-left p-1.5 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 rounded-xl text-xs transition flex flex-col justify-between"
                   >
                     <span className="font-medium truncate text-slate-200 text-[10px]">{item.name}</span>

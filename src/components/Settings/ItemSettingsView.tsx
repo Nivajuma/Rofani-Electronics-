@@ -144,10 +144,10 @@ export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
     },
     {
       key: 'barcodeScanning',
-      label: 'Barcode Scanning & Lookup',
+      label: 'QR Code Scanning & Lookup',
       type: 'toggle',
       value: settings.barcodeScanning,
-      description: 'Show barcode/QR inputs, Quick Scan buttons, and barcode lookup across Add/Edit Item and POS checkout.',
+      description: 'Show QR code inputs, Quick Scan buttons, and QR lookup across Add/Edit Item and POS checkout.',
     },
     {
       key: 'trackExpiryDate',
@@ -333,7 +333,7 @@ export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
             </div>
             <h2 className="text-sm font-extrabold text-white">Shop Owner Access Required</h2>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              Item catalog toggles, expiry tracking, barcode rules, and pricing guardrails are restricted to the Shop Owner.
+              Item catalog toggles, expiry tracking, QR code rules, and pricing guardrails are restricted to the Shop Owner.
             </p>
             <button
               type="button"

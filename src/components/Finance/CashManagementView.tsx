@@ -58,6 +58,7 @@ import { DenominationReconciliationView } from './DenominationReconciliationView
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
+import { computeCashInHandSummary } from '../../utils/cashInHand';
 import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -80,6 +81,8 @@ interface CashManagementViewProps {
   onRecordFacilityRepayment?: (facilityId: string, repayment: FacilityRepayment, autoLogCashOut?: boolean) => void;
   onDisburseFacilityFunds?: (facilityId: string, amount: number, ref: string, autoLogCashIn?: boolean) => void;
   onBack?: () => void;
+  onOpenCashInHand?: () => void;
+  onOpenBankAccounts?: () => void;
   navIntent?: {
     nonce: number;
     tab?: 'ledger' | 'loans' | 'payables' | 'denominations' | 'balancesheet';
@@ -112,6 +115,7 @@ const CASH_IN_CATEGORIES: CashInCategory[] = [
 
 const CASH_OUT_CATEGORIES: CashOutCategory[] = [
   'Bank Deposit (Vault to Bank)',
+  'Transfer to M-Pesa Account',
   'Bank / SACCO Loan Repayment',
   'Chama Contribution / Table Banking',
   'Mobile Loan Repayment',
@@ -119,6 +123,7 @@ const CASH_OUT_CATEGORIES: CashOutCategory[] = [
   'Petty Cash Payout',
   'Owner Drawings / Dividends',
   'Tax Payment',
+  'Cash Drawer Adjustment (Reduce)',
   'Other Cash Out',
 ];
 
@@ -140,6 +145,8 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
   onRecordFacilityRepayment,
   onDisburseFacilityFunds,
   onBack,
+  onOpenCashInHand,
+  onOpenBankAccounts,
   navIntent,
 }) => {
   const { formatMoney, symbol, currency } = useCurrency();
@@ -257,19 +264,21 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
       .reduce((sum, t) => sum + safeNum(t.amount), 0);
   }, [cashTransactions]);
 
+  const cashInHandSummary = useMemo(
+    () =>
+      computeCashInHandSummary({
+        transactions,
+        expenses,
+        cashTransactions,
+      }),
+    [transactions, expenses, cashTransactions]
+  );
+
   // POS Direct Cash Inflows (cash sales)
-  const posCashSales = useMemo(() => {
-    return transactions
-      .filter((t) => String(t.paymentMethod || '').toLowerCase() === 'cash')
-      .reduce((sum, t) => sum + safeNum(t.amountPaid ?? t.grandTotal ?? t.total ?? (t as any).totalAmount), 0);
-  }, [transactions]);
+  const posCashSales = cashInHandSummary.cashSalesTotal;
 
   // Cash Paid Expenses
-  const cashExpensesTotal = useMemo(() => {
-    return expenses
-      .filter((e) => String(e.paymentMethod || '').toLowerCase() === 'cash')
-      .reduce((sum, e) => sum + safeNum(e.amount), 0);
-  }, [expenses]);
+  const cashExpensesTotal = cashInHandSummary.cashExpensesTotal;
 
   // Total Loans & Chama Inflows Specifically
   const totalFinancingInflows = useMemo(() => {
@@ -299,8 +308,8 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
       .reduce((sum, t) => sum + safeNum(t.amount), 0);
   }, [cashTransactions]);
 
-  // Net Cash Vault Balance
-  const netVaultBalance = safeNum(totalCashIn + posCashSales - totalCashOut - cashExpensesTotal);
+  // Net Cash In-Hand / Register Balance
+  const netVaultBalance = cashInHandSummary.currentCashBalance;
 
   // Supplier Payables Total
   const totalSupplierPayables = useMemo(() => {
@@ -647,6 +656,27 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
+          {onOpenBankAccounts && (
+            <button
+              type="button"
+              onClick={onOpenBankAccounts}
+              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-extrabold px-4 py-2.5 rounded-2xl text-xs transition flex items-center gap-2 active:scale-95 cursor-pointer"
+            >
+              <Landmark className="w-4 h-4 text-sky-400" />
+              <span>Bank Accounts</span>
+            </button>
+          )}
+          {onOpenCashInHand && (
+            <button
+              type="button"
+              onClick={onOpenCashInHand}
+              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 font-extrabold px-4 py-2.5 rounded-2xl text-xs transition flex items-center gap-2 active:scale-95 cursor-pointer"
+            >
+              <Wallet className="w-4 h-4 text-emerald-400" />
+              <span>Cash In-Hand</span>
+            </button>
+          )}
+
           <button
             onClick={() => {
               setInRefNo(`DISB-${Math.floor(1000 + Math.random() * 9000)}`);
@@ -680,14 +710,18 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
       {/* 2. EXECUTIVE METRICS GRID */}
       {/* ========================================================= */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Net Vault Balance */}
+        {/* Net Vault / Cash In-Hand Balance */}
         <button
           type="button"
           onClick={() => {
-            setActiveTab('ledger');
-            setTypeFilter('ALL');
-            setPaymentMethodFilter('ALL');
-            scrollCashSectionIntoView();
+            if (onOpenCashInHand) {
+              onOpenCashInHand();
+            } else {
+              setActiveTab('ledger');
+              setTypeFilter('ALL');
+              setPaymentMethodFilter('ALL');
+              scrollCashSectionIntoView();
+            }
           }}
           className={`bg-slate-900 border p-5 rounded-3xl space-y-2 relative overflow-hidden shadow-lg group text-left transition active:scale-[0.99] cursor-pointer ${
             activeTab === 'ledger' && typeFilter === 'ALL' && paymentMethodFilter === 'ALL'
@@ -696,7 +730,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
           }`}
         >
           <div className="flex items-center justify-between text-xs text-slate-400 font-semibold w-full">
-            <span>Net Vault & Register Cash</span>
+            <span>Cash In-Hand / Register Cash</span>
             <div className="p-2 bg-emerald-950/80 border border-emerald-800/80 text-emerald-400 rounded-xl">
               <Wallet className="w-4 h-4" />
             </div>
@@ -707,7 +741,7 @@ export const CashManagementView: React.FC<CashManagementViewProps> = ({
           <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1 w-full">
             <span className="truncate">POS Sales: {formatMoney(posCashSales)}</span>
             <span className="inline-flex items-center gap-0.5 text-emerald-400 font-bold shrink-0">
-              <span>View</span>
+              <span>{onOpenCashInHand ? 'Manage' : 'View'}</span>
               <ChevronRight className="w-3.5 h-3.5" />
             </span>
           </div>

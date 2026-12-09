@@ -185,6 +185,7 @@ interface InventoryViewProps {
   navIntent?: {
     nonce: number;
     filter: 'all' | 'low_stock' | 'out_of_stock' | 'dead_stock' | 'stock_value' | 'profit_estimate';
+    openImport?: boolean;
   } | null;
 }
 
@@ -389,6 +390,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         ? 'profit_estimate'
         : 'default'
     );
+    if (navIntent.openImport) {
+      setShowSheetImportModal(true);
+    }
     scrollItemListIntoView();
   }, [navIntent?.nonce]);
 

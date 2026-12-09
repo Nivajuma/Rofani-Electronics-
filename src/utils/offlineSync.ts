@@ -24,7 +24,11 @@ export interface PendingSyncItem {
     | 'stock_count_audit'
     | 'bad_stock'
     | 'purchase_order'
-    | 'purchase_return';
+    | 'purchase_return'
+    | 'cash_transaction'
+    | 'bank_account'
+    | 'recycle_bin'
+    | 'financial_year';
   description: string;
   timestamp: string;
   data: any;

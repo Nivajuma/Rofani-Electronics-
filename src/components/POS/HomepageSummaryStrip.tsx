@@ -24,6 +24,7 @@ import {
 import { HomepageSummaryCardToggles } from '../../utils/shopProtectionSettings';
 import { useCurrency } from '../../utils/currency';
 import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
+import { computeCashInHandSummary } from '../../utils/cashInHand';
 
 export type HomepageSummaryCardKey =
   | 'cashInHand'
@@ -112,10 +113,12 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
     const todayExp = expenses.filter((e) => isToday(e.date, todayKey));
     const todaysExpenses = todayExp.reduce((s, e) => s + (e.amount || 0), 0);
 
-    const drawerNet = cashTransactions.reduce((sum, c) => {
-      return c.type === 'CASH_IN' ? sum + (c.amount || 0) : sum - (c.amount || 0);
-    }, 0);
-    const cashInHand = Math.max(0, todayCashCollected + drawerNet - todaysExpenses);
+    const cashInHandSummary = computeCashInHandSummary({
+      transactions,
+      expenses,
+      cashTransactions,
+    });
+    const cashInHand = cashInHandSummary.currentCashBalance;
 
     const toReceiveCredit = customers.reduce(
       (s, c) => s + Math.max(0, c.currentBalanceDue || 0),

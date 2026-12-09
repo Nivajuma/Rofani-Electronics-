@@ -70,6 +70,7 @@ import {
   EtimsComplianceConfig,
   Supplier,
   BusinessTypeId,
+  BankAccount,
 } from '../../types';
 import { DEFAULT_BUSINESS_TYPE } from '../../utils/businessTypes';
 import { AddEditProductModal } from '../Inventory/AddEditProductModal';
@@ -247,6 +248,7 @@ interface POSViewProps {
   purchaseOrders?: PurchaseOrder[];
   cashTransactions?: CashTransaction[];
   customerReturns?: CustomerReturnRecord[];
+  bankAccounts?: BankAccount[];
   onSummaryCardDrillDown?: (cardKey: import('./HomepageSummaryStrip').HomepageSummaryCardKey) => void;
 }
 
@@ -287,6 +289,7 @@ export const POSView: React.FC<POSViewProps> = ({
   purchaseOrders = [],
   cashTransactions = [],
   customerReturns = [],
+  bankAccounts = [],
   onSummaryCardDrillDown,
 }) => {
   const { dir, t } = useI18n();
@@ -2599,7 +2602,26 @@ export const POSView: React.FC<POSViewProps> = ({
     setHasCustomPaymentSelection(true);
     setPaymentEntries((prev) => {
       const updated = [...prev];
-      updated[index] = { ...updated[index], [field]: value };
+      const nextRow: PaymentBreakdown = { ...updated[index], [field]: value };
+      if (field === 'method' && !['cheque', 'upi', 'bank_transfer', 'credit_card', 'mpesa'].includes(String(value))) {
+        delete nextRow.bankAccountId;
+        delete nextRow.bankAccountName;
+      }
+      updated[index] = nextRow;
+      return updated;
+    });
+  };
+
+  const updatePaymentRowBank = (index: number, bankAccountId: string) => {
+    const selectedBank = bankAccounts.find((b) => b.id === bankAccountId);
+    setHasCustomPaymentSelection(true);
+    setPaymentEntries((prev) => {
+      const updated = [...prev];
+      updated[index] = {
+        ...updated[index],
+        bankAccountId: selectedBank ? selectedBank.id : undefined,
+        bankAccountName: selectedBank ? selectedBank.name : undefined,
+      };
       return updated;
     });
   };
@@ -2948,6 +2970,7 @@ export const POSView: React.FC<POSViewProps> = ({
     }
     const primaryPaymentMethod: PaymentMethod =
       activePayments[0]?.method || (appliedDeposit > 0 ? 'wallet' : 'cash');
+    const primaryLinkedBank = normalizedPayments.find((p) => Boolean(p.bankAccountId));
 
     const newTx: Transaction = {
       id: `tx-${Date.now()}`,
@@ -2971,6 +2994,12 @@ export const POSView: React.FC<POSViewProps> = ({
       depositAppliedAmount: appliedDeposit > 0 ? appliedDeposit : undefined,
       payments: normalizedPayments,
       paymentMethod: primaryPaymentMethod,
+      ...(primaryLinkedBank?.bankAccountId
+        ? {
+            bankAccountId: primaryLinkedBank.bankAccountId,
+            bankAccountName: primaryLinkedBank.bankAccountName,
+          }
+        : {}),
       customerId: selectedCustomer.id,
       customerName: effectiveCustomerName,
       customerPhone: effectiveCustomerPhone,
@@ -5763,6 +5792,26 @@ export const POSView: React.FC<POSViewProps> = ({
                         className="w-full bg-slate-900 border border-slate-800 text-slate-300 px-3 py-1.5 rounded-lg text-xs font-mono focus:outline-none"
                       />
                     )}
+
+                    {/* Optional Bank / Till Account link for Bank Transfers, Cheques, Cards, or M-Pesa Paybill/Till */}
+                    {bankAccounts.length > 0 &&
+                      (['cheque', 'upi', 'bank_transfer', 'credit_card'].includes(p.method) ||
+                        (p.method === 'mpesa' &&
+                          bankAccounts.some((b) => b.accountType === 'M-Pesa Paybill / Till'))) && (
+                        <select
+                          value={p.bankAccountId || ''}
+                          onChange={(e) => updatePaymentRowBank(idx, e.target.value)}
+                          className="w-full bg-slate-900 border border-slate-800 text-slate-200 px-3 py-1.5 rounded-lg text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
+                        >
+                          <option value="">Bank / Till Account (Optional)</option>
+                          {bankAccounts.map((acct) => (
+                            <option key={acct.id} value={acct.id}>
+                              {acct.name}
+                              {acct.accountNumber ? ` (${acct.accountNumber})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      )}
 
                     {p.method === 'mpesa' && (
                       <div className="flex items-center gap-2 pt-0.5">

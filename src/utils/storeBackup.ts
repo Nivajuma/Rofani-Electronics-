@@ -16,6 +16,7 @@ import {
   BadStockRecord,
   WorkerLoan,
   FinancingFacility,
+  BankAccount,
 } from '../types';
 import { safeGetJSON, safeSetJSON } from './safeStorage';
 import { getActiveTenantStoreId } from './tenantScope';
@@ -100,6 +101,7 @@ export interface CompleteStoreBackupPayload {
     badStockRecords?: BadStockRecord[];
     workerLoans?: WorkerLoan[];
     financingFacilities?: FinancingFacility[];
+    bankAccounts?: BankAccount[];
     storeSettings: StoreSettingsSnapshot;
   };
 }
@@ -121,6 +123,7 @@ export interface ParsedBackupPreview {
   purchaseReturnsCount?: number;
   onlineOrdersCount?: number;
   cashTransactionsCount?: number;
+  bankAccountsCount?: number;
   hasStoreSettings: boolean;
   importPayload: {
     products?: Product[];
@@ -135,6 +138,7 @@ export interface ParsedBackupPreview {
     purchaseOrders?: PurchaseOrder[];
     purchaseReturns?: PurchaseReturnRecord[];
     cashTransactions?: CashTransaction[];
+    bankAccounts?: BankAccount[];
     onlineOrders?: OnlineOrder[];
     offers?: OfferDeal[];
     stockAudits?: StockCountAudit[];
@@ -277,6 +281,7 @@ export function buildCompleteStoreBackupPayload(params: {
   badStockRecords?: BadStockRecord[];
   workerLoans?: WorkerLoan[];
   financingFacilities?: FinancingFacility[];
+  bankAccounts?: BankAccount[];
 }): CompleteStoreBackupPayload {
   const sid = (params.storeId && params.storeId.trim()) || getActiveTenantStoreId();
   const storeInfo = readCurrentStoreSettingsSnapshot({
@@ -302,6 +307,7 @@ export function buildCompleteStoreBackupPayload(params: {
   const badStockRecords = Array.isArray(params.badStockRecords) ? params.badStockRecords : [];
   const workerLoans = Array.isArray(params.workerLoans) ? params.workerLoans : [];
   const financingFacilities = Array.isArray(params.financingFacilities) ? params.financingFacilities : [];
+  const bankAccounts = Array.isArray(params.bankAccounts) ? params.bankAccounts : [];
 
   const totalInventoryValueKSh = products.reduce(
     (sum, p) => sum + Number(p.sellingPrice || 0) * Number(p.stockQuantity || 0),
@@ -359,6 +365,7 @@ export function buildCompleteStoreBackupPayload(params: {
       badStockRecords,
       workerLoans,
       financingFacilities,
+      bankAccounts,
       storeSettings: storeInfo,
     },
   };
@@ -684,6 +691,7 @@ export function parseStoreBackupFile(rawText: string, fileName: string): ParsedB
   const purchaseOrders = Array.isArray(container.purchaseOrders) ? container.purchaseOrders : undefined;
   const purchaseReturns = Array.isArray(container.purchaseReturns) ? container.purchaseReturns : undefined;
   const cashTransactions = Array.isArray(container.cashTransactions) ? container.cashTransactions : undefined;
+  const bankAccounts = Array.isArray(container.bankAccounts) ? container.bankAccounts : undefined;
   const onlineOrders = Array.isArray(container.onlineOrders) ? container.onlineOrders : undefined;
   const offers = Array.isArray(container.offers) ? container.offers : undefined;
   const stockAudits = Array.isArray(container.stockAudits) ? container.stockAudits : undefined;
@@ -703,6 +711,7 @@ export function parseStoreBackupFile(rawText: string, fileName: string): ParsedB
       (allUsers && allUsers.length > 0) ||
       (purchaseOrders && purchaseOrders.length > 0) ||
       (purchaseReturns && purchaseReturns.length > 0) ||
+      (bankAccounts && bankAccounts.length > 0) ||
       (onlineOrders && onlineOrders.length > 0) ||
       storeInfo
   );
@@ -742,6 +751,7 @@ export function parseStoreBackupFile(rawText: string, fileName: string): ParsedB
     purchaseReturnsCount: purchaseReturns?.length || 0,
     onlineOrdersCount: onlineOrders?.length || 0,
     cashTransactionsCount: cashTransactions?.length || 0,
+    bankAccountsCount: bankAccounts?.length || 0,
     hasStoreSettings: Boolean(storeInfo),
     importPayload: {
       products,
@@ -756,6 +766,7 @@ export function parseStoreBackupFile(rawText: string, fileName: string): ParsedB
       purchaseOrders,
       purchaseReturns,
       cashTransactions,
+      bankAccounts,
       onlineOrders,
       offers,
       stockAudits,

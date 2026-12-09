@@ -429,6 +429,44 @@ service cloud.firestore {
         allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(returnId);
         allow list: if canListStoreSubcollection(storeId);
       }
+
+      match /cash_transactions/{cashTxId} {
+        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(cashTxId);
+        allow list: if canListStoreSubcollection(storeId);
+      }
+
+      match /bankAccounts/{accountId} {
+        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(accountId);
+        allow list: if canListStoreSubcollection(storeId);
+      }
+
+      match /recycleBin/{entryId} {
+        allow get, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(entryId);
+        allow create, update: if isStoreOwnerOrAdmin(storeId)
+          && isValidDocId(entryId)
+          && incoming().keys().hasAll(['id', 'recordType', 'recordId', 'title', 'deletedAt', 'expiresAt'])
+          && incoming().id is string && incoming().id == entryId
+          && incoming().recordType in ['product', 'transaction', 'expense']
+          && incoming().recordId is string && incoming().recordId.size() > 0 && incoming().recordId.size() <= 128
+          && incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 300
+          && incoming().deletedAt is string && incoming().deletedAt.size() <= 64
+          && incoming().expiresAt is string && incoming().expiresAt.size() <= 64;
+        allow list: if canListStoreSubcollection(storeId);
+      }
+
+      match /closedFinancialYears/{closureId} {
+        allow get, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(closureId);
+        allow create, update: if isStoreOwnerOrAdmin(storeId)
+          && isValidDocId(closureId)
+          && incoming().keys().hasAll(['id', 'label', 'periodStart', 'periodEnd', 'closedAt', 'closedBy'])
+          && incoming().id is string && incoming().id == closureId
+          && incoming().label is string && incoming().label.size() > 0 && incoming().label.size() <= 120
+          && incoming().periodStart is string && incoming().periodStart.size() <= 32
+          && incoming().periodEnd is string && incoming().periodEnd.size() <= 32
+          && incoming().closedAt is string && incoming().closedAt.size() <= 64
+          && incoming().closedBy is string && incoming().closedBy.size() <= 160;
+        allow list: if canListStoreSubcollection(storeId);
+      }
     }
   }
 }

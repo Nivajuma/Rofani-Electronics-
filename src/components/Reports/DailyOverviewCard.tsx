@@ -18,10 +18,12 @@ import {
   ChevronRight,
   AlertTriangle,
   PackageX,
+  Wallet,
 } from 'lucide-react';
-import { Transaction, Product, Expense } from '../../types';
+import { Transaction, Product, Expense, CashTransaction } from '../../types';
 import { useCurrency } from '../../utils/currency';
 import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
+import { computeCashInHandSummary } from '../../utils/cashInHand';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -35,12 +37,14 @@ interface DailyOverviewCardProps {
   transactions: Transaction[];
   products: Product[];
   expenses: Expense[];
+  cashTransactions?: CashTransaction[];
   onDrillToReport?: (
     reportId: string,
     datePreset?: 'today' | 'yesterday' | 'week' | 'month' | 'custom',
     metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit'
   ) => void;
   onNavigateToInventory?: (filter: 'all' | 'low_stock' | 'out_of_stock') => void;
+  onOpenCashInHand?: () => void;
 }
 
 interface DailyTrendPoint {
@@ -68,8 +72,10 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
   transactions,
   products,
   expenses,
+  cashTransactions = [],
   onDrillToReport,
   onNavigateToInventory,
+  onOpenCashInHand,
 }) => {
   const { symbol, formatMoney } = useCurrency();
   const [trendWindowDays, setTrendWindowDays] = useState<7 | 14 | 30>(14);
@@ -209,6 +215,12 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       year: 'numeric',
     });
 
+    const cashInHandSummary = computeCashInHandSummary({
+      transactions,
+      expenses,
+      cashTransactions,
+    });
+
     return {
       formattedDate,
       todaySales,
@@ -227,8 +239,10 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       periodTotalSales,
       periodAvgDailySales,
       peakDay,
+      currentCashBalance: cashInHandSummary.currentCashBalance,
+      bankTransfersTotal: cashInHandSummary.bankTransfersTotal,
     };
-  }, [transactions, products, expenses, trendWindowDays]);
+  }, [transactions, products, expenses, cashTransactions, trendWindowDays]);
 
   const profitIsNegative = analytics.todayNetProfit < 0;
 
@@ -609,6 +623,32 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           </div>
         </button>
       </div>
+
+      {/* Clickable Current Cash Balance / Cash In-Hand Card */}
+      <button
+        type="button"
+        onClick={() => onOpenCashInHand?.()}
+        className="w-full bg-slate-950/80 hover:bg-slate-900 border border-emerald-500/30 hover:border-emerald-400/60 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-left transition active:scale-[0.99] cursor-pointer group"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0">
+            <Wallet className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold text-emerald-300 uppercase tracking-wider">
+              Cash In-Hand • Current Cash Balance
+            </p>
+            <p className="text-base sm:text-lg font-extrabold text-white font-mono tabular-nums">
+              {analytics.currentCashBalance < 0 ? '-' : ''}
+              {formatMoney(Math.abs(analytics.currentCashBalance), { showDecimals: true })}
+            </p>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 group-hover:text-emerald-300 shrink-0">
+          <span>View &amp; Transfer</span>
+          <ChevronRight className="w-4 h-4" />
+        </span>
+      </button>
 
       {/* Clickable Stock Health Alerts (Low Stock & Out of Stock -> ITEMS pre-filtered) */}
       {(analytics.lowStockCount > 0 || analytics.outOfStockCount > 0) && (

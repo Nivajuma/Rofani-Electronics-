@@ -37,6 +37,7 @@ import {
   PaymentMethod,
   PaymentBreakdown,
   BusinessTypeId,
+  BankAccount,
 } from '../../types';
 import { useCurrency } from '../../utils/currency';
 import { useItemSettings } from '../../utils/itemSettings';
@@ -80,11 +81,17 @@ interface PurchasingViewProps {
     paymentMethod: PaymentMethod,
     reference?: string,
     notes?: string,
-    options?: { skipBalanceDeduction?: boolean; sourceNameOverride?: string }
+    options?: {
+      skipBalanceDeduction?: boolean;
+      sourceNameOverride?: string;
+      bankAccountId?: string;
+      bankAccountName?: string;
+    }
   ) => void;
   onSaveProduct?: (product: Product) => void;
   onSaveSupplier?: (supplier: Supplier) => void;
   onOpenCategoryManager?: () => void;
+  bankAccounts?: BankAccount[];
   navIntent?: {
     nonce: number;
     subTab?: PurchasingSubTab;
@@ -114,6 +121,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   onSaveProduct,
   onSaveSupplier,
   onOpenCategoryManager,
+  bankAccounts = [],
   navIntent,
 }) => {
   const { symbol, formatMoney } = useCurrency();
@@ -170,6 +178,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   const [payOutBillId, setPayOutBillId] = useState('');
   const [payOutAmount, setPayOutAmount] = useState('');
   const [payOutMethod, setPayOutMethod] = useState<PaymentMethod>('mpesa');
+  const [payOutBankAccountId, setPayOutBankAccountId] = useState('');
   const [payOutRef, setPayOutRef] = useState('');
   const [payOutNotes, setPayOutNotes] = useState('');
 
@@ -191,6 +200,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   const [newPoPaymentStatus, setNewPoPaymentStatus] = useState<'Paid' | 'Partial' | 'Unpaid'>('Unpaid');
   const [newBillAmountPaid, setNewBillAmountPaid] = useState('');
   const [newBillPaymentMethod, setNewBillPaymentMethod] = useState<'cash' | 'mpesa' | 'cheque' | 'split'>('cash');
+  const [newBillBankAccountId, setNewBillBankAccountId] = useState('');
   const [paymentRefCode, setPaymentRefCode] = useState('');
   const [splitCashAmount, setSplitCashAmount] = useState('');
   const [splitMpesaAmount, setSplitMpesaAmount] = useState('');
@@ -704,6 +714,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setNewPoPaymentStatus('Unpaid');
     setNewBillAmountPaid('');
     setNewBillPaymentMethod('cash');
+    setNewBillBankAccountId('');
     setPaymentRefCode('');
     setSplitCashAmount('');
     setSplitMpesaAmount('');
@@ -829,6 +840,11 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       ? newBillNumber.trim() || `BILL-${new Date().getFullYear()}-${String(purchaseBills.length + 101).padStart(3, '0')}`
       : `PO-${new Date().getFullYear()}-${String(regularPOs.length + 101).padStart(3, '0')}`;
 
+    const linkedBank =
+      amountPaid > 0 && newBillPaymentMethod === 'cheque' && newBillBankAccountId
+        ? bankAccounts.find((b) => b.id === newBillBankAccountId)
+        : undefined;
+
     const newPO: PurchaseOrder = {
       id: `${isBill ? 'bill' : 'po'}-${Date.now()}`,
       poNumber: docNum,
@@ -842,6 +858,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       amountPaid,
       balanceDue,
       ...(amountPaid > 0 ? { paymentMethod: newBillPaymentMethod } : {}),
+      ...(linkedBank ? { bankAccountId: linkedBank.id, bankAccountName: linkedBank.name } : {}),
       ...(amountPaid > 0 && trimmedRef && (newBillPaymentMethod === 'mpesa' || newBillPaymentMethod === 'cheque')
         ? { paymentReference: trimmedRef }
         : {}),
@@ -950,6 +967,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           {
             skipBalanceDeduction: true,
             sourceNameOverride: effectiveSupplierName,
+            ...(linkedBank ? { bankAccountId: linkedBank.id, bankAccountName: linkedBank.name } : {}),
           }
         );
       }
@@ -961,6 +979,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setNewPoNotes('');
     setNewPoSignerName('');
     setNewPoSignatureDataUrl('');
+    setNewBillBankAccountId('');
     setPaymentRefCode('');
     setSplitCashAmount('');
     setSplitMpesaAmount('');
@@ -1148,13 +1167,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       return;
     }
 
+    const linkedPayOutBank =
+      payOutMethod === 'cheque' && payOutBankAccountId
+        ? bankAccounts.find((b) => b.id === payOutBankAccountId)
+        : undefined;
+
     if (onRecordSupplierPayment) {
       onRecordSupplierPayment(
         payOutSupplierId,
         amt,
         payOutMethod,
         payOutRef.trim() || undefined,
-        payOutNotes.trim() || undefined
+        payOutNotes.trim() || undefined,
+        linkedPayOutBank
+          ? { bankAccountId: linkedPayOutBank.id, bankAccountName: linkedPayOutBank.name }
+          : undefined
       );
     }
 
@@ -1183,6 +1210,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setPayOutSupplierId('');
     setPayOutBillId('');
     setPayOutAmount('');
+    setPayOutBankAccountId('');
     setPayOutRef('');
     setPayOutNotes('');
     setStatusFeedback(`Recorded Payment - Out of ${formatMoney(amt)}.`);
@@ -2946,21 +2974,43 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                     </div>
 
                     {(newBillPaymentMethod === 'mpesa' || newBillPaymentMethod === 'cheque') && (
-                      <div>
-                        <label className="block text-xs font-medium text-slate-300 mb-1">
-                          Transaction / Reference Code <span className="text-slate-500">(Optional)</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={paymentRefCode}
-                          onChange={(e) => setPaymentRefCode(e.target.value)}
-                          placeholder={
-                            newBillPaymentMethod === 'mpesa'
-                              ? 'e.g. QJK82X90LM'
-                              : 'e.g. EFT / Cheque #4021'
-                          }
-                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white font-mono placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-                        />
+                      <div className="space-y-3">
+                        {newBillPaymentMethod === 'cheque' && bankAccounts.length > 0 && (
+                          <div>
+                            <label className="block text-xs font-medium text-slate-300 mb-1">
+                              Bank Account <span className="text-slate-500">(Optional)</span>
+                            </label>
+                            <select
+                              value={newBillBankAccountId}
+                              onChange={(e) => setNewBillBankAccountId(e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
+                            >
+                              <option value="">-- Select Bank Account --</option>
+                              {bankAccounts.map((acct) => (
+                                <option key={acct.id} value={acct.id}>
+                                  {acct.name}
+                                  {acct.accountNumber ? ` (${acct.accountNumber})` : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">
+                            Transaction / Reference Code <span className="text-slate-500">(Optional)</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={paymentRefCode}
+                            onChange={(e) => setPaymentRefCode(e.target.value)}
+                            placeholder={
+                              newBillPaymentMethod === 'mpesa'
+                                ? 'e.g. QJK82X90LM'
+                                : 'e.g. EFT / Cheque #4021'
+                            }
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white font-mono placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
                       </div>
                     )}
 
@@ -3409,7 +3459,11 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                   <label className="block text-xs font-medium text-slate-300 mb-1">Method</label>
                   <select
                     value={payOutMethod}
-                    onChange={(e) => setPayOutMethod(e.target.value as PaymentMethod)}
+                    onChange={(e) => {
+                      const nextMethod = e.target.value as PaymentMethod;
+                      setPayOutMethod(nextMethod);
+                      if (nextMethod !== 'cheque') setPayOutBankAccountId('');
+                    }}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white"
                   >
                     <option value="mpesa">M-Pesa</option>
@@ -3418,6 +3472,26 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                   </select>
                 </div>
               </div>
+              {payOutMethod === 'cheque' && bankAccounts.length > 0 && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Bank Account <span className="text-slate-500">(Optional)</span>
+                  </label>
+                  <select
+                    value={payOutBankAccountId}
+                    onChange={(e) => setPayOutBankAccountId(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white cursor-pointer"
+                  >
+                    <option value="">-- Select Bank Account --</option>
+                    {bankAccounts.map((acct) => (
+                      <option key={acct.id} value={acct.id}>
+                        {acct.name}
+                        {acct.accountNumber ? ` (${acct.accountNumber})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">
                   Reference / Receipt #

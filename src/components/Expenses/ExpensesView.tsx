@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { DollarSign, Plus, Calendar, Tag, CreditCard, Trash2, X, TrendingDown, RefreshCw, Clock, Repeat, Sparkles, AlertTriangle, CheckCircle2, ShieldAlert, Settings2, Mic, MicOff, ChevronRight, RotateCcw } from 'lucide-react';
-import { Expense, PaymentMethod, User, RecurringFrequency } from '../../types';
+import { BankAccount, Expense, PaymentMethod, User, RecurringFrequency } from '../../types';
 import { detectDuplicateExpenses, deduplicateExpenses, processDueRecurringExpenses, computeNextDueDate } from '../../utils/deduplicate';
 import { hasWorkerPermission } from '../../utils/permissions';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
@@ -38,6 +38,7 @@ interface ExpensesViewProps {
   onSaveExpenseCategories?: (categories: string[]) => void;
   onRenameExpenseCategory?: (oldName: string, newName: string, updatePastRecords: boolean) => void;
   onDeleteExpenseCategory?: (categoryName: string, reassignTo?: string) => void;
+  bankAccounts?: BankAccount[];
 }
 
 export const ExpensesView: React.FC<ExpensesViewProps> = ({
@@ -52,6 +53,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   onSaveExpenseCategories,
   onRenameExpenseCategory,
   onDeleteExpenseCategory,
+  bankAccounts = [],
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
@@ -122,6 +124,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   useEffect(() => {
     safeSetJSON('retail_pos_expenses_draft_pm', paymentMethod);
   }, [paymentMethod]);
+  const [selectedBankAccountId, setSelectedBankAccountId] = useState<string>('');
 
   const [receiptNo, setReceiptNo] = useState<string>(() =>
     safeGetJSON<string>('retail_pos_expenses_draft_receipt', '', (val) => typeof val === 'string')
@@ -354,6 +357,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     const isRec = recurringType !== 'One-Time';
     const nextDue = isRec ? computeNextDueDate(chosenDate, recurringType) : undefined;
 
+    const linkedBank =
+      (paymentMethod === 'cheque' || paymentMethod === 'bank_transfer') && selectedBankAccountId
+        ? bankAccounts.find((b) => b.id === selectedBankAccountId)
+        : undefined;
+
     const newExp: Expense = {
       id: category === 'Salaries' && matchedWorker ? `exp-wage-${Date.now()}` : `exp-${Date.now()}`,
       date: chosenDate,
@@ -361,6 +369,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       description: effectiveDesc,
       amount: parsedAmt,
       paymentMethod,
+      ...(linkedBank ? { bankAccountId: linkedBank.id, bankAccountName: linkedBank.name } : {}),
       recordedBy: currentUser.name,
       receiptNo: receiptNo.trim() || `REC-${Math.floor(100 + Math.random() * 900)}`,
       recurringType,
@@ -380,6 +389,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     setDescription('');
     setAmount('');
     setReceiptNo('');
+    setSelectedBankAccountId('');
     setRecurringType('One-Time');
     setExpenseDate(todayStr);
     setSelectedWorkerId('');
@@ -1373,16 +1383,49 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                 <label className="block text-slate-400 mb-1">Payment Method</label>
                 <select
                   value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value as any)}
+                  onChange={(e) => {
+                    const nextPm = e.target.value as PaymentMethod;
+                    setPaymentMethod(nextPm);
+                    if (
+                      (nextPm === 'cheque' || nextPm === 'bank_transfer') &&
+                      !selectedBankAccountId &&
+                      bankAccounts.length > 0
+                    ) {
+                      setSelectedBankAccountId(bankAccounts[0].id);
+                    }
+                  }}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none capitalize"
                 >
                   <option value="cash">Cash</option>
-                  <option value="credit_card">Credit Card</option>
-                  <option value="cheque">Cheque</option>
                   <option value="mpesa">M-Pesa</option>
+                  <option value="bank_transfer">Bank Transfer</option>
+                  <option value="cheque">Cheque</option>
+                  <option value="credit_card">Credit Card</option>
                   <option value="upi">UPI</option>
                 </select>
               </div>
+
+              {(paymentMethod === 'cheque' || paymentMethod === 'bank_transfer') &&
+                bankAccounts.length > 0 && (
+                  <div>
+                    <label className="block text-slate-400 mb-1">
+                      Bank Account (Optional)
+                    </label>
+                    <select
+                      value={selectedBankAccountId}
+                      onChange={(e) => setSelectedBankAccountId(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none"
+                    >
+                      <option value="">-- Select Bank Account --</option>
+                      {bankAccounts.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                          {b.accountNumber ? ` (${b.accountNumber})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
               <div>
                 <label className="block text-slate-400 mb-1">Receipt / Voucher Number</label>

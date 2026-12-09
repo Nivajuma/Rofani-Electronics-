@@ -468,6 +468,99 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "debitNoteNumber", "supplierId", "supplierName", "totalReturnAmount", "settlementMode"]
+    },
+    "CashTransaction": {
+      "title": "CashTransaction",
+      "description": "Cash In-Hand, Cashbook, bank transfer, and drawer adjustment ledger entry isolated to a store.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "storeId": { "type": "string" },
+        "type": { "type": "string", "enum": ["CASH_IN", "CASH_OUT"] },
+        "category": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string" },
+        "sourceDestination": { "type": "string" },
+        "referenceNo": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mpesa", "bank_transfer", "cheque"] },
+        "description": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "status": { "type": "string" },
+        "entryKind": { "type": "string" },
+        "transferTargetChannel": { "type": "string" },
+        "destinationAccount": { "type": "string" },
+        "notes": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "type", "category", "amount", "date", "paymentMethod"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Store bank, M-Pesa Paybill/Till, or SACCO account configuration isolated to a store.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "accountNumber": { "type": "string", "maxLength": 128 },
+        "accountType": { "type": "string", "enum": ["Bank", "M-Pesa Paybill / Till", "SACCO"] },
+        "openingBalance": { "type": "number" },
+        "openingDate": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "openingBalance", "openingDate"]
+    },
+    "RecycleBinEntry": {
+      "title": "RecycleBinEntry",
+      "description": "30-day soft-deleted product, sales receipt, or expense entry isolated to a store.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordType": { "type": "string", "enum": ["product", "transaction", "expense"] },
+        "recordId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 300 },
+        "subtitle": { "type": "string", "maxLength": 400 },
+        "amount": { "type": "number" },
+        "deletedAt": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "deletedBy": { "type": "string", "maxLength": 160 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "payload": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "recordType", "recordId", "title", "deletedAt", "expiresAt"]
+    },
+    "ClosedFinancialYear": {
+      "title": "ClosedFinancialYear",
+      "description": "Closed financial year snapshot and opening carry-forward record isolated to a store.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "maxLength": 120 },
+        "periodStart": { "type": "string", "maxLength": 32 },
+        "periodEnd": { "type": "string", "maxLength": 32 },
+        "closedAt": { "type": "string", "maxLength": 64 },
+        "closedBy": { "type": "string", "maxLength": 160 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "totalRevenue": { "type": "number" },
+        "totalCogs": { "type": "number" },
+        "totalExpenses": { "type": "number" },
+        "netProfit": { "type": "number" },
+        "closingStockValue": { "type": "number" },
+        "closingStockUnits": { "type": "number" },
+        "closingCashInHand": { "type": "number" },
+        "closingBankBalance": { "type": "number" },
+        "closingCustomerReceivables": { "type": "number" },
+        "closingSupplierPayables": { "type": "number" },
+        "productsCount": { "type": "number" },
+        "salesCount": { "type": "number" },
+        "carryForwardApplied": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "label", "periodStart", "periodEnd", "closedAt", "closedBy"]
     }
   },
   "firestore": {
@@ -518,6 +611,22 @@
     "/stores/{storeId}/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/Expense" },
       "description": "Tenant-isolated store expenses"
+    },
+    "/stores/{storeId}/cash_transactions/{cashTxId}": {
+      "schema": { "$ref": "#/entities/CashTransaction" },
+      "description": "Tenant-isolated Cash In-Hand, bank transfers, drawer adjustments, and cashbook ledger entries"
+    },
+    "/stores/{storeId}/bankAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Tenant-isolated store bank, Paybill/Till, and SACCO accounts"
+    },
+    "/stores/{storeId}/recycleBin/{entryId}": {
+      "schema": { "$ref": "#/entities/RecycleBinEntry" },
+      "description": "Tenant-isolated 30-day soft-delete recycle bin for products, sales, and expenses"
+    },
+    "/stores/{storeId}/closedFinancialYears/{closureId}": {
+      "schema": { "$ref": "#/entities/ClosedFinancialYear" },
+      "description": "Tenant-isolated closed financial year summary and carry-forward ledger snapshots"
     },
     "/stores/{storeId}/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },

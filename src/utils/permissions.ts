@@ -7,6 +7,8 @@ export type TabKey =
   | 'stocktake'
   | 'contacts'
   | 'cashmanagement'
+  | 'cashinhand'
+  | 'bankaccounts'
   | 'expenses'
   | 'attendance'
   | 'reports'
@@ -536,6 +538,8 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
       'stocktake',
       'contacts',
       'cashmanagement',
+      'cashinhand',
+      'bankaccounts',
       'expenses',
       'attendance',
       'reports',
@@ -562,6 +566,8 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
       'stocktake',
       'contacts',
       'cashmanagement',
+      'cashinhand',
+      'bankaccounts',
       'expenses',
       'attendance',
       'reports',
@@ -589,6 +595,8 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
       'stocktake',
       'contacts',
       'cashmanagement',
+      'cashinhand',
+      'bankaccounts',
       'expenses',
       'attendance',
       'reports',
@@ -691,7 +699,7 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
   'Expenses Role': {
     label: 'Expenses Role (Expense Tracker)',
     description: 'Can add expenses, log daily payouts, and edit daily expense entries.',
-    allowedTabs: ['expenses', 'cashmanagement'],
+    allowedTabs: ['expenses', 'cashmanagement', 'cashinhand', 'bankaccounts'],
     canManageStaff: false,
     canViewStaffPins: false,
     canViewGrossProfit: false,
@@ -1749,6 +1757,8 @@ export const TAB_LABELS: Record<TabKey, string> = {
   stocktake: 'Physical Stock Audit',
   contacts: 'Customers & Suppliers',
   cashmanagement: 'Cash Drawer & Finance',
+  cashinhand: 'Cash In-Hand',
+  bankaccounts: 'Bank Accounts',
   expenses: 'Business Expenses',
   attendance: 'Staff Attendance & Commissions',
   reports: 'Financial Reports & Analytics',

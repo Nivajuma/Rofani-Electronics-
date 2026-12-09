@@ -139,6 +139,8 @@ export interface PaymentBreakdown {
   method: PaymentMethod;
   amount: number;
   reference?: string; // Cheque #, M-Pesa Code, UPI Ref, etc.
+  bankAccountId?: string;
+  bankAccountName?: string;
 }
 
 export type KraTaxClassification = 'Standard VAT (16%)' | 'Zero-Rated (0%)' | 'Exempt' | 'Turnover Tax / Non-VAT';
@@ -382,6 +384,8 @@ export interface PurchaseOrder {
   paymentMethod?: string;
   paymentReference?: string;
   paymentBreakdowns?: PaymentBreakdown[];
+  bankAccountId?: string;
+  bankAccountName?: string;
   loggedCashOutflow?: boolean;
   items: PurchaseOrderItem[];
   totalCost: number;
@@ -438,6 +442,8 @@ export interface Transaction {
   total?: number; // Alias for backward compatibility
   totalAmount?: number;
   paymentMethod?: string; // Alias for single payment method summary
+  bankAccountId?: string;
+  bankAccountName?: string;
   amountPaid: number;
   balanceDue: number;
   paymentStatus: 'Paid' | 'Partial' | 'Unpaid';
@@ -599,6 +605,8 @@ export interface Expense {
   description: string;
   amount: number;
   paymentMethod: PaymentMethod;
+  bankAccountId?: string;
+  bankAccountName?: string;
   recordedBy: string;
   receiptNo?: string;
   recurringType?: RecurringFrequency;
@@ -706,6 +714,7 @@ export type CashInCategory =
   | 'Asset Sale'
   | 'Refund Received'
   | 'Supplier Purchase Return Refund'
+  | 'Cash Drawer Adjustment (Add)'
   | 'Other Cash In';
 
 export type CashOutCategory =
@@ -714,6 +723,7 @@ export type CashOutCategory =
   | 'Chama Contribution / Table Banking'
   | 'Mobile Loan Repayment'
   | 'Bank Deposit (Vault to Bank)'
+  | 'Transfer to M-Pesa Account'
   | 'Supplier Cash Payment'
   | 'Customer Return Refund'
   | 'Petty Cash Payout'
@@ -721,6 +731,7 @@ export type CashOutCategory =
   | 'Tax & County License Payment'
   | 'Tax Payment'
   | 'Equipment & Asset Purchase'
+  | 'Cash Drawer Adjustment (Reduce)'
   | 'Other Cash Out';
 
 export type FacilityType =
@@ -781,6 +792,27 @@ export interface CashTransaction {
   status: 'Completed' | 'Pending Verification';
   facilityId?: string; // Optional link to FinancingFacility
   notes?: string;
+  entryKind?: 'standard' | 'bank_transfer' | 'cash_adjustment' | 'bank_direct';
+  transferDirection?: 'cash_to_bank' | 'bank_to_cash';
+  transferTargetChannel?: 'bank_transfer' | 'mpesa';
+  destinationAccount?: string;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  storeId?: string;
+  updatedAt?: string;
+}
+
+export interface BankAccount {
+  id: string;
+  name: string;
+  accountNumber?: string;
+  accountType?: 'Bank' | 'M-Pesa Paybill / Till' | 'SACCO';
+  openingBalance: number;
+  openingDate: string; // YYYY-MM-DD
+  notes?: string;
+  storeId?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface StoreLocation {
@@ -1169,3 +1201,67 @@ export interface FeatureRequest {
   pendingCloudSync?: boolean;
 }
 
+export type RecycleBinRecordType = 'product' | 'transaction' | 'expense';
+
+export interface RecycleBinEntry {
+  id: string;
+  recordType: RecycleBinRecordType;
+  recordId: string;
+  title: string;
+  subtitle?: string;
+  amount?: number;
+  deletedAt: string; // ISO timestamp
+  expiresAt: string; // ISO timestamp (+30 days)
+  deletedBy: string;
+  storeId?: string;
+  payload: any;
+  updatedAt?: string;
+}
+
+export interface ClosedFinancialYear {
+  id: string;
+  label: string; // e.g. "FY 2026" or "2026-01-01 to 2026-12-31"
+  periodStart: string; // YYYY-MM-DD
+  periodEnd: string; // YYYY-MM-DD
+  closedAt: string; // ISO timestamp
+  closedBy: string;
+  storeId?: string;
+  totalRevenue: number;
+  totalCogs: number;
+  totalExpenses: number;
+  netProfit: number;
+  closingStockValue: number;
+  closingStockUnits: number;
+  closingCashInHand: number;
+  closingBankBalance: number;
+  closingCustomerReceivables: number;
+  closingSupplierPayables: number;
+  productsCount: number;
+  salesCount: number;
+  carryForwardApplied: boolean;
+  notes?: string;
+  updatedAt?: string;
+}
+
+export interface StoreDocumentDraft {
+  id: string;
+  docType: 'quotation' | 'delivery_note';
+  docNumber: string;
+  date: string;
+  validUntil?: string;
+  customerId?: string;
+  customerName: string;
+  customerPhone?: string;
+  deliveryAddress?: string;
+  items: Array<{
+    productId: string;
+    name: string;
+    quantity: number;
+    unitPrice: number;
+    unit?: string;
+  }>;
+  subtotal: number;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+}

@@ -56,7 +56,8 @@ import {
   Play,
   ArrowLeft,
   GitBranch,
-  Check
+  Check,
+  Wallet
 } from 'lucide-react';
 import {
   Product,
@@ -96,6 +97,9 @@ import {
   BusinessTypeId,
   ShopFeaturesConfig,
   BadStockRecord,
+  BankAccount,
+  RecycleBinEntry,
+  ClosedFinancialYear,
 } from './types';
 import {
   INITIAL_USERS,
@@ -125,6 +129,8 @@ import { PurchasingView } from './components/Inventory/PurchasingView';
 import { PhysicalStockCountView } from './components/Inventory/PhysicalStockCountView';
 import { ExpensesView } from './components/Expenses/ExpensesView';
 import { CashManagementView } from './components/Finance/CashManagementView';
+import { CashInHandView } from './components/Finance/CashInHandView';
+import { BankAccountsView } from './components/Finance/BankAccountsView';
 import { AttendanceView } from './components/Attendance/AttendanceView';
 import { ReportsView } from './components/Reports/ReportsView';
 import { AuditLogsView } from './components/Reports/AuditLogsView';
@@ -281,6 +287,17 @@ import {
   deletePurchaseOrderFromCloud,
   savePurchaseReturnToCloud,
   deletePurchaseReturnFromCloud,
+  fetchCashTransactionsFromCloud,
+  saveCashTransactionToCloud,
+  deleteCashTransactionFromCloud,
+  fetchBankAccountsFromCloud,
+  saveBankAccountToCloud,
+  deleteBankAccountFromCloud,
+  fetchRecycleBinFromCloud,
+  saveRecycleBinEntryToCloud,
+  deleteRecycleBinEntryFromCloud,
+  fetchClosedFinancialYearsFromCloud,
+  saveClosedFinancialYearToCloud,
   saveOfferToCloud,
   deleteOfferFromCloud,
   saveStockCountAuditToCloud,
@@ -316,6 +333,7 @@ import {
   saveTransactionSettingsLocal,
   normalizeTransactionSettings,
 } from './utils/transactionSettings';
+import { buildReconciledProductFixes } from './utils/dataVerification';
 import {
   useShopProtectionSettings,
   loadShopProtectionSettings,
@@ -649,7 +667,15 @@ function parseProductTimestampMs(val?: string): number {
 }
 
 function getPendingRecordMap<T extends { id: string }>(
-  queueType: 'product' | 'sale' | 'customer' | 'supplier' | 'expense' | 'user'
+  queueType:
+    | 'product'
+    | 'sale'
+    | 'customer'
+    | 'supplier'
+    | 'expense'
+    | 'user'
+    | 'cash_transaction'
+    | 'bank_account'
 ): Map<string, T> {
   const map = new Map<string, T>();
   try {
@@ -749,6 +775,8 @@ export default function App() {
     'stocktake',
     'contacts',
     'cashmanagement',
+    'cashinhand',
+    'bankaccounts',
     'expenses',
     'attendance',
     'reports',
@@ -894,6 +922,7 @@ export default function App() {
   const [inventoryNavIntent, setInventoryNavIntent] = useState<{
     nonce: number;
     filter: 'all' | 'low_stock' | 'out_of_stock' | 'dead_stock' | 'stock_value' | 'profit_estimate';
+    openImport?: boolean;
   } | null>(null);
   const [purchasingNavIntent, setPurchasingNavIntent] = useState<{
     nonce: number;
@@ -1307,7 +1336,14 @@ export default function App() {
       expensesRef.current = [];
       setExpensesState([]);
       setAttendanceRecords([]);
+      cashTransactionsRef.current = [];
       setCashTransactions([]);
+      bankAccountsRef.current = [];
+      setBankAccounts([]);
+      recycleBinRef.current = [];
+      setRecycleBin([]);
+      closedFinancialYearsRef.current = [];
+      setClosedFinancialYears([]);
       setRestockRecords([]);
       setPurchaseOrdersState([]);
       setPurchaseReturnsState([]);
@@ -1440,7 +1476,23 @@ export default function App() {
         buildFreshDemoAttendance()
       )
     );
-    setCashTransactions(loadArr<CashTransaction>('retail_pos_cash_transactions', INITIAL_CASH_TRANSACTIONS));
+    const nextCashTransactions = loadArr<CashTransaction>('retail_pos_cash_transactions', INITIAL_CASH_TRANSACTIONS);
+    cashTransactionsRef.current = nextCashTransactions;
+    setCashTransactions(nextCashTransactions);
+    const nextBankAccounts = loadArr<BankAccount>('retail_pos_bank_accounts', []);
+    bankAccountsRef.current = nextBankAccounts;
+    setBankAccounts(nextBankAccounts);
+    const nowScopeMs = Date.now();
+    const nextRecycleBin = loadArr<RecycleBinEntry>('retail_pos_recycle_bin', []).filter((entry) => {
+      if (!entry?.id) return false;
+      const expMs = Date.parse(entry.expiresAt || '');
+      return !Number.isFinite(expMs) || expMs > nowScopeMs;
+    });
+    recycleBinRef.current = nextRecycleBin;
+    setRecycleBin(nextRecycleBin);
+    const nextClosedFinancialYears = loadArr<ClosedFinancialYear>('retail_pos_closed_fy', []);
+    closedFinancialYearsRef.current = nextClosedFinancialYears;
+    setClosedFinancialYears(nextClosedFinancialYears);
     setRestockRecords(loadArr<RestockRecord>('retail_pos_restock_records', INITIAL_RESTOCK_RECORDS));
     const nextPurchaseOrders = loadArr<PurchaseOrder>('retail_pos_purchase_orders', INITIAL_PURCHASE_ORDERS);
     purchaseOrdersRef.current = nextPurchaseOrders;
@@ -2232,6 +2284,10 @@ export default function App() {
         idbUsersPrimary,
         idbUsersSecondary,
         idbPurchaseOrders,
+        idbCashTransactions,
+        idbBankAccounts,
+        idbRecycleBin,
+        idbClosedFinancialYears,
         idbLastSnapshot,
         idbAutoBackup,
       ] = await Promise.all([
@@ -2244,6 +2300,10 @@ export default function App() {
         getFromIDB(resolveTenantStorageKey('retail_pos_users', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('pos_store_staff_users', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_purchase_orders', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_cash_transactions', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_bank_accounts', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_recycle_bin', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_closed_fy', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('rofani_pos_last_snapshot', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('rofani_pos_auto_backup', activeScope)).catch(() => null),
       ]);
@@ -2490,6 +2550,106 @@ export default function App() {
         purchaseOrdersRef.current = finalPOs;
         setPurchaseOrdersState(finalPOs);
         safeSetJSON('retail_pos_purchase_orders', finalPOs);
+      }
+
+      // 8. Cash Transactions (Cash In-Hand / Cashbook)
+      const pendingCashMap = getPendingRecordMap<CashTransaction>('cash_transaction');
+      const localCash = parseLocalArray('retail_pos_cash_transactions') as CashTransaction[];
+      const rawIdbCash = Array.isArray(idbCashTransactions) ? (idbCashTransactions as CashTransaction[]) : [];
+      const mergedLocalCash = mergeLocalSnapshotsPreferringNewest<CashTransaction>(
+        'expense',
+        cashTransactionsRef.current,
+        localCash,
+        { pendingMap: pendingCashMap, preferSecondaryOnTie: false }
+      );
+      const finalCash = mergeLocalSnapshotsPreferringNewest<CashTransaction>(
+        'expense',
+        mergedLocalCash,
+        rawIdbCash,
+        { pendingMap: pendingCashMap, preferSecondaryOnTie: false }
+      );
+      finalCash.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      if (haveIdTimestampListsChanged(cashTransactionsRef.current, finalCash)) {
+        cashTransactionsRef.current = finalCash;
+        setCashTransactions(finalCash);
+        safeSetJSON('retail_pos_cash_transactions', finalCash);
+      }
+
+      // 9. Bank Accounts
+      const pendingBankMap = getPendingRecordMap<BankAccount>('bank_account');
+      const localBanks = parseLocalArray('retail_pos_bank_accounts') as BankAccount[];
+      const rawIdbBanks = Array.isArray(idbBankAccounts) ? (idbBankAccounts as BankAccount[]) : [];
+      const mergedLocalBanks = mergeLocalSnapshotsPreferringNewest<BankAccount>(
+        'expense',
+        bankAccountsRef.current,
+        localBanks,
+        { pendingMap: pendingBankMap, preferSecondaryOnTie: false }
+      );
+      const finalBanks = mergeLocalSnapshotsPreferringNewest<BankAccount>(
+        'expense',
+        mergedLocalBanks,
+        rawIdbBanks,
+        { pendingMap: pendingBankMap, preferSecondaryOnTie: false }
+      );
+      if (haveIdTimestampListsChanged(bankAccountsRef.current, finalBanks)) {
+        bankAccountsRef.current = finalBanks;
+        setBankAccounts(finalBanks);
+        safeSetJSON('retail_pos_bank_accounts', finalBanks);
+      }
+
+      // 10. Recycle Bin (30-Day Soft Delete Archive)
+      const nowHydrateMs = Date.now();
+      const filterValidBin = (arr: RecycleBinEntry[]) =>
+        arr.filter((e) => {
+          if (!e?.id) return false;
+          const expMs = Date.parse(e.expiresAt || '');
+          return !Number.isFinite(expMs) || expMs > nowHydrateMs;
+        });
+      const localBin = filterValidBin(parseLocalArray('retail_pos_recycle_bin') as RecycleBinEntry[]);
+      const rawIdbBin = filterValidBin(
+        Array.isArray(idbRecycleBin) ? (idbRecycleBin as RecycleBinEntry[]) : []
+      );
+      const mergedBin = mergeLocalSnapshotsPreferringNewest<RecycleBinEntry>(
+        'expense',
+        filterValidBin(recycleBinRef.current),
+        localBin,
+        { preferSecondaryOnTie: false }
+      );
+      const finalBin = filterValidBin(
+        mergeLocalSnapshotsPreferringNewest<RecycleBinEntry>(
+          'expense',
+          mergedBin,
+          rawIdbBin,
+          { preferSecondaryOnTie: false }
+        )
+      );
+      if (haveIdTimestampListsChanged(recycleBinRef.current, finalBin)) {
+        recycleBinRef.current = finalBin;
+        setRecycleBin(finalBin);
+        safeSetJSON('retail_pos_recycle_bin', finalBin);
+      }
+
+      // 11. Closed Financial Years
+      const localFy = parseLocalArray('retail_pos_closed_fy') as ClosedFinancialYear[];
+      const rawIdbFy = Array.isArray(idbClosedFinancialYears)
+        ? (idbClosedFinancialYears as ClosedFinancialYear[])
+        : [];
+      const mergedFy = mergeLocalSnapshotsPreferringNewest<ClosedFinancialYear>(
+        'expense',
+        closedFinancialYearsRef.current,
+        localFy,
+        { preferSecondaryOnTie: false }
+      );
+      const finalFy = mergeLocalSnapshotsPreferringNewest<ClosedFinancialYear>(
+        'expense',
+        mergedFy,
+        rawIdbFy,
+        { preferSecondaryOnTie: false }
+      );
+      if (haveIdTimestampListsChanged(closedFinancialYearsRef.current, finalFy)) {
+        closedFinancialYearsRef.current = finalFy;
+        setClosedFinancialYears(finalFy);
+        safeSetJSON('retail_pos_closed_fy', finalFy);
       }
     } catch (err) {
       console.warn('[Sleep Mode Recovery] IDB hydration notice:', err);
@@ -3062,6 +3222,9 @@ export default function App() {
       safeSetJSON('retail_pos_suppliers', suppliersRef.current);
       safeSetJSON('retail_pos_users', allUsersRef.current);
       safeSetJSON('pos_store_staff_users', allUsersRef.current);
+      safeSetJSON('retail_pos_bank_accounts', bankAccountsRef.current);
+      safeSetJSON('retail_pos_recycle_bin', recycleBinRef.current);
+      safeSetJSON('retail_pos_closed_fy', closedFinancialYearsRef.current);
     } catch {
       // Never block refresh if quota is tight
     }
@@ -3086,6 +3249,23 @@ export default function App() {
         ? INITIAL_CASH_TRANSACTIONS
         : []
     )
+  );
+
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>(() =>
+    safeGetJSON('retail_pos_bank_accounts', [])
+  );
+
+  const [recycleBin, setRecycleBin] = useState<RecycleBinEntry[]>(() => {
+    const nowMs = Date.now();
+    return safeGetJSON<RecycleBinEntry[]>('retail_pos_recycle_bin', []).filter((entry) => {
+      if (!entry?.id) return false;
+      const expMs = Date.parse(entry.expiresAt || '');
+      return !Number.isFinite(expMs) || expMs > nowMs;
+    });
+  });
+
+  const [closedFinancialYears, setClosedFinancialYears] = useState<ClosedFinancialYear[]>(() =>
+    safeGetJSON<ClosedFinancialYear[]>('retail_pos_closed_fy', [])
   );
 
   const [restockRecords, setRestockRecords] = useState<RestockRecord[]>(() =>
@@ -3402,6 +3582,8 @@ export default function App() {
   const shouldHideMobileQuickTools =
     isMobileSearchActive ||
     isEditableKeyboardOpen ||
+    activeTab === 'cashinhand' ||
+    activeTab === 'bankaccounts' ||
     (activeTab === 'pos' && isMobileCartOpen);
 
   // Close mobile drawer whenever active tab changes & reset POS search/cart sheet flags
@@ -3491,6 +3673,12 @@ export default function App() {
 
   const cashTransactionsRef = useRef<CashTransaction[]>(cashTransactions);
   cashTransactionsRef.current = cashTransactions;
+  const bankAccountsRef = useRef<BankAccount[]>(bankAccounts);
+  bankAccountsRef.current = bankAccounts;
+  const recycleBinRef = useRef<RecycleBinEntry[]>(recycleBin);
+  recycleBinRef.current = recycleBin;
+  const closedFinancialYearsRef = useRef<ClosedFinancialYear[]>(closedFinancialYears);
+  closedFinancialYearsRef.current = closedFinancialYears;
   const offersRef = useRef<OfferDeal[]>(offers);
   offersRef.current = offers;
   const stockAuditsRef = useRef<StockCountAudit[]>(stockAudits);
@@ -3577,7 +3765,34 @@ export default function App() {
   useEffect(() => {
     if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_cash_transactions', cashTransactions);
+    if (!isClientDemoMode) {
+      saveToIDB(resolveTenantStorageKey('retail_pos_cash_transactions'), cashTransactions).catch(() => {});
+    }
   }, [cashTransactions, isClientDemoMode]);
+
+  useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
+    safeSetJSON('retail_pos_bank_accounts', bankAccounts);
+    if (!isClientDemoMode) {
+      saveToIDB(resolveTenantStorageKey('retail_pos_bank_accounts'), bankAccounts).catch(() => {});
+    }
+  }, [bankAccounts, isClientDemoMode]);
+
+  useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
+    safeSetJSON('retail_pos_recycle_bin', recycleBin);
+    if (!isClientDemoMode) {
+      saveToIDB(resolveTenantStorageKey('retail_pos_recycle_bin'), recycleBin).catch(() => {});
+    }
+  }, [recycleBin, isClientDemoMode]);
+
+  useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
+    safeSetJSON('retail_pos_closed_fy', closedFinancialYears);
+    if (!isClientDemoMode) {
+      saveToIDB(resolveTenantStorageKey('retail_pos_closed_fy'), closedFinancialYears).catch(() => {});
+    }
+  }, [closedFinancialYears, isClientDemoMode]);
 
   useEffect(() => {
     if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
@@ -4339,6 +4554,105 @@ export default function App() {
     };
   }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
 
+  // Session-gated loader for Cash In-Hand & Cashbook Transactions
+  useEffect(() => {
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
+    if (
+      hasLocalCacheMarker(activeUid, 'cash_transactions') ||
+      hasFetchedThisSession(activeUid, 'cash_transactions')
+    ) {
+      return;
+    }
+    let cancelled = false;
+
+    fetchCashTransactionsFromCloud(activeUid)
+      .then((cloudCash) => {
+        if (cancelled) return;
+        if (cloudCash && cloudCash.length > 0) {
+          setCashTransactions((prev) => mergeByTimestampList(prev, cloudCash, 'date'));
+        }
+      })
+      .catch((err) => {
+        if (!isQuotaExceededError(err)) {
+          console.warn('Cash transactions fetch notice:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
+
+  // Session-gated loader for Bank Accounts
+  useEffect(() => {
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
+    if (
+      hasLocalCacheMarker(activeUid, 'bankAccounts') ||
+      hasFetchedThisSession(activeUid, 'bankAccounts')
+    ) {
+      return;
+    }
+    let cancelled = false;
+
+    fetchBankAccountsFromCloud(activeUid)
+      .then((cloudBanks) => {
+        if (cancelled) return;
+        if (cloudBanks && cloudBanks.length > 0) {
+          setBankAccounts((prev) => mergeByTimestampList(prev, cloudBanks, 'updatedAt'));
+        }
+      })
+      .catch((err) => {
+        if (!isQuotaExceededError(err)) {
+          console.warn('Bank accounts fetch notice:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
+
+  // Session-gated loader for Recycle Bin (30-Day Archive) & Closed Financial Years
+  useEffect(() => {
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
+    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
+    let cancelled = false;
+
+    if (!hasLocalCacheMarker(activeUid, 'recycleBin') && !hasFetchedThisSession(activeUid, 'recycleBin')) {
+      fetchRecycleBinFromCloud(activeUid)
+        .then((cloudBin) => {
+          if (cancelled || !cloudBin?.length) return;
+          const nowMs = Date.now();
+          const activeCloudBin = cloudBin.filter((e) => {
+            const expMs = Date.parse(e.expiresAt || '');
+            return !Number.isFinite(expMs) || expMs > nowMs;
+          });
+          if (activeCloudBin.length > 0) {
+            setRecycleBin((prev) => mergeByTimestampList(prev, activeCloudBin, 'deletedAt'));
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (
+      !hasLocalCacheMarker(activeUid, 'closedFinancialYears') &&
+      !hasFetchedThisSession(activeUid, 'closedFinancialYears')
+    ) {
+      fetchClosedFinancialYearsFromCloud(activeUid)
+        .then((cloudYears) => {
+          if (cancelled || !cloudYears?.length) return;
+          setClosedFinancialYears((prev) => mergeByTimestampList(prev, cloudYears, 'closedAt'));
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
+
   const syncInFlightPromiseRef = useRef<Promise<SyncRetryResult> | null>(null);
   const lastAutoSyncFailedAtRef = useRef<number>(0);
 
@@ -4468,6 +4782,26 @@ export default function App() {
               } else {
                 await savePurchaseReturnToCloud(item.data);
               }
+            } else if (item.type === 'cash_transaction') {
+              if (item.data?._deleted) {
+                await deleteCashTransactionFromCloud(item.data.id);
+              } else {
+                await saveCashTransactionToCloud(item.data);
+              }
+            } else if (item.type === 'bank_account') {
+              if (item.data?._deleted) {
+                await deleteBankAccountFromCloud(item.data.id);
+              } else {
+                await saveBankAccountToCloud(item.data);
+              }
+            } else if (item.type === 'recycle_bin') {
+              if (item.data?._deleted) {
+                await deleteRecycleBinEntryFromCloud(item.data.id);
+              } else {
+                await saveRecycleBinEntryToCloud(item.data);
+              }
+            } else if (item.type === 'financial_year') {
+              await saveClosedFinancialYearToCloud(item.data);
             }
             removePendingSyncItem(item.id);
             syncedCount += 1;
@@ -4693,6 +5027,10 @@ export default function App() {
         pulledSecondaryLedgers,
         pulledInventoryLedgers,
         pulledPurchaseLedgers,
+        pulledCashTransactions,
+        pulledBankAccounts,
+        pulledRecycleBin,
+        pulledClosedYears,
       ] = await Promise.all([
         trackFetch('products', fetchProductsFromCloud(targetPullStoreId, pullFetchOpts)),
         trackFetch(
@@ -4716,6 +5054,22 @@ export default function App() {
           return null;
         }),
         fetchPurchaseLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+          if (isQuotaExceededError(err)) quotaErrorHit = true;
+          return null;
+        }),
+        fetchCashTransactionsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+          if (isQuotaExceededError(err)) quotaErrorHit = true;
+          return null;
+        }),
+        fetchBankAccountsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+          if (isQuotaExceededError(err)) quotaErrorHit = true;
+          return null;
+        }),
+        fetchRecycleBinFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+          if (isQuotaExceededError(err)) quotaErrorHit = true;
+          return null;
+        }),
+        fetchClosedFinancialYearsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
           if (isQuotaExceededError(err)) quotaErrorHit = true;
           return null;
         }),
@@ -4777,6 +5131,10 @@ export default function App() {
             ['secondary_customer_ledgers', Boolean(pulledSecondaryLedgers)],
             ['inventory_ledgers', Boolean(pulledInventoryLedgers)],
             ['purchase_ledgers', Boolean(pulledPurchaseLedgers)],
+            ['cash_transactions', Array.isArray(pulledCashTransactions)],
+            ['bankAccounts', Array.isArray(pulledBankAccounts)],
+            ['recycleBin', Array.isArray(pulledRecycleBin)],
+            ['closedFinancialYears', Array.isArray(pulledClosedYears)],
           ] as Array<[string, boolean]>
         ).forEach(([ch, ok]) => {
           if (ok) {
@@ -4842,6 +5200,25 @@ export default function App() {
         if (pulledPurchaseLedgers.purchaseReturns?.length > 0) {
           setPurchaseReturns((prev) => mergeByTimestampList(prev, pulledPurchaseLedgers.purchaseReturns, 'updatedAt'));
         }
+      }
+      if (Array.isArray(pulledCashTransactions) && pulledCashTransactions.length > 0) {
+        setCashTransactions((prev) => mergeByTimestampList(prev, pulledCashTransactions, 'date'));
+      }
+      if (Array.isArray(pulledBankAccounts) && pulledBankAccounts.length > 0) {
+        setBankAccounts((prev) => mergeByTimestampList(prev, pulledBankAccounts, 'updatedAt'));
+      }
+      if (Array.isArray(pulledRecycleBin) && pulledRecycleBin.length > 0) {
+        const nowPullMs = Date.now();
+        const activePulledBin = pulledRecycleBin.filter((e) => {
+          const expMs = Date.parse(e.expiresAt || '');
+          return !Number.isFinite(expMs) || expMs > nowPullMs;
+        });
+        if (activePulledBin.length > 0) {
+          setRecycleBin((prev) => mergeByTimestampList(prev, activePulledBin, 'deletedAt'));
+        }
+      }
+      if (Array.isArray(pulledClosedYears) && pulledClosedYears.length > 0) {
+        setClosedFinancialYears((prev) => mergeByTimestampList(prev, pulledClosedYears, 'closedAt'));
       }
 
       // 3. ID-based union merge with non-reduction guarantee: NEVER reduce local records
@@ -7197,7 +7574,7 @@ export default function App() {
       status: 'Completed',
       notes: notes || undefined,
     };
-    setCashTransactions((prev) => [cashEntry, ...prev]);
+    handleAddCashTransaction(cashEntry);
   };
 
   const handleRecordCustomerDepositOrPayment = (params: {
@@ -7333,7 +7710,7 @@ export default function App() {
         status: 'Completed',
         notes: notes?.trim() || undefined,
       };
-      setCashTransactions((prev) => [cashEntry, ...prev]);
+      handleAddCashTransaction(cashEntry);
     }
 
     // Cloud sync or queue
@@ -7552,7 +7929,7 @@ export default function App() {
         status: 'Completed',
         notes: `${restockedTotalUnits} unit(s) restored to stock, ${damagedTotalUnits} unit(s) marked damaged.`,
       };
-      setCashTransactions((prev) => [cashOutEntry, ...prev]);
+      handleAddCashTransaction(cashOutEntry);
     }
 
     // 7. Immutable Sensitive Audit Log for Stock Restoration / Write-Off
@@ -7660,7 +8037,12 @@ export default function App() {
     paymentMethod: PaymentMethod,
     reference?: string,
     notes?: string,
-    options?: { skipBalanceDeduction?: boolean; sourceNameOverride?: string }
+    options?: {
+      skipBalanceDeduction?: boolean;
+      sourceNameOverride?: string;
+      bankAccountId?: string;
+      bankAccountName?: string;
+    }
   ) => {
     const targetSupplier = suppliersRef.current.find((s) => s.id === supplierId);
     const supplierName = options?.sourceNameOverride || targetSupplier?.name || 'Supplier';
@@ -7715,12 +8097,18 @@ export default function App() {
         sourceDestination: supplierName,
         referenceNo: reference || `SUP-PAY-${Date.now().toString().slice(-6)}`,
         paymentMethod: paymentMethod === 'cheque' ? 'cheque' : paymentMethod === 'mpesa' ? 'mpesa' : 'cash',
+        ...(options?.bankAccountId
+          ? {
+              bankAccountId: options.bankAccountId,
+              bankAccountName: options.bankAccountName,
+            }
+          : {}),
         description: `Accounts payable settlement to ${supplierName}${notes ? ` - ${notes}` : ''}`,
         recordedBy: `${currentUser.name} (${currentUser.role})`,
         status: 'Completed',
         notes: notes || undefined,
       };
-      setCashTransactions((prev) => [cashEntry, ...prev]);
+      handleAddCashTransaction(cashEntry);
     }
   };
 
@@ -7940,7 +8328,7 @@ export default function App() {
         status: 'Completed',
         notes: stampedReturn.notes || undefined,
       };
-      setCashTransactions((prev) => [cashRefundEntry, ...prev]);
+      handleAddCashTransaction(cashRefundEntry);
     }
 
     if (canAutoSyncCloud()) {
@@ -8323,12 +8711,61 @@ export default function App() {
     handleRecordAuditLog(log);
   };
 
+  const archiveToRecycleBin = (
+    input: Omit<RecycleBinEntry, 'id' | 'deletedAt' | 'expiresAt' | 'deletedBy' | 'storeId' | 'updatedAt'>
+  ) => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const entry: RecycleBinEntry = {
+      ...input,
+      id: `rb-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
+      deletedAt: nowIso,
+      expiresAt: new Date(nowMs + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      deletedBy: currentUser?.name || 'Admin',
+      storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
+      updatedAt: nowIso,
+    };
+    setRecycleBin((prev) => {
+      const next = [entry, ...prev.filter((e) => {
+        const exp = Date.parse(e.expiresAt || '');
+        return !Number.isFinite(exp) || exp > nowMs;
+      })].slice(0, 200);
+      recycleBinRef.current = next;
+      return next;
+    });
+    if (canAutoSyncCloud()) {
+      saveRecycleBinEntryToCloud(entry, effectiveCloudStoreId || undefined).catch(() => {
+        addPendingSyncItem({
+          type: 'recycle_bin',
+          description: `Archive deleted ${entry.recordType}: ${entry.title}`,
+          data: entry,
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'recycle_bin',
+        description: `Archive deleted ${entry.recordType}: ${entry.title}`,
+        data: entry,
+      });
+    }
+  };
+
   const handleDeleteProduct = (productId: string) => {
     const existing = products.find((p) => p.id === productId);
     const qualifyingRoles = getQualifyingRolesForAction(currentUser, 'DELETE_PRODUCT');
     const userRoles = getUserRoles(currentUser);
 
     const performDelete = (authorizingRole: Role, reason?: string) => {
+      if (existing) {
+        archiveToRecycleBin({
+          recordType: 'product',
+          recordId: productId,
+          title: existing.name || 'Deleted Product',
+          subtitle: `SKU: ${existing.sku || 'N/A'} · Stock: ${Number(existing.stockQuantity || 0)} ${existing.unit || 'pcs'}`,
+          amount: Number(existing.sellingPrice || 0),
+          payload: existing,
+        });
+      }
       markProductDeletedLocally(productId);
       clearPendingSyncItemsForRecord('product', productId);
       deleteProductImageFromIndexedDB(productId);
@@ -8874,6 +9311,16 @@ export default function App() {
     const userRoles = getUserRoles(currentUser);
 
     const performDelete = (authorizingRole: Role, reason?: string) => {
+      if (exp) {
+        archiveToRecycleBin({
+          recordType: 'expense',
+          recordId: expId,
+          title: exp.category || 'Expense',
+          subtitle: exp.description || exp.date || 'Recorded Expense',
+          amount: Number(exp.amount || 0),
+          payload: exp,
+        });
+      }
       setExpenses((prev) => prev.filter((e) => e.id !== expId));
       if (canAutoSyncCloud()) {
         deleteExpenseFromCloud(expId).catch(() => {});
@@ -9095,11 +9542,101 @@ export default function App() {
   };
 
   const handleAddCashTransaction = (tx: CashTransaction) => {
-    setCashTransactions((prev) => [tx, ...prev]);
+    const nowIso = new Date().toISOString();
+    const targetStoreId = tx.storeId || effectiveCloudStoreId || getActiveTenantStoreId();
+    const stampedTx: CashTransaction = {
+      ...tx,
+      storeId: targetStoreId,
+      updatedAt: tx.updatedAt || nowIso,
+    };
+    setCashTransactions((prev) => [stampedTx, ...prev]);
+    if (canAutoSyncCloud()) {
+      saveCashTransactionToCloud(stampedTx, targetStoreId).catch(() => {
+        addPendingSyncItem({
+          type: 'cash_transaction',
+          description: `Cash Ledger: ${stampedTx.category} (${stampedTx.referenceNo || stampedTx.id})`,
+          data: stampedTx,
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'cash_transaction',
+        description: `Cash Ledger: ${stampedTx.category} (${stampedTx.referenceNo || stampedTx.id})`,
+        data: stampedTx,
+      });
+    }
   };
 
   const handleDeleteCashTransaction = (txId: string) => {
+    const targetStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
     setCashTransactions((prev) => prev.filter((t) => t.id !== txId));
+    if (canAutoSyncCloud()) {
+      deleteCashTransactionFromCloud(txId, targetStoreId).catch(() => {
+        addPendingSyncItem({
+          type: 'cash_transaction',
+          description: `Delete Cash Entry ${txId}`,
+          data: { id: txId, _deleted: true },
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'cash_transaction',
+        description: `Delete Cash Entry ${txId}`,
+        data: { id: txId, _deleted: true },
+      });
+    }
+  };
+
+  const handleSaveBankAccount = (account: BankAccount) => {
+    const nowIso = new Date().toISOString();
+    const targetStoreId = account.storeId || effectiveCloudStoreId || getActiveTenantStoreId();
+    const stampedAccount: BankAccount = {
+      ...account,
+      storeId: targetStoreId,
+      createdAt: account.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    setBankAccounts((prev) => {
+      const exists = prev.some((b) => b.id === stampedAccount.id);
+      return exists
+        ? prev.map((b) => (b.id === stampedAccount.id ? stampedAccount : b))
+        : [stampedAccount, ...prev];
+    });
+    if (canAutoSyncCloud()) {
+      saveBankAccountToCloud(stampedAccount, targetStoreId).catch(() => {
+        addPendingSyncItem({
+          type: 'bank_account',
+          description: `Bank Account: ${stampedAccount.name}`,
+          data: stampedAccount,
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'bank_account',
+        description: `Bank Account: ${stampedAccount.name}`,
+        data: stampedAccount,
+      });
+    }
+  };
+
+  const handleDeleteBankAccount = (accountId: string) => {
+    const targetStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
+    setBankAccounts((prev) => prev.filter((b) => b.id !== accountId));
+    if (canAutoSyncCloud()) {
+      deleteBankAccountFromCloud(accountId, targetStoreId).catch(() => {
+        addPendingSyncItem({
+          type: 'bank_account',
+          description: `Delete Bank Account ${accountId}`,
+          data: { id: accountId, _deleted: true },
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'bank_account',
+        description: `Delete Bank Account ${accountId}`,
+        data: { id: accountId, _deleted: true },
+      });
+    }
   };
 
   const handleClockIn = (rec: AttendanceRecord) => {
@@ -9167,7 +9704,7 @@ export default function App() {
         recordedBy: repayment.recordedBy,
         status: 'Completed',
       };
-      setCashTransactions((prev) => [cashIn, ...prev]);
+      handleAddCashTransaction(cashIn);
     }
   };
 
@@ -10648,6 +11185,7 @@ export default function App() {
       'secondary_customer_ledgers',
       'inventory_ledgers',
       'purchase_ledgers',
+      'cash_transactions',
     ];
     scopesToClean.forEach((s) => {
       resetChannels.forEach((ch) => {
@@ -10673,6 +11211,7 @@ export default function App() {
         'bad_stock',
         'purchase_order',
         'purchase_return',
+        'cash_transaction',
       ]);
       getPendingSyncQueue().forEach((item) => {
         if (clearedTypes.has(item.type)) {
@@ -10844,6 +11383,12 @@ export default function App() {
       setAttendanceRecords([]);
       setTransactions([]);
       setCashTransactions([]);
+      bankAccountsRef.current = [];
+      setBankAccounts([]);
+      recycleBinRef.current = [];
+      setRecycleBin([]);
+      closedFinancialYearsRef.current = [];
+      setClosedFinancialYears([]);
       setPurchaseOrders([]);
       setPurchaseReturns([]);
       setFinancingFacilities([]);
@@ -10994,10 +11539,21 @@ export default function App() {
       safeSetJSON('retail_pos_purchase_returns', merged);
     }
 
+    let nextBankAccountsForCloud: BankAccount[] = [];
+
     if (Array.isArray(imported.cashTransactions) && (imported.cashTransactions.length > 0 || mode === 'replace')) {
       const merged = mergeById<CashTransaction>(imported.cashTransactions, cashTransactionsRef.current);
       setCashTransactions(merged);
       safeSetJSON('retail_pos_cash_transactions', merged);
+    }
+
+    if (Array.isArray(imported.bankAccounts) && (imported.bankAccounts.length > 0 || mode === 'replace')) {
+      const merged = mergeById<BankAccount>(imported.bankAccounts, bankAccountsRef.current);
+      bankAccountsRef.current = merged;
+      nextBankAccountsForCloud = merged;
+      setBankAccounts(merged);
+      safeSetJSON('retail_pos_bank_accounts', merged);
+      saveToIDB(resolveTenantStorageKey('retail_pos_bank_accounts'), merged).catch(() => {});
     }
 
     if (Array.isArray(imported.onlineOrders) && (imported.onlineOrders.length > 0 || mode === 'replace')) {
@@ -11144,6 +11700,9 @@ export default function App() {
         ...nextBadStockForCloud.slice(0, 50).map((bs) =>
           saveBadStockRecordToCloud(bs, activeUid).catch(() => {})
         ),
+        ...nextBankAccountsForCloud.slice(0, 50).map((ba) =>
+          saveBankAccountToCloud(ba, activeUid).catch(() => {})
+        ),
       ]).catch(() => {});
     }
   };
@@ -11180,6 +11739,16 @@ export default function App() {
 
   const handleDeleteTransaction = (txId: string, updatedProducts: Product[]) => {
     const targetTx = transactions.find((t) => t.id === txId);
+    if (targetTx) {
+      archiveToRecycleBin({
+        recordType: 'transaction',
+        recordId: txId,
+        title: targetTx.receiptNumber || `Sale ${txId}`,
+        subtitle: `${targetTx.customerName || 'Walk-in'} · ${targetTx.paymentMethod || 'Cash'}`,
+        amount: Number(targetTx.grandTotal ?? targetTx.total ?? 0),
+        payload: targetTx,
+      });
+    }
     setTransactions((prev) => {
       const next = prev.filter((t) => t.id !== txId);
       safeSetJSON('retail_pos_transactions', next);
@@ -11200,6 +11769,253 @@ export default function App() {
         console.warn('Cloud delete transaction notice:', err)
       );
     }
+  };
+
+  const handleRestoreFromRecycleBin = (entry: RecycleBinEntry) => {
+    const nowIso = new Date().toISOString();
+    const sid = effectiveCloudStoreId || (isOwnerAccount ? firebaseUser?.uid : undefined);
+    const payload = entry.payload;
+    if (!payload) return;
+
+    if (entry.recordType === 'product') {
+      unmarkProductDeletedLocally(entry.recordId);
+      const restoredProd: Product = {
+        ...(payload as Product),
+        id: entry.recordId,
+        updatedAt: nowIso,
+      };
+      setProducts((prev) => {
+        const filtered = prev.filter((p) => p.id !== restoredProd.id);
+        return [restoredProd, ...filtered];
+      });
+      if (canAutoSyncCloud()) {
+        saveProductToCloud(restoredProd, sid).catch(() =>
+          addPendingSyncItem({ type: 'product', description: `Restore Product: ${restoredProd.name}`, data: restoredProd })
+        );
+      } else {
+        addPendingSyncItem({ type: 'product', description: `Restore Product: ${restoredProd.name}`, data: restoredProd });
+      }
+    } else if (entry.recordType === 'transaction') {
+      const restoredTx: Transaction = {
+        ...(payload as Transaction),
+        id: entry.recordId,
+        updatedAt: nowIso,
+      };
+      setTransactions((prev) => {
+        const next = [restoredTx, ...prev.filter((t) => t.id !== restoredTx.id)];
+        next.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        safeSetJSON('retail_pos_transactions', next);
+        safeSetJSON('pos_store_sales', next);
+        return next;
+      });
+      if (canAutoSyncCloud()) {
+        saveTransactionToCloud(restoredTx, sid).catch(() =>
+          addPendingSyncItem({ type: 'sale', description: `Restore Sale: ${restoredTx.receiptNumber || restoredTx.id}`, data: restoredTx })
+        );
+      } else {
+        addPendingSyncItem({ type: 'sale', description: `Restore Sale: ${restoredTx.receiptNumber || restoredTx.id}`, data: restoredTx });
+      }
+    } else if (entry.recordType === 'expense') {
+      const restoredExp: Expense = {
+        ...(payload as Expense),
+        id: entry.recordId,
+        updatedAt: nowIso,
+      };
+      setExpenses((prev) => [restoredExp, ...prev.filter((e) => e.id !== restoredExp.id)]);
+      if (canAutoSyncCloud()) {
+        saveExpenseToCloud(restoredExp, sid).catch(() =>
+          addPendingSyncItem({ type: 'expense', description: `Restore Expense: ${restoredExp.category}`, data: restoredExp })
+        );
+      } else {
+        addPendingSyncItem({ type: 'expense', description: `Restore Expense: ${restoredExp.category}`, data: restoredExp });
+      }
+    } else if (entry.recordType === 'customer') {
+      const restoredCust: Customer = { ...(payload as Customer), id: entry.recordId, updatedAt: nowIso };
+      setCustomers((prev) => [restoredCust, ...prev.filter((c) => c.id !== restoredCust.id)]);
+      if (canAutoSyncCloud()) {
+        saveCustomerToCloud(restoredCust, sid).catch(() => {});
+      }
+    } else if (entry.recordType === 'supplier') {
+      const restoredSup: Supplier = { ...(payload as Supplier), id: entry.recordId, updatedAt: nowIso };
+      setSuppliers((prev) => [restoredSup, ...prev.filter((s) => s.id !== restoredSup.id)]);
+      if (canAutoSyncCloud()) {
+        saveSupplierToCloud(restoredSup, sid).catch(() => {});
+      }
+    } else if (entry.recordType === 'purchase_order') {
+      const restoredPo: PurchaseOrder = { ...(payload as PurchaseOrder), id: entry.recordId, updatedAt: nowIso };
+      setPurchaseOrders((prev) => [restoredPo, ...prev.filter((po) => po.id !== restoredPo.id)]);
+      if (canAutoSyncCloud()) {
+        savePurchaseOrderToCloud(restoredPo, sid).catch(() => {});
+      }
+    }
+
+    setRecycleBin((prev) => prev.filter((item) => item.id !== entry.id));
+    if (canAutoSyncCloud()) {
+      deleteRecycleBinEntryFromCloud(entry.id, sid).catch(() =>
+        addPendingSyncItem({ type: 'recycle_bin', description: `Remove bin entry ${entry.title}`, data: { id: entry.id, _deleted: true } })
+      );
+    } else {
+      addPendingSyncItem({ type: 'recycle_bin', description: `Remove bin entry ${entry.title}`, data: { id: entry.id, _deleted: true } });
+    }
+    setBackupBanner({
+      message: `Restored "${entry.title}" back into active store records.`,
+      type: 'success',
+    });
+  };
+
+  const handlePermanentDeleteFromRecycleBin = (entryId: string) => {
+    const sid = effectiveCloudStoreId || (isOwnerAccount ? firebaseUser?.uid : undefined);
+    setRecycleBin((prev) => prev.filter((item) => item.id !== entryId));
+    if (canAutoSyncCloud()) {
+      deleteRecycleBinEntryFromCloud(entryId, sid).catch(() =>
+        addPendingSyncItem({ type: 'recycle_bin', description: `Delete bin entry ${entryId}`, data: { id: entryId, _deleted: true } })
+      );
+    } else {
+      addPendingSyncItem({ type: 'recycle_bin', description: `Delete bin entry ${entryId}`, data: { id: entryId, _deleted: true } });
+    }
+  };
+
+  const handleEmptyRecycleBin = () => {
+    const sid = effectiveCloudStoreId || (isOwnerAccount ? firebaseUser?.uid : undefined);
+    const idsToDelete = recycleBinRef.current.map((e) => e.id);
+    recycleBinRef.current = [];
+    setRecycleBin([]);
+    idsToDelete.forEach((id) => {
+      if (canAutoSyncCloud()) {
+        deleteRecycleBinEntryFromCloud(id, sid).catch(() =>
+          addPendingSyncItem({ type: 'recycle_bin', description: `Empty bin ${id}`, data: { id, _deleted: true } })
+        );
+      } else {
+        addPendingSyncItem({ type: 'recycle_bin', description: `Empty bin ${id}`, data: { id, _deleted: true } });
+      }
+    });
+  };
+
+  const handleAutoFixReconcileData = async (): Promise<{
+    fixedProducts: number;
+    fixedSales: number;
+    fixedParties: number;
+  }> => {
+    const sid = effectiveCloudStoreId || (isOwnerAccount ? firebaseUser?.uid : undefined);
+    const nowIso = new Date().toISOString();
+
+    const changedProducts = buildReconciledProductFixes(productsRef.current);
+    if (changedProducts.length > 0) {
+      const fixMap = new Map(changedProducts.map((p) => [p.id, p]));
+      setProducts((prev) => prev.map((p) => fixMap.get(p.id) || p));
+      if (canAutoSyncCloud() && sid) {
+        batchSaveProductsToCloud(changedProducts, undefined, sid).catch(() => {});
+      }
+    }
+
+    const changedSales: Transaction[] = [];
+    const nextSales = transactionsRef.current.map((tx) => {
+      const gt = Math.max(0, Number(tx.grandTotal ?? tx.total ?? 0));
+      const paid = Math.max(0, Number(tx.amountPaid ?? 0));
+      const due = Math.max(0, Number(tx.balanceDue ?? 0));
+      const hasStatusIssue = tx.paymentStatus === 'Paid' && due > 0.5;
+      const hasMathIssue = due > 0 && Math.abs(paid + due - gt) > 1;
+      if (!hasStatusIssue && !hasMathIssue) return tx;
+      const safePaid = hasStatusIssue ? gt : Math.min(gt, paid);
+      const safeDue = Math.max(0, Number((gt - safePaid).toFixed(2)));
+      const fixedTx: Transaction = {
+        ...tx,
+        grandTotal: gt,
+        amountPaid: safePaid,
+        balanceDue: safeDue,
+        paymentStatus: safeDue <= 0.01 ? 'Paid' : safePaid > 0 ? 'Partial' : 'Unpaid',
+        updatedAt: nowIso,
+      };
+      changedSales.push(fixedTx);
+      return fixedTx;
+    });
+    if (changedSales.length > 0) {
+      setTransactions(nextSales);
+      safeSetJSON('retail_pos_transactions', nextSales);
+      safeSetJSON('pos_store_sales', nextSales);
+      if (canAutoSyncCloud() && sid) {
+        batchSaveTransactionsToCloud(changedSales.slice(0, 100), undefined, sid).catch(() => {});
+      }
+    }
+
+    const changedCustomers: Customer[] = [];
+    const nextCustomers = customersRef.current.map((c) => {
+      if (Number(c.currentBalanceDue || 0) >= 0) return c;
+      const fixedCust: Customer = { ...c, currentBalanceDue: 0, debtBalance: 0, updatedAt: nowIso };
+      changedCustomers.push(fixedCust);
+      return fixedCust;
+    });
+    if (changedCustomers.length > 0) {
+      setCustomers(nextCustomers);
+      if (canAutoSyncCloud() && sid) {
+        batchSaveCustomersToCloud(changedCustomers, undefined, sid).catch(() => {});
+      }
+    }
+
+    const changedSuppliers: Supplier[] = [];
+    const nextSuppliers = suppliersRef.current.map((s) => {
+      if (Number(s.currentBalanceDue || 0) >= 0) return s;
+      const fixedSup: Supplier = { ...s, currentBalanceDue: 0, currentBalance: 0, updatedAt: nowIso };
+      changedSuppliers.push(fixedSup);
+      return fixedSup;
+    });
+    if (changedSuppliers.length > 0) {
+      setSuppliers(nextSuppliers);
+      if (canAutoSyncCloud() && sid) {
+        batchSaveSuppliersToCloud(changedSuppliers, undefined, sid).catch(() => {});
+      }
+    }
+
+    return {
+      fixedProducts: changedProducts.length,
+      fixedSales: changedSales.length,
+      fixedParties: changedCustomers.length + changedSuppliers.length,
+    };
+  };
+
+  const handleCloseFinancialYear = async (
+    closure: ClosedFinancialYear,
+    _options: { carryForwardBalances: boolean }
+  ): Promise<void> => {
+    const sid = effectiveCloudStoreId || getActiveTenantStoreId();
+    const stampedClosure: ClosedFinancialYear = {
+      ...closure,
+      storeId: sid,
+      updatedAt: new Date().toISOString(),
+    };
+    setClosedFinancialYears((prev) => [stampedClosure, ...prev.filter((y) => y.id !== stampedClosure.id)]);
+    if (canAutoSyncCloud()) {
+      await saveClosedFinancialYearToCloud(stampedClosure, sid).catch(() => {
+        addPendingSyncItem({
+          type: 'financial_year',
+          description: `Close Financial Year: ${stampedClosure.label}`,
+          data: stampedClosure,
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'financial_year',
+        description: `Close Financial Year: ${stampedClosure.label}`,
+        data: stampedClosure,
+      });
+    }
+    const log = buildSensitiveActionLog({
+      actionType: 'RESET_SYSTEM_DATA',
+      actionTitle: `Closed Financial Year: ${stampedClosure.label}`,
+      user: currentUser,
+      authorizingRole: currentUser.role || 'Admin',
+      targetId: stampedClosure.id,
+      targetName: stampedClosure.label,
+      details: {
+        summary: `Archived financial period ${stampedClosure.periodStart} to ${stampedClosure.periodEnd}. Net Profit: ${formatMoney(stampedClosure.netProfit, { currency: activeCurrency })}, Closing Stock: ${formatMoney(stampedClosure.closingStockValue, { currency: activeCurrency })}`,
+      },
+      severity: 'high',
+    });
+    handleRecordAuditLog(log);
+    setBackupBanner({
+      message: `Closed & archived financial year ${stampedClosure.label}.`,
+      type: 'success',
+    });
   };
 
   const handleClearTransactions = async () => {
@@ -11497,6 +12313,8 @@ export default function App() {
     stocktake: t('subpage.stocktake'),
     contacts: t('subpage.contacts'),
     cashmanagement: t('subpage.cashmanagement'),
+    cashinhand: t('subpage.cashinhand'),
+    bankaccounts: t('subpage.bankaccounts'),
     expenses: t('subpage.expenses'),
     attendance: t('subpage.attendance'),
     reports: t('subpage.reports'),
@@ -11538,7 +12356,7 @@ export default function App() {
       );
     }
 
-    const hasSelfBackHeader = ['pos', 'cashmanagement', 'reports', 'about', 'auditlogs'].includes(activeTab);
+    const hasSelfBackHeader = ['pos', 'cashmanagement', 'cashinhand', 'bankaccounts', 'reports', 'about', 'auditlogs'].includes(activeTab);
 
     return (
       <>
@@ -11617,11 +12435,11 @@ export default function App() {
           purchaseOrders={purchaseOrders}
           cashTransactions={cashTransactions}
           customerReturns={customerReturns}
+          bankAccounts={bankAccounts}
           onSummaryCardDrillDown={(cardKey) => {
             const nonce = Date.now();
             if (cardKey === 'cashInHand') {
-              setCashbookNavIntent({ nonce, tab: 'ledger', typeFilter: 'ALL', paymentMethodFilter: 'cash' });
-              setActiveTab('cashmanagement');
+              setActiveTab('cashinhand');
             } else if (cardKey === 'toReceiveCredit') {
               setContactsNavIntent({ nonce, tab: 'customers', subView: 'directory', customerFilter: 'debt' });
               setActiveTab('contacts');
@@ -11736,6 +12554,7 @@ export default function App() {
           onSaveProduct={handleSaveProduct}
           onSaveSupplier={handleSaveSupplier}
           onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
+          bankAccounts={bankAccounts}
           navIntent={purchasingNavIntent}
         />
       )}
@@ -11806,7 +12625,59 @@ export default function App() {
           onRecordFacilityRepayment={handleRecordFacilityRepayment}
           onDisburseFacilityFunds={handleDisburseFacilityFunds}
           onBack={navigateBack}
+          onOpenCashInHand={() => setActiveTab('cashinhand')}
+          onOpenBankAccounts={() => setActiveTab('bankaccounts')}
           navIntent={cashbookNavIntent}
+        />
+      )}
+
+      {activeTab === 'cashinhand' && (
+        <CashInHandView
+          transactions={transactions}
+          expenses={expenses}
+          cashTransactions={cashTransactions}
+          bankAccounts={bankAccounts}
+          currentUser={currentUser}
+          storeName={displayedStoreName}
+          activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
+          inPhoneFrame={deviceFormat === 'phone'}
+          onAddCashTransaction={handleAddCashTransaction}
+          onDeleteCashTransaction={handleDeleteCashTransaction}
+          onBack={navigateBack}
+          onCloseHome={() => {
+            setViewHistory([]);
+            activeTabRef.current = 'pos';
+            setRawActiveTab('pos');
+            setInventoryLowStockOnly(false);
+          }}
+          onOpenCashbook={() => setActiveTab('cashmanagement')}
+          onOpenBankAccounts={() => setActiveTab('bankaccounts')}
+        />
+      )}
+
+      {activeTab === 'bankaccounts' && (
+        <BankAccountsView
+          bankAccounts={bankAccounts}
+          transactions={transactions}
+          expenses={expenses}
+          purchaseOrders={purchaseOrders}
+          cashTransactions={cashTransactions}
+          currentUser={currentUser}
+          storeName={displayedStoreName}
+          activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
+          inPhoneFrame={deviceFormat === 'phone'}
+          onSaveBankAccount={handleSaveBankAccount}
+          onDeleteBankAccount={handleDeleteBankAccount}
+          onAddCashTransaction={handleAddCashTransaction}
+          onDeleteCashTransaction={handleDeleteCashTransaction}
+          onBack={navigateBack}
+          onCloseHome={() => {
+            setViewHistory([]);
+            activeTabRef.current = 'pos';
+            setRawActiveTab('pos');
+            setInventoryLowStockOnly(false);
+          }}
+          onOpenCashInHand={() => setActiveTab('cashinhand')}
         />
       )}
 
@@ -11823,6 +12694,7 @@ export default function App() {
           onSaveExpenseCategories={handleSaveExpenseCategories}
           onRenameExpenseCategory={handleRenameExpenseCategory}
           onDeleteExpenseCategory={handleDeleteExpenseCategory}
+          bankAccounts={bankAccounts}
         />
       )}
 
@@ -11902,6 +12774,7 @@ export default function App() {
             });
             setActiveTab('cashmanagement');
           }}
+          onOpenCashInHand={() => setActiveTab('cashinhand')}
         />
       )}
 
@@ -12112,6 +12985,7 @@ export default function App() {
                 purchaseOrders,
                 purchaseReturns,
                 cashTransactions,
+                bankAccounts,
                 onlineOrders,
                 offers,
                 stockAudits,
@@ -12120,7 +12994,7 @@ export default function App() {
                 financingFacilities,
               });
               const fileName = getStoreBackupFileName(displayedStoreName);
-              triggerBrowserDownload(fileName, JSON.stringify(payload, null, 2));
+              triggerBrowserDownload(JSON.stringify(payload, null, 2), fileName);
               recordLastBackupMeta({
                 timestamp: new Date().toISOString(),
                 method: 'local_download',
@@ -12144,6 +13018,7 @@ export default function App() {
             }
           }}
           onRestoreBackupFile={() => setActiveTab('settings')}
+          onRestoreBackupPayload={handleImportData}
           onOpenZeroTransactionsReset={() => {
             setActiveTab('settings');
             setOpenZeroResetSignal((n) => n + 1);
@@ -12156,7 +13031,10 @@ export default function App() {
           onSwitchToComputer={() => setDeviceFormat('computer')}
           lowStockCount={lowStockCount}
           storeName={displayedStoreName}
+          activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
           currentUser={currentUser}
+          allUsers={allUsers}
+          masterPin={masterPin}
           cloudSyncStatus={cloudSyncStatus}
           inPhoneFrame={deviceFormat === 'phone'}
           isOwnerAccount={isOwnerAccount}
@@ -12181,6 +13059,41 @@ export default function App() {
           isClientDemoMode={isClientDemoMode}
           onStartClientDemo={handleStartClientDemo}
           onExitClientDemo={handleExitClientDemo}
+          onNavigateReports={(reportId) => {
+            setReportsNavIntent({ nonce: Date.now(), reportId });
+            setActiveTab('reports');
+          }}
+          onNavigatePurchasing={(subTab) => {
+            setPurchasingNavIntent({ nonce: Date.now(), subTab });
+            setActiveTab('purchasing');
+          }}
+          onNavigateContacts={(subView) => {
+            setContactsNavIntent({ nonce: Date.now(), tab: 'customers', subView });
+            setActiveTab('contacts');
+          }}
+          onNavigateCashbook={(tab) => {
+            setCashbookNavIntent({ nonce: Date.now(), tab: tab || 'ledger' });
+            setActiveTab('cashmanagement');
+          }}
+          onOpenImportItems={() => {
+            setInventoryNavIntent({ nonce: Date.now(), filter: 'all', openImport: true });
+            setActiveTab('inventory');
+          }}
+          products={products}
+          transactions={transactions}
+          expenses={expenses}
+          cashTransactions={cashTransactions}
+          bankAccounts={bankAccounts}
+          purchaseOrders={purchaseOrders}
+          customers={customers}
+          suppliers={suppliers}
+          recycleBin={recycleBin}
+          closedFinancialYears={closedFinancialYears}
+          onRestoreFromRecycleBin={handleRestoreFromRecycleBin}
+          onPermanentDeleteFromRecycleBin={handlePermanentDeleteFromRecycleBin}
+          onEmptyRecycleBin={handleEmptyRecycleBin}
+          onAutoFixReconcileData={handleAutoFixReconcileData}
+          onCloseFinancialYear={handleCloseFinancialYear}
         />
       )}
 
@@ -13232,6 +14145,40 @@ export default function App() {
                       <span className="flex items-center gap-2.5 min-w-0">
                         <Landmark className={`w-4 h-4 shrink-0 ${activeTab === 'cashmanagement' ? 'text-white' : 'text-emerald-400'}`} />
                         {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.cashInOut')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {canCashMgmtTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('cashinhand');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title={t('sidebar.cashInHand')}
+                      className={navRowClass(activeTab === 'cashinhand')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Wallet className={`w-4 h-4 shrink-0 ${activeTab === 'cashinhand' ? 'text-white' : 'text-emerald-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.cashInHand')}</span>}
+                      </span>
+                    </button>
+                  )}
+
+                  {canCashMgmtTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('bankaccounts');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title="Bank Accounts"
+                      className={navRowClass(activeTab === 'bankaccounts')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Building2 className={`w-4 h-4 shrink-0 ${activeTab === 'bankaccounts' ? 'text-white' : 'text-sky-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">Bank Accounts</span>}
                       </span>
                     </button>
                   )}

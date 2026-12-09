@@ -185,6 +185,7 @@ interface ReportsViewProps {
     tab?: 'ledger' | 'loans' | 'payables' | 'denominations' | 'balancesheet',
     methodFilter?: 'ALL' | 'cash' | 'mpesa' | 'bank_transfer'
   ) => void;
+  onOpenCashInHand?: () => void;
 }
 
 interface ReportItem {
@@ -227,6 +228,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   navIntent,
   onNavigateToInventory,
   onNavigateToCashbook,
+  onOpenCashInHand,
 }) => {
   const { dir, t } = useI18n();
   const { symbol, formatMoney } = useCurrency();
@@ -957,16 +959,59 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           outflow: e.amount,
         })),
       ...cashTransactions
-        .filter((c) => isDateInRange(c.date) && c.paymentMethod !== 'cash')
-        .map((c) => ({
-          id: c.id,
-          date: c.date.slice(0, 10),
-          ref: c.referenceNo,
-          party: c.sourceDestination,
-          channel: formatReportPaymentMethod(c.paymentMethod),
-          inflow: c.type === 'CASH_IN' ? c.amount : 0,
-          outflow: c.type === 'CASH_OUT' ? c.amount : 0,
-        })),
+        .filter((c) => {
+          if (!isDateInRange(c.date)) return false;
+          const isInternalTransfer =
+            c.entryKind === 'bank_transfer' ||
+            c.category === 'Bank Deposit (Vault to Bank)' ||
+            c.category === 'Transfer to M-Pesa Account';
+          return c.paymentMethod !== 'cash' || isInternalTransfer;
+        })
+        .map((c) => {
+          const isInternalTransfer =
+            c.entryKind === 'bank_transfer' ||
+            c.category === 'Bank Deposit (Vault to Bank)' ||
+            c.category === 'Transfer to M-Pesa Account';
+          if (isInternalTransfer) {
+            const isBankToCash =
+              c.transferDirection === 'bank_to_cash' ||
+              c.category === 'Bank Withdrawal to Vault' ||
+              c.type === 'CASH_IN';
+            const destLabel =
+              c.bankAccountName?.trim() ||
+              c.destinationAccount?.trim() ||
+              c.sourceDestination?.trim() ||
+              (c.transferTargetChannel === 'mpesa' ? 'M-Pesa Account' : 'Bank Account');
+            const channelLabel =
+              c.transferTargetChannel === 'mpesa' || c.category === 'Transfer to M-Pesa Account'
+                ? isBankToCash
+                  ? 'M-Pesa (Cash Withdrawal)'
+                  : 'M-Pesa (Cash Deposit)'
+                : isBankToCash
+                ? 'Bank Transfer (Cash Withdrawal)'
+                : 'Bank Transfer (Cash Deposit)';
+            return {
+              id: c.id,
+              date: c.date.slice(0, 10),
+              ref: c.referenceNo,
+              party: isBankToCash
+                ? `${destLabel} → Cash In-Hand`
+                : `Cash In-Hand → ${destLabel}`,
+              channel: channelLabel,
+              inflow: isBankToCash ? 0 : c.amount,
+              outflow: isBankToCash ? c.amount : 0,
+            };
+          }
+          return {
+            id: c.id,
+            date: c.date.slice(0, 10),
+            ref: c.referenceNo,
+            party: c.sourceDestination,
+            channel: formatReportPaymentMethod(c.paymentMethod),
+            inflow: c.type === 'CASH_IN' ? c.amount : 0,
+            outflow: c.type === 'CASH_OUT' ? c.amount : 0,
+          };
+        }),
     ].sort((a, b) => b.date.localeCompare(a.date));
 
     return {
@@ -1652,6 +1697,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           transactions={transactions}
           products={products}
           expenses={expenses}
+          cashTransactions={cashTransactions}
           onDrillToReport={(reportId, preset, metricDetail) => {
             if (preset) setDatePreset(preset);
             for (const grp of reportGroups) {
@@ -1666,6 +1712,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             }
           }}
           onNavigateToInventory={onNavigateToInventory}
+          onOpenCashInHand={onOpenCashInHand}
         />
 
         {filteredGroups.length === 0 ? (

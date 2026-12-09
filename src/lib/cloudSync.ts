@@ -86,6 +86,10 @@ import {
   BadStockRecord,
   PurchaseOrder,
   PurchaseReturnRecord,
+  CashTransaction,
+  BankAccount,
+  RecycleBinEntry,
+  ClosedFinancialYear,
 } from '../types';
 
 const DEFAULT_FIRESTORE_WRITE_TIMEOUT_MS = 18000;
@@ -5626,6 +5630,307 @@ export async function deletePurchaseReturnFromCloud(
   }
 }
 
+// ---------------- CASH IN-HAND & CASHBOOK TRANSACTIONS SYNC ----------------
+
+export async function fetchCashTransactionsFromCloud(
+  storeId?: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<CashTransaction[]> {
+  const sid = resolveCloudStoreId(storeId);
+  const localCash = readCachedLocalArray<CashTransaction>('retail_pos_cash_transactions', sid);
+
+  if (
+    !options?.forceRefresh &&
+    (hasFetchedThisSession(sid, 'cash_transactions') ||
+      hasLocalCacheMarker(sid, 'cash_transactions'))
+  ) {
+    return localCash;
+  }
+
+  const fetchOpts: CloudFetchOptions = {
+    forceRefresh: options?.forceRefresh,
+    bypassQuotaLock: options?.bypassQuotaLock,
+    maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
+    limitCount: 300,
+  };
+
+  const rows = await fetchCachedStoreCollection<CashTransaction>(
+    'cash_transactions',
+    'retail_pos_cash_transactions',
+    'fetching cash transactions from Cloud Firestore',
+    sid,
+    fetchOpts
+  ).catch(() => localCash);
+
+  markFetchedThisSession(sid, 'cash_transactions');
+  markLocalCachePresent(sid, 'cash_transactions');
+  return rows;
+}
+
+export async function saveCashTransactionToCloud(
+  tx: CashTransaction,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('cash_transactions', sid)}/${tx.id}`;
+  const stamped: CashTransaction = {
+    ...tx,
+    storeId: tx.storeId || sid,
+    updatedAt: tx.updatedAt || new Date().toISOString(),
+  };
+  try {
+    const docRef = getScopedDocRef('cash_transactions', tx.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, cleanForFirestore(stamped), { merge: true }),
+      `saving cash transaction ${tx.referenceNo || tx.id}`
+    );
+    upsertCachedCollectionItem(sid, 'cash_transactions', stamped);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function deleteCashTransactionFromCloud(
+  txId: string,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('cash_transactions', sid)}/${txId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(getScopedDocRef('cash_transactions', txId, sid)),
+      `deleting cash transaction ${txId}`
+    );
+    removeCachedCollectionItem(sid, 'cash_transactions', txId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
+// ---------------- BANK ACCOUNTS SYNC (stores/{storeId}/bankAccounts) ----------------
+
+export async function fetchBankAccountsFromCloud(
+  storeId?: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<BankAccount[]> {
+  const sid = resolveCloudStoreId(storeId);
+  const localAccounts = readCachedLocalArray<BankAccount>('retail_pos_bank_accounts', sid);
+
+  if (
+    !options?.forceRefresh &&
+    (hasFetchedThisSession(sid, 'bankAccounts') ||
+      hasLocalCacheMarker(sid, 'bankAccounts'))
+  ) {
+    return localAccounts;
+  }
+
+  const fetchOpts: CloudFetchOptions = {
+    forceRefresh: options?.forceRefresh,
+    bypassQuotaLock: options?.bypassQuotaLock,
+    maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
+    limitCount: 100,
+  };
+
+  const rows = await fetchCachedStoreCollection<BankAccount>(
+    'bankAccounts',
+    'retail_pos_bank_accounts',
+    'fetching bank accounts from Cloud Firestore',
+    sid,
+    fetchOpts
+  ).catch(() => localAccounts);
+
+  markFetchedThisSession(sid, 'bankAccounts');
+  markLocalCachePresent(sid, 'bankAccounts');
+  return rows;
+}
+
+export async function saveBankAccountToCloud(
+  account: BankAccount,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('bankAccounts', sid)}/${account.id}`;
+  const nowIso = new Date().toISOString();
+  const stamped: BankAccount = {
+    ...account,
+    storeId: account.storeId || sid,
+    createdAt: account.createdAt || nowIso,
+    updatedAt: account.updatedAt || nowIso,
+  };
+  try {
+    const docRef = getScopedDocRef('bankAccounts', account.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, cleanForFirestore(stamped), { merge: true }),
+      `saving bank account ${account.name || account.id}`
+    );
+    upsertCachedCollectionItem(sid, 'bankAccounts', stamped);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function deleteBankAccountFromCloud(
+  accountId: string,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('bankAccounts', sid)}/${accountId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(getScopedDocRef('bankAccounts', accountId, sid)),
+      `deleting bank account ${accountId}`
+    );
+    removeCachedCollectionItem(sid, 'bankAccounts', accountId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
+// ---------------- RECYCLE BIN (30-DAY SOFT DELETE) SYNC (stores/{storeId}/recycleBin) ----------------
+
+export async function fetchRecycleBinFromCloud(
+  storeId?: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<RecycleBinEntry[]> {
+  const sid = resolveCloudStoreId(storeId);
+  const localEntries = readCachedLocalArray<RecycleBinEntry>('retail_pos_recycle_bin', sid);
+
+  if (
+    !options?.forceRefresh &&
+    (hasFetchedThisSession(sid, 'recycleBin') || hasLocalCacheMarker(sid, 'recycleBin'))
+  ) {
+    return localEntries;
+  }
+
+  const fetchOpts: CloudFetchOptions = {
+    forceRefresh: options?.forceRefresh,
+    bypassQuotaLock: options?.bypassQuotaLock,
+    maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
+    limitCount: 200,
+  };
+
+  const rows = await fetchCachedStoreCollection<RecycleBinEntry>(
+    'recycleBin',
+    'retail_pos_recycle_bin',
+    'fetching recycle bin entries from Cloud Firestore',
+    sid,
+    fetchOpts
+  ).catch(() => localEntries);
+
+  markFetchedThisSession(sid, 'recycleBin');
+  markLocalCachePresent(sid, 'recycleBin');
+  return rows;
+}
+
+export async function saveRecycleBinEntryToCloud(
+  entry: RecycleBinEntry,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('recycleBin', sid)}/${entry.id}`;
+  const nowIso = new Date().toISOString();
+  const stamped: RecycleBinEntry = {
+    ...entry,
+    storeId: entry.storeId || sid,
+    updatedAt: entry.updatedAt || nowIso,
+  };
+  try {
+    const docRef = getScopedDocRef('recycleBin', entry.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, cleanForFirestore(stamped), { merge: true }),
+      `saving recycle bin entry ${entry.title || entry.id}`
+    );
+    upsertCachedCollectionItem(sid, 'recycleBin', stamped);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function deleteRecycleBinEntryFromCloud(
+  entryId: string,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('recycleBin', sid)}/${entryId}`;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(getScopedDocRef('recycleBin', entryId, sid)),
+      `deleting recycle bin entry ${entryId}`
+    );
+    removeCachedCollectionItem(sid, 'recycleBin', entryId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
+// ---------------- CLOSED FINANCIAL YEARS SYNC (stores/{storeId}/closedFinancialYears) ----------------
+
+export async function fetchClosedFinancialYearsFromCloud(
+  storeId?: string,
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+): Promise<ClosedFinancialYear[]> {
+  const sid = resolveCloudStoreId(storeId);
+  const localYears = readCachedLocalArray<ClosedFinancialYear>('retail_pos_closed_fy', sid);
+
+  if (
+    !options?.forceRefresh &&
+    (hasFetchedThisSession(sid, 'closedFinancialYears') ||
+      hasLocalCacheMarker(sid, 'closedFinancialYears'))
+  ) {
+    return localYears;
+  }
+
+  const fetchOpts: CloudFetchOptions = {
+    forceRefresh: options?.forceRefresh,
+    bypassQuotaLock: options?.bypassQuotaLock,
+    maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
+    limitCount: 50,
+  };
+
+  const rows = await fetchCachedStoreCollection<ClosedFinancialYear>(
+    'closedFinancialYears',
+    'retail_pos_closed_fy',
+    'fetching closed financial years from Cloud Firestore',
+    sid,
+    fetchOpts
+  ).catch(() => localYears);
+
+  markFetchedThisSession(sid, 'closedFinancialYears');
+  markLocalCachePresent(sid, 'closedFinancialYears');
+  return rows;
+}
+
+export async function saveClosedFinancialYearToCloud(
+  closure: ClosedFinancialYear,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId);
+  const path = `${getScopedCollectionPath('closedFinancialYears', sid)}/${closure.id}`;
+  const nowIso = new Date().toISOString();
+  const stamped: ClosedFinancialYear = {
+    ...closure,
+    storeId: closure.storeId || sid,
+    updatedAt: closure.updatedAt || nowIso,
+  };
+  try {
+    const docRef = getScopedDocRef('closedFinancialYears', closure.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, cleanForFirestore(stamped), { merge: true }),
+      `saving financial year closure ${closure.label || closure.id}`
+    );
+    upsertCachedCollectionItem(sid, 'closedFinancialYears', stamped);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
 // ---------------- KRA ETIMS VSCU CONFIGURATION SYNC ----------------
 
 const ETIMS_CONFIG_CACHE_PREFIX = 'rofani_etims_config_cloud_';
@@ -5890,6 +6195,10 @@ const ISOLATED_STORE_SUBCOLLECTIONS = [
   'bad_stock',
   'purchase_orders',
   'purchase_returns',
+  'cash_transactions',
+  'bankAccounts',
+  'recycleBin',
+  'closedFinancialYears',
 ] as const;
 
 export async function deleteIsolatedStoreFromCloud(
@@ -6001,6 +6310,7 @@ const MODELED_TRANSACTION_LEDGER_SUBCOLLECTIONS = [
   'bad_stock',
   'customer_deposits',
   'customer_returns',
+  'cash_transactions',
 ] as const;
 
 const LEGACY_OPTIONAL_TRANSACTION_SUBCOLLECTIONS = [

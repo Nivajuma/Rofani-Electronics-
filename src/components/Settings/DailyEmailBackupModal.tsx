@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Mail,
   CheckCircle2,
@@ -64,6 +64,7 @@ interface DailyEmailBackupModalProps {
   expenses: Expense[];
   allUsers?: POSUser[];
   cashTransactions?: CashTransaction[];
+  storeId?: string;
   storeName?: string;
   accountEmail?: string;
   confirmedBackupEmail?: string;
@@ -82,6 +83,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
   expenses,
   allUsers = [],
   cashTransactions = [],
+  storeId = '',
   storeName = 'Rofani POS',
   accountEmail = '',
   confirmedBackupEmail = '',
@@ -114,6 +116,14 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
   const [needsAuthRefresh, setNeedsAuthRefresh] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [showConfirmSendDialog, setShowConfirmSendDialog] = useState(false);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+
+  const showNoticeBanner = (notice: { type: 'success' | 'error' | 'info'; message: string } | null) => {
+    setSendNotice(notice);
+    if (notice && scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   // Sync token and store's saved/confirmed email whenever modal opens or profile updates
   useEffect(() => {
@@ -403,8 +413,8 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
           <div style="background-color: #022c22; border: 1px solid #059669; border-radius: 10px; padding: 14px; margin-top: 16px;">
             <div style="font-size: 12px; font-weight: bold; color: #34d399;">✓ Backup Files Attached: ${todayStr}</div>
             <div style="font-size: 11px; color: #a7f3d0; margin-top: 4px;">
-              • <code>Rofani_Store_Backup_${getLocalBackupDateString()}.json</code>
-              <br>• <code>Rofani_Store_Summary_${getLocalBackupDateString()}.csv</code>
+              • <code>${getStoreBackupFileName(storeName || 'Rofani_POS', 'json', 'RofaniPOS_Backup')}</code>
+              <br>• <code>${getStoreBackupFileName(storeName || 'Rofani_POS', 'csv', 'RofaniPOS_Summary')}</code>
               <br>Contains full verified records for Products, Inventory, Sales, Customers, Suppliers, and Expenses.
             </div>
           </div>
@@ -462,64 +472,127 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
     }
   };
 
-  // Perform email send
+  // Trigger instant local .json download + native share / Gmail share fallback when direct email fails
+  const triggerInstantDownloadAndShareFallback = async (params: {
+    targetRecipient: string;
+    jsonString: string;
+    fileName: string;
+    csvPayload: ReturnType<typeof buildCompleteStoreBackupPayload>;
+    productsCount: number;
+    transactionsCount: number;
+    fileSizeKB: number;
+    failureReason: string;
+  }) => {
+    const {
+      targetRecipient,
+      jsonString,
+      fileName,
+      csvPayload,
+      productsCount,
+      transactionsCount,
+      fileSizeKB,
+      failureReason,
+    } = params;
+
+    // 1. Immediately save .json snapshot to the device so data is never lost
+    try {
+      downloadBlobFile(jsonString, fileName, 'application/json');
+      recordLastBackupMeta({
+        timestamp: new Date().toISOString(),
+        method: 'local_download',
+        fileName,
+        recipientEmail: targetRecipient || undefined,
+        productsCount,
+        categoriesCount: 0,
+        salesCount: transactionsCount,
+        customersCount: Array.isArray(customers) ? customers.length : 0,
+        storeName,
+      });
+    } catch (dlErr) {
+      console.error('Fallback local backup download error:', dlErr);
+    }
+
+    // 2. Open native Share Sheet or pre-filled Email / Gmail fallback without duplicating the download
+    let shareOutcome: 'web_share' | 'mailto_fallback' | 'cancelled' | 'error' = 'mailto_fallback';
+    try {
+      const res = await shareOrEmailStoreBackup({
+        payload: csvPayload,
+        recipientEmail: targetRecipient,
+        preferNativeShare: true,
+        skipFallbackDownload: true,
+      });
+      shareOutcome = res.outcome;
+    } catch (shareErr) {
+      console.error('Fallback share/email error:', shareErr);
+      shareOutcome = 'error';
+    }
+
+    const fallbackSummary =
+      shareOutcome === 'web_share'
+        ? `Direct email not sent (${failureReason}). Saved ${fileName} & opened device share sheet.`
+        : shareOutcome === 'cancelled'
+        ? `Direct email not sent (${failureReason}). Saved ${fileName} to Downloads (share sheet cancelled).`
+        : shareOutcome === 'mailto_fallback'
+        ? `Direct email not sent (${failureReason}). Saved ${fileName} & opened your email app draft — attach the downloaded file and tap Send.`
+        : `Direct email not sent (${failureReason}). Saved ${fileName} to your Downloads folder.`;
+
+    const existingHistory = Array.isArray(settings.history) ? settings.history : [];
+    const newHistoryEntry = {
+      id: `hist_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      recipient: targetRecipient || 'Local Download',
+      productsCount,
+      transactionsCount,
+      fileSizeKB,
+      status: 'failed' as const,
+      message: fallbackSummary,
+    };
+
+    const updatedSettings = saveBackupSettings({
+      lastSentStatus: 'failed',
+      lastSentMessage: fallbackSummary,
+      history: [newHistoryEntry, ...existingHistory.slice(0, 9)],
+    });
+
+    setSettings(updatedSettings);
+    setShowPopupFallbackActions(true);
+    playBackupSuccessSound();
+    showNoticeBanner({
+      type: 'error',
+      message: fallbackSummary,
+    });
+    if (onNotification) {
+      onNotification(fallbackSummary, 'error');
+    }
+  };
+
+  // Perform email send via /api/backup/email with instant client .json download + share fallback
   const executeSendBackupEmail = async () => {
+    if (isSending || isConnecting) return;
     setShowConfirmSendDialog(false);
     setShowPopupFallbackActions(false);
     setNeedsAuthRefresh(false);
+
     const targetRecipient =
-      trimmedRecipient || asCleanString(settings.recipientEmail) || asCleanString(confirmedBackupEmail);
+      trimmedRecipient ||
+      asCleanString(settings.recipientEmail) ||
+      asCleanString(confirmedBackupEmail) ||
+      asCleanString(accountEmail);
+
     if (!targetRecipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetRecipient)) {
-      setSendNotice({
+      setIsEditingRecipient(true);
+      showNoticeBanner({
         type: 'error',
-        message: 'Please provide a valid recipient email address.',
+        message: 'Please enter a valid recipient email address (e.g. name@gmail.com) before sending.',
       });
       return;
     }
 
-    let activeToken = accessToken || getGmailAccessToken();
-
-    if (!activeToken) {
-      try {
-        setIsConnecting(true);
-        const { user, accessToken: token } = await signInWithGoogleForGmail({
-          loginHint: targetRecipient || asCleanString(accountEmail) || undefined,
-        });
-        setGoogleUser(user);
-        setConnectedGmailEmail(user?.email || targetRecipient);
-        setAccessToken(token);
-        activeToken = token;
-      } catch (authErr: any) {
-        if (
-          authErr?.isUnauthorizedDomain ||
-          authErr?.code === 'auth/unauthorized-domain' ||
-          authErr?.message?.includes('unauthorized-domain')
-        ) {
-          setUnauthorizedDomainInfo({
-            hostname: typeof window !== 'undefined' ? window.location.hostname : 'vercel.app',
-            consoleUrl: authErr?.consoleUrl || getFirebaseAuthConsoleUrl(),
-          });
-          setShowPopupFallbackActions(true);
-          setSendNotice({
-            type: 'error',
-            message: 'Firebase Error: unauthorized-domain. Add your domain to Firebase Authorized domains or tap "Share / Send via Gmail App" below.',
-          });
-        } else {
-          setNeedsAuthRefresh(true);
-          setShowPopupFallbackActions(true);
-          setSendNotice({
-            type: 'error',
-            message: authErr?.message || 'Google authorization is required to send emails via Gmail. Tap Refresh or use "Share / Send via Gmail App".',
-          });
-        }
-        return;
-      } finally {
-        setIsConnecting(false);
-      }
-    }
-
     setIsSending(true);
-    setSendNotice(null);
+    showNoticeBanner({
+      type: 'info',
+      message: `Sending backup (.json + .csv) to ${targetRecipient}...`,
+    });
 
     try {
       const payload = compileBackupPayload();
@@ -546,24 +619,104 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
       const subject = `ROFANI POS Daily Backup • ${dateStr} (${payload.summary.totalProducts} Items)`;
       const htmlBody = generateEmailHtml(payload);
 
-      const result = await sendBackupEmailViaGmail({
-        accessToken: activeToken,
-        recipientEmail: targetRecipient,
-        subject,
-        htmlContent: htmlBody,
-        backupFileName: fileName,
-        backupJsonString: jsonString,
-        backupCsvFileName: csvFileName,
-        backupCsvString: csvString,
-      });
-
-      const fileSizeKB = Math.round(
-        (new Blob([jsonString]).size + new Blob([csvString]).size) / 1024
+      const fileSizeKB = Math.max(
+        1,
+        Math.round((new Blob([jsonString]).size + new Blob([csvString]).size) / 1024)
       );
       const existingHistory = Array.isArray(settings.history) ? settings.history : [];
+      const activeToken = accessToken || getGmailAccessToken() || '';
 
-      if (result.success) {
-        const sentIso = new Date().toISOString();
+      let serverSuccess = false;
+      let serverSentAt = '';
+      let serverMessageId = '';
+      let serverProvider = 'server';
+      let directFailureReason = '';
+      let authExpired = false;
+
+      try {
+        const res = await fetch('/api/backup/email', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          body: JSON.stringify({
+            recipientEmail: targetRecipient,
+            subject,
+            htmlContent: htmlBody,
+            backupFileName: fileName,
+            backupJsonString: jsonString,
+            backupCsvFileName: csvFileName,
+            backupCsvString: csvString,
+            storeId: storeId || undefined,
+            storeName: storeName || 'Rofani POS',
+            summary: payload.summary,
+            ...(activeToken ? { accessToken: activeToken } : {}),
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+
+        const data: any = await res.json().catch(() => null);
+        if (res.ok && (data?.ok || data?.success)) {
+          serverSuccess = true;
+          serverSentAt = typeof data?.sentAt === 'string' ? data.sentAt : '';
+          serverMessageId = String(data.messageId || '');
+          serverProvider = String(data.provider || 'email');
+        } else {
+          authExpired = Boolean(data?.isAuthExpired);
+          if (res.status === 404) {
+            directFailureReason = 'Email endpoint (/api/backup/email) is not available on this host.';
+          } else if (res.status === 503 && data?.configured === false) {
+            directFailureReason =
+              data?.error || 'Server email relay is not configured and Gmail is not connected.';
+          } else {
+            directFailureReason =
+              data?.error || `Server email request failed (HTTP ${res.status}).`;
+          }
+        }
+      } catch (fetchErr: any) {
+        directFailureReason =
+          fetchErr?.name === 'TimeoutError'
+            ? 'Server email request timed out.'
+            : fetchErr?.message || 'Could not reach /api/backup/email.';
+      }
+
+      if (authExpired) {
+        setAccessToken(null);
+        clearGmailAccessToken();
+        setNeedsAuthRefresh(true);
+      }
+
+      // If /api/backup/email wasn't available (404) or failed cleanly while user has an active client Gmail token,
+      // try direct Gmail REST API once before falling back to local download + share.
+      if (!serverSuccess && activeToken && !authExpired) {
+        const gmailRes = await sendBackupEmailViaGmail({
+          accessToken: activeToken,
+          recipientEmail: targetRecipient,
+          subject,
+          htmlContent: htmlBody,
+          backupFileName: fileName,
+          backupJsonString: jsonString,
+          backupCsvFileName: csvFileName,
+          backupCsvString: csvString,
+        });
+        if (gmailRes.success) {
+          serverSuccess = true;
+          serverMessageId = String(gmailRes.messageId || '');
+          serverProvider = 'gmail';
+        } else {
+          if (gmailRes.isAuthExpired) {
+            setAccessToken(null);
+            clearGmailAccessToken();
+            setNeedsAuthRefresh(true);
+          }
+          directFailureReason = gmailRes.error || directFailureReason || 'Gmail delivery failed.';
+        }
+      }
+
+      if (serverSuccess) {
+        const sentIso = serverSentAt || new Date().toISOString();
+        const providerLabel = serverProvider === 'gmail' ? 'Gmail' : 'Server Email';
         const newHistoryEntry = {
           id: `hist_${Date.now()}`,
           timestamp: sentIso,
@@ -572,7 +725,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
           transactionsCount: payload.summary.totalTransactions,
           fileSizeKB,
           status: 'success' as const,
-          message: `Delivered via Gmail (ID: ${String(result.messageId || '').slice(0, 8) || 'verified'})`,
+          message: `Delivered via ${providerLabel} (ID: ${serverMessageId.slice(0, 8) || 'verified'})`,
         };
 
         const updatedSettings = saveBackupSettings({
@@ -610,53 +763,55 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
           storeName,
         });
         playBackupSuccessSound();
-        setSendNotice({
+        showNoticeBanner({
           type: 'success',
-          message: `✨ Daily backup (.json + .csv) successfully sent to ${targetRecipient}! (${fileSizeKB} KB)`,
+          message: `✨ Backup (.json + .csv) sent to ${targetRecipient} via ${providerLabel}! (${fileSizeKB} KB)`,
         });
         if (onNotification) {
           onNotification(`Daily backup email successfully sent to ${targetRecipient}!`, 'success');
         }
-      } else {
-        if (result.isAuthExpired) {
-          setAccessToken(null);
-          clearGmailAccessToken();
-          setNeedsAuthRefresh(true);
-        }
-        setShowPopupFallbackActions(true);
-        const newHistoryEntry = {
-          id: `hist_${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          recipient: targetRecipient,
-          productsCount: payload.summary.totalProducts,
-          transactionsCount: payload.summary.totalTransactions,
-          fileSizeKB,
-          status: 'failed' as const,
-          message: result.error || 'Failed to send',
-        };
-
-        const updatedSettings = saveBackupSettings({
-          lastSentStatus: 'failed',
-          lastSentMessage: result.error || 'Send failed',
-          history: [newHistoryEntry, ...existingHistory.slice(0, 9)],
-        });
-
-        setSettings(updatedSettings);
-        setSendNotice({
-          type: 'error',
-          message: result.error || 'Failed to send backup email. Tap Refresh to re-authorize or use Share / Send via Gmail App below.',
-        });
-        if (onNotification) {
-          onNotification(`Failed to send backup email: ${result.error}`, 'error');
-        }
+        return;
       }
+
+      await triggerInstantDownloadAndShareFallback({
+        targetRecipient,
+        jsonString,
+        fileName,
+        csvPayload,
+        productsCount: payload.summary.totalProducts,
+        transactionsCount: payload.summary.totalTransactions,
+        fileSizeKB,
+        failureReason: directFailureReason || 'Direct email could not be sent.',
+      });
     } catch (err: any) {
       console.error('Error sending backup email:', err);
-      setShowPopupFallbackActions(true);
-      setSendNotice({
-        type: 'error',
-        message: err?.message || 'An error occurred while preparing or sending the backup.',
+      const fallbackMsg =
+        err?.message || 'An unexpected error occurred while preparing or sending your backup email.';
+      const existingHistory = Array.isArray(settings.history) ? settings.history : [];
+      const errHistoryEntry = {
+        id: `hist_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        recipient: targetRecipient,
+        productsCount: Array.isArray(products) ? products.length : 0,
+        transactionsCount: Array.isArray(transactions) ? transactions.length : 0,
+        fileSizeKB: 1,
+        status: 'failed' as const,
+        message: fallbackMsg,
+      };
+      const updated = saveBackupSettings({
+        lastSentStatus: 'failed',
+        lastSentMessage: fallbackMsg,
+        history: [errHistoryEntry, ...existingHistory.slice(0, 9)],
       });
+      setSettings(updated);
+      setShowPopupFallbackActions(true);
+      showNoticeBanner({
+        type: 'error',
+        message: fallbackMsg,
+      });
+      if (onNotification) {
+        onNotification(fallbackMsg, 'error');
+      }
     } finally {
       setIsSending(false);
     }
@@ -720,7 +875,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
         </div>
 
         {/* Content Body */}
-        <div className="p-6 space-y-6 overflow-y-auto flex-1">
+        <div ref={scrollBodyRef} className="p-6 space-y-6 overflow-y-auto flex-1">
           {/* Notification Banner */}
           {sendNotice && (
             <div
@@ -1147,46 +1302,75 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
                 {historyItems.map((log) => (
                   <div
                     key={log.id}
-                    className="p-2 rounded-lg bg-slate-900 border border-slate-800/80 flex items-center justify-between text-xs"
+                    className="p-2.5 rounded-lg bg-slate-900 border border-slate-800/80 space-y-1 text-xs"
                   >
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          log.status === 'success' ? 'bg-emerald-400' : 'bg-rose-400'
-                        }`}
-                      />
-                      <span className="font-mono text-slate-300 text-[11px]">
-                        {new Date(log.timestamp).toLocaleString([], {
-                          month: 'short',
-                          day: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                      <span className="text-slate-400 text-[11px] truncate max-w-[140px]">
-                        → {log.recipient}
-                      </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            log.status === 'success' ? 'bg-emerald-400' : 'bg-rose-400'
+                          }`}
+                        />
+                        <span className="font-mono text-slate-300 text-[11px] shrink-0">
+                          {new Date(log.timestamp).toLocaleString([], {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                        <span className="text-slate-400 text-[11px] truncate max-w-[150px]">
+                          → {log.recipient}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {log.fileSizeKB} KB
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            log.status === 'success'
+                              ? 'bg-emerald-950 text-emerald-300'
+                              : 'bg-rose-950 text-rose-300'
+                          }`}
+                        >
+                          {log.status === 'success' ? 'Sent ✓' : 'Fallback'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono text-slate-400">
-                        {log.fileSizeKB} KB
-                      </span>
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
-                          log.status === 'success'
-                            ? 'bg-emerald-950 text-emerald-300'
-                            : 'bg-rose-950 text-rose-300'
-                        }`}
-                      >
-                        {log.status === 'success' ? 'Sent ✓' : 'Failed'}
-                      </span>
-                    </div>
+                    {log.message && (
+                      <p className="text-[10px] text-slate-400 leading-snug pl-4 break-words">
+                        {log.message}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>
             )}
           </div>
         </div>
+
+        {/* Inline Status Strip Above Sticky Footer (Always visible on mobile without scrolling) */}
+        {sendNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`px-5 py-2 border-t text-[11px] font-semibold flex items-center gap-2 ${
+              sendNotice.type === 'success'
+                ? 'bg-emerald-950/80 border-emerald-700/60 text-emerald-200'
+                : sendNotice.type === 'error'
+                ? 'bg-amber-950/80 border-amber-700/60 text-amber-200'
+                : 'bg-sky-950/80 border-sky-700/60 text-sky-200'
+            }`}
+          >
+            {sendNotice.type === 'success' ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="line-clamp-2 flex-1">{sendNotice.message}</span>
+          </div>
+        )}
 
         {/* Footer Actions */}
         <div className="px-6 py-4 bg-slate-950 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-2.5">
@@ -1232,19 +1416,20 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
             <button
               type="button"
               data-feedback="backup"
-              onClick={() => setShowConfirmSendDialog(true)}
+              onClick={executeSendBackupEmail}
               disabled={isSending || isConnecting}
+              aria-busy={isSending}
               className="flex-1 sm:flex-initial px-5 py-2.5 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 disabled:opacity-50 text-white text-xs font-extrabold rounded-xl border border-sky-300/60 ring-2 ring-sky-400/35 shadow-lg shadow-sky-600/30 transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
             >
               <Send className={`w-3.5 h-3.5 ${isSending ? 'animate-pulse' : ''}`} />
-              <span>{isSending ? 'Sending Backup...' : 'Send Backup Email Now'}</span>
+              <span>{isSending ? 'Sending...' : 'Send Backup Email Now'}</span>
             </button>
           </div>
         </div>
 
-        {/* Explicit Confirmation Dialog (MANDATORY per Workspace Integration rules) */}
+        {/* Explicit Confirmation Dialog (when triggered) */}
         {showConfirmSendDialog && (
-          <div className="absolute inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-[130] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4">
             <div className="bg-slate-900 border border-sky-500/50 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
               <div className="flex items-center gap-3">
                 <div className="p-3 bg-sky-500/20 text-sky-400 rounded-xl">
@@ -1252,36 +1437,38 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
                 </div>
                 <div>
                   <h4 className="font-bold text-sm text-white">Confirm Email Backup Send</h4>
-                  <p className="text-xs text-slate-400">Verified Gmail Dispatch</p>
+                  <p className="text-xs text-slate-400">Backup Dispatch</p>
                 </div>
               </div>
 
               <p className="text-xs text-slate-300 leading-relaxed">
-                Send the complete store backup email to <b>{recipientInput.trim() || settings.recipientEmail || accountEmail}</b> via Gmail?
+                Send the complete store backup email to <b>{recipientInput.trim() || settings.recipientEmail || accountEmail}</b>?
               </p>
 
               <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 text-[11px] text-slate-400 space-y-1 font-mono">
                 <div>• Products Included: <b>{products.length}</b></div>
                 <div>• Sales Transactions: <b>{transactions.length}</b></div>
-                <div>• JSON: <code>Rofani_Store_Backup_{getLocalBackupDateString()}.json</code></div>
-                <div>• CSV: <code>Rofani_Store_Summary_{getLocalBackupDateString()}.csv</code></div>
+                <div>• JSON: <code>{getStoreBackupFileName(storeName || 'Rofani_POS', 'json', 'RofaniPOS_Backup')}</code></div>
+                <div>• CSV: <code>{getStoreBackupFileName(storeName || 'Rofani_POS', 'csv', 'RofaniPOS_Summary')}</code></div>
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isSending}
                   onClick={() => setShowConfirmSendDialog(false)}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl transition cursor-pointer"
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl transition cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
+                  disabled={isSending}
                   onClick={executeSendBackupEmail}
-                  className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-black rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-black rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>Confirm & Send Email</span>
+                  <span>{isSending ? 'Sending...' : 'Confirm & Send Email'}</span>
                 </button>
               </div>
             </div>

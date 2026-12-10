@@ -512,11 +512,12 @@ export async function shareOrEmailStoreBackup(params: {
   payload: CompleteStoreBackupPayload;
   recipientEmail: string;
   preferNativeShare?: boolean;
+  skipFallbackDownload?: boolean;
 }): Promise<{
   outcome: 'web_share' | 'mailto_fallback' | 'cancelled';
   fileName: string;
 }> {
-  const { payload, recipientEmail, preferNativeShare = true } = params;
+  const { payload, recipientEmail, preferNativeShare = true, skipFallbackDownload = false } = params;
   const fileName = getStoreBackupFileName(payload.storeInfo.storeName, 'json', 'RofaniPOS_Backup');
   const emailSafePayload: CompleteStoreBackupPayload = {
     ...payload,
@@ -600,8 +601,10 @@ export async function shareOrEmailStoreBackup(params: {
   }
 
   // Fallback for browsers without Web Share file support:
-  // 1) Save the .json file to Downloads so the user can attach it immediately
-  triggerBrowserDownload(jsonString, fileName, 'application/json');
+  // 1) Save the .json file to Downloads so the user can attach it immediately (unless already downloaded)
+  if (!skipFallbackDownload) {
+    triggerBrowserDownload(jsonString, fileName, 'application/json');
+  }
 
   // 2) Open pre-filled mailto: draft safely in iframe/SPA without window.open
   const subject = encodeURIComponent(

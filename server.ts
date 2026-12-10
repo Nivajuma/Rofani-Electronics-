@@ -4,6 +4,8 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import dotenv from 'dotenv';
+import backupEmailHandler from './api/backup/email';
+import dailyBackupCronHandler from './api/cron/daily-backup';
 
 dotenv.config();
 
@@ -1825,6 +1827,12 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
       message: `SMS re-sent successfully to +${existing.phoneNumber}`,
     });
   });
+
+  // Endpoint: Send Store Backup Email via Server Relay (Resend/SendGrid) or Authorized Gmail Token
+  app.post('/api/backup/email', (req, res) => backupEmailHandler(req, res));
+
+  // Endpoint: Scheduled Daily Backup Cron
+  app.all('/api/cron/daily-backup', (req, res) => dailyBackupCronHandler(req, res));
 
   // Health check endpoint
   app.get('/api/health', (req, res) => {

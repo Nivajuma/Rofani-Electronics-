@@ -2890,6 +2890,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         suppliers={suppliers}
         expenses={expenses}
         allUsers={allUsers}
+        storeId={(activeStoreId || storeProfile?.id || '').trim()}
         storeName={resolvedStoreName}
         accountEmail={accountEmail}
         confirmedBackupEmail={confirmedBackupEmail}

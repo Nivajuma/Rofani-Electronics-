@@ -337,67 +337,40 @@ export const buildAndDispatchStoreBackup = async ({
       0
     );
 
-    const payload = {
-      app: 'Rofani POS',
-      version: '2.5.0',
-      exportType: 'daily_email_auto_backup',
-      databaseId: 'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014',
-      storeId: storeId || undefined,
-      storeName,
-      exportedAt: now.toISOString(),
-      summary: {
-        totalProducts: safeProducts.length,
-        totalTransactions: safeTransactions.length,
-        totalCustomers: safeCustomers.length,
-        totalSuppliers: safeSuppliers.length,
-        totalExpenses: safeExpenses.length,
-        totalCashTransactions: safeCashTransactions.length,
-        totalEmployees: safeUsers.length,
-        totalInventoryValueKSh: inventoryValue,
-        totalGrossSalesKSh: grossSales,
-      },
-      collections: {
-        products: safeProducts,
-        transactions: safeTransactions,
-        customers: safeCustomers,
-        suppliers: safeSuppliers,
-        expenses: safeExpenses,
-        cashTransactions: safeCashTransactions,
-        employees: safeUsers.map((u: any) => ({
-          id: u?.id,
-          name: u?.name,
-          email: u?.email,
-          role: u?.role,
-          phone: u?.phone,
-          status: u?.status,
-          commissionType: u?.commissionType,
-        })),
-      },
+    const lowStockItems = safeProducts
+      .filter((p) => Number(p?.stockQuantity ?? 0) <= Number(p?.minStockAlert ?? 0))
+      .slice(0, 25)
+      .map((p) => ({
+        id: String(p?.id || ''),
+        name: String(p?.name || 'Item'),
+        category: String(p?.category || ''),
+        sku: String(p?.sku || ''),
+        stockQuantity: Number(p?.stockQuantity ?? 0),
+        minStockAlert: Number(p?.minStockAlert ?? 0),
+        sellingPrice: Number(p?.sellingPrice ?? 0),
+      }));
+
+    const recentTransactions = safeTransactions.slice(0, 20).map((tx) => ({
+      receiptNumber: String(tx?.receiptNumber || ''),
+      date: String(tx?.date || ''),
+      customerName: String(tx?.customerName || 'Walk-in Customer'),
+      grandTotal: Number(tx?.grandTotal ?? 0),
+      paymentStatus: String(tx?.paymentStatus || 'Paid'),
+    }));
+
+    const summary = {
+      totalProducts: safeProducts.length,
+      totalTransactions: safeTransactions.length,
+      totalCustomers: safeCustomers.length,
+      totalSuppliers: safeSuppliers.length,
+      totalExpenses: safeExpenses.length,
+      totalCashTransactions: safeCashTransactions.length,
+      totalEmployees: safeUsers.length,
+      lowStockCount: lowStockItems.length,
+      totalInventoryValueKSh: inventoryValue,
+      totalGrossSalesKSh: grossSales,
     };
 
-    const compactJson = JSON.stringify(payload);
-    const jsonString =
-      compactJson.length > 2 * 1024 * 1024 ? compactJson : JSON.stringify(payload, null, 2);
-
-    const csvPayload = buildCompleteStoreBackupPayload({
-      storeId,
-      storeName,
-      accountEmail: recipientEmail,
-      products: safeProducts,
-      categories: [],
-      transactions: safeTransactions,
-      customers: safeCustomers,
-      suppliers: safeSuppliers,
-      expenses: safeExpenses,
-      attendanceRecords: [],
-      allUsers: safeUsers,
-    });
-    const csvString = buildHumanReadableStoreSummaryCSV(csvPayload);
-
-    const totalSizeKB = Math.max(
-      1,
-      Math.round((new Blob([jsonString]).size + new Blob([csvString]).size) / 1024)
-    );
     const fileName = getStoreBackupFileName(storeName || 'Rofani_POS', 'json', 'RofaniPOS_Backup');
     const csvFileName = getStoreBackupFileName(storeName || 'Rofani_POS', 'csv', 'RofaniPOS_Summary');
     const subject = `ROFANI POS Daily Backup • ${todayStr} (${safeProducts.length} Items)`;
@@ -452,10 +425,10 @@ export const buildAndDispatchStoreBackup = async ({
             </div>
           </div>
           <div style="background-color: #022c22; border: 1px solid #059669; border-radius: 10px; padding: 14px; margin-top: 16px;">
-            <div style="font-size: 12px; font-weight: bold; color: #34d399;">✓ Backup Files Attached (${totalSizeKB} KB):</div>
+            <div style="font-size: 12px; font-weight: bold; color: #34d399;">✓ Backup Files Attached:</div>
             <div style="font-size: 11px; color: #a7f3d0; margin-top: 4px;">
-              • <code>${fileName}</code> (Full Restore Snapshot)<br>
-              • <code>${csvFileName}</code> (Spreadsheet Inventory &amp; Sales Report)
+              • <code>${fileName}</code> (Store Backup Snapshot)<br>
+              • <code>${csvFileName}</code> (Spreadsheet Inventory &amp; Sales Summary)
             </div>
           </div>
           <div class="footer">
@@ -467,21 +440,30 @@ export const buildAndDispatchStoreBackup = async ({
       </html>
     `;
 
+    const firebaseIdToken = (await auth.currentUser?.getIdToken().catch(() => '')) || '';
+    const requestPayload = {
+      recipientEmail: recipientEmail.trim(),
+      subject,
+      htmlContent: htmlBody,
+      backupFileName: fileName,
+      backupCsvFileName: csvFileName,
+      storeId: storeId || undefined,
+      storeName,
+      summary,
+      lowStockItems,
+      recentTransactions,
+      ...(firebaseIdToken ? { firebaseIdToken } : {}),
+    };
+    const requestBodyStr = JSON.stringify(requestPayload);
+    const totalSizeKB = Math.max(1, Math.round(new Blob([requestBodyStr]).size / 1024));
+
     const res = await fetch('/api/backup/email', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recipientEmail: recipientEmail.trim(),
-        subject,
-        htmlContent: htmlBody,
-        backupFileName: fileName,
-        backupJsonString: jsonString,
-        backupCsvFileName: csvFileName,
-        backupCsvString: csvString,
-        storeId: storeId || undefined,
-        storeName,
-        summary: payload.summary,
-      }),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(firebaseIdToken ? { 'X-Firebase-Id-Token': firebaseIdToken } : {}),
+      },
+      body: requestBodyStr,
       signal: AbortSignal.timeout(15000),
     });
 
@@ -525,11 +507,12 @@ export const buildAndDispatchStoreBackup = async ({
       };
     }
 
-    const errMsg =
+    const rawErrMsg =
       data?.error ||
       (res.status === 503
-        ? 'Direct server email relay is not configured yet.'
-        : `Server email returned HTTP ${res.status}.`);
+        ? 'Direct server email relay is not configured yet'
+        : `Server email returned HTTP ${res.status}`);
+    const errMsg = String(rawErrMsg).trim().replace(/\.+$/, '');
 
     const errEntry = {
       id: `hist_${Date.now()}`,
@@ -555,7 +538,9 @@ export const buildAndDispatchStoreBackup = async ({
       fileSizeKB: totalSizeKB,
     };
   } catch (err: any) {
-    const errMsg = err?.message || 'Failed to compile or send server backup email.';
+    const errMsg = String(err?.message || 'Failed to compile or send server backup email')
+      .trim()
+      .replace(/\.+$/, '');
     const existingHistory = Array.isArray(getBackupSettings().history) ? getBackupSettings().history : [];
     const todayStr = getLocalBackupDateString();
     saveBackupSettings({

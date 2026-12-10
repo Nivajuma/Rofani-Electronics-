@@ -1010,9 +1010,12 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             });
             setLastBackupMeta(getLastBackupMeta());
             playBackupSuccessSound();
+            const cleanReason = String(serverRes.error || 'mailer unconfigured')
+              .trim()
+              .replace(/\.+$/, '');
             setShareFeedback({
               type: 'error',
-              message: `Direct server email not sent (${serverRes.error || 'mailer unconfigured'}). Saved ${result.fileName} to Downloads & opened your email draft — attach "${result.fileName}" before tapping Send.`,
+              message: `Direct server email not sent (${cleanReason}). Saved ${result.fileName} to Downloads & opened your email draft — attach "${result.fileName}" before tapping Send.`,
             });
             triggerNotify(`Saved ${result.fileName} to Downloads & opened email draft fallback.`);
             return;

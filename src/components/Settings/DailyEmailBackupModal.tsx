@@ -21,6 +21,7 @@ import {
   emitBackupEmailSentEvent,
   BackupSettings,
 } from '../../lib/gmailService';
+import { auth } from '../../lib/firebase';
 import { Product, Transaction, Customer, Supplier, Expense, CashTransaction, User as POSUser } from '../../types';
 import { playBackupSuccessSound } from '../../utils/uiFeedback';
 import {
@@ -447,14 +448,17 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
       shareOutcome = 'error';
     }
 
+    const cleanReason = String(failureReason || 'Server email unavailable')
+      .trim()
+      .replace(/\.+$/, '');
     const fallbackSummary =
       shareOutcome === 'web_share'
-        ? `Direct server email not sent (${failureReason}). Saved ${fileName} & opened device share sheet.`
+        ? `Direct server email not sent (${cleanReason}). Saved ${fileName} & opened device share sheet.`
         : shareOutcome === 'cancelled'
-        ? `Direct server email not sent (${failureReason}). Saved ${fileName} to your Downloads folder.`
+        ? `Direct server email not sent (${cleanReason}). Saved ${fileName} to your Downloads folder.`
         : shareOutcome === 'mailto_fallback'
-        ? `Direct server email not sent (${failureReason}). Saved ${fileName} to Downloads & opened your Gmail/email draft — attach "${fileName}" before tapping Send.`
-        : `Direct server email not sent (${failureReason}). Saved ${fileName} to your Downloads folder — attach it manually in your email app.`;
+        ? `Direct server email not sent (${cleanReason}). Saved ${fileName} to Downloads & opened your Gmail/email draft — attach "${fileName}" before tapping Send.`
+        : `Direct server email not sent (${cleanReason}). Saved ${fileName} to your Downloads folder — attach it manually in your email app.`;
 
     const existingHistory = Array.isArray(settings.history) ? settings.history : [];
     const newHistoryEntry = {
@@ -523,23 +527,29 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
 
     try {
       const payload = compileBackupPayload();
-      const compactJson = JSON.stringify(payload);
-      const jsonString =
-        compactJson.length > 2 * 1024 * 1024 ? compactJson : JSON.stringify(payload, null, 2);
-      const csvPayload = buildCompleteStoreBackupPayload({
-        storeId: storeId || undefined,
-        storeName: storeName || 'Rofani POS',
-        accountEmail: targetRecipient || accountEmail || '',
-        products: payload.collections.products,
-        categories: [],
-        transactions: payload.collections.transactions,
-        customers: payload.collections.customers,
-        suppliers: payload.collections.suppliers,
-        expenses: payload.collections.expenses,
-        attendanceRecords: [],
-        allUsers: Array.isArray(allUsers) ? allUsers : [],
-      });
-      const csvString = buildHumanReadableStoreSummaryCSV(csvPayload);
+      const lowStockItems = payload.collections.products
+        .filter((p) => Number(p?.stockQuantity ?? 0) <= Number(p?.minStockAlert ?? 0))
+        .slice(0, 25)
+        .map((p) => ({
+          id: String(p?.id || ''),
+          name: String(p?.name || 'Item'),
+          category: String(p?.category || ''),
+          sku: String(p?.sku || ''),
+          stockQuantity: Number(p?.stockQuantity ?? 0),
+          minStockAlert: Number(p?.minStockAlert ?? 0),
+          sellingPrice: Number(p?.sellingPrice ?? 0),
+        }));
+      const recentTransactions = payload.collections.transactions.slice(0, 20).map((tx) => ({
+        receiptNumber: String(tx?.receiptNumber || ''),
+        date: String(tx?.date || ''),
+        customerName: String(tx?.customerName || 'Walk-in Customer'),
+        grandTotal: Number(tx?.grandTotal ?? 0),
+        paymentStatus: String(tx?.paymentStatus || 'Paid'),
+      }));
+      const serverSummary = {
+        ...payload.summary,
+        lowStockCount: lowStockItems.length,
+      };
 
       const dateStr = getLocalBackupDateString();
       const fileName = getStoreBackupFileName(storeName || 'Rofani_POS', 'json', 'RofaniPOS_Backup');
@@ -547,10 +557,21 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
       const subject = `ROFANI POS Daily Backup • ${dateStr} (${payload.summary.totalProducts} Items)`;
       const htmlBody = generateEmailHtml(payload);
 
-      const fileSizeKB = Math.max(
-        1,
-        Math.round((new Blob([jsonString]).size + new Blob([csvString]).size) / 1024)
-      );
+      const firebaseIdToken = (await auth.currentUser?.getIdToken().catch(() => '')) || '';
+      const serverRequestBody = JSON.stringify({
+        recipientEmail: targetRecipient,
+        subject,
+        htmlContent: htmlBody,
+        backupFileName: fileName,
+        backupCsvFileName: csvFileName,
+        storeId: storeId || undefined,
+        storeName: storeName || 'Rofani POS',
+        summary: serverSummary,
+        lowStockItems,
+        recentTransactions,
+        ...(firebaseIdToken ? { firebaseIdToken } : {}),
+      });
+      const fileSizeKB = Math.max(1, Math.round(new Blob([serverRequestBody]).size / 1024));
       const existingHistory = Array.isArray(settings.history) ? settings.history : [];
 
       let serverSuccess = false;
@@ -562,19 +583,11 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
       try {
         const res = await fetch('/api/backup/email', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            recipientEmail: targetRecipient,
-            subject,
-            htmlContent: htmlBody,
-            backupFileName: fileName,
-            backupJsonString: jsonString,
-            backupCsvFileName: csvFileName,
-            backupCsvString: csvString,
-            storeId: storeId || undefined,
-            storeName: storeName || 'Rofani POS',
-            summary: payload.summary,
-          }),
+          headers: {
+            'Content-Type': 'application/json',
+            ...(firebaseIdToken ? { 'X-Firebase-Id-Token': firebaseIdToken } : {}),
+          },
+          body: serverRequestBody,
           signal: AbortSignal.timeout(15000),
         });
 
@@ -585,19 +598,19 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
           serverMessageId = String(data.messageId || '');
           serverProvider = String(data.provider || 'server');
         } else if (res.status === 404) {
-          directFailureReason = 'Email endpoint (/api/backup/email) is not available on this host.';
+          directFailureReason = 'Email endpoint (/api/backup/email) is not available on this host';
         } else if (res.status === 503 && data?.configured === false) {
           directFailureReason =
-            data?.error || 'Server email relay is not configured yet.';
+            data?.error || 'Server email relay is not configured yet';
         } else {
           directFailureReason =
-            data?.error || `Server email request failed (HTTP ${res.status}).`;
+            data?.error || `Server email request failed (HTTP ${res.status})`;
         }
       } catch (fetchErr: any) {
         directFailureReason =
           fetchErr?.name === 'TimeoutError'
-            ? 'Server email request timed out.'
-            : fetchErr?.message || 'Could not reach /api/backup/email.';
+            ? 'Server email request timed out'
+            : fetchErr?.message || 'Could not reach /api/backup/email';
       }
 
       if (serverSuccess) {
@@ -665,6 +678,24 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
         return;
       }
 
+      const compactJson = JSON.stringify(payload);
+      const jsonString =
+        compactJson.length > 2 * 1024 * 1024 ? compactJson : JSON.stringify(payload, null, 2);
+      const csvPayload = buildCompleteStoreBackupPayload({
+        storeId: storeId || undefined,
+        storeName: storeName || 'Rofani POS',
+        accountEmail: targetRecipient || accountEmail || '',
+        products: payload.collections.products,
+        categories: [],
+        transactions: payload.collections.transactions,
+        customers: payload.collections.customers,
+        suppliers: payload.collections.suppliers,
+        expenses: payload.collections.expenses,
+        attendanceRecords: [],
+        allUsers: Array.isArray(allUsers) ? allUsers : [],
+      });
+      const fallbackSizeKB = Math.max(1, Math.round(new Blob([jsonString]).size / 1024));
+
       await triggerInstantDownloadAndShareFallback({
         targetRecipient,
         jsonString,
@@ -672,8 +703,10 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
         csvPayload,
         productsCount: payload.summary.totalProducts,
         transactionsCount: payload.summary.totalTransactions,
-        fileSizeKB,
-        failureReason: directFailureReason || 'Server email relay is not configured yet.',
+        fileSizeKB: fallbackSizeKB,
+        failureReason: String(directFailureReason || 'Server email relay is not configured yet')
+          .trim()
+          .replace(/\.+$/, ''),
       });
     } catch (err: any) {
       console.error('Error sending backup email:', err);

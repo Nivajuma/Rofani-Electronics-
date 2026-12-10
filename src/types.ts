@@ -1102,6 +1102,7 @@ export interface StoreSubscriptionProfile {
   backupEmail?: string;
   backupEmailConfirmed?: boolean;
   emailAutoBackupEnabled?: boolean;
+  backupScheduleTime?: string;
   lastAutoBackupDate?: string;
   dismissedBackupBannerDate?: string;
   isMultiBranch?: boolean;

@@ -296,8 +296,8 @@ export default async function handler(req: any, res: any) {
         configured: true,
         isAuthExpired,
         error: isAuthExpired
-          ? 'Gmail authorization expired or missing permission. Tap Refresh or Connect Gmail, or send via your email app.'
-          : gmailData?.error?.message || `Gmail API returned HTTP ${gmailRes.status}.`,
+          ? 'Email relay authorization could not be verified. Use Download .JSON or Share / Send via Gmail App instead.'
+          : gmailData?.error?.message || `Email relay returned HTTP ${gmailRes.status}.`,
       });
       return;
     }
@@ -307,7 +307,7 @@ export default async function handler(req: any, res: any) {
       success: false,
       configured: false,
       error:
-        'Direct server email relay is not configured and Gmail is not connected yet.',
+        'Direct server email relay is not configured yet. Using local .JSON download and Share / Gmail App fallback.',
     });
   } catch (err: any) {
     res.status(500).json({

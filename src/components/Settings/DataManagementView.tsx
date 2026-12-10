@@ -172,7 +172,11 @@ interface DataManagementViewProps {
   onPreview9PmSummary?: () => void;
   confirmedBackupEmail?: string;
   backupEmailConfirmed?: boolean;
-  onConfirmBackupEmail?: (email: string, autoBackupEnabled?: boolean) => Promise<void> | void;
+  onConfirmBackupEmail?: (
+    email: string,
+    autoBackupEnabled?: boolean,
+    scheduledTime?: string
+  ) => Promise<void> | void;
   ownerDisplayName?: string;
   ownerPhone?: string;
   isMultiBranch?: boolean;
@@ -3077,7 +3081,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                   className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl text-xs border border-slate-700 flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <Clock className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Open Scheduled Daily Gmail Auto-Backup</span>
+                  <span>Open Scheduled Daily Auto-Backup</span>
                 </button>
               </div>
             </div>

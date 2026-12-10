@@ -3879,6 +3879,7 @@ export async function updateStoreProfileDetails(
       | 'backupEmail'
       | 'backupEmailConfirmed'
       | 'emailAutoBackupEnabled'
+      | 'backupScheduleTime'
       | 'lastAutoBackupDate'
       | 'dismissedBackupBannerDate'
       | 'isMultiBranch'

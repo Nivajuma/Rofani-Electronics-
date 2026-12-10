@@ -178,8 +178,6 @@ import {
 import {
   getBackupSettings,
   saveBackupSettings,
-  getGmailAccessToken,
-  initGmailAuth,
   buildAndDispatchStoreBackup,
   dismissBackupBannerForDate,
   isBackupBannerDismissedForDate,
@@ -6787,8 +6785,6 @@ export default function App() {
       }
     };
 
-    const unsubscribeGmailAuth = initGmailAuth();
-
     const handleBackupEmailSent = (ev: Event) => {
       const detail = (ev as CustomEvent<{ timestamp?: string; recipientEmail?: string }>)?.detail;
       const sentIso = detail?.timestamp || new Date().toISOString();
@@ -6905,11 +6901,10 @@ export default function App() {
         };
 
         const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-        const token = getGmailAccessToken();
 
-        // If offline or no authorized Gmail token yet, queue locally without consuming auto-attempt quota
-        // so coming online or authorizing Gmail later can immediately dispatch today's backup.
-        if (isOffline || !token) {
+        // If offline, queue locally without consuming auto-attempt quota
+        // so coming online later can immediately dispatch today's backup via /api/backup/email.
+        if (isOffline) {
           if (settings.lastQueuedDate !== todayStr) {
             queueLocalSnapshotSilently();
           }
@@ -6925,9 +6920,8 @@ export default function App() {
         }
         lastAutoAttemptEpochMs = Date.now();
 
-        console.log('[Daily Email Backup] Scheduled time reached, dispatching daily store backup...');
+        console.log('[Daily Email Backup] Scheduled time reached, dispatching daily store backup via server...');
         const result = await buildAndDispatchStoreBackup({
-          accessToken: token,
           recipientEmail: configuredEmail,
           products: productsRef.current,
           transactions: transactionsRef.current,
@@ -6999,7 +6993,6 @@ export default function App() {
       window.removeEventListener('focus', handleOnlineOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener(BACKUP_EMAIL_SENT_EVENT, handleBackupEmailSent);
-      unsubscribeGmailAuth();
     };
   }, [isClientDemoMode]);
 
@@ -10414,14 +10407,19 @@ export default function App() {
     }
   };
 
-  const handleConfirmBackupEmail = async (nextEmail: string, autoBackupEnabled?: boolean) => {
+  const handleConfirmBackupEmail = async (
+    nextEmail: string,
+    autoBackupEnabled?: boolean,
+    scheduledTime?: string
+  ) => {
     const cleanEmail = (nextEmail || '').trim();
     const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
-    if (!hasValidEmail && typeof autoBackupEnabled !== 'boolean') return;
+    if (!hasValidEmail && typeof autoBackupEnabled !== 'boolean' && !scheduledTime) return;
 
     if (hasValidEmail) {
       safeSetJSON('rofani_pos_backup_email', cleanEmail);
     }
+    const cleanScheduleTime = (scheduledTime || '').trim() || '21:00 EAT';
     saveBackupSettings({
       ...(hasValidEmail ? { recipientEmail: cleanEmail, recipientEmailConfirmed: true } : {}),
       ...(typeof autoBackupEnabled === 'boolean' ? { enabled: autoBackupEnabled } : {}),
@@ -10431,6 +10429,9 @@ export default function App() {
     const profilePatch: Partial<StoreSubscriptionProfile> = {
       ...(hasValidEmail ? { backupEmail: cleanEmail, backupEmailConfirmed: true } : {}),
       ...(typeof autoBackupEnabled === 'boolean' ? { emailAutoBackupEnabled: autoBackupEnabled } : {}),
+      ...(typeof autoBackupEnabled === 'boolean' || scheduledTime
+        ? { backupScheduleTime: cleanScheduleTime }
+        : {}),
     };
 
     setStoreProfile((prev) => {
@@ -12977,6 +12978,9 @@ export default function App() {
           branchCount={Math.max(1, groupBranches.length)}
           onOpenInstallModal={() => setShowInstallModal(true)}
           onOpenEmailBackup={() => setShowDailyEmailBackupModal(true)}
+          onToggleAutoBackup={(enabled, email, scheduledTime) =>
+            handleConfirmBackupEmail(email, enabled, scheduledTime)
+          }
           onDownloadBackupPhone={() => {
             try {
               const payload = buildCompleteStoreBackupPayload({
@@ -15949,6 +15953,7 @@ export default function App() {
         expenses={expenses}
         cashTransactions={cashTransactions}
         allUsers={allUsers}
+        storeId={activeCloudStoreId || getActiveTenantStoreId()}
         storeName={stores.find((s) => s.id === activeStoreId)?.name || storeProfile?.storeName || 'Rofani POS'}
         accountEmail={firebaseUser?.email || storeProfile?.ownerEmail || cachedCloudSession?.email || ''}
         confirmedBackupEmail={storeProfile?.backupEmail || ''}

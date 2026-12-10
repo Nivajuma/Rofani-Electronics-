@@ -111,6 +111,7 @@ export interface AppMenuViewProps {
   onOpenStoreManager?: () => void;
   onOpenInstallModal?: () => void;
   onOpenEmailBackup?: () => void;
+  onToggleAutoBackup?: (enabled: boolean, recipientEmail: string, scheduledTime: string) => Promise<void> | void;
   onDownloadBackupPhone?: () => void;
   onRestoreBackupFile?: () => void;
   onRestoreBackupPayload?: (payload: any, options?: { mode?: 'merge' | 'replace' }) => void;
@@ -183,6 +184,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onOpenCloudSync,
   onOpenStoreManager,
   onOpenEmailBackup,
+  onToggleAutoBackup,
   onDownloadBackupPhone,
   onRestoreBackupFile,
   onRestoreBackupPayload,
@@ -1069,7 +1071,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                       <div className="font-medium truncate">Auto Backup</div>
                       <div className="text-[10px] text-slate-400 truncate">
                         {backupSettings.enabled
-                          ? `Daily 9 PM to ${backupSettings.recipientEmail || 'email'}`
+                          ? `Daily ${String(backupSettings.scheduledHour ?? 21).padStart(2, '0')}:00 EAT to ${backupSettings.recipientEmail || 'email'}`
                           : 'Off — tap switch to enable daily backup'}
                       </div>
                     </div>
@@ -1083,9 +1085,15 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                       const nextEnabled = !backupSettings.enabled;
                       const updated = saveBackupSettings({ enabled: nextEnabled });
                       setBackupSettings(updated);
+                      const fallbackEmail =
+                        (updated.recipientEmail || storeProfile?.backupEmail || cloudUserEmail || '').trim();
+                      const scheduleStr = `${String(updated.scheduledHour ?? 21).padStart(2, '0')}:00 EAT`;
+                      if (onToggleAutoBackup) {
+                        Promise.resolve(onToggleAutoBackup(nextEnabled, fallbackEmail, scheduleStr)).catch(() => {});
+                      }
                       showToast(
                         nextEnabled
-                          ? 'Daily Auto Backup enabled (9:00 PM).'
+                          ? `Daily Auto Backup enabled (${scheduleStr}).`
                           : 'Daily Auto Backup turned off.'
                       );
                     }}

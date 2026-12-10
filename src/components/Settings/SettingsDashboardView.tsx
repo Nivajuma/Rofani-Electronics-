@@ -158,7 +158,11 @@ interface SettingsDashboardViewProps {
   isSuperAdmin?: boolean;
   storeProfile?: StoreSubscriptionProfile | null;
   confirmedBackupEmail?: string;
-  onConfirmBackupEmail?: (email: string, autoBackupEnabled?: boolean) => Promise<void> | void;
+  onConfirmBackupEmail?: (
+    email: string,
+    autoBackupEnabled?: boolean,
+    scheduledTime?: string
+  ) => Promise<void> | void;
   storeFeatures?: ShopFeaturesConfig;
   onUpdateShopFeatures?: (features: ShopFeaturesConfig) => Promise<void> | void;
   onUpdateCompanySettings?: (payload: CompanyCustomizationPayload) => Promise<void> | void;

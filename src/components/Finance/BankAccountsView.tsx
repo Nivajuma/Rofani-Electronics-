@@ -1217,7 +1217,7 @@ export const BankAccountsView: React.FC<BankAccountsViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveAccountSubmit} className="p-5 space-y-4">
+            <form onSubmit={handleSaveAccountSubmit} className="p-5 pb-28 sm:pb-5 space-y-4">
               {/* Account Type */}
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -1403,7 +1403,7 @@ export const BankAccountsView: React.FC<BankAccountsViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveBankEntry} className="p-5 space-y-4">
+            <form onSubmit={handleSaveBankEntry} className="p-5 pb-28 sm:pb-5 space-y-4">
               {/* Source / Channel */}
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">

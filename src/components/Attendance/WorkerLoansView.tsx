@@ -442,8 +442,8 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
       {/* Modal: Issue Worker Loan */}
       {showIssueModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 my-8">
-            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/50">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-slate-100 my-8">
+            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/50 shrink-0">
               <div className="flex items-center gap-2">
                 <CreditCard className="w-5 h-5 text-emerald-400" />
                 <h3 className="font-bold text-slate-100 text-sm">Issue Worker Loan / Salary Advance</h3>
@@ -453,7 +453,7 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleIssueSubmit} className="p-5 space-y-4 text-xs">
+            <form onSubmit={handleIssueSubmit} className="p-5 pb-28 sm:pb-5 space-y-4 text-xs overflow-y-auto flex-1">
               <div>
                 <label className="block text-slate-300 font-bold mb-1">Select Worker / Staff Member *</label>
                 <select
@@ -584,8 +584,8 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
       {/* Modal: Record Loan Repayment */}
       {showRepayModal && selectedLoanForRepay && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 my-8">
-            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/50">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-slate-100 my-8">
+            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/50 shrink-0">
               <div className="flex items-center gap-2">
                 <Receipt className="w-5 h-5 text-emerald-400" />
                 <h3 className="font-bold text-slate-100 text-sm">
@@ -597,7 +597,7 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleRepaySubmit} className="p-5 space-y-4 text-xs">
+            <form onSubmit={handleRepaySubmit} className="p-5 pb-28 sm:pb-5 space-y-4 text-xs overflow-y-auto flex-1">
               <div className="bg-slate-950 border border-slate-800 p-3 rounded-xl flex items-center justify-between">
                 <div>
                   <div className="text-slate-400 text-[10px]">Loan #: {selectedLoanForRepay.loanNumber}</div>

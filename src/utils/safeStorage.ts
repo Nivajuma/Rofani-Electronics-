@@ -253,6 +253,73 @@ export function cleanupLocalStorageQuota(aggressive = false): void {
   }
 }
 
+export const STORAGE_QUOTA_WARNING_EVENT = 'rofani-storage-quota-warning';
+export const STORAGE_USAGE_UPDATED_EVENT = 'rofani-storage-updated';
+
+let storageQuotaWarningActive = false;
+
+export function isStorageQuotaWarningActive(): boolean {
+  return storageQuotaWarningActive;
+}
+
+const TRANSIENT_CACHE_PATTERNS = [
+  'rofani_cloud_sync_cache',
+  'rofani_sync_history',
+  'retail_pos_scan_logs',
+  'retail_pos_ai_cache',
+  'retail_pos_search_cache',
+  'retail_pos_sync_conflicts',
+  'retail_pos_barcode_scan_logs',
+  'retail_pos_ai_messages',
+  'retail_pos_excel_search',
+  'retail_pos_audit_search',
+  'retail_pos_staff_search',
+  'retail_pos_online_search',
+];
+
+export function clearTransientLocalCaches(): { clearedCount: number; freedKb: number } {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { clearedCount: 0, freedKb: 0 };
+  }
+  const before = getLocalStorageUsageStats().totalBytes;
+  let clearedCount = 0;
+
+  cleanupLocalStorageQuota(true);
+
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      const kl = k.toLowerCase();
+      if (TRANSIENT_CACHE_PATTERNS.some((pat) => kl.includes(pat))) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+        clearedCount += 1;
+      } catch {}
+    });
+  } catch {}
+
+  const after = getLocalStorageUsageStats().totalBytes;
+  const freedBytes = Math.max(0, before - after);
+  if (after < 4.5 * 1024 * 1024) {
+    storageQuotaWarningActive = false;
+  }
+
+  try {
+    window.dispatchEvent(new CustomEvent(STORAGE_USAGE_UPDATED_EVENT));
+  } catch {}
+
+  return {
+    clearedCount,
+    freedKb: Math.round((freedBytes / 1024) * 10) / 10,
+  };
+}
+
 // Proactively run cleanup on startup
 if (typeof window !== 'undefined' && window.localStorage) {
   try {
@@ -445,8 +512,14 @@ export function safeSetJSON(key: string, value: any): boolean {
 
   try {
     localStorage.setItem(resolvedKey, JSON.stringify(toStore));
+    if (storageQuotaWarningActive) {
+      const statsNow = getLocalStorageUsageStats();
+      if (!statsNow.isCritical) {
+        storageQuotaWarningActive = false;
+      }
+    }
     return true;
-  } catch (err: any) {
+  } catch {
     // Quota exceeded: offload bulky duplicate snapshots to IndexedDB and purge transient logs
     try {
       cleanupLocalStorageQuota(true);
@@ -457,6 +530,14 @@ export function safeSetJSON(key: string, value: any): boolean {
       return true;
     } catch {
       // Graceful fallback: IndexedDB already has the full data safely saved above!
+      storageQuotaWarningActive = true;
+      try {
+        window.dispatchEvent(
+          new CustomEvent(STORAGE_QUOTA_WARNING_EVENT, {
+            detail: { key: resolvedKey },
+          })
+        );
+      } catch {}
       console.warn(`[SafeStorage] "${resolvedKey}" persisted to IndexedDB (localStorage quota reached).`);
       return false;
     }
@@ -556,25 +637,42 @@ export function checkAndRunRollingSalesArchive(transactions: any[]): any[] {
 export function getLocalStorageUsageStats(): {
   totalBytes: number;
   usedKb: number;
+  maxKb: number;
   percentUsed: number;
+  totalKeys: number;
+  nearCapacity: boolean;
+  isCritical: boolean;
+  quotaWarningActive: boolean;
   breakdown: Array<{ key: string; sizeKb: number }>;
 } {
   if (typeof window === 'undefined' || !window.localStorage) {
-    return { totalBytes: 0, usedKb: 0, percentUsed: 0, breakdown: [] };
+    return {
+      totalBytes: 0,
+      usedKb: 0,
+      maxKb: 5120,
+      percentUsed: 0,
+      totalKeys: 0,
+      nearCapacity: false,
+      isCritical: false,
+      quotaWarningActive: false,
+      breakdown: [],
+    };
   }
 
   let totalBytes = 0;
+  let totalKeys = 0;
   const breakdown: Array<{ key: string; sizeKb: number }> = [];
-  const maxQuotaBytes = 5 * 1024 * 1024; // 5 MB typical localStorage quota
+  const maxQuotaBytes = 5 * 1024 * 1024; // 5 MB (5,120 KB) typical localStorage quota
 
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     if (key) {
+      totalKeys += 1;
       try {
         const val = localStorage.getItem(key) || '';
         const byteSize = (key.length + val.length) * 2;
         totalBytes += byteSize;
-        breakdown.push({ key, sizeKb: Math.round(byteSize / 1024) });
+        breakdown.push({ key, sizeKb: Math.max(0, Math.round((byteSize / 1024) * 10) / 10) });
       } catch {}
     }
   }
@@ -582,7 +680,20 @@ export function getLocalStorageUsageStats(): {
   breakdown.sort((a, b) => b.sizeKb - a.sizeKb);
 
   const usedKb = Math.round(totalBytes / 1024);
-  const percentUsed = Math.min(100, Math.round((totalBytes / maxQuotaBytes) * 1000) / 10);
+  const percentUsed =
+    totalBytes === 0 ? 0 : Math.min(100, Math.round((totalBytes / maxQuotaBytes) * 1000) / 10);
+  const nearCapacity = percentUsed >= 75 || storageQuotaWarningActive;
+  const isCritical = percentUsed >= 90 || storageQuotaWarningActive;
 
-  return { totalBytes, usedKb, percentUsed, breakdown };
+  return {
+    totalBytes,
+    usedKb,
+    maxKb: 5120,
+    percentUsed,
+    totalKeys,
+    nearCapacity,
+    isCritical,
+    quotaWarningActive: storageQuotaWarningActive,
+    breakdown,
+  };
 }

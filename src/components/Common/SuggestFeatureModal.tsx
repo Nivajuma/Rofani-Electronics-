@@ -251,7 +251,7 @@ export const SuggestFeatureModal: React.FC<SuggestFeatureModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto pr-0.5 space-y-3.5">
+        <div className="flex-1 overflow-y-auto pb-28 sm:pb-0 pr-0.5 space-y-3.5">
           {activeView === 'submit' ? (
             submittedRequest ? (
               <div className="bg-[#0f172a] border border-emerald-500/40 rounded-2xl p-5 space-y-4 text-center">

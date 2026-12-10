@@ -61,6 +61,7 @@ import { AppLanguageCode, SUPPORTED_LANGUAGES, useI18n } from '../../utils/i18n'
 import { StoreCurrencyCode, STORE_CURRENCIES, useCurrency } from '../../utils/currency';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { saveUserToCloud, deleteUserFromCloud, isLegacyRofaniStoreBrand } from '../../lib/cloudSync';
+import { isSuperAdminEmail } from '../../lib/firebase';
 import { optimizeImageFile } from '../../utils/imageOptimizer';
 import { findDuplicateWorker } from '../../utils/deduplicate';
 import { APP_BUILD_ID, APP_VERSION_TAG } from '../../utils/appVersion';
@@ -846,7 +847,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
   const branchKey = scopedKey('rofani_settings_branch');
   const [branchLocation, setBranchLocation] = useState(() =>
-    safeGetJSON<string>(branchKey, storeProfile?.branchAddress || 'Main Store - Nairobi CBD')
+    safeGetJSON<string>(branchKey, storeProfile?.branchAddress || '')
   );
   useEffect(() => { safeSetJSON(branchKey, branchLocation); }, [branchKey, branchLocation]);
 
@@ -858,7 +859,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
   const phoneKey = scopedKey('rofani_settings_phone');
   const [storePhone, setStorePhone] = useState(() =>
-    safeGetJSON<string>(phoneKey, storeProfile?.phone || ownerPhone || '+254 700 000 000')
+    safeGetJSON<string>(phoneKey, storeProfile?.phone || ownerPhone || '')
   );
   useEffect(() => { safeSetJSON(phoneKey, storePhone); }, [phoneKey, storePhone]);
 
@@ -958,7 +959,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     if (storeProfile?.phone || ownerPhone) {
       setStorePhone(storeProfile?.phone || ownerPhone || '');
     } else {
-      setStorePhone(safeGetJSON<string>(phoneKey, '+254 700 000 000'));
+      setStorePhone(safeGetJSON<string>(phoneKey, ''));
     }
     if (typeof storeProfile?.notificationPreferences?.lowStockThreshold === 'number') {
       setLowStockThreshold(storeProfile.notificationPreferences.lowStockThreshold);
@@ -1070,7 +1071,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           phone: cleanPhone || undefined,
           locationPin: {
             address: locPin?.address || storeProfile?.branchAddress || '',
-            city: locPin?.city || storeProfile?.branchCity || 'Nairobi',
+            city: locPin?.city || storeProfile?.branchCity || '',
             country: locPin?.country || 'Kenya',
             landmarkNote: locPin?.landmarkNote,
             latitude: typeof locPin?.latitude === 'number' ? locPin.latitude : null,
@@ -1207,7 +1208,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   });
 
   return (
-    <div dir={dir} className="p-4 sm:p-6 space-y-6 max-w-7xl mx-auto bg-slate-950 text-slate-100 min-h-screen">
+    <div dir={dir} className="p-4 sm:p-6 pb-28 space-y-6 max-w-7xl mx-auto bg-slate-950 text-slate-100 min-h-screen">
       {/* Top Executive Header */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 text-white flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
         <div className="flex items-center gap-3">
@@ -1275,7 +1276,15 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       {/* Expand All / Collapse All Accordion Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-2xl px-4 py-2.5">
         <span className="text-xs text-slate-400 font-medium">
-          Store: <strong className="text-slate-200 font-mono">stores/{resolvedSettingsStoreId}</strong>
+          {Boolean(isSuperAdmin || isSuperAdminEmail(accountEmail)) ? (
+            <>
+              Store: <strong className="text-slate-200 font-mono">stores/{resolvedSettingsStoreId}</strong>
+            </>
+          ) : (
+            <>
+              Store: <strong className="text-slate-200">{activeStoreName}</strong>
+            </>
+          )}
         </span>
         <div className="flex items-center gap-2">
           <button
@@ -1395,7 +1404,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                       value={identityShopName}
                       onChange={(e) => setIdentityShopName(e.target.value)}
                       placeholder="Rofani POS"
-                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-semibold focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-semibold placeholder:text-slate-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
                   </div>
 
@@ -1407,8 +1416,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                       type="text"
                       value={identityPhone}
                       onChange={(e) => setIdentityPhone(e.target.value)}
-                      placeholder="+254 712 345 678"
-                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      placeholder="e.g. +254 712 345 678"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
                   </div>
 
@@ -1421,7 +1430,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                       value={identityPaybill}
                       onChange={(e) => setIdentityPaybill(e.target.value)}
                       placeholder="e.g. Till 1833804"
-                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
                   </div>
 
@@ -1433,8 +1442,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                       type="text"
                       value={identityKraPin}
                       onChange={(e) => setIdentityKraPin(e.target.value)}
-                      placeholder="P051234567X"
-                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono font-bold uppercase focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      placeholder="e.g. P051234567X"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono font-bold uppercase placeholder:text-slate-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
                   </div>
                 </div>
@@ -1509,6 +1518,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 accountEmail={accountEmail}
                 ownerPhone={ownerPhone}
                 isShopOwner={canEditStoreSettings}
+                isSuperAdmin={Boolean(isSuperAdmin || isSuperAdminEmail(accountEmail))}
                 externalSearchQuery={searchQuery}
                 externalExpanded={sectionsExpanded}
                 hideIdentityFields
@@ -2153,7 +2163,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Tax, Wholesale Pricing, Expiries, Product Images, Barcode Scanner, Receipts, Appearance &amp; Advanced Modules
+                Tax, Wholesale Pricing, Expiries, Product Images, QR Scanner, Receipts, Appearance &amp; Advanced Modules
               </p>
             </div>
           </div>
@@ -2456,7 +2466,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'inventory' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
           <ItemSettingsView
             onBack={() => setActiveSubPanel(null)}
             onOpenCategoryManager={onOpenCategoryManager}
@@ -2468,7 +2478,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'general' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
           <GeneralSettingsView
             onBack={() => setActiveSubPanel(null)}
             onOpenStoreManager={onOpenStoreManager}
@@ -2499,7 +2509,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'print_tax' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
           <PrintAndTaxSettingsView
             onBack={() => setActiveSubPanel(null)}
             storeKraPin={storeKraPin}
@@ -2511,7 +2521,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'transaction' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
           <TransactionSettingsView
             onBack={() => setActiveSubPanel(null)}
             activeStoreId={resolvedSettingsStoreId}
@@ -2524,7 +2534,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'shop_controls' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
           <ShopControlsSettingsView
             onBack={() => setActiveSubPanel(null)}
             activeStoreId={resolvedSettingsStoreId}
@@ -2570,7 +2580,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
             </div>
 
             {/* Modal Body with Inputs */}
-            <div className="p-6 space-y-4 overflow-y-auto flex-1 text-xs text-slate-300">
+            <div className="p-6 pb-28 sm:pb-6 space-y-4 overflow-y-auto flex-1 text-xs text-slate-300">
 
 
 
@@ -2825,7 +2835,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveWorker} className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
+            <form onSubmit={handleSaveWorker} className="p-6 pb-28 sm:pb-6 space-y-4 text-xs overflow-y-auto flex-1">
               {duplicateWorkerMatch && (
                 <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
                   <div className="flex items-start gap-2 text-amber-200">
@@ -3047,7 +3057,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       {/* Storage Analyzer Modal */}
       {showStorageAnalyzerModal && (
         <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto pb-28 sm:pb-0">
             <StorageAnalyzerTab
               activeStoreId={resolvedSettingsStoreId}
               storeName={activeStoreName}
@@ -3063,6 +3073,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 badStock: badStockCount,
               }}
               onClose={() => setShowStorageAnalyzerModal(false)}
+              isSuperAdmin={Boolean(isSuperAdmin || isSuperAdminEmail(accountEmail))}
             />
           </div>
         </div>

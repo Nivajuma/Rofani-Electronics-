@@ -28,6 +28,7 @@ import { safeGetJSON } from '../../utils/safeStorage';
 import { getBackupSettings } from '../../lib/gmailService';
 import { loadShopProtectionSettings } from '../../utils/shopProtectionSettings';
 import { useCurrency } from '../../utils/currency';
+import { isSuperAdminEmail } from '../../lib/firebase';
 
 export interface CompanyCustomizationPayload {
   storeName?: string;
@@ -52,6 +53,7 @@ interface CompanyOnlineStoreSettingsCardProps {
   accountEmail?: string;
   ownerPhone?: string;
   isShopOwner?: boolean;
+  isSuperAdmin?: boolean;
   externalSearchQuery?: string;
   externalExpanded?: boolean | null;
   hideIdentityFields?: boolean;
@@ -68,12 +70,14 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
   accountEmail,
   ownerPhone,
   isShopOwner = true,
+  isSuperAdmin = false,
   externalSearchQuery = '',
   externalExpanded = null,
   hideIdentityFields = true,
   onSaveCompanySettings,
   onOpenEmailBackupModal,
 }) => {
+  const showInternalStorePath = Boolean(isSuperAdmin || isSuperAdminEmail(accountEmail));
   const [isExpanded, setIsExpanded] = useState(true);
   useEffect(() => {
     if (externalExpanded !== null && externalExpanded !== undefined) {
@@ -111,24 +115,32 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
     const online = storeProfile?.onlineStoreSettings;
     const notif = storeProfile?.notificationPreferences;
 
-    const lat =
+    const rawLat =
       typeof locPin?.latitude === 'number'
-        ? String(locPin.latitude)
+        ? locPin.latitude
         : typeof activeStoreLocation?.latitude === 'number'
-        ? String(activeStoreLocation.latitude)
-        : '';
-    const lng =
+        ? activeStoreLocation.latitude
+        : null;
+    const rawLng =
       typeof locPin?.longitude === 'number'
-        ? String(locPin.longitude)
+        ? locPin.longitude
         : typeof activeStoreLocation?.longitude === 'number'
-        ? String(activeStoreLocation.longitude)
-        : '';
+        ? activeStoreLocation.longitude
+        : null;
+    const hasPinnedCoords =
+      rawLat !== null &&
+      rawLng !== null &&
+      Number.isFinite(rawLat) &&
+      Number.isFinite(rawLng) &&
+      !(rawLat === 0 && rawLng === 0);
+    const lat = hasPinnedCoords ? String(rawLat) : '';
+    const lng = hasPinnedCoords ? String(rawLng) : '';
 
     return {
       storeName: storeProfile?.storeName || activeStoreName || activeStoreLocation?.name || 'Rofani POS',
       phone: storeProfile?.phone || ownerPhone || activeStoreLocation?.phone || '',
       address: locPin?.address || storeProfile?.branchAddress || activeStoreLocation?.address || '',
-      city: locPin?.city || storeProfile?.branchCity || activeStoreLocation?.city || 'Nairobi',
+      city: locPin?.city || storeProfile?.branchCity || activeStoreLocation?.city || '',
       country: locPin?.country || activeStoreLocation?.country || 'Kenya',
       landmarkNote: locPin?.landmarkNote || activeStoreLocation?.landmarkNote || '',
       latitude: lat,
@@ -302,7 +314,8 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
     Number.isFinite(parsedLat) &&
     Number.isFinite(parsedLng) &&
     Math.abs(parsedLat) <= 90 &&
-    Math.abs(parsedLng) <= 180;
+    Math.abs(parsedLng) <= 180 &&
+    !(parsedLat === 0 && parsedLng === 0);
 
   const mapsPreviewUrl = hasValidCoordinates
     ? `https://www.google.com/maps?q=${parsedLat},${parsedLng}`
@@ -445,9 +458,11 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
               <h3 className="font-bold text-sm text-white">
                 Company Location, Supplier, Alerts &amp; Online Store
               </h3>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-sky-300">
-                stores/{cleanStoreId}
-              </span>
+              {showInternalStorePath && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-sky-300">
+                  stores/{cleanStoreId}
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
               Customize GPS map pin, supplier ordering mode, alerts, email backup destination &amp; your online store for{' '}
@@ -472,7 +487,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
             ) : (
               <Save className="w-4 h-4" />
             )}
-            <span>{isSaving ? 'Saving...' : isDirty ? 'Save Shop Settings' : 'Saved'}</span>
+            <span>{isSaving ? 'Saving...' : isDirty ? 'Save Store Settings' : 'Saved'}</span>
           </button>
 
           <button
@@ -584,7 +599,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 value={form.country}
                 onChange={(e) => updateField('country', e.target.value)}
                 placeholder="e.g. Kenya"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 placeholder:text-slate-500/70 focus:outline-none focus:border-sky-500"
               />
             </div>
             <div>
@@ -596,19 +611,19 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 value={form.city}
                 onChange={(e) => updateField('city', e.target.value)}
                 placeholder="e.g. Nairobi"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 placeholder:text-slate-500/70 focus:outline-none focus:border-sky-500"
               />
             </div>
             <div className="sm:col-span-2">
               <label className="block text-[11px] font-bold text-slate-400 mb-1">
                 Street / Physical Address
               </label>
-              <input
-                type="text"
+              <textarea
+                rows={2}
                 value={form.address}
                 onChange={(e) => updateField('address', e.target.value)}
                 placeholder="e.g. Moi Avenue, Bazaar Plaza Ground Floor"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 leading-relaxed resize-y break-words placeholder:text-slate-500/70 focus:outline-none focus:border-sky-500"
               />
             </div>
             <div>
@@ -620,7 +635,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 value={form.landmarkNote}
                 onChange={(e) => updateField('landmarkNote', e.target.value)}
                 placeholder="e.g. Opposite National Archives"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 placeholder:text-slate-500/70 focus:outline-none focus:border-sky-500"
               />
             </div>
             <div>
@@ -633,7 +648,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 value={form.latitude}
                 onChange={(e) => updateField('latitude', e.target.value)}
                 placeholder="-1.286389"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-sky-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500/70 focus:outline-none focus:border-sky-500"
               />
             </div>
             <div>
@@ -646,14 +661,14 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 value={form.longitude}
                 onChange={(e) => updateField('longitude', e.target.value)}
                 placeholder="36.817223"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-sky-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500/70 focus:outline-none focus:border-sky-500"
               />
             </div>
           </div>
 
           {mapsPreviewUrl && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2">
-              <span className="text-slate-300 font-mono">
+              <span className="text-slate-300 font-mono break-words min-w-0">
                 {hasValidCoordinates
                   ? `Pinned GPS: ${parsedLat}, ${parsedLng}`
                   : `Address Pin: ${[form.address, form.city, form.country].filter(Boolean).join(', ')}`}
@@ -662,7 +677,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 href={mapsPreviewUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 font-bold"
+                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 font-bold shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>Verify Pin on Google Maps</span>
@@ -900,7 +915,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 value={form.onlineStorefrontName}
                 onChange={(e) => updateField('onlineStorefrontName', e.target.value)}
                 placeholder="My Shop Online Store"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-semibold focus:outline-none focus:border-emerald-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-semibold placeholder:text-slate-500/70 focus:outline-none focus:border-emerald-500"
               />
             </div>
             <div>
@@ -911,8 +926,8 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 type="text"
                 value={form.onlineWhatsappPhone}
                 onChange={(e) => updateField('onlineWhatsappPhone', e.target.value)}
-                placeholder="+254 712 345 678"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
+                placeholder="e.g. +254 712 345 678"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500/70 focus:outline-none focus:border-emerald-500"
               />
             </div>
             <div>
@@ -924,7 +939,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 value={form.onlineTagline}
                 onChange={(e) => updateField('onlineTagline', e.target.value)}
                 placeholder="Fast local delivery & pickup"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 placeholder:text-slate-500/70 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
@@ -1010,6 +1025,42 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
           </div>
         </div>
       )}
+
+      {/* Bottom Save Store Settings Bar */}
+      <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          {statusMessage ? (
+            <span className={statusMessage.type === 'success' ? 'text-emerald-300 font-semibold' : 'text-rose-300 font-semibold'}>
+              {statusMessage.text}
+            </span>
+          ) : showInternalStorePath ? (
+            <span>
+              Changes are saved strictly to <code className="text-sky-300">stores/{cleanStoreId}</code>.
+            </span>
+          ) : (
+            <span>
+              Changes are saved strictly to <strong className="text-slate-200">{activeStoreName}</strong>.
+            </span>
+          )}
+        </p>
+        <button
+          type="button"
+          onClick={handleSaveAll}
+          disabled={isSaving}
+          className={`w-full sm:w-auto px-5 py-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition cursor-pointer shrink-0 shadow-lg ${
+            isDirty
+              ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25'
+              : 'bg-sky-600 hover:bg-sky-500 text-white shadow-sky-600/20'
+          }`}
+        >
+          {isSaving ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Save className="w-4 h-4" />
+          )}
+          <span>{isSaving ? 'Saving...' : 'Save Store Settings'}</span>
+        </button>
+      </div>
         </>
       )}
     </div>

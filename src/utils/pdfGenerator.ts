@@ -315,7 +315,7 @@ export const exportKRATaxReportPDF = (
 ) => {
   const doc = new jsPDF();
   const rate = options?.totRate ?? 1.5;
-  const pin = options?.kraPin || 'P051234567X';
+  const pin = options?.kraPin || 'Not Provided';
   const storeName = options?.storeName || 'Rofani POS';
   const prn = options?.prnNumber;
 

@@ -236,9 +236,9 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
     onAddStore({
       name: newStoreName.trim(),
       code: newStoreCode.trim() || `BR-${Date.now().toString().slice(-4)}`,
-      city: newStoreCity.trim() || 'Nairobi',
-      address: newStoreAddress.trim() || 'Branch Address',
-      phone: newStorePhone.trim() || '+254 700 000000',
+      city: newStoreCity.trim(),
+      address: newStoreAddress.trim(),
+      phone: newStorePhone.trim(),
       whatsappPhone: newStoreWhatsapp.trim() || undefined,
       isMainBranch,
       isOnlineStorefront: isOnlineStore,
@@ -374,7 +374,7 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
         </div>
 
         {/* Content Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-4 flex-1">
+        <div className="p-4 sm:p-6 pb-28 sm:pb-6 overflow-y-auto space-y-4 flex-1">
           {activeTab === 'outlets' ? (
             <>
               {/* Active Terminal Switcher & Demo Tools Banner */}
@@ -492,16 +492,16 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
                         />
                       </div>
 
-                      <div>
+                      <div className="md:col-span-2">
                         <label className="text-slate-300 font-bold block mb-1">
                           Physical Address / Street / Building *
                         </label>
-                        <input
-                          type="text"
+                        <textarea
+                          rows={2}
                           required
                           value={editAddress}
                           onChange={(e) => setEditAddress(e.target.value)}
-                          className="w-full bg-slate-900 border border-slate-700 focus:border-indigo-500 rounded-xl px-3 py-2 text-white outline-none"
+                          className="w-full bg-slate-900 border border-slate-700 focus:border-indigo-500 rounded-xl px-3 py-2 text-white leading-relaxed resize-y break-words outline-none"
                           placeholder="e.g. Kenyatta Avenue, CBD"
                         />
                       </div>
@@ -658,15 +658,15 @@ export const StoreManagerModal: React.FC<StoreManagerModalProps> = ({
                           className="w-full bg-slate-900 border border-slate-700 focus:border-sky-500 rounded-xl px-3 py-2 text-white outline-none"
                         />
                       </div>
-                      <div>
+                      <div className="md:col-span-2">
                         <label className="text-slate-300 font-bold block mb-1">Physical Address / Street *</label>
-                        <input
-                          type="text"
+                        <textarea
+                          rows={2}
                           required
                           placeholder="e.g. Oginga Odinga Street"
                           value={newStoreAddress}
                           onChange={(e) => setNewStoreAddress(e.target.value)}
-                          className="w-full bg-slate-900 border border-slate-700 focus:border-sky-500 rounded-xl px-3 py-2 text-white outline-none"
+                          className="w-full bg-slate-900 border border-slate-700 focus:border-sky-500 rounded-xl px-3 py-2 text-white leading-relaxed resize-y break-words outline-none"
                         />
                       </div>
                       <div>

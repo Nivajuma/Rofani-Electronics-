@@ -1021,7 +1021,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleConfirmPaySalary} className="p-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto">
+            <form onSubmit={handleConfirmPaySalary} className="p-5 pb-28 sm:pb-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto">
               {payingWorkerRow.baseRate <= 0 && (
                 <div className="p-3 rounded-lg bg-amber-950/60 border border-amber-700/60 text-amber-200 flex items-center justify-between gap-2">
                   <span>Base rate is currently {formatMoney(0)}. Set a rate first or enter bonus/overtime below.</span>

@@ -89,12 +89,12 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
     return safeGetJSON<any>('printAndTaxSettings', {
       enableKraTot: true,
       kraTotRate: 1.5,
-      kraPinNumber: 'P051234567X',
+      kraPinNumber: '',
     });
   }, []);
 
   const totRate = taxSettings?.kraTotRate || 1.5;
-  const resolvedInitialPin = propStoreKraPin || taxSettings?.kraPinNumber || 'P051234567X';
+  const resolvedInitialPin = propStoreKraPin || taxSettings?.kraPinNumber || '';
 
   // VSCU / OSCU eTIMS Config state
   const [etimsConfig, setEtimsConfig] = useState<EtimsComplianceConfig>(() =>
@@ -608,7 +608,7 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-300">
-                Taxpayer PIN: <span className="font-mono font-bold text-amber-300">{storeKraPin}</span> • Standard TOT Rate: <span className="font-bold text-white">{totRate}% on Gross Sales</span>
+                Taxpayer PIN: <span className="font-mono font-bold text-amber-300">{storeKraPin || 'Not Set'}</span> • Standard TOT Rate: <span className="font-bold text-white">{totRate}% on Gross Sales</span>
               </p>
             </div>
           </div>
@@ -1390,7 +1390,7 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
                 <h5 className="font-bold text-white text-sm">Log in to KRA iTax Portal</h5>
               </div>
               <p className="text-slate-300 leading-relaxed">
-                Go to <a href="https://itax.kra.go.ke" target="_blank" rel="noreferrer" className="text-amber-400 font-bold underline">itax.kra.go.ke</a>. Log in with your KRA PIN ({storeKraPin}) and password. Go to <strong>Returns &gt; File Return &gt; Tax Obligation: Turnover Tax (TOT)</strong>. Enter the gross turnover from this app.
+                Go to <a href="https://itax.kra.go.ke" target="_blank" rel="noreferrer" className="text-amber-400 font-bold underline">itax.kra.go.ke</a>. Log in with your KRA PIN ({storeKraPin || 'your business PIN'}) and password. Go to <strong>Returns &gt; File Return &gt; Tax Obligation: Turnover Tax (TOT)</strong>. Enter the gross turnover from this app.
               </p>
             </div>
 

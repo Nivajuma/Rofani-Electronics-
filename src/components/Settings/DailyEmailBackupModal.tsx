@@ -42,6 +42,7 @@ import {
   buildCompleteStoreBackupPayload,
   buildHumanReadableStoreSummaryCSV,
   getLocalBackupDateString,
+  getStoreBackupFileName,
   shareOrEmailStoreBackup,
 } from '../../utils/storeBackup';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
@@ -540,8 +541,8 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
       const csvString = buildHumanReadableStoreSummaryCSV(csvPayload);
 
       const dateStr = getLocalBackupDateString();
-      const fileName = `Rofani_Store_Backup_${dateStr}.json`;
-      const csvFileName = `Rofani_Store_Summary_${dateStr}.csv`;
+      const fileName = getStoreBackupFileName(storeName || 'Rofani_POS', 'json', 'RofaniPOS_Backup');
+      const csvFileName = getStoreBackupFileName(storeName || 'Rofani_POS', 'csv', 'RofaniPOS_Summary');
       const subject = `ROFANI POS Daily Backup • ${dateStr} (${payload.summary.totalProducts} Items)`;
       const htmlBody = generateEmailHtml(payload);
 
@@ -666,7 +667,7 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
     runLockedAction('backup-json', () => {
       const payload = compileBackupPayload();
       const jsonStr = JSON.stringify(payload, null, 2);
-      const fileName = `RofaniPOS_Backup_${(storeName || 'RofaniPOS').replace(/[^a-zA-Z0-9]+/g, '_')}_${new Date().toISOString().slice(0, 10)}.json`;
+      const fileName = getStoreBackupFileName(storeName || 'Rofani_POS', 'json', 'RofaniPOS_Backup');
       downloadBlobFile(jsonStr, fileName, 'application/json');
 
       recordLastBackupMeta({

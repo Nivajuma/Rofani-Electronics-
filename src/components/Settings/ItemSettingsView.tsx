@@ -285,7 +285,7 @@ export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
     normalizedQuery.includes('alert');
 
   return (
-    <div dir={dir} className="min-h-screen bg-slate-950 text-slate-100 pb-16 font-sans">
+    <div dir={dir} className="min-h-screen bg-slate-950 text-slate-100 pb-28 font-sans">
       {/* Header */}
       <div dir="ltr" className="sticky top-0 z-30 bg-slate-900 text-white shadow-md px-4 py-3.5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">

@@ -425,7 +425,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-20">
+    <div className="min-h-screen bg-slate-950 text-slate-100 pb-28">
       {/* Top E-Store Banner Header */}
       <div className="bg-gradient-to-r from-sky-950 via-slate-900 to-indigo-950 border-b border-slate-800 p-6 md:p-8">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
@@ -849,7 +849,7 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSubmitOrder} className="p-5 overflow-y-auto space-y-4 flex-1 text-xs">
+            <form onSubmit={handleSubmitOrder} className="p-5 pb-28 sm:pb-5 overflow-y-auto space-y-4 flex-1 text-xs">
               {/* Delivery Type Option */}
               <div className="grid grid-cols-2 gap-3">
                 {allowDelivery && (

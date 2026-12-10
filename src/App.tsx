@@ -1556,8 +1556,8 @@ export default function App() {
           id: 'store-main',
           name: profileOverride?.storeName || (isOwnerScope ? 'Rofani POS' : 'My Store'),
           code: 'MAIN-01',
-          city: 'Nairobi',
-          address: 'Main Branch',
+          city: '',
+          address: '',
           phone: profileOverride?.phone || '',
           isMainBranch: true,
           active: true,
@@ -1842,8 +1842,8 @@ export default function App() {
                 id: 'store-main',
                 name: cleanProfileStoreName,
                 code: 'MAIN-01',
-                city: locPin?.city || prof.branchCity || 'Nairobi',
-                address: locPin?.address || prof.branchAddress || 'Main Branch',
+                city: locPin?.city || prof.branchCity || '',
+                address: locPin?.address || prof.branchAddress || '',
                 country: locPin?.country || 'Kenya',
                 landmarkNote: locPin?.landmarkNote,
                 latitude: typeof locPin?.latitude === 'number' ? locPin.latitude : null,
@@ -3366,7 +3366,7 @@ export default function App() {
     if (!saved || !Array.isArray(saved) || saved.length === 0) {
       if (scope === UNAUTHENTICATED_SCOPE_ID) return [];
       if (isClientDemoScope(scope)) return INITIAL_STORES;
-      return [{ id: 'store-main', name: isOwnerScope ? 'Rofani POS' : 'My Store', code: 'MAIN-01', city: 'Nairobi', address: 'Main Branch', phone: '', isMainBranch: true, active: true }];
+      return [{ id: 'store-main', name: isOwnerScope ? 'Rofani POS' : 'My Store', code: 'MAIN-01', city: '', address: '', phone: '', isMainBranch: true, active: true }];
     }
     if (!isOwnerScope) {
       return saved;
@@ -3582,6 +3582,7 @@ export default function App() {
   const shouldHideMobileQuickTools =
     isMobileSearchActive ||
     isEditableKeyboardOpen ||
+    activeTab === 'settings' ||
     activeTab === 'cashinhand' ||
     activeTab === 'bankaccounts' ||
     (activeTab === 'pos' && isMobileCartOpen);
@@ -10865,8 +10866,8 @@ export default function App() {
       id: 'store-main',
       name: 'Rofani POS',
       code: 'MAIN-01',
-      city: 'Nairobi',
-      address: 'Main Branch',
+      city: '',
+      address: '',
       phone: storeProfile?.phone || '',
       isMainBranch: true,
       active: true,
@@ -13247,8 +13248,8 @@ export default function App() {
                 id: 'store-main',
                 name: created.storeName,
                 code: 'MAIN-01',
-                city: 'Nairobi',
-                address: 'Main Branch',
+                city: '',
+                address: '',
                 phone: created.phone || '',
                 isMainBranch: true,
                 active: true,
@@ -13769,6 +13770,7 @@ export default function App() {
           onSwitchBranch={handleSwitchBranchStore}
           onSyncCrossBranchStaff={handleSyncCrossBranchStaff}
           isOwnerAccount={isOwnerAccount}
+          isSuperAdmin={isSuperAdmin}
           onOpenPlansPricing={(targetBranch) => {
             setPlansTargetBranch(targetBranch || activeBranchProfile || storeProfile);
             setShowPlansModal(true);
@@ -16089,6 +16091,7 @@ export default function App() {
         onSwitchBranch={handleSwitchBranchStore}
         onSyncCrossBranchStaff={handleSyncCrossBranchStaff}
         isOwnerAccount={isOwnerAccount}
+        isSuperAdmin={isSuperAdmin}
         onOpenPlansPricing={(targetBranch) => {
           setPlansTargetBranch(targetBranch || activeBranchProfile || storeProfile);
           setShowPlansModal(true);

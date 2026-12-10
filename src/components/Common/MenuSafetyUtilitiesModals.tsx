@@ -201,7 +201,7 @@ export const VerifyDataModal: React.FC<VerifyDataModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 pb-28 sm:pb-4 space-y-4">
           {/* Health Summary Strip */}
           <div className="bg-[#1e293b] border border-slate-700 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -549,7 +549,7 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+        <div className="flex-1 overflow-y-auto p-4 pb-28 sm:pb-4 space-y-2.5">
           {filtered.length === 0 ? (
             <div className="py-12 text-center space-y-2">
               <div className="w-12 h-12 rounded-2xl bg-[#1e293b] border border-slate-700 flex items-center justify-center mx-auto text-slate-500">
@@ -926,7 +926,7 @@ export const CloseFinancialYearModal: React.FC<CloseFinancialYearModalProps> = (
           </button>
         </div>
 
-        <form onSubmit={handleConfirmClose} className="flex-1 overflow-y-auto p-4 space-y-4">
+        <form onSubmit={handleConfirmClose} className="flex-1 overflow-y-auto p-4 pb-28 sm:pb-4 space-y-4">
           {successMsg && (
             <div className="bg-emerald-950/60 border border-emerald-500/40 text-emerald-200 rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -1264,7 +1264,7 @@ export const MenuRestoreBackupModal: React.FC<MenuRestoreBackupModalProps> = ({
           </button>
         </div>
 
-        <div className="p-4 overflow-y-auto space-y-4">
+        <div className="p-4 pb-28 sm:pb-4 overflow-y-auto space-y-4">
           <input
             ref={fileInputRef}
             type="file"
@@ -1596,7 +1596,7 @@ export const QuotationDeliveryNoteModal: React.FC<QuotationDeliveryNoteModalProp
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5 text-xs">
+        <div className="flex-1 overflow-y-auto p-4 pb-28 sm:pb-4 space-y-3.5 text-xs">
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"

@@ -1458,7 +1458,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleConfirmPayout} className="p-5 space-y-4 overflow-y-auto flex-1">
+            <form onSubmit={handleConfirmPayout} className="p-5 pb-28 sm:pb-5 space-y-4 overflow-y-auto flex-1">
               {/* Earnings Breakdown */}
               <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-2 text-xs">
                 <div className="flex justify-between">
@@ -1618,7 +1618,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               </button>
             </div>
 
-            <div className="p-4 overflow-y-auto flex-1 space-y-3">
+            <div className="p-4 pb-28 sm:pb-4 overflow-y-auto flex-1 space-y-3">
               {selectedStaffForSales.txList.length === 0 ? (
                 <div className="text-center py-8 text-slate-500 text-xs">
                   No sales recorded for this worker in the selected timeframe.
@@ -1730,7 +1730,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveCommissionPlan} className="p-5 space-y-4 overflow-y-auto flex-1 text-xs">
+            <form onSubmit={handleSaveCommissionPlan} className="p-5 pb-28 sm:pb-5 space-y-4 overflow-y-auto flex-1 text-xs">
               {/* Model Selector */}
               <div>
                 <label className="block text-slate-300 font-semibold mb-1.5">Select Commission Model</label>

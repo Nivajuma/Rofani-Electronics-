@@ -28,6 +28,7 @@ import {
   EncryptedSnapshotEnvelope
 } from '../../utils/snapshotEncryption';
 import { playBackupSuccessSound } from '../../utils/uiFeedback';
+import { getLocalBackupDateString } from '../../utils/storeBackup';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
 
@@ -114,7 +115,7 @@ export const DataSnapshotModal: React.FC<DataSnapshotModalProps> = ({
       setErrorMsg('');
       setSuccessNotice(null);
 
-      const dateSlug = new Date().toISOString().slice(0, 10);
+      const dateSlug = getLocalBackupDateString();
       const storeSlug = storeName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 15);
       const snapshot = assembleSnapshotPayload();
 

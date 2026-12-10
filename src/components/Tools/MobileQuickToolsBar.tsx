@@ -54,6 +54,7 @@ interface MobileQuickToolsBarProps {
 export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
   placement,
   hidden = false,
+  activeTab,
   onMakeSale,
   onNavigateTab,
   onOpenAiAssistant,
@@ -73,13 +74,15 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
   const [isCalculatorSuiteOpen, setIsCalculatorSuiteOpen] = useState(false);
   const [showShopDropdown, setShowShopDropdown] = useState(false);
 
-  // Automatically collapse bottom sheet if hidden (e.g. keyboard open / cart drawer open)
+  const isQuickToolsHidden = hidden || activeTab === 'settings';
+
+  // Automatically collapse bottom sheet if hidden (e.g. keyboard open / cart drawer open / Store Settings open)
   useEffect(() => {
-    if (hidden && isShortcutsOpen) {
+    if (isQuickToolsHidden && isShortcutsOpen) {
       setIsShortcutsOpen(false);
       setShowShopDropdown(false);
     }
-  }, [hidden, isShortcutsOpen]);
+  }, [isQuickToolsHidden, isShortcutsOpen]);
 
   const handleShortcutNavigate = (tab: TabKey) => {
     setIsShortcutsOpen(false);
@@ -205,7 +208,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
   return (
     <>
       {/* Compact Circular 9-Dot Floating Action Button (NO text label) */}
-      {!hidden && (
+      {!isQuickToolsHidden && (
         <button
           type="button"
           id="btn-mobile-shortcuts-fab"

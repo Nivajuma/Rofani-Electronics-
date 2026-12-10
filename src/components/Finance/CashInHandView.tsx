@@ -841,7 +841,7 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveBankTransfer} className="p-5 space-y-4">
+            <form onSubmit={handleSaveBankTransfer} className="p-5 pb-28 sm:pb-5 space-y-4">
               {/* Direction Toggle: Cash -> Bank Deposit OR Bank -> Cash Withdrawal */}
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -1152,7 +1152,7 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveCashAdjustment} className="p-5 space-y-4">
+            <form onSubmit={handleSaveCashAdjustment} className="p-5 pb-28 sm:pb-5 space-y-4">
               {/* Mode Selector */}
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">

@@ -117,7 +117,7 @@ export const PrintAndTaxSettingsView: React.FC<PrintAndTaxSettingsViewProps> = (
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-20 font-sans">
+    <div className="min-h-screen bg-slate-950 text-slate-100 pb-28 font-sans">
       {/* 1. Header Navigation */}
       <div className="sticky top-0 z-30 bg-slate-900 text-white shadow-md px-4 py-3.5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">

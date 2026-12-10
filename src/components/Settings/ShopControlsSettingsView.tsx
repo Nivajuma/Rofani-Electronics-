@@ -217,7 +217,7 @@ export const ShopControlsSettingsView: React.FC<ShopControlsSettingsViewProps> =
   const showQrSection = matchesSearch('Shop QR / Share Link', 'QR code store link share invite', 'qr link share');
 
   return (
-    <div dir={dir} className="min-h-screen bg-slate-950 text-slate-100 pb-12">
+    <div dir={dir} className="min-h-screen bg-slate-950 text-slate-100 pb-28">
       {/* Top Bar */}
       <header dir="ltr" className="sticky top-0 z-20 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-4 py-3.5">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">

@@ -199,7 +199,7 @@ export const AboutUsView: React.FC<AboutUsViewProps> = ({
   return (
     <div
       ref={rootRef}
-      className="min-h-full bg-slate-900 text-slate-100 pb-24"
+      className="min-h-full bg-slate-900 text-slate-100 pb-28"
     >
       {/* Top Sticky Navigation Bar */}
       <header className="sticky top-0 z-20 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-4 py-3 flex items-center justify-between gap-3">

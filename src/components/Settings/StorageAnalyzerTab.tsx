@@ -24,6 +24,7 @@ interface StorageAnalyzerTabProps {
     badStock: number;
   };
   onClose?: () => void;
+  isSuperAdmin?: boolean;
 }
 
 interface StorageBucket {
@@ -53,6 +54,7 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
   storeName,
   counts,
   onClose,
+  isSuperAdmin = false,
 }) => {
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [browserQuota, setBrowserQuota] = useState<{ usage: number; quota: number } | null>(null);
@@ -203,8 +205,13 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
           <div>
             <h3 className="text-base font-extrabold text-white">Store Storage Analyzer</h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Offline cache &amp; local database breakdown for <strong className="text-slate-200">{storeName}</strong>{' '}
-              <span className="font-mono text-sky-400">({activeStoreId})</span>
+              Offline cache &amp; local database breakdown for <strong className="text-slate-200">{storeName}</strong>
+              {isSuperAdmin && (
+                <>
+                  {' '}
+                  <span className="font-mono text-sky-400">({activeStoreId})</span>
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -281,7 +288,7 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
       <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
           <Database className="w-4 h-4 text-emerald-400" />
-          <span>Active Store Collections ({activeStoreId})</span>
+          <span>Active Store Collections ({isSuperAdmin ? activeStoreId : storeName})</span>
         </div>
         <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2 text-center">
           {[

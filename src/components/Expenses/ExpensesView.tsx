@@ -1135,7 +1135,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       {/* MODAL: LOG EXPENSE */}
       {showModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-slate-100">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md max-h-[92vh] overflow-y-auto shadow-2xl p-5 pb-28 sm:pb-5 space-y-4 text-slate-100">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <h3 className="font-bold text-sm text-slate-200">Log Store Expense</h3>
               <button onClick={() => setShowModal(false)} className="p-1 text-slate-400 hover:text-white">
@@ -1484,7 +1484,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             </div>
 
             {/* Modal Body */}
-            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+            <div className="p-5 pb-28 sm:pb-5 overflow-y-auto space-y-4 flex-1">
               {duplicateExpenseGroups.length === 0 ? (
                 <div className="py-10 text-center space-y-3">
                   <div className="w-16 h-16 bg-emerald-500/20 text-emerald-400 rounded-full flex items-center justify-center mx-auto border border-emerald-500/30">

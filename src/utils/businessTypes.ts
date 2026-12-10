@@ -234,7 +234,7 @@ export const BUSINESS_TYPES: BusinessTypeConfig[] = [
     id: 'general',
     label: 'General Shop / Mini-Mart',
     shortLabel: 'General Shop',
-    subtitle: 'Groceries, Household, Beverages; quick barcode retail',
+    subtitle: 'Groceries, Household, Beverages; quick QR code retail',
     emoji: '🛒',
     defaultUnit: 'pcs',
     starterCategories: [
@@ -271,7 +271,7 @@ export const BUSINESS_TYPES: BusinessTypeConfig[] = [
       variantPlaceholder: 'e.g. 500ml, 1kg, 2kg Bale, Pack of 12',
       subcategoryPlaceholder: 'e.g. Cold Drinks, Dairy, Detergents...',
       helperBanner:
-        'Mini-Mart tip: Scan manufacturer barcodes into Item QR / Barcode for fast POS checkout.',
+        'Mini-Mart tip: Generate or scan Item QR Codes (or custom SKUs) for fast POS checkout.',
       unitHint: 'pcs / pack / kg',
     },
   },
@@ -322,7 +322,7 @@ export const BUSINESS_TYPES: BusinessTypeConfig[] = [
       variantPlaceholder: 'e.g. 128GB / 12-Month Warranty / Serial / Dual SIM',
       subcategoryPlaceholder: 'e.g. Smartphones, Chargers, Speakers...',
       helperBanner:
-        'Electronics tip: Capture storage/warranty notes above and record IMEI or serial numbers in Barcode/SKU or checkout notes.',
+        'Electronics tip: Capture storage/warranty notes above and record IMEI or serial numbers in QR Code / SKU or checkout notes.',
       unitHint: 'pcs / box',
     },
   },

@@ -225,12 +225,12 @@ export function readCurrentStoreSettingsSnapshot(overrides?: Partial<StoreSettin
     overrides?.storeName ||
     safeGetJSON<string>('retail_pos_store_name', '') ||
     safeGetJSON<string>('rofani_settings_shop_name', 'Rofani POS');
-  const kraPin = overrides?.kraPin ?? safeGetJSON<string>('retail_pos_kra_pin', 'P051234567X');
+  const kraPin = overrides?.kraPin ?? safeGetJSON<string>('retail_pos_kra_pin', '');
   const phone =
     overrides?.phone ??
-    safeGetJSON<string>('retail_pos_store_phone', safeGetJSON<string>('rofani_settings_phone', '+254 700 000 000'));
+    safeGetJSON<string>('retail_pos_store_phone', safeGetJSON<string>('rofani_settings_phone', ''));
   const paybillTillNumber =
-    overrides?.paybillTillNumber ?? safeGetJSON<string>('retail_pos_store_paybill', 'Till 1833804');
+    overrides?.paybillTillNumber ?? safeGetJSON<string>('retail_pos_store_paybill', '');
   const kraTaxRate =
     overrides?.kraTaxRate ?? safeGetJSON<number>('retail_pos_kra_tax_rate', 1.5);
 

@@ -66,6 +66,7 @@ interface MultiBranchUpgradeModalProps {
   onSyncCrossBranchStaff: (user: User, targetBranchIds: string[]) => Promise<void>;
   onOpenPlansPricing?: (targetBranch?: StoreSubscriptionProfile) => void;
   isOwnerAccount?: boolean;
+  isSuperAdmin?: boolean;
 }
 
 type HubTab = 'branches' | 'report' | 'staff';
@@ -90,6 +91,7 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
   onSyncCrossBranchStaff,
   onOpenPlansPricing,
   isOwnerAccount = false,
+  isSuperAdmin = false,
 }) => {
   const { formatMoney } = useCurrency();
   const isUpgraded = Boolean(primaryProfile?.isMultiBranch || groupBranches.length > 1);
@@ -210,7 +212,7 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
       const created = await onCreateBranch({
         branchName: newBranchName.trim(),
         branchCode: newBranchCode.trim() || undefined,
-        branchCity: newBranchCity.trim() || 'Nairobi',
+        branchCity: newBranchCity.trim(),
         branchAddress: newBranchAddress.trim() || undefined,
         branchPhone: newBranchPhone.trim() || undefined,
         branchManagerName: newBranchManager.trim() || undefined,
@@ -349,7 +351,7 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
         )}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-28 sm:pb-6 space-y-5">
           {!isUpgraded ? (
             /* PRE-UPGRADE ONBOARDING FLOW */
             <form onSubmit={handleUpgradeSubmit} className="space-y-5">
@@ -668,14 +670,14 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
                             className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
                           />
                         </div>
-                        <div>
+                        <div className="sm:col-span-2">
                           <label className="block text-[11px] font-semibold text-slate-300 mb-1">Street / Building Address</label>
-                          <input
-                            type="text"
+                          <textarea
+                            rows={2}
                             value={newBranchAddress}
                             onChange={(e) => setNewBranchAddress(e.target.value)}
                             placeholder="e.g. Sarit Ground Floor"
-                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white leading-relaxed resize-y break-words focus:outline-none focus:ring-2 focus:ring-sky-500"
                           />
                         </div>
                         <div>
@@ -782,9 +784,11 @@ export const MultiBranchUpgradeModal: React.FC<MultiBranchUpgradeModalProps> = (
                                     Exp: <strong className="text-slate-300">{new Date(branch.expiresAt).toLocaleDateString()}</strong>
                                   </span>
                                 )}
-                                <span className="font-mono text-[10px] text-slate-500">
-                                  stores/{branch.id}
-                                </span>
+                                {isSuperAdmin && (
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    stores/{branch.id}
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>

@@ -582,7 +582,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       )}
 
       {/* 2. Scrollable Grouped Dark Cards */}
-      <div className={`max-w-xl mx-auto ${inPhoneFrame ? 'pb-4' : 'px-3 sm:px-4 pb-4'} space-y-3 text-xs`}>
+      <div className={`max-w-xl mx-auto ${inPhoneFrame ? 'pb-28' : 'px-3 sm:px-4 pb-28'} space-y-3 text-xs`}>
         {/* Top Store Header & Quick Backup Card */}
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/80 p-3.5 space-y-3 shadow-lg shadow-slate-950/30">
           <div className="flex items-center justify-between gap-2">
@@ -1836,7 +1836,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           onClick={() => setActiveModal(null)}
         >
           <div
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#1e293b] border border-slate-700 rounded-2xl p-5 text-slate-100 shadow-2xl space-y-4"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#1e293b] border border-slate-700 rounded-2xl p-5 pb-28 sm:pb-5 text-slate-100 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             {activeModal === 'plans' && (

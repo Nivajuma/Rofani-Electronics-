@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Database,
   Download,
@@ -59,13 +59,21 @@ import { CameraPermissionsCard } from './CameraPermissionsCard';
 import { SettingsDashboardView } from './SettingsDashboardView';
 import { CompanyCustomizationPayload } from './CompanyOnlineStoreSettingsCard';
 import { isShopOwnerRole } from '../../utils/permissions';
-import { safeGetJSON, safeSetJSON, getLocalStorageUsageStats } from '../../utils/safeStorage';
+import {
+  safeGetJSON,
+  safeSetJSON,
+  getLocalStorageUsageStats,
+  clearTransientLocalCaches,
+  STORAGE_QUOTA_WARNING_EVENT,
+  STORAGE_USAGE_UPDATED_EVENT,
+} from '../../utils/safeStorage';
 import { findRecoverableBackups, protectLargestBackup } from '../../utils/backupRecovery';
 import { saveToIDB } from '../../utils/idbStorage';
 import { resolveTenantStorageKey } from '../../utils/tenantScope';
 import { APP_BUILD_ID, APP_VERSION_TAG } from '../../utils/appVersion';
 import {
   firebaseConfig,
+  isSuperAdminEmail,
   MANAGED_FIREBASE_PROJECT_ID,
   MANAGED_FIRESTORE_DATABASE_ID,
 } from '../../lib/firebase';
@@ -97,6 +105,7 @@ import {
   formatLastBackupTimestamp,
   formatBackupMethodLabel,
   getStoreBackupFileName,
+  getLocalBackupDateString,
   buildCompleteStoreBackupPayload,
   buildHumanReadableStoreSummaryCSV,
   triggerBrowserDownload,
@@ -679,16 +688,17 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     safeSetJSON(storeNameStorageKey, storeName);
   }, [storeName, storeNameStorageKey]);
 
+  const showInternalStorePath = Boolean(isSuperAdmin || isSuperAdminEmail(accountEmail));
   const kraPinStorageKey = scopedSettingKey('retail_pos_kra_pin');
   const [kraPin, setKraPin] = useState(() =>
     (storeKraPin && storeKraPin.trim()) ||
-    safeGetJSON<string>(kraPinStorageKey, 'P051234567X', (val) => typeof val === 'string')
+    safeGetJSON<string>(kraPinStorageKey, '', (val) => typeof val === 'string')
   );
   useEffect(() => {
     if (storeKraPin && storeKraPin.trim()) {
       setKraPin(storeKraPin.trim().toUpperCase());
     } else {
-      setKraPin(safeGetJSON<string>(kraPinStorageKey, 'P051234567X', (val) => typeof val === 'string'));
+      setKraPin(safeGetJSON<string>(kraPinStorageKey, '', (val) => typeof val === 'string'));
     }
   }, [storeKraPin, kraPinStorageKey]);
   useEffect(() => {
@@ -698,13 +708,13 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   const storePhoneStorageKey = scopedSettingKey('retail_pos_store_phone');
   const [storePhone, setStorePhone] = useState(() =>
     (storeProfile?.phone || ownerPhone || '').trim() ||
-    safeGetJSON<string>(storePhoneStorageKey, '+254 700 000 000', (val) => typeof val === 'string')
+    safeGetJSON<string>(storePhoneStorageKey, '', (val) => typeof val === 'string')
   );
   useEffect(() => {
     if (storeProfile?.phone || ownerPhone) {
       setStorePhone((storeProfile?.phone || ownerPhone || '').trim());
     } else {
-      setStorePhone(safeGetJSON<string>(storePhoneStorageKey, '+254 700 000 000', (val) => typeof val === 'string'));
+      setStorePhone(safeGetJSON<string>(storePhoneStorageKey, '', (val) => typeof val === 'string'));
     }
   }, [storeProfile?.phone, ownerPhone, storePhoneStorageKey]);
   useEffect(() => {
@@ -713,7 +723,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
   const paybillStorageKey = scopedSettingKey('retail_pos_store_paybill');
   const [paybillTillNumber, setPaybillTillNumber] = useState(() =>
-    safeGetJSON<string>(paybillStorageKey, 'Till 1833804', (val) => typeof val === 'string')
+    safeGetJSON<string>(paybillStorageKey, '', (val) => typeof val === 'string')
   );
   useEffect(() => {
     safeSetJSON(paybillStorageKey, paybillTillNumber);
@@ -729,18 +739,64 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
 
 
-  // Confirm dialogs state
+  // Confirm dialogs state (Owner / Super Admin PIN protected)
   const [confirmModal, setConfirmModal] = useState<'reset' | 'clear_tx' | 'clear_exp' | 'blank_pos' | null>(null);
+  const [confirmPinInput, setConfirmPinInput] = useState('');
+  const [showConfirmPin, setShowConfirmPin] = useState(false);
+  const [confirmPinError, setConfirmPinError] = useState<string | null>(null);
+  const [confirmModalBackupDownloaded, setConfirmModalBackupDownloaded] = useState(false);
   const [blankPosClearSales, setBlankPosClearSales] = useState(false);
   const [isSwitchingBlankPos, setIsSwitchingBlankPos] = useState(false);
   const [showZeroResetModal, setShowZeroResetModal] = useState(false);
   const [zeroResetBackupDownloaded, setZeroResetBackupDownloaded] = useState(false);
+  const [zeroResetPinInput, setZeroResetPinInput] = useState('');
+  const [showZeroResetPin, setShowZeroResetPin] = useState(false);
+  const [zeroResetPinError, setZeroResetPinError] = useState<string | null>(null);
   const [isZeroResetting, setIsZeroResetting] = useState(false);
+  const [lastDownloadedSnapshot, setLastDownloadedSnapshot] = useState<{
+    fileName: string;
+    sizeKb: number;
+    productsCount: number;
+    salesCount: number;
+    customersCount: number;
+    timestamp: string;
+  } | null>(null);
+
+  // Real-time localStorage health state
+  const [storageRefreshNonce, setStorageRefreshNonce] = useState(0);
+  const [storageCleanupNotice, setStorageCleanupNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const bumpStorage = () => setStorageRefreshNonce((n) => n + 1);
+    window.addEventListener('storage', bumpStorage);
+    window.addEventListener(STORAGE_QUOTA_WARNING_EVENT, bumpStorage);
+    window.addEventListener(STORAGE_USAGE_UPDATED_EVENT, bumpStorage);
+    return () => {
+      window.removeEventListener('storage', bumpStorage);
+      window.removeEventListener(STORAGE_QUOTA_WARNING_EVENT, bumpStorage);
+      window.removeEventListener(STORAGE_USAGE_UPDATED_EVENT, bumpStorage);
+    };
+  }, []);
+
+  const storageStats = useMemo(
+    () => getLocalStorageUsageStats(),
+    [
+      storageRefreshNonce,
+      products.length,
+      transactions.length,
+      expenses.length,
+      customers.length,
+      suppliers.length,
+    ]
+  );
 
   useEffect(() => {
     if (openZeroResetSignal > 0) {
       setOpenDataSectionSignal((n) => n + 1);
       setZeroResetBackupDownloaded(false);
+      setZeroResetPinInput('');
+      setShowZeroResetPin(false);
+      setZeroResetPinError(null);
       setShowZeroResetModal(true);
     }
   }, [openZeroResetSignal]);
@@ -748,10 +804,23 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   // Hardened Delete This Shop Modal state
   const [showDeleteShopModal, setShowDeleteShopModal] = useState(false);
   const [deleteShopAuthInput, setDeleteShopAuthInput] = useState('');
+  const [showDeleteShopAuth, setShowDeleteShopAuth] = useState(false);
   const [deleteShopPhraseInput, setDeleteShopPhraseInput] = useState('');
   const [deleteShopBackupDownloaded, setDeleteShopBackupDownloaded] = useState(false);
   const [deleteShopError, setDeleteShopError] = useState<string | null>(null);
   const [isDeletingShop, setIsDeletingShop] = useState(false);
+
+  const verifyOwnerOrSuperAdminPin = (enteredPin: string): boolean => {
+    const clean = enteredPin.trim();
+    if (!clean) return false;
+    if (clean === (masterPin || '1234').trim()) return true;
+    return (allUsers || []).some(
+      (u) =>
+        u.status !== 'inactive' &&
+        (u.role === 'Admin' || (u.roles || []).includes('Admin')) &&
+        String(u.pin || '').trim() === clean
+    );
+  };
 
   // Full Data Snapshot Modal state
   const [showSnapshotModal, setShowSnapshotModal] = useState(false);
@@ -804,10 +873,12 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       const fullBackup = buildActiveStoreSnapshot();
       const fileName = getStoreBackupFileName(resolvedStoreName, 'json', 'RofaniPOS_Backup');
       const jsonString = JSON.stringify(fullBackup, null, 2);
+      const sizeKb = Math.max(1, Math.round(new Blob([jsonString]).size / 1024));
+      const nowIso = new Date().toISOString();
 
       triggerBrowserDownload(jsonString, fileName, 'application/json');
       const meta = recordLastBackupMeta({
-        timestamp: new Date().toISOString(),
+        timestamp: nowIso,
         method: 'local_download',
         fileName,
         productsCount: fullBackup.summary.totalProducts,
@@ -818,9 +889,17 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         storeName: resolvedStoreName,
       });
       setLastBackupMeta(meta);
+      setLastDownloadedSnapshot({
+        fileName,
+        sizeKb,
+        productsCount: fullBackup.summary.totalProducts,
+        salesCount: fullBackup.summary.totalTransactions,
+        customersCount: fullBackup.summary.totalCustomers,
+        timestamp: nowIso,
+      });
 
       playBackupSuccessSound();
-      triggerNotify('✅ Backup saved to your Downloads folder!');
+      triggerNotify(`✅ Backup downloaded: ${fileName} (${sizeKb} KB)`);
     });
 
   // 1b. Export human-readable CSV summary (Store Overview + Products + Sales)
@@ -920,7 +999,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         csv += `"${p.id}","${p.name.replace(/"/g, '""')}","${p.category}","${p.sku || ''}","${p.barcode || ''}",${p.costPrice},${p.sellingPrice},${p.stockQuantity},"${p.unit}","${p.supplierId || ''}"\n`;
       });
 
-      downloadBlobFile(csv, `Rofani_Products_Inventory_${new Date().toISOString().slice(0, 10)}.csv`);
+      downloadBlobFile(csv, `Rofani_Products_Inventory_${getLocalBackupDateString()}.csv`);
       triggerNotify('Products CSV export generated successfully!');
     });
 
@@ -933,7 +1012,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         csv += `"${tx.receiptNumber}","${tx.date}","${tx.customerName || 'Walk-in'}",${tx.items.length},${tx.subtotal},${tx.discountTotal},${tx.grandTotal},${tx.amountPaid},${tx.balanceDue},"${tx.paymentStatus}","${pm}"\n`;
       });
 
-      downloadBlobFile(csv, `Rofani_Sales_Transactions_${new Date().toISOString().slice(0, 10)}.csv`);
+      downloadBlobFile(csv, `Rofani_Sales_Transactions_${getLocalBackupDateString()}.csv`);
       triggerNotify('Sales Transactions CSV export generated successfully!');
     });
 
@@ -1023,17 +1102,16 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
     const authEntered = deleteShopAuthInput.trim();
     const phraseEntered = deleteShopPhraseInput.trim().toUpperCase();
-    const cleanMasterPin = (masterPin || '1234').trim();
     const cleanOwnerEmail = (accountEmail || '').trim().toLowerCase();
 
-    const matchesPin = Boolean(authEntered && authEntered === cleanMasterPin);
+    const matchesPin = verifyOwnerOrSuperAdminPin(authEntered);
     const matchesEmail = Boolean(cleanOwnerEmail && authEntered.toLowerCase() === cleanOwnerEmail);
 
     if (!matchesPin && !matchesEmail) {
       setDeleteShopError(
         cleanOwnerEmail
-          ? `Enter your Store Master PIN or exact owner email (${accountEmail}) to verify deletion.`
-          : 'Enter your Store Master PIN to verify deletion.'
+          ? `Enter your Owner / Super Admin PIN or exact owner email (${accountEmail}) to verify deletion.`
+          : 'Enter your Owner / Super Admin PIN to verify deletion.'
       );
       return;
     }
@@ -1497,10 +1575,18 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             <div className="text-base font-black font-mono text-purple-400 mt-0.5">{customers.length}</div>
           </div>
           <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3 col-span-2 sm:col-span-1">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Store Scope</div>
-            <div className="text-xs font-mono font-bold text-slate-200 mt-1 truncate" title={`stores/${resolvedStoreId}`}>
-              stores/{resolvedStoreId.slice(0, 12)}{resolvedStoreId.length > 12 ? '…' : ''}
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              {showInternalStorePath ? 'Store Scope' : 'Active Shop'}
             </div>
+            {showInternalStorePath ? (
+              <div className="text-xs font-mono font-bold text-slate-200 mt-1 truncate" title={`stores/${resolvedStoreId}`}>
+                stores/{resolvedStoreId.slice(0, 12)}{resolvedStoreId.length > 12 ? '…' : ''}
+              </div>
+            ) : (
+              <div className="text-xs font-bold text-slate-200 mt-1 truncate" title={resolvedStoreName}>
+                {resolvedStoreName}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1628,6 +1714,37 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           )}
         </div>
 
+        {/* Downloaded .json Snapshot Confirmation Banner */}
+        {lastDownloadedSnapshot && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-emerald-950/60 border border-emerald-500/45 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="font-bold text-emerald-200">
+                  JSON Backup Downloaded Safely to Device ({lastDownloadedSnapshot.sizeKb} KB)
+                </div>
+                <div className="text-[11px] text-emerald-100/90 font-mono truncate mt-0.5" title={lastDownloadedSnapshot.fileName}>
+                  {lastDownloadedSnapshot.fileName}
+                </div>
+                <div className="text-[11px] text-slate-300 mt-0.5">
+                  Snapshot verified: {lastDownloadedSnapshot.productsCount} products · {lastDownloadedSnapshot.salesCount} sales · {lastDownloadedSnapshot.customersCount} customers
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastDownloadedSnapshot(null)}
+              className="px-2.5 py-1 rounded-lg bg-emerald-900/60 hover:bg-emerald-800/70 text-emerald-200 text-[11px] font-bold self-end sm:self-center shrink-0 cursor-pointer transition"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Spreadsheets, Encrypted Snapshot & Audit Log Exports */}
         <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -1714,6 +1831,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 id="btn-zero-transactions-reset-stock-center"
                 onClick={() => {
                   setZeroResetBackupDownloaded(false);
+                  setZeroResetPinInput('');
+                  setShowZeroResetPin(false);
+                  setZeroResetPinError(null);
                   setShowZeroResetModal(true);
                 }}
                 className="px-3.5 py-2 bg-rose-950/60 hover:bg-rose-900/60 text-rose-200 border border-rose-500/40 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
@@ -1740,10 +1860,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               </div>
               <div className="text-left">
                 <span className="font-bold text-xs text-white block">
-                  Drag &amp; Drop or Tap to Restore a Rofani POS `.json` Backup
+                  Drag &amp; Drop or Tap to Restore a Rofani POS .json Backup
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  Admin PIN required • Scoped safely to stores/{resolvedStoreId}
+                  Admin PIN required • Scoped safely to {showInternalStorePath ? `stores/${resolvedStoreId}` : resolvedStoreName}
                 </span>
               </div>
             </div>
@@ -1752,47 +1872,136 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       </div>
 
       {/* Storage Health & Usage Indicator Card */}
-      {(() => {
-        const stats = getLocalStorageUsageStats();
-        return (
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <HardDrive className="w-5 h-5 text-sky-400" />
-                <h3 className="font-bold text-sm text-slate-100">Local Storage Health &amp; Space Utilization</h3>
-              </div>
-              <span className="text-xs font-mono font-bold bg-sky-500/15 text-sky-300 px-3 py-1 rounded-full border border-sky-500/35">
-                {stats.usedKb} KB used ({stats.percentUsed}% of ~5MB limit)
-              </span>
-            </div>
-
-            <div className="space-y-2">
-              <div className="w-full bg-slate-950 rounded-full h-3 overflow-hidden border border-slate-800">
-                <div
-                  className={`h-full transition-all duration-500 rounded-full ${
-                    stats.percentUsed > 80 ? 'bg-rose-500' : stats.percentUsed > 50 ? 'bg-amber-500' : 'bg-emerald-500'
-                  }`}
-                  style={{ width: `${Math.max(3, stats.percentUsed)}%` }}
-                />
-              </div>
-              <div className="flex justify-between text-[11px] text-slate-400 font-mono">
-                <span>0 KB</span>
-                <span>Rolling Sales Archive Active (Max 5,000 txs)</span>
-                <span>~5,000 KB (5 MB)</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-2">
-              {stats.breakdown.slice(0, 4).map((item) => (
-                <div key={item.key} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
-                  <div className="text-[10px] font-mono text-slate-400 truncate" title={item.key}>{item.key}</div>
-                  <div className="text-xs font-bold text-slate-100 font-mono">{item.sizeKb} KB</div>
-                </div>
-              ))}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2">
+            <HardDrive className="w-5 h-5 text-sky-400 shrink-0" />
+            <div>
+              <h3 className="font-bold text-sm text-slate-100">Local Storage Health &amp; Space Utilization</h3>
+              <p className="text-[11px] text-slate-400">
+                {storageStats.totalKeys} active keys • Full records mirrored to IndexedDB
+              </p>
             </div>
           </div>
-        );
-      })()}
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`text-xs font-mono font-bold px-3 py-1 rounded-full border ${
+                storageStats.isCritical
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/45'
+                  : storageStats.nearCapacity
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                  : 'bg-sky-500/15 text-sky-300 border-sky-500/35'
+              }`}
+            >
+              {storageStats.usedKb.toLocaleString()} KB / {storageStats.maxKb.toLocaleString()} KB ({storageStats.percentUsed.toFixed(1)}%)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setStorageRefreshNonce((n) => n + 1);
+                setStorageCleanupNotice(null);
+              }}
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
+              title="Refresh local storage metrics"
+              aria-label="Refresh local storage metrics"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-2.5">
+          <div className="w-full bg-slate-950 rounded-full h-3 overflow-hidden border border-slate-800">
+            <div
+              className={`h-full transition-all duration-500 rounded-full ${
+                storageStats.isCritical
+                  ? 'bg-rose-500'
+                  : storageStats.nearCapacity
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+              }`}
+              style={{ width: `${storageStats.usedKb > 0 ? Math.max(3, storageStats.percentUsed) : 0}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
+            <span>0 KB</span>
+            <span>5 MB ({storageStats.maxKb.toLocaleString()} KB)</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+              <span>Rolling Sales Archive • Active (Max 5,000 txs)</span>
+            </span>
+            <span className="text-[11px] font-mono text-slate-400">
+              {transactions.length.toLocaleString()} / 5,000 active txs
+            </span>
+          </div>
+        </div>
+
+        {(storageStats.nearCapacity || storageStats.quotaWarningActive) && (
+          <div
+            className={`rounded-xl p-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+              storageStats.isCritical
+                ? 'bg-rose-950/60 border-rose-500/50 text-rose-200'
+                : 'bg-amber-950/50 border-amber-500/45 text-amber-200'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+              <div>
+                <div className="font-bold text-white">
+                  {storageStats.quotaWarningActive || storageStats.isCritical
+                    ? 'Local Storage Capacity Reached — Cleanup Recommended'
+                    : 'Local Storage Nearing Capacity'}
+                </div>
+                <p className="text-[11px] opacity-90 mt-0.5 leading-relaxed">
+                  Your sales and inventory remain safely persisted in IndexedDB, but freeing temporary browser caches keeps instant sync and drafts fast.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const res = clearTransientLocalCaches();
+                setStorageRefreshNonce((n) => n + 1);
+                setStorageCleanupNotice(
+                  res.clearedCount > 0 || res.freedKb > 0
+                    ? `Freed ${res.freedKb} KB across ${res.clearedCount || 'temporary'} cache entries. Business records untouched.`
+                    : 'Temporary caches trimmed. Export a backup if your store has grown past local browser limits.'
+                );
+              }}
+              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs shrink-0 transition cursor-pointer"
+            >
+              Clean Temp Caches Now
+            </button>
+          </div>
+        )}
+
+        {storageCleanupNotice && (
+          <div className="p-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-200 text-xs flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>{storageCleanupNotice}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setStorageCleanupNotice(null)}
+              className="text-emerald-300 hover:text-white text-[11px] font-bold cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-1">
+          {storageStats.breakdown.slice(0, 4).map((item) => (
+            <div key={item.key} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
+              <div className="text-[10px] font-mono text-slate-400 truncate" title={item.key}>{item.key}</div>
+              <div className="text-xs font-bold text-slate-100 font-mono">{item.sizeKb} KB</div>
+            </div>
+          ))}
+        </div>
+      </div>
 
       {/* Dark-Mode Data Purge & Reset Actions (Shop Owner Only) */}
       {canManageShop ? (
@@ -1814,6 +2023,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 id="btn-zero-transactions-reset-stock"
                 onClick={() => {
                   setZeroResetBackupDownloaded(false);
+                  setZeroResetPinInput('');
+                  setShowZeroResetPin(false);
+                  setZeroResetPinError(null);
                   setShowZeroResetModal(true);
                 }}
                 className="bg-rose-950/50 hover:bg-rose-900/50 border border-rose-500/40 text-rose-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
@@ -1833,6 +2045,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 id="btn-switch-clean-rofani-pos"
                 onClick={() => {
                   setBlankPosClearSales(false);
+                  setConfirmModalBackupDownloaded(false);
+                  setConfirmPinInput('');
+                  setShowConfirmPin(false);
+                  setConfirmPinError(null);
                   setConfirmModal('blank_pos');
                 }}
                 className="bg-sky-950/50 hover:bg-sky-900/50 border border-sky-500/35 text-sky-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
@@ -1886,7 +2102,13 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
             <button
               type="button"
-              onClick={() => setConfirmModal('reset')}
+              onClick={() => {
+                setConfirmModalBackupDownloaded(false);
+                setConfirmPinInput('');
+                setShowConfirmPin(false);
+                setConfirmPinError(null);
+                setConfirmModal('reset');
+              }}
               className="bg-amber-950/40 hover:bg-amber-900/40 border border-amber-500/35 text-amber-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
             >
               <div className="flex items-center gap-1.5 font-bold text-xs text-amber-300">
@@ -1897,7 +2119,13 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
             <button
               type="button"
-              onClick={() => setConfirmModal('clear_tx')}
+              onClick={() => {
+                setConfirmModalBackupDownloaded(false);
+                setConfirmPinInput('');
+                setShowConfirmPin(false);
+                setConfirmPinError(null);
+                setConfirmModal('clear_tx');
+              }}
               className="bg-rose-950/40 hover:bg-rose-900/40 border border-rose-500/35 text-rose-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
             >
               <div className="flex items-center gap-1.5 font-bold text-xs text-rose-300">
@@ -1908,7 +2136,13 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
             <button
               type="button"
-              onClick={() => setConfirmModal('clear_exp')}
+              onClick={() => {
+                setConfirmModalBackupDownloaded(false);
+                setConfirmPinInput('');
+                setShowConfirmPin(false);
+                setConfirmPinError(null);
+                setConfirmModal('clear_exp');
+              }}
               className="bg-rose-950/40 hover:bg-rose-900/40 border border-rose-500/35 text-rose-100 p-3.5 rounded-xl transition text-left space-y-1 cursor-pointer"
             >
               <div className="flex items-center gap-1.5 font-bold text-xs text-rose-300">
@@ -1941,9 +2175,11 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="font-extrabold text-sm text-white">Danger Zone — Delete This Shop</h3>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 text-rose-300">
-                    stores/{resolvedStoreId}
-                  </span>
+                  {showInternalStorePath && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-rose-950/70 border border-rose-500/40 text-rose-300">
+                      stores/{resolvedStoreId}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Permanently erase all inventory, sales, expenses, staff &amp; cloud settings for{' '}
@@ -2094,13 +2330,17 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         openDataSectionSignal={openDataSectionSignal}
       />
 
-      {/* Confirmation Modal */}
+      {/* Confirmation Modal (Owner / Super Admin PIN Protected) */}
       {confirmModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="relative bg-slate-900 border border-slate-800 rounded-2xl p-6 max-w-md w-full shadow-2xl text-slate-100 space-y-4">
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[135] flex items-center justify-center p-4 pb-28 sm:pb-4 overflow-y-auto">
+          <div className="relative bg-slate-900 border border-slate-800 rounded-2xl p-6 max-w-md w-full shadow-2xl text-slate-100 space-y-4 my-auto max-h-[90vh] overflow-y-auto">
             <button
               type="button"
-              onClick={() => setConfirmModal(null)}
+              onClick={() => {
+                setConfirmModal(null);
+                setConfirmPinInput('');
+                setConfirmPinError(null);
+              }}
               className="absolute top-3.5 right-3.5 p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
               aria-label="Close confirmation dialog"
             >
@@ -2162,19 +2402,84 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 `Are you sure you want to clear all ${expenses.length} recorded operating expenses?`}
             </div>
 
+            {/* Recommended Backup Snapshot Action Before Reset */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div className="min-w-0">
+                <div className="font-bold text-slate-200">Recommended: Export a .json backup first</div>
+                <div className="text-[11px] text-slate-400 truncate">
+                  {confirmModalBackupDownloaded
+                    ? `✓ Saved ${lastDownloadedSnapshot?.fileName || getStoreBackupFileName(resolvedStoreName, 'json', 'RofaniPOS_Backup')}`
+                    : 'Save a full device snapshot before running this reset.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSwitchingBlankPos}
+                onClick={() => {
+                  handleExportFullDatabaseJSON();
+                  setConfirmModalBackupDownloaded(true);
+                }}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{confirmModalBackupDownloaded ? 'Downloaded ✓' : 'Download Backup JSON First'}</span>
+              </button>
+            </div>
+
+            {/* Owner / Super Admin PIN Gate */}
+            <div className="space-y-1.5 bg-slate-950 border border-slate-800 rounded-xl p-3.5">
+              <label className="block text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Enter Owner / Super Admin PIN to Authorize</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type={showConfirmPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  value={confirmPinInput}
+                  onChange={(e) => {
+                    setConfirmPinInput(e.target.value);
+                    if (confirmPinError) setConfirmPinError(null);
+                  }}
+                  placeholder="Enter Owner / Admin PIN"
+                  className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono tracking-widest placeholder:text-slate-500/70 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPin((v) => !v)}
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+                  aria-label="Toggle PIN visibility"
+                >
+                  {showConfirmPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {confirmPinError && (
+                <p className="text-[11px] text-rose-400 font-semibold mt-1">{confirmPinError}</p>
+              )}
+            </div>
+
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="button"
                 disabled={isSwitchingBlankPos}
-                onClick={() => setConfirmModal(null)}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition disabled:opacity-50"
+                onClick={() => {
+                  setConfirmModal(null);
+                  setConfirmPinInput('');
+                  setConfirmPinError(null);
+                }}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={isSwitchingBlankPos}
+                disabled={isSwitchingBlankPos || !confirmPinInput.trim()}
                 onClick={async () => {
+                  if (!verifyOwnerOrSuperAdminPin(confirmPinInput)) {
+                    setConfirmPinError('Incorrect Owner / Super Admin PIN. Please try again.');
+                    return;
+                  }
+                  setConfirmPinError(null);
                   if (confirmModal === 'blank_pos' && onSwitchToBlankPos) {
                     setIsSwitchingBlankPos(true);
                     try {
@@ -2182,6 +2487,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                       setStoreName('Rofani POS');
                       triggerNotify('✅ Switched to Clean Rofani POS (no shop name & 0 inventory)!');
                       setConfirmModal(null);
+                      setConfirmPinInput('');
                     } finally {
                       setIsSwitchingBlankPos(false);
                     }
@@ -2198,8 +2504,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                     triggerNotify('Expense logs purged!');
                   }
                   setConfirmModal(null);
+                  setConfirmPinInput('');
                 }}
-                className={`px-4 py-2 text-white rounded-xl text-xs font-bold shadow-md transition disabled:opacity-60 ${
+                className={`px-4 py-2 text-white rounded-xl text-xs font-bold shadow-md transition disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed ${
                   confirmModal === 'blank_pos'
                     ? 'bg-sky-600 hover:bg-sky-500 shadow-sky-600/30'
                     : 'bg-rose-600 hover:bg-rose-500 shadow-rose-600/30'
@@ -2219,11 +2526,11 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       {/* ZERO TRANSACTIONS & RESET STOCK (0) CONFIRMATION MODAL */}
       {showZeroResetModal && canManageShop && onZeroTransactionsAndResetStock && (
         <div
-          className="fixed inset-0 z-[135] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[135] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 pb-28 sm:pb-4 overflow-y-auto"
           onClick={() => !isZeroResetting && setShowZeroResetModal(false)}
         >
           <div
-            className="relative bg-slate-900 border border-rose-500/45 rounded-2xl p-6 max-w-lg w-full shadow-2xl text-slate-100 space-y-4 my-auto"
+            className="relative bg-slate-900 border border-rose-500/45 rounded-2xl p-6 max-w-lg w-full shadow-2xl text-slate-100 space-y-4 my-auto max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -2245,7 +2552,12 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                   Zero Transactions &amp; Reset Stock (0)?
                 </h3>
                 <p className="text-xs text-rose-300 font-semibold mt-0.5">
-                  Active Store: <code className="text-rose-200">stores/{resolvedStoreId}</code>
+                  Active Store:{' '}
+                  {showInternalStorePath ? (
+                    <code className="text-rose-200">stores/{resolvedStoreId}</code>
+                  ) : (
+                    <strong className="text-rose-200">{resolvedStoreName}</strong>
+                  )}
                 </p>
               </div>
             </div>
@@ -2277,16 +2589,16 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 </div>
               </div>
               <div className="pt-2 border-t border-slate-800 text-[11px] text-emerald-300 leading-relaxed">
-                <strong className="text-emerald-200">Preserved Intact:</strong> {products.length} catalog products (names, SKUs/barcodes, prices &amp; photos), {customers.length} customers, {suppliers.length} suppliers, {allUsers.length} staff &amp; store settings.
+                <strong className="text-emerald-200">Preserved Intact:</strong> {products.length} catalog products (names, QR codes/SKUs, prices &amp; photos), {customers.length} customers, {suppliers.length} suppliers, {allUsers.length} staff &amp; store settings.
               </div>
             </div>
 
             <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-              <div>
+              <div className="min-w-0">
                 <div className="font-bold text-slate-200">Recommended: Export a .json backup first</div>
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-slate-400 truncate">
                   {zeroResetBackupDownloaded
-                    ? '✓ Backup JSON saved to your device.'
+                    ? `✓ Saved ${lastDownloadedSnapshot?.fileName || getStoreBackupFileName(resolvedStoreName, 'json', 'RofaniPOS_Backup')}`
                     : 'Keep a snapshot of your current records before resetting balances to 0.'}
                 </div>
               </div>
@@ -2304,6 +2616,38 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               </button>
             </div>
 
+            {/* Owner / Super Admin PIN Gate */}
+            <div className="space-y-1.5 bg-slate-950 border border-slate-800 rounded-xl p-3.5">
+              <label className="block text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Enter Owner / Super Admin PIN to Authorize Reset</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type={showZeroResetPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  value={zeroResetPinInput}
+                  onChange={(e) => {
+                    setZeroResetPinInput(e.target.value);
+                    if (zeroResetPinError) setZeroResetPinError(null);
+                  }}
+                  placeholder="Enter Owner / Admin PIN"
+                  className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono tracking-widest placeholder:text-slate-500/70 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-rose-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowZeroResetPin((v) => !v)}
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+                  aria-label="Toggle PIN visibility"
+                >
+                  {showZeroResetPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {zeroResetPinError && (
+                <p className="text-[11px] text-rose-400 font-semibold mt-1">{zeroResetPinError}</p>
+              )}
+            </div>
+
             <div className="flex items-center justify-end gap-3 pt-1">
               <button
                 type="button"
@@ -2315,12 +2659,18 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isZeroResetting}
+                disabled={isZeroResetting || !zeroResetPinInput.trim()}
                 onClick={async () => {
+                  if (!verifyOwnerOrSuperAdminPin(zeroResetPinInput)) {
+                    setZeroResetPinError('Incorrect Owner / Super Admin PIN. Please try again.');
+                    return;
+                  }
+                  setZeroResetPinError(null);
                   setIsZeroResetting(true);
                   try {
                     await onZeroTransactionsAndResetStock();
                     setShowZeroResetModal(false);
+                    setZeroResetPinInput('');
                     triggerNotify('✅ All transactions, expenses & balances cleared and product stock reset to 0! Catalog items & settings preserved.');
                   } catch (err: any) {
                     setErrorMessage(err?.message || 'Failed to zero transactions and reset stock.');
@@ -2328,7 +2678,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                     setIsZeroResetting(false);
                   }
                 }}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold shadow-md shadow-rose-600/30 transition cursor-pointer disabled:opacity-60"
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold shadow-md shadow-rose-600/30 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isZeroResetting ? 'Zeroing Store...' : 'Yes, Zero Transactions & Reset Stock to 0'}
               </button>
@@ -2340,11 +2690,11 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       {/* HARDENED DELETE THIS SHOP MODAL (Owner-Only + Two-Step Confirmation) */}
       {showDeleteShopModal && canManageShop && !isClientDemoMode && onDeleteThisShop && (
         <div
-          className="fixed inset-0 z-[140] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[140] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4 pb-28 sm:pb-4 overflow-y-auto"
           onClick={() => !isDeletingShop && setShowDeleteShopModal(false)}
         >
           <div
-            className="relative bg-slate-900 border border-rose-500/50 rounded-2xl p-6 max-w-lg w-full shadow-2xl text-slate-100 space-y-4 my-auto"
+            className="relative bg-slate-900 border border-rose-500/50 rounded-2xl p-6 max-w-lg w-full shadow-2xl text-slate-100 space-y-4 my-auto max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -2366,7 +2716,12 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                   Delete This Shop (Erase All Shop Data)
                 </h3>
                 <p className="text-xs text-rose-300 font-semibold mt-0.5">
-                  Permanent action scoped strictly to <code className="text-rose-200">stores/{resolvedStoreId}</code>
+                  Permanent action scoped strictly to{' '}
+                  {showInternalStorePath ? (
+                    <code className="text-rose-200">stores/{resolvedStoreId}</code>
+                  ) : (
+                    <strong className="text-rose-200">{resolvedStoreName}</strong>
+                  )}
                 </p>
               </div>
             </div>
@@ -2376,10 +2731,12 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 <span className="text-slate-400">Shop Name:</span>
                 <span className="font-bold text-white">{resolvedStoreName}</span>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-400">Cloud Tenant Path:</span>
-                <span className="font-mono text-rose-300">stores/{resolvedStoreId}</span>
-              </div>
+              {showInternalStorePath && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Cloud Tenant Path:</span>
+                  <span className="font-mono text-rose-300">stores/{resolvedStoreId}</span>
+                </div>
+              )}
               <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 pt-2 border-t border-slate-800 text-center font-mono">
                 <div className="bg-slate-900 rounded-lg p-1.5 border border-slate-800">
                   <div className="text-[9px] text-slate-400 uppercase">Items</div>
@@ -2406,11 +2763,11 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
             {/* Embedded Download Backup First Action */}
             <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-              <div>
-                <div className="font-bold text-slate-200">Recommended: Download a full JSON backup first</div>
-                <div className="text-[11px] text-slate-400">
+              <div className="min-w-0">
+                <div className="font-bold text-slate-200">Recommended: Download a full .json backup first</div>
+                <div className="text-[11px] text-slate-400 truncate">
                   {deleteShopBackupDownloaded
-                    ? '✓ Backup JSON downloaded to this device.'
+                    ? `✓ Saved ${lastDownloadedSnapshot?.fileName || getStoreBackupFileName(resolvedStoreName, 'json', 'RofaniPOS_Backup')}`
                     : 'Save a copy of your store records before permanently erasing them.'}
                 </div>
               </div>
@@ -2430,18 +2787,28 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             <form onSubmit={handleConfirmDeleteThisShop} className="space-y-3 text-xs">
               <div>
                 <label className="block font-bold text-slate-300 mb-1">
-                  Step 1 — Verify Owner Identity (Store Master PIN{accountEmail ? ` or ${accountEmail}` : ''})
+                  Step 1 — Verify Owner / Super Admin PIN{accountEmail ? ` (or ${accountEmail})` : ''}
                 </label>
-                <input
-                  type="text"
-                  value={deleteShopAuthInput}
-                  onChange={(e) => {
-                    setDeleteShopAuthInput(e.target.value);
-                    if (deleteShopError) setDeleteShopError(null);
-                  }}
-                  placeholder={accountEmail ? `Enter Master PIN or ${accountEmail}` : 'Enter Store Master PIN'}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-rose-500"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type={showDeleteShopAuth ? 'text' : 'password'}
+                    value={deleteShopAuthInput}
+                    onChange={(e) => {
+                      setDeleteShopAuthInput(e.target.value);
+                      if (deleteShopError) setDeleteShopError(null);
+                    }}
+                    placeholder={accountEmail ? `Enter Owner / Admin PIN or ${accountEmail}` : 'Enter Owner / Admin PIN'}
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono placeholder:text-slate-500/70 focus:outline-none focus:border-rose-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDeleteShopAuth((v) => !v)}
+                    className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+                    aria-label="Toggle verification visibility"
+                  >
+                    {showDeleteShopAuth ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
               <div>
@@ -2456,7 +2823,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                     if (deleteShopError) setDeleteShopError(null);
                   }}
                   placeholder="DELETE THIS SHOP"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono uppercase focus:outline-none focus:border-rose-500"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono uppercase placeholder:text-slate-500/70 focus:outline-none focus:border-rose-500"
                 />
               </div>
 
@@ -2486,7 +2853,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 >
                   {isDeletingShop
                     ? 'Deleting Store...'
-                    : `Permanently Delete stores/${resolvedStoreId}`}
+                    : showInternalStorePath
+                    ? `Permanently Delete stores/${resolvedStoreId}`
+                    : `Permanently Delete ${resolvedStoreName}`}
                 </button>
               </div>
             </form>
@@ -2531,7 +2900,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       {/* ONE-TAP EMAIL & SHARE BACKUP MODAL */}
       {showShareEmailModal && (
         <div
-          className="fixed inset-0 z-[135] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[135] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 pb-28 sm:pb-4 overflow-y-auto"
           onClick={() => setShowShareEmailModal(false)}
         >
           <div
@@ -2718,7 +3087,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       {/* ADMIN PIN-PROTECTED RESTORE PREVIEW MODAL */}
       {pendingRestorePreview && (
         <div
-          className="fixed inset-0 z-[136] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[136] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4 pb-28 sm:pb-4 overflow-y-auto"
           onClick={() => setPendingRestorePreview(null)}
         >
           <div
@@ -2764,7 +3133,11 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">Target Store:</span>
-                  <span className="font-mono text-sky-300">stores/{resolvedStoreId}</span>
+                  {showInternalStorePath ? (
+                    <span className="font-mono text-sky-300">stores/{resolvedStoreId}</span>
+                  ) : (
+                    <span className="font-bold text-sky-300">{resolvedStoreName}</span>
+                  )}
                 </div>
               </div>
 
@@ -2916,7 +3289,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
         return (
           <div
-            className="fixed inset-0 z-[130] bg-slate-950/85 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            className="fixed inset-0 z-[130] bg-slate-950/85 backdrop-blur-sm flex items-start sm:items-center justify-center p-3 sm:p-4 pb-28 sm:pb-4 overflow-y-auto"
             onClick={() => setShowSyncHistoryModal(false)}
           >
             <div

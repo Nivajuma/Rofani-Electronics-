@@ -378,7 +378,7 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-24 font-sans">
+    <div className="min-h-screen bg-slate-950 text-slate-100 pb-28 font-sans">
       {/* Sticky Dark Mode Header */}
       <div className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 shadow-lg">
         <div className="max-w-4xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">

@@ -5541,7 +5541,7 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
 
               {/* Scrollable Receipt Order Cart Body */}
-              <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-1.5 pb-6">
+              <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-1.5 pb-28">
                 {renderCartPanel()}
               </div>
             </div>
@@ -5582,7 +5582,7 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
             )}
 
-            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+            <div className="p-5 pb-28 sm:pb-5 overflow-y-auto space-y-4 flex-1">
               {/* Grand Total Summary Box */}
               <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 flex items-center justify-between">
                 <div>
@@ -6729,7 +6729,7 @@ export const POSView: React.FC<POSViewProps> = ({
       {/* MODAL 7: KRA TURNOVER TAX (TOT) & E-TIMS COMPLIANCE CENTER */}
       {showKraTotModal && (
         <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-5xl shadow-2xl p-5 sm:p-6 space-y-4 max-h-[92vh] overflow-y-auto text-slate-100">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-5xl shadow-2xl p-5 sm:p-6 pb-28 sm:pb-6 space-y-4 max-h-[92vh] overflow-y-auto text-slate-100">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <span className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 font-bold flex items-center justify-center text-xs">

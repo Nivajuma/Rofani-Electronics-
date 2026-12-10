@@ -54,7 +54,11 @@ import { DEFAULT_BUSINESS_TYPE } from '../../utils/businessTypes';
 import { detectDuplicateProducts, deduplicateProducts } from '../../utils/deduplicate';
 import { DataSnapshotModal } from './DataSnapshotModal';
 import { DailyEmailBackupModal } from './DailyEmailBackupModal';
-import { getBackupSettings, saveBackupSettings } from '../../lib/gmailService';
+import {
+  getBackupSettings,
+  saveBackupSettings,
+  buildAndDispatchStoreBackup,
+} from '../../lib/gmailService';
 import { CameraPermissionsCard } from './CameraPermissionsCard';
 import { SettingsDashboardView } from './SettingsDashboardView';
 import { CompanyCustomizationPayload } from './CompanyOnlineStoreSettingsCard';
@@ -931,7 +935,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       triggerNotify(`✅ Store CSV summary saved to Downloads (${fileName})!`);
     });
 
-  // 1c. Share or Email backup copy using Web Share API or mailto: fallback
+  // 1c. Share or Send Backup Email (tries /api/backup/email first when emailing, falls back to .json download + Gmail draft)
   const handleExecuteShareOrEmailBackup = (preferNativeShare = true) =>
     runLockedAction(
       preferNativeShare ? 'share-backup' : 'email-backup',
@@ -940,7 +944,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         if (!preferNativeShare && (!trimmedEmail || !trimmedEmail.includes('@'))) {
           setShareFeedback({
             type: 'error',
-            message: 'Please enter a valid email address to prepare your email backup draft.',
+            message: 'Please enter a valid email address before sending your backup.',
           });
           return;
         }
@@ -950,16 +954,74 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           saveBackupSettings({ recipientEmail: trimmedEmail, recipientEmailConfirmed: true });
           setIsEditingShareEmail(false);
           if (onConfirmBackupEmail) {
-            Promise.resolve(onConfirmBackupEmail(trimmedEmail)).catch(() => {});
+            Promise.resolve(onConfirmBackupEmail(trimmedEmail, undefined, '21:00 EAT')).catch(() => {});
           }
         }
 
         setShareFeedback(null);
         try {
+          const targetRecipient = trimmedEmail || accountEmail || 'nivajuma@gmail.com';
+          if (!preferNativeShare) {
+            setShareFeedback({
+              type: 'info',
+              message: `Sending backup (.json + .csv) to ${targetRecipient} via server email...`,
+            });
+            const serverRes = await buildAndDispatchStoreBackup({
+              recipientEmail: targetRecipient,
+              products,
+              transactions,
+              customers,
+              suppliers,
+              expenses,
+              cashTransactions,
+              allUsers,
+              storeName: resolvedStoreName,
+              storeId: resolvedStoreId,
+            });
+            if (serverRes.success) {
+              const fileName = getStoreBackupFileName(resolvedStoreName, 'json', 'RofaniPOS_Backup');
+              const meta = recordLastBackupMeta({
+                timestamp: serverRes.sentAt || new Date().toISOString(),
+                method: 'gmail_api',
+                fileName,
+                recipientEmail: targetRecipient,
+                productsCount: products.length,
+                categoriesCount: categories.length,
+                salesCount: transactions.length,
+                customersCount: customers.length,
+                storeId: resolvedStoreId,
+                storeName: resolvedStoreName,
+              });
+              setLastBackupMeta(meta);
+              playBackupSuccessSound();
+              setShareFeedback({
+                type: 'success',
+                message: `✅ Backup (.json + .csv) emailed directly to ${targetRecipient}!`,
+              });
+              triggerNotify(`✅ Backup emailed directly to ${targetRecipient}!`);
+              return;
+            }
+
+            const payload = buildActiveStoreSnapshot();
+            const result = await shareOrEmailStoreBackup({
+              payload,
+              recipientEmail: targetRecipient,
+              preferNativeShare: false,
+            });
+            setLastBackupMeta(getLastBackupMeta());
+            playBackupSuccessSound();
+            setShareFeedback({
+              type: 'error',
+              message: `Direct server email not sent (${serverRes.error || 'mailer unconfigured'}). Saved ${result.fileName} to Downloads & opened your email draft — attach "${result.fileName}" before tapping Send.`,
+            });
+            triggerNotify(`Saved ${result.fileName} to Downloads & opened email draft fallback.`);
+            return;
+          }
+
           const payload = buildActiveStoreSnapshot();
           const result = await shareOrEmailStoreBackup({
             payload,
-            recipientEmail: trimmedEmail || accountEmail || '',
+            recipientEmail: targetRecipient,
             preferNativeShare,
           });
 
@@ -3063,11 +3125,11 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                   className="w-full py-3 px-4 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-extrabold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg transition cursor-pointer disabled:cursor-not-allowed"
                 >
                   {isActionActive('email-backup') ? (
-                    <DownProgressLabel text="Preparing..." />
+                    <DownProgressLabel text="Sending..." />
                   ) : (
                     <>
                       <Send className="w-4 h-4" />
-                      <span>Save Backup &amp; Open Email Draft</span>
+                      <span>Send Backup Email Now</span>
                     </>
                   )}
                 </button>

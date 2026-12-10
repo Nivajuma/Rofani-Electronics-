@@ -69,9 +69,11 @@ export default async function handler(req: any, res: any) {
 
     const storeName = String(body.storeName || 'Rofani POS').trim() || 'Rofani POS';
     const subject = String(body.subject || `${storeName} Store Backup`).trim();
-    const htmlContent = String(
-      body.htmlContent || '<p>Attached is your Rofani POS store backup.</p>'
-    );
+    const summaryObj = body.summary && typeof body.summary === 'object' ? body.summary : null;
+    const defaultHtmlSummary = summaryObj
+      ? `<div style="font-family:sans-serif;background:#0f172a;color:#f8fafc;padding:20px;border-radius:12px;"><h2 style="color:#38bdf8;margin:0 0 8px;">${storeName} Backup</h2><p style="margin:0 0 12px;">Products: <b>${Number(summaryObj.totalProducts || 0)}</b> • Sales: <b>${Number(summaryObj.totalTransactions || 0)}</b> • Customers: <b>${Number(summaryObj.totalCustomers || 0)}</b></p><p style="color:#94a3b8;font-size:12px;margin:0;">Attached is your complete Rofani POS store backup.</p></div>`
+      : `<p>Attached is your ${storeName} Rofani POS store backup.</p>`;
+    const htmlContent = String(body.htmlContent || defaultHtmlSummary);
     const backupFileName = String(body.backupFileName || 'RofaniPOS_Backup.json').trim();
     const backupJsonString =
       typeof body.backupJsonString === 'string' && body.backupJsonString
@@ -94,8 +96,8 @@ export default async function handler(req: any, res: any) {
     }
 
     const emailApiKey =
-      getServerEnv(['BACKUP', 'EMAIL', 'API', 'KEY']) ||
-      getServerEnv(['RESEND', 'API', 'KEY']);
+      getServerEnv(['RESEND', 'API', 'KEY']) ||
+      getServerEnv(['BACKUP', 'EMAIL', 'API', 'KEY']);
     const fromEmail =
       getServerEnv(['BACKUP', 'FROM', 'EMAIL']) ||
       'Rofani POS Backups <onboarding@resend.dev>';

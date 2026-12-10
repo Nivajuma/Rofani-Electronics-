@@ -449,12 +449,12 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
 
     const fallbackSummary =
       shareOutcome === 'web_share'
-        ? `Direct email not sent (${failureReason}). Saved ${fileName} & opened device share sheet.`
+        ? `Direct server email not sent (${failureReason}). Saved ${fileName} & opened device share sheet.`
         : shareOutcome === 'cancelled'
-        ? `Direct email not sent (${failureReason}). Saved ${fileName} to Downloads (share sheet cancelled).`
+        ? `Direct server email not sent (${failureReason}). Saved ${fileName} to your Downloads folder.`
         : shareOutcome === 'mailto_fallback'
-        ? `Direct email not sent (${failureReason}). Saved ${fileName} & opened your email app draft — attach the downloaded file and tap Send.`
-        : `Direct email not sent (${failureReason}). Saved ${fileName} to your Downloads folder.`;
+        ? `Direct server email not sent (${failureReason}). Saved ${fileName} to Downloads & opened your Gmail/email draft — attach "${fileName}" before tapping Send.`
+        : `Direct server email not sent (${failureReason}). Saved ${fileName} to your Downloads folder — attach it manually in your email app.`;
 
     const existingHistory = Array.isArray(settings.history) ? settings.history : [];
     const newHistoryEntry = {

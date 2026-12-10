@@ -531,6 +531,23 @@ export const buildAndDispatchStoreBackup = async ({
         ? 'Direct server email relay is not configured yet.'
         : `Server email returned HTTP ${res.status}.`);
 
+    const errEntry = {
+      id: `hist_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      recipient: recipientEmail,
+      productsCount: safeProducts.length,
+      transactionsCount: safeTransactions.length,
+      fileSizeKB: totalSizeKB,
+      status: 'failed' as const,
+      message: errMsg,
+    };
+    saveBackupSettings({
+      lastAutoAttemptDate: todayStr,
+      lastSentStatus: 'failed',
+      lastSentMessage: errMsg,
+      history: [errEntry, ...existingHistory.slice(0, 19)],
+    });
+
     return {
       success: false,
       configured: data?.configured,
@@ -538,9 +555,30 @@ export const buildAndDispatchStoreBackup = async ({
       fileSizeKB: totalSizeKB,
     };
   } catch (err: any) {
+    const errMsg = err?.message || 'Failed to compile or send server backup email.';
+    const existingHistory = Array.isArray(getBackupSettings().history) ? getBackupSettings().history : [];
+    const todayStr = getLocalBackupDateString();
+    saveBackupSettings({
+      lastAutoAttemptDate: todayStr,
+      lastSentStatus: 'failed',
+      lastSentMessage: errMsg,
+      history: [
+        {
+          id: `hist_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          recipient: recipientEmail,
+          productsCount: Array.isArray(products) ? products.length : 0,
+          transactionsCount: Array.isArray(transactions) ? transactions.length : 0,
+          fileSizeKB: 1,
+          status: 'failed' as const,
+          message: errMsg,
+        },
+        ...existingHistory.slice(0, 19),
+      ],
+    });
     return {
       success: false,
-      error: err?.message || 'Failed to compile or send server backup email.',
+      error: errMsg,
     };
   }
 };

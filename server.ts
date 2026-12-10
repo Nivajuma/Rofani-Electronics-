@@ -955,6 +955,9 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
     environment?: 'sandbox' | 'production';
     mode?: 'instant_demo' | 'live_daraja';
     status: 'PENDING' | 'COMPLETED' | 'CANCELLED' | 'FAILED' | 'TIMEOUT';
+    paid?: boolean;
+    resultCode?: string;
+    resultDesc?: string;
     mpesaReceiptNumber?: string;
     smsNotification?: string;
     errorMessage?: string;
@@ -964,7 +967,7 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
 
   const mpesaTxStore = new Map<string, MpesaTransactionState>();
 
-  // Helper to generate Safaricom receipt code (e.g. QHJ8291KLM)
+  // Helper to generate fallback receipt code for simulated demo mode only
   const generateReceiptCode = () => {
     const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
     const prefixes = ['Q', 'R', 'S', 'T'];
@@ -988,7 +991,8 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
   ) => {
     const isProd =
       params.environment === 'production' ||
-      (!params.consumerKey.toLowerCase().includes('sandbox') &&
+      (params.environment !== 'sandbox' &&
+        !params.consumerKey.toLowerCase().includes('sandbox') &&
         !params.consumerSecret.toLowerCase().includes('sandbox'));
     const baseUrl = isProd ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
 
@@ -1006,8 +1010,9 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
     const tokenData = (await tokenRes.json()) as any;
     const accessToken = tokenData.access_token;
 
-    // 2. Compute Timestamp & Password
-    const timestamp = new Date()
+    // 2. Compute EAT (UTC+3) Timestamp & Password
+    const eatNow = new Date(Date.now() + 3 * 60 * 60 * 1000);
+    const timestamp = eatNow
       .toISOString()
       .replace(/[^0-9]/g, '')
       .slice(0, 14); // YYYYMMDDHHmmss
@@ -1035,80 +1040,87 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
     return queryData;
   };
 
-  // Endpoint 1: Dispatch STK Push Prompt to Customer Phone
+  // Endpoint 1: Dispatch STK Push Prompt to Customer Phone (server-only Daraja config)
   app.post('/api/mpesa/stkpush', async (req, res) => {
     try {
       const {
+        phone,
         phoneNumber,
         amount,
         accountReference = 'POS-SALE',
-        transactionDesc = 'Store Purchase',
-        storeName = 'ROFANI ELECTRONICS & BOUTIQUE',
-        tillNumber = '1833804',
-        shortcodeType = 'till',
-        checkoutRequestId: clientReqId,
+        storeId = '',
         mode = 'live_daraja',
-      } = req.body;
+      } = req.body || {};
 
-      if (!phoneNumber || !amount) {
-        res.status(400).json({ error: 'phoneNumber and amount are required' });
+      const rawPhone = phone || phoneNumber;
+      if (!rawPhone || !amount) {
+        res.status(400).json({ error: 'phone and amount are required' });
         return;
       }
 
       // Normalize phone number to 254...
-      let cleanPhone = String(phoneNumber).replace(/[\s\-\(\)\+]/g, '');
+      let cleanPhone = String(rawPhone).replace(/[\s\-\(\)\+]/g, '');
       if (cleanPhone.startsWith('0')) {
         cleanPhone = '254' + cleanPhone.slice(1);
       } else if (cleanPhone.startsWith('7') || cleanPhone.startsWith('1')) {
         cleanPhone = '254' + cleanPhone;
       }
 
-      const checkoutRequestId = clientReqId || `ws_CO_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
-      const merchantRequestId = `REQ_${Date.now()}`;
+      const fallbackCheckoutId = `ws_CO_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+      const fallbackMerchantId = `REQ_${Date.now()}`;
 
-      // Check if real Daraja keys exist (from request body or server environment variables)
-      const consumerKey =
-        req.body.consumerKey ||
-        process.env.MPESA_CONSUMER_KEY ||
-        process.env.DARAJA_CONSUMER_KEY;
-      const consumerSecret =
-        req.body.consumerSecret ||
-        process.env.MPESA_CONSUMER_SECRET ||
-        process.env.DARAJA_CONSUMER_SECRET;
-      const passkey =
-        req.body.passkey ||
-        process.env.MPESA_PASSKEY ||
-        process.env.DARAJA_PASSKEY;
-      const shortcode = req.body.tillNumber || process.env.MPESA_SHORTCODE || tillNumber;
-      const storeNumber = req.body.storeNumber || shortcode;
+      // Read Daraja configuration strictly from server environment variables
+      const consumerKey = String(
+        process.env.MPESA_CONSUMER_KEY || process.env.DARAJA_CONSUMER_KEY || ''
+      ).trim();
+      const consumerSecret = String(
+        process.env.MPESA_CONSUMER_SECRET || process.env.DARAJA_CONSUMER_SECRET || ''
+      ).trim();
+      const passkey = String(
+        process.env.MPESA_PASSKEY || process.env.DARAJA_PASSKEY || ''
+      ).trim();
+      const shortcode = String(
+        process.env.MPESA_SHORTCODE || process.env.MPESA_TILL || ''
+      ).trim();
+      const storeNumber = String(
+        process.env.MPESA_STORE || process.env.MPESA_STORE_NUMBER || shortcode
+      ).trim();
+      const environment = String(process.env.MPESA_ENV || 'production').trim().toLowerCase();
+      const callBackURL = String(
+        process.env.MPESA_CALLBACK_URL || 'https://rofani-electronics.vercel.app/api/mpesa/callback'
+      ).trim();
+      const shortcodeType = String(process.env.MPESA_SHORTCODE_TYPE || 'till').trim().toLowerCase();
 
-      const environment = req.body.environment || process.env.MPESA_ENV || 'production';
-
-      if (mode === 'live_daraja') {
-        if (!consumerKey || !consumerSecret || !passkey) {
+      if (mode !== 'instant_demo') {
+        if (!consumerKey || !consumerSecret || !passkey || !shortcode || !storeNumber) {
           res.status(400).json({
             success: false,
-            error: 'Missing Daraja API Credentials. Configure MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, and MPESA_PASSKEY on the server or in M-PESA settings.',
+            error:
+              'M-Pesa server credentials are not configured yet. Please use manual M-Pesa code confirmation or configure server environment variables.',
           });
           return;
         }
 
         try {
-          const isProd = environment === 'production' || (!consumerKey.toLowerCase().includes('sandbox') && !consumerSecret.toLowerCase().includes('sandbox'));
+          const isProd =
+            environment === 'production' ||
+            (environment !== 'sandbox' &&
+              !consumerKey.toLowerCase().includes('sandbox') &&
+              !consumerSecret.toLowerCase().includes('sandbox'));
           const baseUrl = isProd ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
 
           // 1. Live Safaricom Daraja OAuth Token Request
-          const authBuffer = Buffer.from(`${consumerKey.trim()}:${consumerSecret.trim()}`).toString('base64');
+          const authBuffer = Buffer.from(`${consumerKey}:${consumerSecret}`).toString('base64');
           const tokenRes = await fetch(`${baseUrl}/oauth/v1/generate?grant_type=client_credentials`, {
             headers: { Authorization: `Basic ${authBuffer}` },
           });
 
           if (!tokenRes.ok) {
             const tokenErrText = await tokenRes.text();
-            console.error('[Safaricom OAuth Error]:', tokenErrText);
+            console.error('[Safaricom OAuth Error]:', tokenRes.status);
             res.status(401).json({
               success: false,
-              error: `Safaricom Daraja Authentication Failed (${tokenRes.status}). Please verify your Consumer Key and Consumer Secret on the Safaricom Daraja Portal.`,
+              error: `Safaricom Daraja Authentication Failed (${tokenRes.status}). Please verify your server Daraja credentials.`,
               details: tokenErrText,
             });
             return;
@@ -1117,26 +1129,21 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
           const tokenData = (await tokenRes.json()) as any;
           const accessToken = tokenData.access_token;
 
-          // 2. Compute Timestamp & Password
-          const timestamp = new Date()
+          // 2. Compute EAT (UTC+3) Timestamp & Password
+          const eatNow = new Date(Date.now() + 3 * 60 * 60 * 1000);
+          const timestamp = eatNow
             .toISOString()
             .replace(/[^0-9]/g, '')
             .slice(0, 14); // YYYYMMDDHHmmss
 
           const businessShortCode = (shortcodeType === 'till' && storeNumber ? storeNumber : shortcode).trim();
-          const effectivePasskey = passkey.trim();
-          const password = Buffer.from(`${businessShortCode}${effectivePasskey}${timestamp}`).toString('base64');
-
-          // Callback URL (Safaricom requirement: Must be a public, valid HTTPS URL)
-          let callbackHost = ((req.headers['x-forwarded-host'] || req.headers.host || '') as string).split(',')[0].trim();
-          if (!callbackHost || callbackHost.includes('localhost') || callbackHost.includes('127.0.0.1')) {
-            callbackHost = process.env.APP_URL
-              ? process.env.APP_URL.replace(/^https?:\/\//, '').replace(/\/$/, '')
-              : 'ais-pre-agpwmbkm7pzkfhwvkrsqrv-987405654779.europe-west2.run.app';
-          }
-          const callBackURL = `https://${callbackHost}/api/mpesa/callback`;
+          const password = Buffer.from(`${businessShortCode}${passkey}${timestamp}`).toString('base64');
 
           const transactionType = shortcodeType === 'paybill' ? 'CustomerPayBillOnline' : 'CustomerBuyGoodsOnline';
+          const sanitizedRef =
+            String(accountReference || 'ROFANI')
+              .replace(/[^a-zA-Z0-9\-]/g, '')
+              .slice(0, 12) || 'ROFANI';
 
           const stkPayload = {
             BusinessShortCode: businessShortCode,
@@ -1145,11 +1152,11 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
             TransactionType: transactionType,
             Amount: Math.round(Number(amount)),
             PartyA: cleanPhone,
-            PartyB: shortcode.trim(),
+            PartyB: shortcode,
             PhoneNumber: cleanPhone,
             CallBackURL: callBackURL,
-            AccountReference: (accountReference || 'ROFANI').slice(0, 12),
-            TransactionDesc: (transactionDesc || `Purchase at ${storeName}`).slice(0, 13),
+            AccountReference: sanitizedRef,
+            TransactionDesc: storeId ? `POS ${String(storeId).slice(0, 9)}` : 'POS Purchase',
           };
 
           const stkRes = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
@@ -1164,30 +1171,31 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
           const stkData = (await stkRes.json()) as any;
 
           if (stkRes.ok && stkData.ResponseCode === '0') {
-            const actualCheckoutId = stkData.CheckoutRequestID || checkoutRequestId;
+            const actualCheckoutId = stkData.CheckoutRequestID || fallbackCheckoutId;
+            const actualMerchantId = stkData.MerchantRequestID || fallbackMerchantId;
             mpesaTxStore.set(actualCheckoutId, {
               checkoutRequestId: actualCheckoutId,
-              merchantRequestId: stkData.MerchantRequestID || merchantRequestId,
+              merchantRequestId: actualMerchantId,
               phoneNumber: cleanPhone,
               amount: Number(amount),
-              accountReference,
-              storeName,
+              accountReference: sanitizedRef,
+              storeName: 'ROFANI POS',
               tillNumber: shortcode,
               storeNumber,
               businessShortCode,
-              passkey: effectivePasskey,
-              consumerKey,
-              consumerSecret,
               environment: isProd ? 'production' : 'sandbox',
               mode: 'live_daraja',
               status: 'PENDING',
+              paid: false,
               createdAt: new Date().toISOString(),
             });
 
             res.json({
               success: true,
               checkoutRequestId: actualCheckoutId,
-              merchantRequestId: stkData.MerchantRequestID,
+              CheckoutRequestID: actualCheckoutId,
+              merchantRequestId: actualMerchantId,
+              MerchantRequestID: actualMerchantId,
               responseCode: stkData.ResponseCode,
               responseDescription: stkData.ResponseDescription,
               customerMessage: stkData.CustomerMessage || `Lipa Na M-PESA STK Push prompt sent to ${cleanPhone}.`,
@@ -1214,27 +1222,30 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
         }
       }
 
-      // Default/Demo/Simulated STK Push
+      // Demo/Simulated STK Push
       const txRecord: MpesaTransactionState = {
-        checkoutRequestId,
-        merchantRequestId,
+        checkoutRequestId: fallbackCheckoutId,
+        merchantRequestId: fallbackMerchantId,
         phoneNumber: cleanPhone,
         amount: Number(amount),
         accountReference,
-        storeName,
-        tillNumber,
+        storeName: 'ROFANI POS',
+        tillNumber: shortcode,
         storeNumber,
-        businessShortCode: storeNumber || tillNumber,
+        businessShortCode: storeNumber || shortcode,
         mode: 'instant_demo',
         status: 'PENDING',
+        paid: false,
         createdAt: new Date().toISOString(),
       };
-      mpesaTxStore.set(checkoutRequestId, txRecord);
+      mpesaTxStore.set(fallbackCheckoutId, txRecord);
 
       res.json({
         success: true,
-        checkoutRequestId,
-        merchantRequestId,
+        checkoutRequestId: fallbackCheckoutId,
+        CheckoutRequestID: fallbackCheckoutId,
+        merchantRequestId: fallbackMerchantId,
+        MerchantRequestID: fallbackMerchantId,
         responseCode: '0',
         responseDescription: 'Success. Request accepted for processing',
         customerMessage: `Success. Lipa Na M-PESA STK Push prompt sent to customer ${cleanPhone}.`,
@@ -1248,220 +1259,310 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
   // Handler for querying transaction status (active query via Safaricom STK Push Query API)
   const handleMpesaStatusQuery = async (req: any, res: any) => {
     try {
-      const checkoutRequestId = req.params?.checkoutRequestId || req.query?.checkoutRequestId || req.body?.checkoutRequestId;
+      const checkoutRequestId = String(
+        req.params?.checkoutRequestId ||
+          req.body?.CheckoutRequestID ||
+          req.body?.checkoutRequestId ||
+          req.query?.CheckoutRequestID ||
+          req.query?.checkoutRequestId ||
+          ''
+      ).trim();
 
       if (!checkoutRequestId) {
-        res.status(400).json({ error: 'checkoutRequestId is required' });
+        res.status(400).json({ error: 'CheckoutRequestID is required' });
         return;
       }
 
       let tx = mpesaTxStore.get(checkoutRequestId);
 
-      // If already resolved to a terminal state (COMPLETED / CANCELLED / FAILED), return immediately
-      if (tx && (tx.status === 'COMPLETED' || tx.status === 'CANCELLED' || tx.status === 'FAILED')) {
-        res.json(tx);
+      // If already resolved via callback or earlier query, return immediately
+      if (tx && (tx.status === 'COMPLETED' || tx.status === 'CANCELLED' || tx.status === 'FAILED' || tx.status === 'TIMEOUT')) {
+        res.json({
+          checkoutRequestId,
+          CheckoutRequestID: checkoutRequestId,
+          paid: tx.status === 'COMPLETED',
+          status: tx.status,
+          ResultCode: tx.resultCode || (tx.status === 'COMPLETED' ? '0' : '1'),
+          ResultDesc: tx.resultDesc || tx.errorMessage || '',
+          resultDesc: tx.resultDesc || tx.errorMessage || '',
+          ...(tx.mpesaReceiptNumber
+            ? { MpesaReceiptNumber: tx.mpesaReceiptNumber, mpesaReceiptNumber: tx.mpesaReceiptNumber }
+            : {}),
+          smsNotification: tx.smsNotification,
+          errorMessage: tx.errorMessage,
+          amount: tx.amount,
+          phoneNumber: tx.phoneNumber,
+        });
         return;
       }
 
-      // Gather Daraja credentials from existing record, POST body, or server env
-      const consumerKey =
-        tx?.consumerKey ||
-        req.body?.consumerKey ||
-        process.env.MPESA_CONSUMER_KEY ||
-        process.env.DARAJA_CONSUMER_KEY;
-
-      const consumerSecret =
-        tx?.consumerSecret ||
-        req.body?.consumerSecret ||
-        process.env.MPESA_CONSUMER_SECRET ||
-        process.env.DARAJA_CONSUMER_SECRET;
-
-      const passkey =
-        tx?.passkey ||
-        req.body?.passkey ||
-        process.env.MPESA_PASSKEY ||
-        process.env.DARAJA_PASSKEY;
-
-      const storeNumber =
-        tx?.storeNumber ||
-        req.query?.storeNumber ||
-        req.body?.storeNumber ||
-        '1365369';
-
-      const tillNumber =
-        tx?.tillNumber ||
-        req.query?.tillNumber ||
-        req.body?.tillNumber ||
-        '1833804';
-
-      const businessShortCode = (tx?.businessShortCode || storeNumber || tillNumber || '1365369').trim();
-      const environment = (tx?.environment || req.query?.environment || req.body?.environment || 'production') as string;
-
-      // Active live query against Safaricom Daraja API
-      if (consumerKey && consumerSecret && passkey && businessShortCode) {
-        try {
-          const queryResult = await querySafaricomDarajaStatus(checkoutRequestId, {
-            businessShortCode,
-            passkey,
-            consumerKey,
-            consumerSecret,
-            environment,
-          });
-
-          // Safaricom ResultCode 0 / "0" = Payment Successful!
-          const resultCode = String(queryResult?.ResultCode ?? '');
-          const responseCode = String(queryResult?.ResponseCode ?? '');
-          const resultDesc = String(queryResult?.ResultDesc || queryResult?.ResponseDescription || queryResult?.errorMessage || '');
-          const lowerDesc = resultDesc.toLowerCase();
-
-          if (resultCode === '0' || (responseCode === '0' && (lowerDesc.includes('success') || lowerDesc.includes('accept') || lowerDesc.includes('complete')))) {
-            const now = new Date();
-            const dateStr = now.toLocaleDateString('en-GB');
-            const timeStr = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-
-            const receipt = tx?.mpesaReceiptNumber || generateReceiptCode();
-            const amountVal = tx?.amount || Number(req.query?.amount || req.body?.amount || 0);
-            const storeNameVal = tx?.storeName || 'ROFANI ELECTRONICS & BOUTIQUE';
-            const sms =
-              tx?.smsNotification ||
-              `${receipt} Confirmed. Ksh ${amountVal.toLocaleString(undefined, { minimumFractionDigits: 2 })} sent to ${storeNameVal.toUpperCase()} (Till ${tillNumber}) on ${dateStr} at ${timeStr}. New M-PESA balance is Ksh ${(amountVal * 3.2 + 1540).toFixed(2)}. Transaction cost, Ksh 0.00.`;
-
-            if (tx) {
-              tx.status = 'COMPLETED';
-              tx.mpesaReceiptNumber = receipt;
-              tx.smsNotification = sms;
-              tx.lastQueriedAt = now.toISOString();
-            } else {
-              tx = {
-                checkoutRequestId,
-                merchantRequestId: queryResult?.MerchantRequestID || `REQ_${Date.now()}`,
-                phoneNumber: '254700000000',
-                amount: amountVal,
-                accountReference: 'POS-SALE',
-                storeName: storeNameVal,
-                tillNumber,
-                status: 'COMPLETED',
-                mpesaReceiptNumber: receipt,
-                smsNotification: sms,
-                createdAt: now.toISOString(),
-                lastQueriedAt: now.toISOString(),
-              };
-              mpesaTxStore.set(checkoutRequestId, tx);
-            }
-
-            res.json({
-              checkoutRequestId,
-              status: 'COMPLETED',
-              mpesaReceiptNumber: receipt,
-              smsNotification: sms,
-              resultDesc: queryResult?.ResultDesc || 'The service request is processed successfully.',
-              amount: tx.amount,
-              phoneNumber: tx.phoneNumber,
-            });
-            return;
-          }
-
-          // In-Progress / Customer Entering PIN (ResultCode 49, "being processed", or 500.001.1001)
-          const isPending =
-            lowerDesc.includes('being processed') ||
-            lowerDesc.includes('in progress') ||
-            lowerDesc.includes('processing') ||
-            lowerDesc.includes('pending') ||
-            lowerDesc.includes('wait') ||
-            resultCode === '49' ||
-            queryResult?.errorCode === '500.001.1001';
-
-          if (isPending) {
-            res.json({
-              checkoutRequestId,
-              status: 'PENDING',
-              message: 'Customer entering PIN on Safaricom M-PESA...',
-              resultDesc: queryResult?.ResultDesc,
-            });
-            return;
-          }
-
-          // ResultCode 1032 = Request cancelled by user
-          if (resultCode === '1032' || lowerDesc.includes('cancel')) {
-            if (tx) tx.status = 'CANCELLED';
-            res.json({
-              checkoutRequestId,
-              status: 'CANCELLED',
-              errorMessage: 'Customer cancelled transaction on phone.',
-              resultDesc: queryResult?.ResultDesc,
-            });
-            return;
-          }
-
-          // ResultCode 1037 = User did not enter PIN (timeout)
-          if (resultCode === '1037' || lowerDesc.includes('timed out') || lowerDesc.includes('timeout')) {
-            if (tx) tx.status = 'TIMEOUT';
-            res.json({
-              checkoutRequestId,
-              status: 'TIMEOUT',
-              errorMessage: 'Customer did not enter PIN in time (M-PESA request timed out).',
-              resultDesc: queryResult?.ResultDesc,
-            });
-            return;
-          }
-
-          // ResultCode 1 = Insufficient balance
-          if (resultCode === '1' || lowerDesc.includes('insufficient')) {
-            if (tx) tx.status = 'FAILED';
-            res.json({
-              checkoutRequestId,
-              status: 'FAILED',
-              errorMessage: 'Customer M-PESA balance is insufficient for this payment.',
-              resultDesc: queryResult?.ResultDesc,
-            });
-            return;
-          }
-
-          // ResultCode 2001 = Invalid PIN
-          if (resultCode === '2001' || lowerDesc.includes('wrong pin') || lowerDesc.includes('invalid pin')) {
-            if (tx) tx.status = 'FAILED';
-            res.json({
-              checkoutRequestId,
-              status: 'FAILED',
-              errorMessage: 'Customer entered an incorrect M-PESA PIN.',
-              resultDesc: queryResult?.ResultDesc,
-            });
-            return;
-          }
-
-          // Confirmed terminal error
-          if (resultCode && resultCode !== '0' && (lowerDesc.includes('fail') || lowerDesc.includes('reject') || lowerDesc.includes('invalid') || lowerDesc.includes('error'))) {
-            if (tx) tx.status = 'FAILED';
-            res.json({
-              checkoutRequestId,
-              status: 'FAILED',
-              errorMessage: queryResult?.ResultDesc || 'M-PESA transaction failed.',
-              resultDesc: queryResult?.ResultDesc,
-            });
-            return;
-          }
-
-          // Still in progress / processing
-          res.json({
-            checkoutRequestId,
-            status: 'PENDING',
-            message: queryResult?.ResponseDescription || queryResult?.errorMessage || 'Waiting for customer PIN entry...',
-          });
-          return;
-        } catch (queryErr: any) {
-          // If query throws (e.g. transient network or "Transaction is being processed"), remain PENDING
-          console.warn('[Safaricom Query Check]:', queryErr.message || queryErr);
-        }
+      if (tx?.mode === 'instant_demo') {
+        res.json({
+          checkoutRequestId,
+          CheckoutRequestID: checkoutRequestId,
+          paid: false,
+          status: 'PENDING',
+          message: 'Awaiting instant demo confirmation...',
+        });
+        return;
       }
 
-      // If no Daraja keys or still pending
-      res.json(
-        tx || {
+      // Gather Daraja credentials strictly from server environment variables
+      const consumerKey = String(
+        process.env.MPESA_CONSUMER_KEY || process.env.DARAJA_CONSUMER_KEY || ''
+      ).trim();
+      const consumerSecret = String(
+        process.env.MPESA_CONSUMER_SECRET || process.env.DARAJA_CONSUMER_SECRET || ''
+      ).trim();
+      const passkey = String(
+        process.env.MPESA_PASSKEY || process.env.DARAJA_PASSKEY || ''
+      ).trim();
+      const tillNumber = String(
+        tx?.tillNumber || process.env.MPESA_SHORTCODE || process.env.MPESA_TILL || ''
+      ).trim();
+      const storeNumber = String(
+        tx?.storeNumber || process.env.MPESA_STORE || process.env.MPESA_STORE_NUMBER || tillNumber
+      ).trim();
+      const shortcodeType = String(process.env.MPESA_SHORTCODE_TYPE || 'till').trim().toLowerCase();
+      const businessShortCode = String(
+        tx?.businessShortCode || (shortcodeType === 'till' && storeNumber ? storeNumber : tillNumber || storeNumber)
+      ).trim();
+      const environment = String(
+        tx?.environment || process.env.MPESA_ENV || 'production'
+      ).trim().toLowerCase();
+
+      if (!consumerKey || !consumerSecret || !passkey || !businessShortCode) {
+        res.json({
           checkoutRequestId,
-          status: 'PENDING',
-          message: 'Waiting for payment confirmation...',
+          CheckoutRequestID: checkoutRequestId,
+          paid: false,
+          status: 'FAILED',
+          ResultCode: 'CONFIG_ERROR',
+          ResultDesc: 'M-Pesa server credentials are not configured.',
+          errorMessage:
+            'M-Pesa server credentials are not configured. Enter the M-Pesa receipt code manually below to complete the sale.',
+        });
+        return;
+      }
+
+      // Active live query against Safaricom Daraja API
+      try {
+        const queryResult = await querySafaricomDarajaStatus(checkoutRequestId, {
+          businessShortCode,
+          passkey,
+          consumerKey,
+          consumerSecret,
+          environment,
+        });
+
+        const hasResultCode =
+          queryResult?.ResultCode !== undefined &&
+          queryResult?.ResultCode !== null &&
+          String(queryResult.ResultCode).trim() !== '';
+        const resultCode = hasResultCode ? String(queryResult.ResultCode).trim() : '';
+        const errorCode = String(queryResult?.errorCode || '').trim();
+        const resultDesc = String(
+          queryResult?.ResultDesc || queryResult?.errorMessage || queryResult?.ResponseDescription || ''
+        ).trim();
+        const lowerDesc = resultDesc.toLowerCase();
+
+        if (resultCode === '0') {
+          const now = new Date();
+          const realReceipt = String(tx?.mpesaReceiptNumber || queryResult?.MpesaReceiptNumber || '').trim();
+          const amountVal = tx?.amount || 0;
+          const storeNameVal = String(tx?.storeName || 'ROFANI POS').toUpperCase();
+          const refLabel = realReceipt || `STK-${checkoutRequestId.slice(-8).toUpperCase()}`;
+          const sms =
+            tx?.smsNotification ||
+            `${refLabel} Confirmed via Safaricom M-PESA.${tillNumber ? ` (Till ${tillNumber})` : ''}`;
+
+          if (tx) {
+            tx.status = 'COMPLETED';
+            tx.paid = true;
+            tx.resultCode = '0';
+            tx.resultDesc = queryResult?.ResultDesc || 'The service request is processed successfully.';
+            if (realReceipt) tx.mpesaReceiptNumber = realReceipt;
+            tx.smsNotification = sms;
+            tx.lastQueriedAt = now.toISOString();
+          } else {
+            tx = {
+              checkoutRequestId,
+              merchantRequestId: queryResult?.MerchantRequestID || `REQ_${Date.now()}`,
+              phoneNumber: '',
+              amount: amountVal,
+              accountReference: 'POS-SALE',
+              storeName: storeNameVal,
+              tillNumber,
+              status: 'COMPLETED',
+              paid: true,
+              resultCode: '0',
+              resultDesc: queryResult?.ResultDesc || 'The service request is processed successfully.',
+              ...(realReceipt ? { mpesaReceiptNumber: realReceipt } : {}),
+              smsNotification: sms,
+              createdAt: now.toISOString(),
+              lastQueriedAt: now.toISOString(),
+            };
+            mpesaTxStore.set(checkoutRequestId, tx);
+          }
+
+          res.json({
+            checkoutRequestId,
+            CheckoutRequestID: checkoutRequestId,
+            paid: true,
+            status: 'COMPLETED',
+            ResultCode: '0',
+            ResultDesc: tx.resultDesc,
+            resultDesc: tx.resultDesc,
+            ...(realReceipt ? { MpesaReceiptNumber: realReceipt, mpesaReceiptNumber: realReceipt } : {}),
+            smsNotification: sms,
+            amount: tx.amount,
+            phoneNumber: tx.phoneNumber,
+          });
+          return;
         }
-      );
+
+        // In-Progress / Customer Entering PIN (49, 4999, 26, missing ResultCode, or 500.001.1001)
+        const isPending =
+          !hasResultCode ||
+          resultCode === '49' ||
+          resultCode === '4999' ||
+          resultCode === '26' ||
+          errorCode === '500.001.1001' ||
+          lowerDesc.includes('being processed') ||
+          lowerDesc.includes('under processing') ||
+          lowerDesc.includes('in progress') ||
+          lowerDesc.includes('pending') ||
+          lowerDesc.includes('wait');
+
+        if (isPending) {
+          res.json({
+            checkoutRequestId,
+            CheckoutRequestID: checkoutRequestId,
+            paid: false,
+            status: 'PENDING',
+            ResultCode: resultCode || errorCode,
+            ResultDesc: resultDesc || 'The transaction is being processed',
+            resultDesc: resultDesc || 'The transaction is being processed',
+            message: 'Waiting for customer to enter PIN on Safaricom M-PESA...',
+          });
+          return;
+        }
+
+        // ResultCode 1032 = Request cancelled by user
+        if (resultCode === '1032' || lowerDesc.includes('cancel')) {
+          if (tx) {
+            tx.status = 'CANCELLED';
+            tx.paid = false;
+            tx.resultCode = resultCode;
+            tx.resultDesc = queryResult?.ResultDesc || resultDesc;
+            tx.errorMessage = 'Customer cancelled transaction on phone.';
+          }
+          res.json({
+            checkoutRequestId,
+            CheckoutRequestID: checkoutRequestId,
+            paid: false,
+            status: 'CANCELLED',
+            ResultCode: resultCode,
+            ResultDesc: queryResult?.ResultDesc || resultDesc,
+            resultDesc: queryResult?.ResultDesc || resultDesc,
+            errorMessage: 'Customer cancelled the M-PESA PIN prompt on their phone.',
+          });
+          return;
+        }
+
+        // ResultCode 1037 = User did not enter PIN (timeout)
+        if (resultCode === '1037' || lowerDesc.includes('timed out') || lowerDesc.includes('timeout')) {
+          if (tx) {
+            tx.status = 'TIMEOUT';
+            tx.paid = false;
+            tx.resultCode = resultCode;
+            tx.resultDesc = queryResult?.ResultDesc || resultDesc;
+            tx.errorMessage = 'Customer did not enter PIN in time (M-PESA request timed out).';
+          }
+          res.json({
+            checkoutRequestId,
+            CheckoutRequestID: checkoutRequestId,
+            paid: false,
+            status: 'TIMEOUT',
+            ResultCode: resultCode,
+            ResultDesc: queryResult?.ResultDesc || resultDesc,
+            resultDesc: queryResult?.ResultDesc || resultDesc,
+            errorMessage: 'Customer did not enter PIN in time (M-PESA request timed out).',
+          });
+          return;
+        }
+
+        // ResultCode 1 = Insufficient balance
+        if (resultCode === '1' || lowerDesc.includes('insufficient')) {
+          if (tx) {
+            tx.status = 'FAILED';
+            tx.paid = false;
+            tx.resultCode = resultCode;
+            tx.resultDesc = queryResult?.ResultDesc || resultDesc;
+          }
+          res.json({
+            checkoutRequestId,
+            CheckoutRequestID: checkoutRequestId,
+            paid: false,
+            status: 'FAILED',
+            ResultCode: resultCode,
+            ResultDesc: queryResult?.ResultDesc || resultDesc,
+            resultDesc: queryResult?.ResultDesc || resultDesc,
+            errorMessage: 'Customer M-PESA balance is insufficient for this payment.',
+          });
+          return;
+        }
+
+        // ResultCode 2001 = Invalid PIN
+        if (resultCode === '2001' || lowerDesc.includes('wrong pin') || lowerDesc.includes('invalid pin') || lowerDesc.includes('initiator')) {
+          if (tx) {
+            tx.status = 'FAILED';
+            tx.paid = false;
+            tx.resultCode = resultCode;
+            tx.resultDesc = queryResult?.ResultDesc || resultDesc;
+          }
+          res.json({
+            checkoutRequestId,
+            CheckoutRequestID: checkoutRequestId,
+            paid: false,
+            status: 'FAILED',
+            ResultCode: resultCode,
+            ResultDesc: queryResult?.ResultDesc || resultDesc,
+            resultDesc: queryResult?.ResultDesc || resultDesc,
+            errorMessage: 'Customer entered an incorrect M-PESA PIN.',
+          });
+          return;
+        }
+
+        // Other non-zero Safaricom error
+        if (tx) {
+          tx.status = 'FAILED';
+          tx.paid = false;
+          tx.resultCode = resultCode;
+          tx.resultDesc = queryResult?.ResultDesc || resultDesc;
+        }
+        res.json({
+          checkoutRequestId,
+          CheckoutRequestID: checkoutRequestId,
+          paid: false,
+          status: 'FAILED',
+          ResultCode: resultCode,
+          ResultDesc: queryResult?.ResultDesc || resultDesc,
+          resultDesc: queryResult?.ResultDesc || resultDesc,
+          errorMessage: queryResult?.ResultDesc || resultDesc || `M-PESA transaction failed (Code ${resultCode}).`,
+        });
+        return;
+      } catch (queryErr: any) {
+        console.warn('[Safaricom Query Check]:', queryErr.message || queryErr);
+      }
+
+      res.json({
+        checkoutRequestId,
+        CheckoutRequestID: checkoutRequestId,
+        paid: false,
+        status: 'PENDING',
+        message: 'Waiting for Safaricom payment confirmation...',
+      });
     } catch (err: any) {
       console.error('Error during M-PESA query:', err);
       res.status(500).json({ error: err.message || 'Internal server error' });
@@ -1473,7 +1574,7 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
   app.get('/api/mpesa/query', handleMpesaStatusQuery);
   app.post('/api/mpesa/query', handleMpesaStatusQuery);
 
-  // Endpoint 3: Simulate Customer PIN Entry
+  // Endpoint 3: Simulate Customer PIN Entry (Demo mode only)
   app.post('/api/mpesa/simulate-pin', (req, res) => {
     const { checkoutRequestId, action = 'CONFIRM' } = req.body;
     let tx = mpesaTxStore.get(checkoutRequestId);
@@ -1485,8 +1586,8 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
         phoneNumber: '254712345678',
         amount: 1000,
         accountReference: 'POS-SALE',
-        storeName: 'ROFANI ELECTRONICS & BOUTIQUE',
-        tillNumber: '174379',
+        storeName: 'ROFANI POS',
+        tillNumber: '',
         status: 'PENDING',
         createdAt: new Date().toISOString(),
       };
@@ -1495,7 +1596,8 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
 
     if (action === 'CANCEL') {
       tx.status = 'CANCELLED';
-      res.json({ success: false, status: 'CANCELLED', message: 'Transaction cancelled by customer' });
+      tx.paid = false;
+      res.json({ success: false, paid: false, status: 'CANCELLED', message: 'Transaction cancelled by customer' });
       return;
     }
 
@@ -1505,12 +1607,16 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
     const timeStr = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
 
     tx.status = 'COMPLETED';
+    tx.paid = true;
+    tx.resultCode = '0';
     tx.mpesaReceiptNumber = receipt;
-    tx.smsNotification = `${receipt} Confirmed. Ksh ${tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })} sent to ${tx.storeName.toUpperCase()} (Till ${tx.tillNumber}) on ${dateStr} at ${timeStr}. New M-PESA balance is Ksh ${(tx.amount * 3.2 + 1540).toFixed(2)}. Transaction cost, Ksh 0.00.`;
+    tx.smsNotification = `${receipt} Confirmed. Ksh ${tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })} sent to ${tx.storeName.toUpperCase()} on ${dateStr} at ${timeStr}.`;
 
     res.json({
       success: true,
+      paid: true,
       status: 'COMPLETED',
+      MpesaReceiptNumber: receipt,
       mpesaReceiptNumber: receipt,
       smsNotification: tx.smsNotification,
     });
@@ -1521,18 +1627,64 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
     try {
       const callbackData = req.body?.Body?.stkCallback;
       if (callbackData) {
-        const checkoutRequestId = callbackData.CheckoutRequestID;
-        const resultCode = callbackData.ResultCode;
-        const tx = mpesaTxStore.get(checkoutRequestId);
+        const checkoutRequestId = String(callbackData.CheckoutRequestID || '').trim();
+        const resultCode = String(callbackData.ResultCode ?? '').trim();
+        const resultDesc = String(callbackData.ResultDesc || '').trim();
+        const metaItems: Array<{ Name?: string; Value?: any }> = callbackData.CallbackMetadata?.Item || [];
+        const receiptItem = metaItems.find((item) => item.Name === 'MpesaReceiptNumber');
+        const amountItem = metaItems.find((item) => item.Name === 'Amount');
+        const phoneItem = metaItems.find((item) => item.Name === 'PhoneNumber');
+        const receiptNumber = receiptItem?.Value ? String(receiptItem.Value).trim() : '';
 
-        if (tx) {
-          if (resultCode === 0) {
-            const metaItems = callbackData.CallbackMetadata?.Item || [];
-            const receiptItem = metaItems.find((item: any) => item.Name === 'MpesaReceiptNumber');
-            tx.status = 'COMPLETED';
-            tx.mpesaReceiptNumber = receiptItem ? receiptItem.Value : generateReceiptCode();
+        if (checkoutRequestId) {
+          const existingTx = mpesaTxStore.get(checkoutRequestId);
+          const fallbackTill = String(process.env.MPESA_SHORTCODE || process.env.MPESA_TILL || '').trim();
+          if (resultCode === '0') {
+            const amountVal = Number(amountItem?.Value ?? existingTx?.amount ?? 0);
+            const phoneVal = String(phoneItem?.Value ?? existingTx?.phoneNumber ?? '');
+            mpesaTxStore.set(checkoutRequestId, {
+              ...(existingTx || {
+                checkoutRequestId,
+                merchantRequestId: String(callbackData.MerchantRequestID || ''),
+                phoneNumber: phoneVal,
+                amount: amountVal,
+                accountReference: 'POS-SALE',
+                storeName: 'ROFANI POS',
+                tillNumber: fallbackTill,
+                createdAt: new Date().toISOString(),
+              }),
+              phoneNumber: phoneVal || existingTx?.phoneNumber || '',
+              amount: amountVal || existingTx?.amount || 0,
+              tillNumber: existingTx?.tillNumber || fallbackTill,
+              status: 'COMPLETED',
+              paid: true,
+              resultCode: '0',
+              resultDesc: resultDesc || 'Payment confirmed.',
+              ...(receiptNumber ? { mpesaReceiptNumber: receiptNumber } : {}),
+              lastQueriedAt: new Date().toISOString(),
+            });
           } else {
-            tx.status = 'FAILED';
+            const status =
+              resultCode === '1032' ? 'CANCELLED' : resultCode === '1037' ? 'TIMEOUT' : 'FAILED';
+            mpesaTxStore.set(checkoutRequestId, {
+              ...(existingTx || {
+                checkoutRequestId,
+                merchantRequestId: String(callbackData.MerchantRequestID || ''),
+                phoneNumber: '',
+                amount: 0,
+                accountReference: 'POS-SALE',
+                storeName: 'ROFANI POS',
+                tillNumber: fallbackTill,
+                createdAt: new Date().toISOString(),
+              }),
+              tillNumber: existingTx?.tillNumber || fallbackTill,
+              status,
+              paid: false,
+              resultCode,
+              resultDesc,
+              errorMessage: resultDesc || 'M-PESA transaction failed.',
+              lastQueriedAt: new Date().toISOString(),
+            });
           }
         }
       }

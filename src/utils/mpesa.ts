@@ -4,13 +4,10 @@ import { saveMpesaConfigToCloud } from '../lib/cloudSync';
 import { getActiveTenantStoreId, OWNER_PRIMARY_STORE_ID } from './tenantScope';
 
 export interface MpesaConfig {
-  shortcode: string; // Till or Paybill number e.g. "1833804"
-  storeNumber?: string; // Store / Head Office Number from Safaricom (if different from Till)
+  shortcode: string; // Optional display label for Till or Paybill
+  storeNumber?: string; // Optional display label for Store / HO Number
   shortcodeType: 'till' | 'paybill';
   storeDisplayName: string;
-  passkey?: string;
-  consumerKey?: string;
-  consumerSecret?: string;
   environment: 'sandbox' | 'production';
   mode: 'instant_demo' | 'live_daraja';
   autoSimulatePinDelaySeconds?: number;
@@ -22,11 +19,13 @@ export interface StkPushRequest {
   accountReference?: string; // e.g. Order # or POS-INV
   transactionDesc?: string;
   storeName?: string;
+  storeId?: string;
 }
 
 export interface StkPushResponse {
   success: boolean;
   checkoutRequestId: string;
+  CheckoutRequestID?: string;
   merchantRequestId: string;
   responseCode: string;
   responseDescription: string;
@@ -36,7 +35,12 @@ export interface StkPushResponse {
 
 export interface StkStatusResponse {
   checkoutRequestId: string;
+  CheckoutRequestID?: string;
+  paid?: boolean;
   status: 'PENDING' | 'COMPLETED' | 'CANCELLED' | 'FAILED' | 'TIMEOUT';
+  ResultCode?: string;
+  ResultDesc?: string;
+  MpesaReceiptNumber?: string;
   mpesaReceiptNumber?: string;
   amount?: number;
   phoneNumber?: string;
@@ -49,18 +53,13 @@ export interface StkStatusResponse {
 
 const STORAGE_KEY = 'rofani_pos_mpesa_config';
 
-const env = (import.meta as any)?.env || {};
-
 export const DEFAULT_MPESA_CONFIG: MpesaConfig = {
-  shortcode: env.VITE_MPESA_SHORTCODE || env.VITE_MPESA_TILL || '1833804',
-  storeNumber: env.VITE_MPESA_STORE_NUMBER || '1365369',
-  shortcodeType: (env.VITE_MPESA_SHORTCODE_TYPE as any) || 'till',
-  storeDisplayName: env.VITE_STORE_NAME || 'Rofani POS',
-  passkey: '',
-  consumerKey: '',
-  consumerSecret: '',
-  environment: (env.VITE_MPESA_ENV as any) || 'production',
-  mode: (env.VITE_MPESA_MODE as any) || 'live_daraja',
+  shortcode: '',
+  storeNumber: '',
+  shortcodeType: 'till',
+  storeDisplayName: 'Rofani POS',
+  environment: 'production',
+  mode: 'live_daraja',
   autoSimulatePinDelaySeconds: 4,
 };
 
@@ -69,8 +68,6 @@ export const DEFAULT_MPESA_CONFIG: MpesaConfig = {
  */
 export const PLATFORM_SUBSCRIPTION_MPESA_CONFIG: MpesaConfig = {
   ...DEFAULT_MPESA_CONFIG,
-  shortcode: env.VITE_MPESA_SHORTCODE || env.VITE_MPESA_TILL || '1833804',
-  storeNumber: env.VITE_MPESA_STORE_NUMBER || '1365369',
   shortcodeType: 'till',
   storeDisplayName: 'Rofani POS',
 };
@@ -83,9 +80,6 @@ export const loadMpesaConfig = (): MpesaConfig => {
       storeNumber: '',
       shortcodeType: 'till',
       storeDisplayName: 'MY STORE POS',
-      passkey: DEFAULT_MPESA_CONFIG.passkey,
-      consumerKey: DEFAULT_MPESA_CONFIG.consumerKey,
-      consumerSecret: DEFAULT_MPESA_CONFIG.consumerSecret,
       environment: 'production',
       mode: 'live_daraja',
       autoSimulatePinDelaySeconds: 4,
@@ -94,25 +88,29 @@ export const loadMpesaConfig = (): MpesaConfig => {
     return {
       ...emptyMerchantDefault,
       ...saved,
-      consumerKey: saved.consumerKey || DEFAULT_MPESA_CONFIG.consumerKey,
-      consumerSecret: saved.consumerSecret || DEFAULT_MPESA_CONFIG.consumerSecret,
-      passkey: saved.passkey || DEFAULT_MPESA_CONFIG.passkey,
     };
   }
 
   const saved = safeGetJSON<MpesaConfig>(STORAGE_KEY, DEFAULT_MPESA_CONFIG);
   return {
+    ...DEFAULT_MPESA_CONFIG,
     ...saved,
-    consumerKey: saved.consumerKey || DEFAULT_MPESA_CONFIG.consumerKey,
-    consumerSecret: saved.consumerSecret || DEFAULT_MPESA_CONFIG.consumerSecret,
-    passkey: saved.passkey || DEFAULT_MPESA_CONFIG.passkey,
     shortcode: saved.shortcode || DEFAULT_MPESA_CONFIG.shortcode,
   };
 };
 
 export const saveMpesaConfig = (config: MpesaConfig): void => {
-  safeSetJSON(STORAGE_KEY, config);
-  saveMpesaConfigToCloud(config).catch((err) => {
+  const sanitized: MpesaConfig = {
+    shortcode: config.shortcode || '',
+    storeNumber: config.storeNumber || '',
+    shortcodeType: config.shortcodeType || 'till',
+    storeDisplayName: config.storeDisplayName || 'Rofani POS',
+    environment: config.environment || 'production',
+    mode: config.mode || 'live_daraja',
+    autoSimulatePinDelaySeconds: config.autoSimulatePinDelaySeconds ?? 4,
+  };
+  safeSetJSON(STORAGE_KEY, sanitized);
+  saveMpesaConfigToCloud(sanitized).catch((err) => {
     console.warn('[M-PESA Cloud Sync Notice] Could not save config to cloud:', err);
   });
 };
@@ -155,16 +153,13 @@ export const normalizeKenyanPhone = (rawPhone: string): { normalized: string; is
 };
 
 /**
- * Generate authentic-looking M-PESA Receipt code (e.g. QHK78M32KL)
+ * Generate authentic-looking M-PESA Receipt code (e.g. QHK78M32KL) for demo mode
  */
 export const generateMpesaReceiptCode = (): string => {
-  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const alphanumeric = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  
-  // Usually starts with Q, R, S, T, or U in recent years
   const prefixYears = ['Q', 'R', 'S', 'T'];
   const startChar = prefixYears[Math.floor(Math.random() * prefixYears.length)];
-  
+
   let code = startChar;
   for (let i = 0; i < 9; i++) {
     code += alphanumeric.charAt(Math.floor(Math.random() * alphanumeric.length));
@@ -173,20 +168,19 @@ export const generateMpesaReceiptCode = (): string => {
 };
 
 /**
- * Formats a realistic Safaricom M-PESA SMS text message
+ * Formats a Safaricom M-PESA confirmation message
  */
 export const formatMpesaConfirmationSms = (
   receiptCode: string,
   amount: number,
   storeName: string,
-  tillOrPaybill: string,
-  balance: number = 18450.0
+  tillOrPaybill: string
 ): string => {
   const now = new Date();
   const dateStr = now.toLocaleDateString('en-GB'); // DD/MM/YYYY
   const timeStr = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-  
-  return `${receiptCode} Confirmed. Ksh ${Number(amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} sent to ${storeName.toUpperCase()} ${tillOrPaybill ? `(Till ${tillOrPaybill})` : ''} on ${dateStr} at ${timeStr}. New M-PESA balance is Ksh ${Number(balance || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Transaction cost, Ksh 0.00.`;
+
+  return `${receiptCode} Confirmed via Safaricom M-PESA. Ksh ${Number(amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} sent to ${storeName.toUpperCase()} ${tillOrPaybill ? `(Till ${tillOrPaybill})` : ''} on ${dateStr} at ${timeStr}.`;
 };
 
 /**
@@ -197,84 +191,91 @@ export const requestMpesaStkPush = async (
   config: MpesaConfig = loadMpesaConfig()
 ): Promise<StkPushResponse> => {
   const { normalized, isValid, displayFormatted } = normalizeKenyanPhone(request.phoneNumber);
-  
+
   if (!isValid) {
     throw new Error(`Invalid Kenyan phone number (${request.phoneNumber}). Please enter a valid Safaricom/Airtel number like 0712345678 or 0110123456.`);
   }
 
-  const checkoutRequestId = `ws_CO_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
-  const merchantRequestId = `REQ_${Date.now()}`;
+  const fallbackCheckoutId = `ws_CO_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+  const fallbackMerchantId = `REQ_${Date.now()}`;
 
-  // Try backend proxy if available
-  try {
-    const res = await fetch('/api/mpesa/stkpush', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        phoneNumber: normalized,
-        amount: request.amount,
-        accountReference: request.accountReference || 'POS-SALE',
-        transactionDesc: request.transactionDesc || `Payment to ${config.storeDisplayName}`,
-        storeName: config.storeDisplayName,
-        tillNumber: config.shortcode,
-        storeNumber: config.storeNumber || config.shortcode,
-        shortcodeType: config.shortcodeType,
-        ...(config.consumerKey?.trim() ? { consumerKey: config.consumerKey.trim() } : {}),
-        ...(config.consumerSecret?.trim() ? { consumerSecret: config.consumerSecret.trim() } : {}),
-        ...(config.passkey?.trim() ? { passkey: config.passkey.trim() } : {}),
-        checkoutRequestId,
-        merchantRequestId,
-        mode: config.mode,
-        environment: config.environment || 'production',
-      }),
-    });
-
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok) {
-      if (contentType.includes('application/json')) {
-        const data = await res.json();
-        return {
-          ...data,
-          formattedPhone: displayFormatted,
-        };
-      }
-    } else {
-      let errorMsg = `Server error (${res.status})`;
-      if (contentType.includes('application/json')) {
-        const errData = await res.json();
-        errorMsg = errData.error || errData.responseDescription || errData.message || errorMsg;
-      }
-      throw new Error(errorMsg);
-    }
-  } catch (err: any) {
-    if (config.mode === 'live_daraja' || (config.consumerKey && config.consumerSecret)) {
-      throw err;
-    }
-    console.warn('Backend STK push call failed, falling back to local simulator:', err);
+  // Instant Demo / Staff Training stays strictly local without calling Daraja APIs
+  if (config.mode === 'instant_demo') {
+    return {
+      success: true,
+      checkoutRequestId: fallbackCheckoutId,
+      CheckoutRequestID: fallbackCheckoutId,
+      merchantRequestId: fallbackMerchantId,
+      responseCode: '0',
+      responseDescription: 'Success. Request accepted for processing',
+      customerMessage: `Success. Lipa Na M-PESA prompt dispatched to customer mobile (${displayFormatted}).`,
+      formattedPhone: displayFormatted,
+    };
   }
 
-  // Client-side fallback for instant demo mode
-  return {
-    success: true,
-    checkoutRequestId,
-    merchantRequestId,
-    responseCode: '0',
-    responseDescription: 'Success. Request accepted for processing',
-    customerMessage: `Success. Lipa Na M-PESA prompt dispatched to customer mobile (${displayFormatted}).`,
-    formattedPhone: displayFormatted,
-  };
+  const res = await fetch('/api/mpesa/stkpush', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      phone: normalized,
+      amount: request.amount,
+      accountReference: request.accountReference || 'POS-SALE',
+      storeId: request.storeId || getActiveTenantStoreId(),
+    }),
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  if (res.ok) {
+    if (contentType.includes('application/json')) {
+      const data = await res.json();
+      const resolvedCheckoutId = data.checkoutRequestId || data.CheckoutRequestID || fallbackCheckoutId;
+      return {
+        ...data,
+        checkoutRequestId: resolvedCheckoutId,
+        CheckoutRequestID: resolvedCheckoutId,
+        formattedPhone: displayFormatted,
+      };
+    }
+    return {
+      success: true,
+      checkoutRequestId: fallbackCheckoutId,
+      CheckoutRequestID: fallbackCheckoutId,
+      merchantRequestId: fallbackMerchantId,
+      responseCode: '0',
+      responseDescription: 'Success. Request accepted for processing',
+      customerMessage: `Lipa Na M-PESA prompt sent to ${displayFormatted}.`,
+      formattedPhone: displayFormatted,
+    };
+  }
+
+  let errorMsg = `Server error (${res.status})`;
+  if (contentType.includes('application/json')) {
+    const errData = await res.json();
+    errorMsg = errData.error || errData.responseDescription || errData.message || errorMsg;
+  }
+  throw new Error(errorMsg);
 };
 
 /**
- * Query STK Push status
+ * Query STK Push status directly from Daraja via /api/mpesa/query
  */
 export const queryMpesaStkStatus = async (
   checkoutRequestId: string,
   config?: MpesaConfig,
-  amount?: number
+  _amount?: number
 ): Promise<StkStatusResponse | null> => {
   if (!checkoutRequestId) return null;
   const currentConfig = config || loadMpesaConfig();
+
+  if (currentConfig.mode === 'instant_demo') {
+    return {
+      checkoutRequestId,
+      CheckoutRequestID: checkoutRequestId,
+      paid: false,
+      status: 'PENDING',
+      message: 'Awaiting instant demo confirmation...',
+    };
+  }
 
   try {
     const res = await fetch('/api/mpesa/query', {
@@ -282,20 +283,26 @@ export const queryMpesaStkStatus = async (
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         checkoutRequestId,
-        ...(currentConfig.consumerKey?.trim() ? { consumerKey: currentConfig.consumerKey.trim() } : {}),
-        ...(currentConfig.consumerSecret?.trim() ? { consumerSecret: currentConfig.consumerSecret.trim() } : {}),
-        ...(currentConfig.passkey?.trim() ? { passkey: currentConfig.passkey.trim() } : {}),
-        storeNumber: currentConfig.storeNumber || currentConfig.shortcode || '1365369',
-        tillNumber: currentConfig.shortcode || '1833804',
-        shortcodeType: currentConfig.shortcodeType || 'till',
-        environment: currentConfig.environment || 'production',
-        mode: currentConfig.mode || 'live_daraja',
-        amount: amount ? String(amount) : '',
       }),
     });
     if (res.ok) {
       const data = await res.json();
-      return data;
+      const isPaid = Boolean(
+        data?.paid === true ||
+          String(data?.ResultCode ?? '') === '0' ||
+          data?.status === 'COMPLETED'
+      );
+      const receipt = String(data?.MpesaReceiptNumber || data?.mpesaReceiptNumber || '').trim();
+      return {
+        ...data,
+        checkoutRequestId: data?.checkoutRequestId || data?.CheckoutRequestID || checkoutRequestId,
+        CheckoutRequestID: data?.CheckoutRequestID || data?.checkoutRequestId || checkoutRequestId,
+        paid: isPaid,
+        status: isPaid ? 'COMPLETED' : (data?.status || 'PENDING'),
+        ...(receipt ? { MpesaReceiptNumber: receipt, mpesaReceiptNumber: receipt } : {}),
+        ResultDesc: data?.ResultDesc || data?.resultDesc || '',
+        resultDesc: data?.resultDesc || data?.ResultDesc || '',
+      };
     }
   } catch (err) {
     console.warn('Query STK status error:', err);

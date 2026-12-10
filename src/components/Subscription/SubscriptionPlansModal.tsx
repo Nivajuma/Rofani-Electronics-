@@ -228,8 +228,7 @@ export const SubscriptionPlansModal: React.FC<SubscriptionPlansModalProps> = ({
           accountReference: isExtraBranch
             ? `BR-${selectedPlan.toUpperCase()}`
             : `SAAS-${selectedPlan.toUpperCase()}`,
-          transactionDesc: `Rofani POS ${plan.name}`,
-          storeName: 'Rofani POS',
+          storeId,
         },
         PLATFORM_SUBSCRIPTION_MPESA_CONFIG
       );
@@ -251,9 +250,12 @@ export const SubscriptionPlansModal: React.FC<SubscriptionPlansModalProps> = ({
             plan.price
           );
 
-          if (status?.status === 'COMPLETED') {
+          if (status?.paid === true || status?.status === 'COMPLETED' || String(status?.ResultCode ?? '') === '0') {
             stopPolling();
-            const receiptCode = status.mpesaReceiptNumber || `STK${Date.now().toString().slice(-7)}`;
+            const receiptCode =
+              status.MpesaReceiptNumber ||
+              status.mpesaReceiptNumber ||
+              `STK-${stkRes.checkoutRequestId.slice(-8).toUpperCase()}`;
             const updated = await activateStoreSubscription(storeId, {
               planType: selectedPlan,
               durationDays: plan.durationDays,
@@ -280,6 +282,7 @@ export const SubscriptionPlansModal: React.FC<SubscriptionPlansModalProps> = ({
             setStkStatusMessage(null);
             setPaymentError(
               status?.errorMessage ||
+                status?.ResultDesc ||
                 status?.resultDesc ||
                 'M-Pesa payment was cancelled or failed. You can retry or enter your M-Pesa receipt code below.'
             );
@@ -298,7 +301,7 @@ export const SubscriptionPlansModal: React.FC<SubscriptionPlansModalProps> = ({
             setStkStatusMessage(null);
           }
         }
-      }, 2500);
+      }, 4000);
     } catch (err: any) {
       setIsSendingStk(false);
       setStkStatusMessage(null);

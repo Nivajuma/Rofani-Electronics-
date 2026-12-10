@@ -20,176 +20,147 @@ export default async function handler(req: any, res: any) {
 
   try {
     const {
+      phone,
       phoneNumber,
       amount,
       accountReference = 'POS-SALE',
-      transactionDesc = 'Store Purchase',
-      storeName = 'ROFANI ELECTRONICS & BOUTIQUE',
-      tillNumber = '1833804',
-      shortcodeType = 'till',
-      consumerKey: clientConsumerKey,
-      consumerSecret: clientConsumerSecret,
-      passkey: clientPasskey,
-      checkoutRequestId: clientReqId,
-      mode = 'live_daraja',
-      environment = 'production',
+      storeId = '',
     } = req.body || {};
 
-    if (!phoneNumber || !amount) {
-      res.status(400).json({ error: 'phoneNumber and amount are required' });
+    const rawPhone = phone || phoneNumber;
+    if (!rawPhone || !amount) {
+      res.status(400).json({ error: 'phone and amount are required' });
       return;
     }
 
     // Normalize phone number to 254...
-    let cleanPhone = String(phoneNumber).replace(/[\s\-\(\)\+]/g, '');
+    let cleanPhone = String(rawPhone).replace(/[\s\-\(\)\+]/g, '');
     if (cleanPhone.startsWith('0')) {
       cleanPhone = '254' + cleanPhone.slice(1);
     } else if (cleanPhone.startsWith('7') || cleanPhone.startsWith('1')) {
       cleanPhone = '254' + cleanPhone;
     }
 
-    const checkoutRequestId = clientReqId || `ws_CO_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
-    const merchantRequestId = `REQ_${Date.now()}`;
+    // Server-only Daraja configuration
+    const consumerKey = String(
+      process.env.MPESA_CONSUMER_KEY || process.env.DARAJA_CONSUMER_KEY || ''
+    ).trim();
+    const consumerSecret = String(
+      process.env.MPESA_CONSUMER_SECRET || process.env.DARAJA_CONSUMER_SECRET || ''
+    ).trim();
+    const passkey = String(
+      process.env.MPESA_PASSKEY || process.env.DARAJA_PASSKEY || ''
+    ).trim();
+    const shortcode = String(
+      process.env.MPESA_SHORTCODE || process.env.MPESA_TILL || ''
+    ).trim();
+    const businessShortCode = String(
+      process.env.MPESA_STORE || process.env.MPESA_STORE_NUMBER || shortcode
+    ).trim();
+    const environment = String(process.env.MPESA_ENV || 'production').trim().toLowerCase();
+    const callBackURL = String(
+      process.env.MPESA_CALLBACK_URL || 'https://rofani-electronics.vercel.app/api/mpesa/callback'
+    ).trim();
+    const shortcodeType = String(process.env.MPESA_SHORTCODE_TYPE || 'till').trim().toLowerCase();
 
-    // Read keys from request body OR server environment variables
-    const consumerKey =
-      clientConsumerKey ||
-      process.env.MPESA_CONSUMER_KEY ||
-      process.env.DARAJA_CONSUMER_KEY;
-
-    const consumerSecret =
-      clientConsumerSecret ||
-      process.env.MPESA_CONSUMER_SECRET ||
-      process.env.DARAJA_CONSUMER_SECRET;
-
-    const passkey =
-      clientPasskey ||
-      process.env.MPESA_PASSKEY ||
-      process.env.DARAJA_PASSKEY;
-
-    const shortcode =
-      tillNumber ||
-      process.env.MPESA_SHORTCODE ||
-      '1833804';
-
-    // If live Daraja mode and keys are supplied, call Safaricom Daraja API
-    if (consumerKey && consumerSecret) {
-      if (!passkey) {
-        res.status(400).json({
-          success: false,
-          error: 'Missing Daraja Passkey. Configure MPESA_PASSKEY in Vercel Environment Variables or M-PESA settings.',
-        });
-        return;
-      }
-      try {
-        const isProd = environment === 'production' || !consumerKey.toLowerCase().includes('sandbox');
-        const baseUrl = isProd ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
-
-        // 1. Get OAuth Bearer Token from Safaricom
-        const authBuffer = Buffer.from(`${consumerKey.trim()}:${consumerSecret.trim()}`).toString('base64');
-        const tokenRes = await fetch(`${baseUrl}/oauth/v1/generate?grant_type=client_credentials`, {
-          headers: { Authorization: `Basic ${authBuffer}` },
-        });
-
-        if (!tokenRes.ok) {
-          const errText = await tokenRes.text();
-          console.error('[Daraja OAuth Error]:', errText);
-          res.status(401).json({
-            success: false,
-            error: 'Safaricom Daraja Authentication Failed. Please check your Consumer Key and Consumer Secret.',
-            details: errText,
-          });
-          return;
-        }
-
-        const tokenData = (await tokenRes.json()) as any;
-        const accessToken = tokenData.access_token;
-
-        // 2. Compute Timestamp & Base64 Password
-        const timestamp = new Date()
-          .toISOString()
-          .replace(/[^0-9]/g, '')
-          .slice(0, 14); // YYYYMMDDHHmmss
-
-        const storeNumber = req.body.storeNumber || shortcode;
-        const businessShortCode = (shortcodeType === 'till' && storeNumber ? storeNumber : shortcode).trim();
-        const effectivePasskey = passkey.trim();
-        const password = Buffer.from(`${businessShortCode}${effectivePasskey}${timestamp}`).toString('base64');
-
-        // Callback URL (Safaricom requirement: Must be a public, valid HTTPS URL)
-        let host = ((req.headers['x-forwarded-host'] || req.headers.host || '') as string).split(',')[0].trim();
-        if (!host || host.includes('localhost') || host.includes('127.0.0.1')) {
-          host = 'ais-pre-agpwmbkm7pzkfhwvkrsqrv-987405654779.europe-west2.run.app';
-        }
-        const callBackURL = `https://${host}/api/mpesa/callback`;
-
-        // 3. Dispatch STK Push processrequest
-        const transactionType = shortcodeType === 'paybill' ? 'CustomerPayBillOnline' : 'CustomerBuyGoodsOnline';
-
-        const stkPayload = {
-          BusinessShortCode: businessShortCode,
-          Password: password,
-          Timestamp: timestamp,
-          TransactionType: transactionType,
-          Amount: Math.round(Number(amount)),
-          PartyA: cleanPhone,
-          PartyB: shortcode.trim(),
-          PhoneNumber: cleanPhone,
-          CallBackURL: callBackURL,
-          AccountReference: (accountReference || 'ROFANI').slice(0, 12),
-          TransactionDesc: (transactionDesc || `Purchase at ${storeName}`).slice(0, 13),
-        };
-
-        const stkRes = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(stkPayload),
-        });
-
-        const stkData = (await stkRes.json()) as any;
-
-        if (stkRes.ok && stkData.ResponseCode === '0') {
-          res.status(200).json({
-            success: true,
-            checkoutRequestId: stkData.CheckoutRequestID || checkoutRequestId,
-            merchantRequestId: stkData.MerchantRequestID || merchantRequestId,
-            responseCode: stkData.ResponseCode,
-            responseDescription: stkData.ResponseDescription,
-            customerMessage: stkData.CustomerMessage || `Lipa Na M-PESA STK Push prompt sent to ${cleanPhone}.`,
-          });
-          return;
-        } else {
-          console.warn('[Safaricom STK Response Error]:', stkData);
-          res.status(400).json({
-            success: false,
-            error: stkData.errorMessage || stkData.ResponseDescription || 'Safaricom STK Push rejected.',
-            responseCode: stkData.ResponseCode,
-            responseDescription: stkData.ResponseDescription,
-            details: stkData,
-          });
-          return;
-        }
-      } catch (darajaErr: any) {
-        console.error('[Daraja Request Exception]:', darajaErr);
-        res.status(500).json({
-          success: false,
-          error: `Failed to contact Safaricom Daraja: ${darajaErr.message || darajaErr}`,
-        });
-        return;
-      }
+    if (!consumerKey || !consumerSecret || !passkey || !shortcode || !businessShortCode) {
+      res.status(400).json({
+        success: false,
+        error: 'M-Pesa server credentials are not configured yet. Please use manual M-Pesa code confirmation or configure server environment variables.',
+      });
+      return;
     }
 
-    // Fallback: If in demo mode or keys not supplied yet
-    res.status(200).json({
-      success: true,
-      checkoutRequestId,
-      merchantRequestId,
-      responseCode: '0',
-      responseDescription: 'Success. Request accepted for processing',
-      customerMessage: `Success. Lipa Na M-PESA prompt dispatched to customer mobile ${cleanPhone}.`,
+    const isProd =
+      environment === 'production' ||
+      (environment !== 'sandbox' && !consumerKey.toLowerCase().includes('sandbox'));
+    const baseUrl = isProd ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
+
+    // 1. Get OAuth Bearer Token from Safaricom
+    const authBuffer = Buffer.from(`${consumerKey}:${consumerSecret}`).toString('base64');
+    const tokenRes = await fetch(`${baseUrl}/oauth/v1/generate?grant_type=client_credentials`, {
+      headers: { Authorization: `Basic ${authBuffer}` },
+    });
+
+    if (!tokenRes.ok) {
+      const errText = await tokenRes.text();
+      console.error('[Daraja OAuth Error]:', tokenRes.status);
+      res.status(401).json({
+        success: false,
+        error: 'Safaricom Daraja authentication failed. Please verify your server Daraja credentials.',
+        details: errText,
+      });
+      return;
+    }
+
+    const tokenData = (await tokenRes.json()) as any;
+    const accessToken = tokenData.access_token;
+
+    // 2. Compute EAT (UTC+3) Timestamp & Base64 Password
+    const eatNow = new Date(Date.now() + 3 * 60 * 60 * 1000);
+    const timestamp = eatNow
+      .toISOString()
+      .replace(/[^0-9]/g, '')
+      .slice(0, 14); // YYYYMMDDHHmmss
+
+    const password = Buffer.from(`${businessShortCode}${passkey}${timestamp}`).toString('base64');
+
+    // 3. Dispatch STK Push processrequest
+    const transactionType =
+      shortcodeType === 'paybill' ? 'CustomerPayBillOnline' : 'CustomerBuyGoodsOnline';
+
+    const sanitizedRef = String(accountReference || 'ROFANI')
+      .replace(/[^a-zA-Z0-9\-]/g, '')
+      .slice(0, 12) || 'ROFANI';
+
+    const stkPayload = {
+      BusinessShortCode: businessShortCode,
+      Password: password,
+      Timestamp: timestamp,
+      TransactionType: transactionType,
+      Amount: Math.round(Number(amount)),
+      PartyA: cleanPhone,
+      PartyB: shortcode,
+      PhoneNumber: cleanPhone,
+      CallBackURL: callBackURL,
+      AccountReference: sanitizedRef,
+      TransactionDesc: storeId ? `POS ${String(storeId).slice(0, 9)}` : 'POS Purchase',
+    };
+
+    const stkRes = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(stkPayload),
+    });
+
+    const stkData = (await stkRes.json()) as any;
+
+    if (stkRes.ok && stkData.ResponseCode === '0') {
+      const actualCheckoutId = stkData.CheckoutRequestID;
+      const actualMerchantId = stkData.MerchantRequestID;
+      res.status(200).json({
+        success: true,
+        checkoutRequestId: actualCheckoutId,
+        CheckoutRequestID: actualCheckoutId,
+        merchantRequestId: actualMerchantId,
+        MerchantRequestID: actualMerchantId,
+        responseCode: stkData.ResponseCode,
+        responseDescription: stkData.ResponseDescription,
+        customerMessage: stkData.CustomerMessage || `Lipa Na M-PESA STK Push prompt sent to ${cleanPhone}.`,
+      });
+      return;
+    }
+
+    console.warn('[Safaricom STK Response Error]:', stkData);
+    res.status(400).json({
+      success: false,
+      error: stkData.errorMessage || stkData.ResponseDescription || 'Safaricom STK Push rejected.',
+      responseCode: stkData.ResponseCode,
+      responseDescription: stkData.ResponseDescription,
+      details: stkData,
     });
   } catch (err: any) {
     console.error('[STK Push Handler Error]:', err);

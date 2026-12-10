@@ -28,6 +28,7 @@ import {
   MpesaConfig
 } from '../../utils/mpesa';
 import { useCurrency } from '../../utils/currency';
+import { getActiveTenantStoreId } from '../../utils/tenantScope';
 
 interface MpesaPromptModalProps {
   isOpen: boolean;
@@ -36,6 +37,7 @@ interface MpesaPromptModalProps {
   initialPhone?: string;
   customerName?: string;
   accountReference?: string;
+  storeId?: string;
   onPaymentSuccess: (receiptCode: string, phone: string, amount: number, smsNotification?: string) => void;
   onAutoFinalizeSale?: (receiptCode: string, phone: string) => void;
 }
@@ -49,6 +51,7 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
   initialPhone = '',
   customerName = 'Customer',
   accountReference = 'POS-SALE',
+  storeId,
   onPaymentSuccess,
   onAutoFinalizeSale,
 }) => {
@@ -62,18 +65,48 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
   const [settingsSavedNotice, setSettingsSavedNotice] = useState(false);
 
   // Prompt state
-  const [countdown, setCountdown] = useState(60);
+  const [countdown, setCountdown] = useState(90);
   const [activeReceiptCode, setActiveReceiptCode] = useState('');
   const [confirmedSms, setConfirmedSms] = useState('');
-  const [simulatedPin, setSimulatedPin] = useState('••••');
+  const [simulatedPin] = useState('••••');
   const [isProcessing, setIsProcessing] = useState(false);
   const [activeCheckoutRequestId, setActiveCheckoutRequestId] = useState('');
   const [pollStatusText, setPollStatusText] = useState('Listening for customer PIN entry on Safaricom M-PESA...');
   const [isCheckingStatusNow, setIsCheckingStatusNow] = useState(false);
   const [manualReceiptInput, setManualReceiptInput] = useState('');
 
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
-  const pollingRef = useRef<NodeJS.Timeout | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isFinalizedRef = useRef(false);
+  const inFlightQueryRef = useRef(false);
+
+  const latestRef = useRef({
+    config,
+    amount,
+    phoneInput,
+    activeCheckoutRequestId,
+    onPaymentSuccess,
+    onAutoFinalizeSale,
+  });
+  latestRef.current = {
+    config,
+    amount,
+    phoneInput,
+    activeCheckoutRequestId,
+    onPaymentSuccess,
+    onAutoFinalizeSale,
+  };
+
+  const clearTimers = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (pollingRef.current) {
+      clearInterval(pollingRef.current);
+      pollingRef.current = null;
+    }
+  };
 
   // Sync phone input when initialPhone changes
   useEffect(() => {
@@ -85,141 +118,208 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
   // Reset modal when reopened
   useEffect(() => {
     if (isOpen) {
+      clearTimers();
+      isFinalizedRef.current = false;
+      inFlightQueryRef.current = false;
       setStep('input');
       setErrorMsg('');
-      setCountdown(60);
+      setCountdown(90);
       setActiveReceiptCode('');
       setConfirmedSms('');
       setActiveCheckoutRequestId('');
+      setManualReceiptInput('');
       setPollStatusText('Listening for customer PIN entry on Safaricom M-PESA...');
       setConfig(loadMpesaConfig());
       if (initialPhone && initialPhone !== 'N/A') {
         setPhoneInput(initialPhone);
       }
     } else {
-      if (timerRef.current) clearInterval(timerRef.current);
-      if (pollingRef.current) clearInterval(pollingRef.current);
+      clearTimers();
     }
+    return () => clearTimers();
   }, [isOpen, initialPhone]);
 
-  // Handle countdown and live STK status polling during 'prompting'
-  useEffect(() => {
-    if (step === 'prompting') {
-      setCountdown(90);
-      if (timerRef.current) clearInterval(timerRef.current);
-      if (pollingRef.current) clearInterval(pollingRef.current);
+  const confirmAndCompletePayment = (
+    receiptOverride?: string,
+    smsOverride?: string,
+    checkoutIdOverride?: string
+  ) => {
+    if (isFinalizedRef.current) return;
+    isFinalizedRef.current = true;
+    clearTimers();
 
-      // 1. Countdown timer (90s standard Safaricom STK prompt window)
-      timerRef.current = setInterval(() => {
-        setCountdown((prev) => {
-          if (prev <= 1) {
-            if (timerRef.current) clearInterval(timerRef.current);
-            if (pollingRef.current) clearInterval(pollingRef.current);
+    const {
+      config: curCfg,
+      amount: curAmount,
+      phoneInput: curPhoneInput,
+      activeCheckoutRequestId: curCheckoutId,
+      onPaymentSuccess: curOnSuccess,
+      onAutoFinalizeSale: curOnAutoFinalize,
+    } = latestRef.current;
 
-            // If in demo mode, auto-succeed or timeout
-            if (config.mode === 'instant_demo') {
-              handleCompleteSuccess();
-              return 0;
-            } else {
-              setStep('failed');
-              setErrorMsg('M-PESA request timed out after 90 seconds. If the customer entered their PIN and money was deducted, enter their M-PESA code below to confirm.');
-              return 0;
-            }
-          }
-          return prev - 1;
-        });
-      }, 1000);
+    const effectiveCheckoutId = checkoutIdOverride || curCheckoutId;
+    const resolvedReceipt =
+      receiptOverride?.trim() ||
+      (curCfg.mode === 'instant_demo'
+        ? generateMpesaReceiptCode()
+        : effectiveCheckoutId
+        ? `STK-${effectiveCheckoutId.slice(-8).toUpperCase()}`
+        : `MPESA-${Date.now().toString().slice(-6)}`);
 
-      // 2. Active Safaricom Status Polling
-      const pollSafaricomStatus = async () => {
-        if (!activeCheckoutRequestId) return;
-        try {
-          const res = await queryMpesaStkStatus(activeCheckoutRequestId, config, amount);
-          if (res) {
-            if (res.status === 'COMPLETED') {
-              if (timerRef.current) clearInterval(timerRef.current);
-              if (pollingRef.current) clearInterval(pollingRef.current);
+    const sms =
+      smsOverride ||
+      formatMpesaConfirmationSms(resolvedReceipt, curAmount, curCfg.storeDisplayName, curCfg.shortcode);
 
-              const receipt = res.mpesaReceiptNumber || generateMpesaReceiptCode();
-              const sms =
-                res.smsNotification ||
-                formatMpesaConfirmationSms(receipt, amount, config.storeDisplayName, config.shortcode);
+    setActiveReceiptCode(resolvedReceipt);
+    setConfirmedSms(sms);
+    setErrorMsg('');
+    setStep('success');
 
-              setActiveReceiptCode(receipt);
-              setConfirmedSms(sms);
-              setStep('success');
+    const currentPhone = normalizeKenyanPhone(curPhoneInput).normalized || curPhoneInput;
+    curOnSuccess(resolvedReceipt, currentPhone, curAmount, sms);
 
-              // Reflect on the POS register immediately
-              const currentPhone = normalizeKenyanPhone(phoneInput).normalized || phoneInput;
-              onPaymentSuccess(receipt, currentPhone, amount, sms);
-              return;
-            }
-
-            if (res.status === 'CANCELLED') {
-              if (timerRef.current) clearInterval(timerRef.current);
-              if (pollingRef.current) clearInterval(pollingRef.current);
-              setStep('failed');
-              setErrorMsg(res.errorMessage || 'Customer cancelled the M-PESA PIN prompt on their phone.');
-              return;
-            }
-
-            if (res.status === 'TIMEOUT') {
-              if (timerRef.current) clearInterval(timerRef.current);
-              if (pollingRef.current) clearInterval(pollingRef.current);
-              setStep('failed');
-              setErrorMsg(res.errorMessage || 'M-PESA prompt timed out on customer phone.');
-              return;
-            }
-
-            if (res.status === 'FAILED') {
-              const msg = (res.errorMessage || res.resultDesc || '').toLowerCase();
-              // If Safaricom reports in-progress or being processed, DO NOT fail! Keep polling.
-              if (
-                msg.includes('being processed') ||
-                msg.includes('processing') ||
-                msg.includes('in progress') ||
-                msg.includes('pending') ||
-                msg.includes('wait')
-              ) {
-                setPollStatusText('Customer entering PIN on Safaricom M-PESA...');
-                return;
-              }
-              if (timerRef.current) clearInterval(timerRef.current);
-              if (pollingRef.current) clearInterval(pollingRef.current);
-              setStep('failed');
-              setErrorMsg(res.errorMessage || 'M-PESA transaction failed.');
-              return;
-            }
-
-            if (res.message) {
-              setPollStatusText(res.message);
-            }
-          }
-        } catch (err) {
-          console.warn('[M-PESA Polling Notice]:', err);
-        }
-      };
-
-      // Initial check after 2 seconds, then poll every 2.5 seconds
-      const initialDelay = setTimeout(pollSafaricomStatus, 2000);
-      pollingRef.current = setInterval(pollSafaricomStatus, 2500);
-
-      // Auto-simulate completion in demo mode after 4-6 seconds if desired
-      let autoSimTimeout: NodeJS.Timeout | null = null;
-      if (config.mode === 'instant_demo' && (config.autoSimulatePinDelaySeconds ?? 4) > 0) {
-        autoSimTimeout = setTimeout(() => {
-          handleCompleteSuccess();
-        }, (config.autoSimulatePinDelaySeconds ?? 4) * 1000);
-      }
-
-      return () => {
-        if (timerRef.current) clearInterval(timerRef.current);
-        if (pollingRef.current) clearInterval(pollingRef.current);
-        if (initialDelay) clearTimeout(initialDelay);
-        if (autoSimTimeout) clearTimeout(autoSimTimeout);
-      };
+    // Automatically save sale receipt, deduct stock, and record M-Pesa ledger entry when in direct checkout
+    if (curOnAutoFinalize) {
+      curOnAutoFinalize(resolvedReceipt, currentPhone);
     }
-  }, [step, activeCheckoutRequestId, config, amount, phoneInput]);
+  };
+
+  const applyQueryStatusResult = (
+    res: Awaited<ReturnType<typeof queryMpesaStkStatus>>,
+    fromManualButton: boolean = false
+  ): boolean => {
+    if (!res) {
+      if (fromManualButton) {
+        setPollStatusText('Could not reach Safaricom right now. Tap Check Safaricom Status Again in a few seconds.');
+      }
+      return false;
+    }
+
+    const isPaid = Boolean(
+      res.paid === true || String(res.ResultCode ?? '') === '0' || res.status === 'COMPLETED'
+    );
+
+    if (isPaid) {
+      confirmAndCompletePayment(res.MpesaReceiptNumber || res.mpesaReceiptNumber, res.smsNotification);
+      return true;
+    }
+
+    if (res.status === 'CANCELLED') {
+      clearTimers();
+      setStep('failed');
+      setErrorMsg(res.errorMessage || res.ResultDesc || 'Customer cancelled the M-PESA PIN prompt on their phone.');
+      return true;
+    }
+
+    if (res.status === 'TIMEOUT') {
+      clearTimers();
+      setStep('failed');
+      setErrorMsg(res.errorMessage || res.ResultDesc || 'M-PESA prompt timed out on customer phone.');
+      return true;
+    }
+
+    if (res.status === 'FAILED') {
+      const descLower = (res.errorMessage || res.ResultDesc || res.resultDesc || '').toLowerCase();
+      if (
+        descLower.includes('being processed') ||
+        descLower.includes('under processing') ||
+        descLower.includes('in progress') ||
+        descLower.includes('pending')
+      ) {
+        setPollStatusText('Customer entering PIN on Safaricom M-PESA...');
+        return false;
+      }
+      clearTimers();
+      setStep('failed');
+      setErrorMsg(res.errorMessage || res.ResultDesc || 'M-PESA transaction failed.');
+      return true;
+    }
+
+    const pendingMsg = res.message || res.ResultDesc || 'Waiting for customer to enter PIN on Safaricom M-PESA...';
+    setPollStatusText(pendingMsg);
+    if (fromManualButton) {
+      setErrorMsg(
+        'Safaricom still shows this payment as awaiting PIN / processing. Tap Check Safaricom Status Again shortly, or enter the M-PESA SMS code below if already deducted.'
+      );
+    }
+    return false;
+  };
+
+  // Handle countdown and live STK status polling (every 4 seconds) during 'prompting'
+  useEffect(() => {
+    if (step !== 'prompting') {
+      clearTimers();
+      return;
+    }
+
+    setCountdown(90);
+    clearTimers();
+
+    const runQueryOnce = async (fromTimeoutEdge: boolean = false): Promise<boolean> => {
+      const { activeCheckoutRequestId: reqId, config: curCfg, amount: curAmount } = latestRef.current;
+      if (!reqId || isFinalizedRef.current || inFlightQueryRef.current) return false;
+      inFlightQueryRef.current = true;
+      try {
+        const res = await queryMpesaStkStatus(reqId, curCfg, curAmount);
+        if (isFinalizedRef.current) return true;
+        return applyQueryStatusResult(res, false);
+      } catch (err) {
+        console.warn('[M-PESA Polling Notice]:', err);
+        return false;
+      } finally {
+        inFlightQueryRef.current = false;
+        if (fromTimeoutEdge && !isFinalizedRef.current) {
+          clearTimers();
+          setStep('failed');
+          setErrorMsg(
+            'M-PESA confirmation timed out after 90 seconds. Tap "Check Safaricom Status Again" if the customer just entered their PIN, or enter their M-PESA code below to complete.'
+          );
+        }
+      }
+    };
+
+    // 1. 90-second prompt window countdown
+    timerRef.current = setInterval(() => {
+      setCountdown((prev) => {
+        if (prev <= 1) {
+          clearTimers();
+          if (latestRef.current.config.mode === 'instant_demo') {
+            confirmAndCompletePayment();
+            return 0;
+          }
+          // Do one final immediate Safaricom check right as window ends before failing
+          runQueryOnce(true);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    // 2. Active Safaricom status polling every 4 seconds (initial check at 3s)
+    const initialDelay = setTimeout(() => {
+      runQueryOnce(false);
+    }, 3000);
+    pollingRef.current = setInterval(() => {
+      runQueryOnce(false);
+    }, 4000);
+
+    // Auto-simulate completion in demo mode when enabled
+    let autoSimTimeout: ReturnType<typeof setTimeout> | null = null;
+    if (
+      latestRef.current.config.mode === 'instant_demo' &&
+      (latestRef.current.config.autoSimulatePinDelaySeconds ?? 4) > 0
+    ) {
+      autoSimTimeout = setTimeout(() => {
+        confirmAndCompletePayment();
+      }, (latestRef.current.config.autoSimulatePinDelaySeconds ?? 4) * 1000);
+    }
+
+    return () => {
+      clearTimers();
+      clearTimeout(initialDelay);
+      if (autoSimTimeout) clearTimeout(autoSimTimeout);
+    };
+  }, [step, activeCheckoutRequestId]);
 
   if (!isOpen) return null;
 
@@ -242,12 +342,8 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
       return;
     }
 
-    if (config.mode === 'live_daraja' && (!config.consumerKey?.trim() || !config.consumerSecret?.trim())) {
-      setErrorMsg('Safaricom Daraja Consumer Key & Secret are required for Live STK Push. Please paste them in the settings below, or switch to Instant Demo mode.');
-      setShowConfig(true);
-      return;
-    }
-
+    isFinalizedRef.current = false;
+    inFlightQueryRef.current = false;
     setIsProcessing(true);
     try {
       const stkRes = await requestMpesaStkPush(
@@ -255,14 +351,14 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
           phoneNumber: phoneInfo.normalized,
           amount,
           accountReference,
-          transactionDesc: `Payment for goods at ${config.storeDisplayName}`,
-          storeName: config.storeDisplayName,
+          storeId: storeId || getActiveTenantStoreId(),
         },
         config
       );
 
-      if (stkRes?.checkoutRequestId) {
-        setActiveCheckoutRequestId(stkRes.checkoutRequestId);
+      const resolvedId = stkRes?.checkoutRequestId || stkRes?.CheckoutRequestID || '';
+      if (resolvedId) {
+        setActiveCheckoutRequestId(resolvedId);
       }
       setPollStatusText(`Waiting for customer to enter PIN on phone (${phoneInfo.displayFormatted})...`);
       setStep('prompting');
@@ -274,59 +370,22 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
   };
 
   const handleCheckStatusNow = async () => {
-    if (!activeCheckoutRequestId) return;
+    if (!activeCheckoutRequestId || isCheckingStatusNow) return;
     setIsCheckingStatusNow(true);
+    inFlightQueryRef.current = true;
     try {
       const res = await queryMpesaStkStatus(activeCheckoutRequestId, config, amount);
-      if (res?.status === 'COMPLETED') {
-        if (timerRef.current) clearInterval(timerRef.current);
-        if (pollingRef.current) clearInterval(pollingRef.current);
-
-        const receipt = res.mpesaReceiptNumber || generateMpesaReceiptCode();
-        const sms =
-          res.smsNotification ||
-          formatMpesaConfirmationSms(receipt, amount, config.storeDisplayName, config.shortcode);
-
-        setActiveReceiptCode(receipt);
-        setConfirmedSms(sms);
-        setStep('success');
-
-        const currentPhone = phoneInfo.normalized || phoneInput;
-        onPaymentSuccess(receipt, currentPhone, amount, sms);
-      } else if (res?.status === 'CANCELLED') {
-        if (timerRef.current) clearInterval(timerRef.current);
-        if (pollingRef.current) clearInterval(pollingRef.current);
-        setStep('failed');
-        setErrorMsg(res.errorMessage || 'Customer cancelled transaction on phone.');
-      } else if (res?.message) {
-        setPollStatusText(res.message);
-      }
+      applyQueryStatusResult(res, step === 'failed');
     } catch (err) {
       console.warn('Manual status check error:', err);
     } finally {
+      inFlightQueryRef.current = false;
       setIsCheckingStatusNow(false);
     }
   };
 
   const handleCompleteSuccess = () => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    if (pollingRef.current) clearInterval(pollingRef.current);
-
-    const receipt = generateMpesaReceiptCode();
-    const sms = formatMpesaConfirmationSms(
-      receipt,
-      amount,
-      config.storeDisplayName,
-      config.shortcode
-    );
-
-    setActiveReceiptCode(receipt);
-    setConfirmedSms(sms);
-    setStep('success');
-
-    // Update POS row immediately
-    const currentPhone = phoneInfo.normalized || phoneInput;
-    onPaymentSuccess(receipt, currentPhone, amount, sms);
+    confirmAndCompletePayment();
   };
 
   const handleAcceptAndApply = () => {
@@ -336,7 +395,8 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
 
   const handleAcceptAndFinalize = () => {
     onPaymentSuccess(activeReceiptCode, phoneInfo.normalized || phoneInput, amount, confirmedSms);
-    if (onAutoFinalizeSale) {
+    if (onAutoFinalizeSale && !isFinalizedRef.current) {
+      isFinalizedRef.current = true;
       onAutoFinalizeSale(activeReceiptCode, phoneInfo.normalized || phoneInput);
     }
     onClose();
@@ -476,62 +536,21 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
                 </select>
               </div>
 
-              {/* Daraja API Credentials (Always accessible) */}
-              <div className="space-y-2 pt-2 border-t border-slate-800">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1">
-                    <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Safaricom Daraja API Credentials (For Real STK Push)</span>
-                  </span>
-                  <select
-                    value={config.environment || 'production'}
-                    onChange={(e) => setConfig({ ...config, environment: e.target.value as any })}
-                    className="bg-slate-900 border border-slate-700 text-slate-300 text-[10px] px-2 py-0.5 rounded"
-                  >
-                    <option value="production">Production (Live)</option>
-                    <option value="sandbox">Sandbox (Test)</option>
-                  </select>
+              {/* Server-Managed Daraja Security Notice */}
+              <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-300">
+                  <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Safaricom Daraja Credentials Managed Server-Side</span>
                 </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] text-slate-400 block mb-0.5">Consumer Key</label>
-                    <input
-                      type="text"
-                      placeholder="Paste Consumer Key from Daraja"
-                      value={config.consumerKey || ''}
-                      onChange={(e) => setConfig({ ...config, consumerKey: e.target.value, mode: e.target.value ? 'live_daraja' : config.mode })}
-                      className="w-full bg-slate-900 border border-slate-800 px-2.5 py-1.5 rounded-lg text-[11px] font-mono text-slate-200 focus:border-emerald-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-slate-400 block mb-0.5">Consumer Secret</label>
-                    <input
-                      type="password"
-                      placeholder="Paste Consumer Secret"
-                      value={config.consumerSecret || ''}
-                      onChange={(e) => setConfig({ ...config, consumerSecret: e.target.value, mode: e.target.value ? 'live_daraja' : config.mode })}
-                      className="w-full bg-slate-900 border border-slate-800 px-2.5 py-1.5 rounded-lg text-[11px] font-mono text-slate-200 focus:border-emerald-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-[10px] text-slate-400 block mb-0.5">Daraja Passkey (Optional for Production Buy Goods)</label>
-                  <input
-                    type="password"
-                    placeholder="Enter Passkey (or leave blank for server env)"
-                    value={config.passkey || ''}
-                    onChange={(e) => setConfig({ ...config, passkey: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-800 px-2.5 py-1.5 rounded-lg text-[11px] font-mono text-slate-200 focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
+                <p className="text-[10px] text-slate-400 leading-relaxed">
+                  API keys, passkeys, and shortcodes are secured strictly on the server so no secrets are exposed in the browser.
+                </p>
               </div>
 
               {settingsSavedNotice && (
                 <div className="bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 text-[11px] p-2 rounded-lg flex items-center gap-1.5 font-semibold">
                   <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span>M-PESA Till & Daraja settings saved and synced across all devices via Cloud Firestore!</span>
+                  <span>M-PESA Till preferences saved and synced via Cloud Firestore!</span>
                 </div>
               )}
 
@@ -564,7 +583,11 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
                 Payable to: <span className="text-slate-200 font-semibold">{config.storeDisplayName}</span>{' '}
-                <span className="text-emerald-400 font-mono">({config.shortcodeType === 'till' ? 'Till' : 'Paybill'}: {config.shortcode})</span>
+                {config.shortcode && (
+                  <span className="text-emerald-400 font-mono">
+                    ({config.shortcodeType === 'till' ? 'Till' : 'Paybill'}: {config.shortcode})
+                  </span>
+                )}
               </div>
             </div>
             <div className="text-right">
@@ -745,54 +768,57 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
                 </div>
               </div>
 
-              {/* VISUAL CUSTOMER PHONE SCREEN SIMULATOR */}
-              <div className="bg-slate-950 p-4 rounded-2xl border-2 border-emerald-500/30 shadow-inner">
-                <div className="text-center text-[10px] text-slate-400 uppercase tracking-widest font-bold mb-2">
-                  Customer's Phone Screen (Lipa Na M-PESA SIM Toolkit)
-                </div>
-
-                {/* Simulated Phone Pop-up Window */}
-                <div className="max-w-xs mx-auto bg-slate-900 border border-emerald-500/40 rounded-xl p-3.5 shadow-xl text-center space-y-3 font-sans">
-                  <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 text-[11px] font-bold text-emerald-400">
-                    <span className="flex items-center gap-1">
-                      <Lock className="w-3 h-3" /> Lipa na M-PESA
-                    </span>
-                    <span className="text-slate-400 font-mono text-[10px]">Till: {config.shortcode}</span>
+              {/* VISUAL CUSTOMER PHONE SCREEN SIMULATOR (Demo Mode Only) */}
+              {config.mode === 'instant_demo' && (
+                <div className="bg-slate-950 p-4 rounded-2xl border-2 border-emerald-500/30 shadow-inner">
+                  <div className="text-center text-[10px] text-slate-400 uppercase tracking-widest font-bold mb-2">
+                    Customer's Phone Screen (Lipa Na M-PESA SIM Toolkit)
                   </div>
 
-                  <div className="text-xs text-slate-200 font-medium">
-                    Do you want to pay <span className="font-bold text-emerald-400">{formatMoney(amount, { showDecimals: true })}</span> to{' '}
-                    <span className="font-bold text-white">{config.storeDisplayName}</span>?
-                  </div>
+                  {/* Simulated Phone Pop-up Window */}
+                  <div className="max-w-xs mx-auto bg-slate-900 border border-emerald-500/40 rounded-xl p-3.5 shadow-xl text-center space-y-3 font-sans">
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 text-[11px] font-bold text-emerald-400">
+                      <span className="flex items-center gap-1">
+                        <Lock className="w-3 h-3" /> Lipa na M-PESA
+                      </span>
+                      <span className="text-slate-400 font-mono text-[10px]">Till: {config.shortcode}</span>
+                    </div>
 
-                  <div className="bg-slate-950 border border-slate-800 rounded-lg p-2 text-center">
-                    <div className="text-[10px] text-slate-400 mb-0.5">Enter M-PESA PIN:</div>
-                    <div className="font-mono text-base font-black tracking-widest text-emerald-400">
-                      {simulatedPin}
+                    <div className="text-xs text-slate-200 font-medium">
+                      Do you want to pay <span className="font-bold text-emerald-400">{formatMoney(amount, { showDecimals: true })}</span> to{' '}
+                      <span className="font-bold text-white">{config.storeDisplayName}</span>?
+                    </div>
+
+                    <div className="bg-slate-950 border border-slate-800 rounded-lg p-2 text-center">
+                      <div className="text-[10px] text-slate-400 mb-0.5">Enter M-PESA PIN:</div>
+                      <div className="font-mono text-base font-black tracking-widest text-emerald-400">
+                        {simulatedPin}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearTimers();
+                          setStep('failed');
+                          setErrorMsg('Customer cancelled the M-PESA PIN prompt on their phone.');
+                        }}
+                        className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs rounded-lg transition"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCompleteSuccess}
+                        className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-lg shadow transition flex items-center gap-1"
+                      >
+                        <Check className="w-3 h-3" /> Send OK (Pay)
+                      </button>
                     </div>
                   </div>
-
-                  <div className="flex items-center justify-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStep('failed');
-                        setErrorMsg('Customer cancelled the M-PESA PIN prompt on their phone.');
-                      }}
-                      className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs rounded-lg transition"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCompleteSuccess}
-                      className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-lg shadow transition flex items-center gap-1"
-                    >
-                      <Check className="w-3 h-3" /> Send OK (Pay)
-                    </button>
-                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Cashier Control & Fast Actions */}
               <div className="space-y-2">
@@ -803,25 +829,57 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
                   className="w-full bg-sky-600 hover:bg-sky-500 active:scale-95 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow cursor-pointer"
                 >
                   <RotateCcw className={`w-3.5 h-3.5 ${isCheckingStatusNow ? 'animate-spin' : ''}`} />
-                  <span>{isCheckingStatusNow ? 'Querying Safaricom Network...' : 'Customer Finished PIN? Verify Status Now'}</span>
+                  <span>{isCheckingStatusNow ? 'Querying Safaricom Network...' : 'Check Safaricom Status Again'}</span>
                 </button>
 
-                <button
-                  type="button"
-                  id="btn-simulate-mpesa-pin-success"
-                  onClick={handleCompleteSuccess}
-                  className="w-full bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-extrabold py-3 px-4 rounded-xl text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Zap className="w-4 h-4 text-amber-300" />
-                  <span>Customer Entered PIN & Confirmed (Instant Accept)</span>
-                </button>
+                {config.mode === 'instant_demo' ? (
+                  <button
+                    type="button"
+                    id="btn-simulate-mpesa-pin-success"
+                    onClick={handleCompleteSuccess}
+                    className="w-full bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-extrabold py-3 px-4 rounded-xl text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Zap className="w-4 h-4 text-amber-300" />
+                    <span>Customer Entered PIN & Confirmed (Instant Accept)</span>
+                  </button>
+                ) : (
+                  <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 text-left space-y-2">
+                    <div className="text-[11px] font-semibold text-slate-300">
+                      Customer received M-PESA SMS already? Enter code to complete immediately:
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        placeholder="Enter M-PESA Code (e.g. QKH712950A)"
+                        value={manualReceiptInput}
+                        onChange={(e) => setManualReceiptInput(e.target.value.toUpperCase())}
+                        className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-emerald-300 placeholder-slate-600 focus:outline-none focus:border-emerald-500 uppercase"
+                      />
+                      <button
+                        type="button"
+                        disabled={!manualReceiptInput.trim()}
+                        onClick={() => {
+                          const code = manualReceiptInput.trim();
+                          if (!code) return;
+                          confirmAndCompletePayment(code);
+                        }}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed active:scale-95 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-md cursor-pointer shrink-0"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Confirm &amp; Complete Sale</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between text-xs pt-1">
                   <button
                     type="button"
                     onClick={() => {
+                      clearTimers();
+                      isFinalizedRef.current = false;
+                      setErrorMsg('');
                       setStep('input');
-                      if (timerRef.current) clearInterval(timerRef.current);
                     }}
                     className="text-slate-400 hover:text-white flex items-center gap-1"
                   >
@@ -847,9 +905,9 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
               </div>
 
               <div>
-                <h3 className="text-xl font-black text-white">M-PESA Payment Verified!</h3>
+                <h3 className="text-xl font-black text-white">Payment Confirmed!</h3>
                 <p className="text-xs text-emerald-300 font-medium mt-0.5">
-                  Customer successfully entered PIN on phone and payment has been received.
+                  Safaricom M-PESA confirmed the payment and saved the transaction.
                 </p>
               </div>
 
@@ -879,7 +937,7 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
                 <div className="pt-2 border-t border-slate-800/80 space-y-1">
                   <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider flex items-center gap-1">
                     <MessageSquare className="w-3 h-3 text-emerald-400" />
-                    <span>Official Safaricom M-PESA SMS Confirmation:</span>
+                    <span>Safaricom M-PESA Confirmation:</span>
                   </div>
                   <p className="text-[11px] font-mono text-emerald-200/90 bg-emerald-950/40 p-2.5 rounded-xl border border-emerald-900/60 leading-relaxed select-all">
                     "{confirmedSms}"
@@ -895,17 +953,19 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
                   onClick={handleAcceptAndApply}
                   className="w-full sm:flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold py-3 px-4 rounded-xl text-xs transition"
                 >
-                  Fill Code into Payment & Review
+                  {onAutoFinalizeSale ? 'Done' : 'Fill Code into Payment & Review'}
                 </button>
-                <button
-                  type="button"
-                  id="btn-mpesa-finalize-sale-now"
-                  onClick={handleAcceptAndFinalize}
-                  className="w-full sm:flex-1 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-extrabold py-3 px-4 rounded-xl text-xs shadow-lg shadow-emerald-600/30 transition flex items-center justify-center gap-2"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Complete Sale & Print Receipt</span>
-                </button>
+                {onAutoFinalizeSale && (
+                  <button
+                    type="button"
+                    id="btn-mpesa-finalize-sale-now"
+                    onClick={handleAcceptAndFinalize}
+                    className="w-full sm:flex-1 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-extrabold py-3 px-4 rounded-xl text-xs shadow-lg shadow-emerald-600/30 transition flex items-center justify-center gap-2"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>View Receipt &amp; Print</span>
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -950,12 +1010,7 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
                     type="button"
                     onClick={() => {
                       const code = manualReceiptInput.trim() || generateMpesaReceiptCode();
-                      const sms = formatMpesaConfirmationSms(code, amount, config.storeDisplayName, config.shortcode);
-                      setActiveReceiptCode(code);
-                      setConfirmedSms(sms);
-                      setStep('success');
-                      const currentPhone = normalizeKenyanPhone(phoneInput).normalized || phoneInput;
-                      onPaymentSuccess(code, currentPhone, amount, sms);
+                      confirmAndCompletePayment(code);
                     }}
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-md cursor-pointer shrink-0"
                   >
@@ -968,10 +1023,7 @@ export const MpesaPromptModal: React.FC<MpesaPromptModalProps> = ({
               <div className="flex items-center justify-center gap-2 pt-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={async () => {
-                    setIsCheckingStatusNow(true);
-                    await handleCheckStatusNow();
-                  }}
+                  onClick={handleCheckStatusNow}
                   disabled={isCheckingStatusNow}
                   className="px-4 py-2.5 bg-sky-600 hover:bg-sky-500 active:scale-95 text-white font-bold rounded-xl text-xs transition flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-50"
                 >

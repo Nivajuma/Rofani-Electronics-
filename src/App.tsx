@@ -4247,12 +4247,12 @@ export default function App() {
           const current = loadMpesaConfig();
           const merged = {
             ...current,
-            ...remoteConfig,
-            consumerKey: remoteConfig.consumerKey?.trim() || current.consumerKey || '',
-            consumerSecret: remoteConfig.consumerSecret?.trim() || current.consumerSecret || '',
-            passkey: remoteConfig.passkey?.trim() || current.passkey || '',
-            shortcode: remoteConfig.shortcode?.trim() || current.shortcode || (isOwnerAccount ? '1833804' : ''),
-            storeNumber: remoteConfig.storeNumber?.trim() || current.storeNumber || (isOwnerAccount ? '1365369' : ''),
+            shortcode: remoteConfig.shortcode?.trim() || current.shortcode || '',
+            storeNumber: remoteConfig.storeNumber?.trim() || current.storeNumber || '',
+            shortcodeType: remoteConfig.shortcodeType || current.shortcodeType || 'till',
+            storeDisplayName: remoteConfig.storeDisplayName?.trim() || current.storeDisplayName || 'Rofani POS',
+            environment: remoteConfig.environment || current.environment || 'production',
+            mode: remoteConfig.mode || current.mode || 'live_daraja',
           };
           safeSetJSON('rofani_pos_mpesa_config', merged);
         }

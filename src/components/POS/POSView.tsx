@@ -2698,6 +2698,10 @@ export const POSView: React.FC<POSViewProps> = ({
     const taxBreakdown = computeCartTaxBreakdown();
     const etimsCfg = safeGetJSON<EtimsComplianceConfig | null>('rofani_kra_etims_config', null);
 
+    const linkedMpesaAccount = bankAccounts.find(
+      (acct) => acct.accountType === 'M-Pesa Paybill / Till'
+    );
+
     const newTx: Transaction = {
       id: `tx-${Date.now()}`,
       receiptNumber: receiptNo,
@@ -2710,14 +2714,28 @@ export const POSView: React.FC<POSViewProps> = ({
       discountAuthorizedBy: totalDiscount > 0 ? (discountAuthorizedBy || `${currentUser.name} (Admin)`) : undefined,
       taxTotal,
       grandTotal,
+      totalAmount: grandTotal,
       amountPaid: grandTotal,
       balanceDue: 0,
       paymentStatus: 'Paid',
+      paymentMethod: 'mpesa',
+      ...(linkedMpesaAccount
+        ? {
+            bankAccountId: linkedMpesaAccount.id,
+            bankAccountName: linkedMpesaAccount.name,
+          }
+        : {}),
       payments: [
         {
           method: 'mpesa',
           amount: grandTotal,
           reference: receiptCode,
+          ...(linkedMpesaAccount
+            ? {
+                bankAccountId: linkedMpesaAccount.id,
+                bankAccountName: linkedMpesaAccount.name,
+              }
+            : {}),
         },
       ],
       customerId: selectedCustomer.id,
@@ -2780,6 +2798,11 @@ export const POSView: React.FC<POSViewProps> = ({
 
     onCompleteSale(newTx, updatedProducts, updatedCustomers);
 
+    setPosNotice({
+      type: 'success',
+      message: `Payment Confirmed! Sale ${newTx.receiptNumber} completed via M-PESA (${receiptCode}).`,
+    });
+
     // Automated Transaction Summary SMS Notification via Mock Gateway
     const targetPhone = phone || selectedCustomer.phone;
     if (autoSmsSummary && targetPhone && targetPhone !== 'N/A') {
@@ -2787,7 +2810,7 @@ export const POSView: React.FC<POSViewProps> = ({
         .then((res) => {
           setPosNotice({
             type: 'success',
-            message: `Sale ${newTx.receiptNumber} completed! 📱 Automated summary SMS delivered to ${res.record.formattedPhone} (${res.record.id}).`,
+            message: `Payment Confirmed! Sale ${newTx.receiptNumber} completed (${receiptCode}) & summary SMS sent to ${res.record.formattedPhone}.`,
           });
         })
         .catch((err) => {
@@ -2799,10 +2822,6 @@ export const POSView: React.FC<POSViewProps> = ({
     if (shopFeatures.enableReceiptAndPrinter && hasWorkerPermission(currentUser, 'canPreviewReceipt')) {
       setCompletedTx(newTx);
     } else {
-      setPosNotice({
-        type: 'success',
-        message: `Sale ${newTx.receiptNumber} completed via M-PESA (${receiptCode})!`,
-      });
       executeNewSale();
     }
   };
@@ -6696,6 +6715,7 @@ export const POSView: React.FC<POSViewProps> = ({
         }
         customerName={selectedCustomer.name}
         accountReference={`POS-${cart.length > 0 ? (cart[0].product.sku || 'ITEM').slice(0, 8) : 'SALE'}`}
+        storeId={activeStoreId}
         onPaymentSuccess={handleMpesaPromptSuccess}
         onAutoFinalizeSale={isDirectMpesaCheckout ? handleMpesaDirectFinalize : undefined}
       />

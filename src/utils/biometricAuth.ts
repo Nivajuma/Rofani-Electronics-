@@ -7,6 +7,7 @@
  */
 
 import { User } from '../types';
+import { safeSetRawItem } from './safeStorage';
 
 export interface BiometricProfile {
   userId: string;
@@ -32,7 +33,7 @@ export function getEnrolledBiometrics(): Record<string, BiometricProfile> {
 // Save enrolled biometrics to localStorage
 export function saveEnrolledBiometrics(data: Record<string, BiometricProfile>): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    safeSetRawItem(STORAGE_KEY, JSON.stringify(data));
   } catch (err) {
     console.warn('[BiometricAuth] Failed to persist biometric profile to storage:', err);
   }

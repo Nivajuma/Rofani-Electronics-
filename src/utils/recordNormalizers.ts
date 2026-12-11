@@ -471,6 +471,17 @@ export function normalizeStoreProfileRecord(raw: any): StoreSubscriptionProfile 
       ? raw.taxMode
       : 'none';
 
+  const rawBusinessTypes = Array.isArray(raw.businessTypes)
+    ? raw.businessTypes
+    : Array.isArray(raw.storeSettings?.businessTypes)
+    ? raw.storeSettings.businessTypes
+    : undefined;
+  const rawCustomLines = Array.isArray(raw.customBusinessLines)
+    ? raw.customBusinessLines
+    : Array.isArray(raw.storeSettings?.customBusinessLines)
+    ? raw.storeSettings.customBusinessLines
+    : undefined;
+
   return {
     ...raw,
     id,
@@ -490,6 +501,8 @@ export function normalizeStoreProfileRecord(raw: any): StoreSubscriptionProfile 
         ? raw.expiryDate
         : fallbackIso,
     taxMode,
+    ...(rawBusinessTypes ? { businessTypes: rawBusinessTypes } : {}),
+    ...(rawCustomLines ? { customBusinessLines: rawCustomLines } : {}),
     ...(normalizedSettings ? { settings: normalizedSettings } : {}),
     createdAt:
       typeof raw.createdAt === 'string' && raw.createdAt.trim()

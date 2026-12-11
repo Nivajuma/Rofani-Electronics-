@@ -20,6 +20,14 @@ import {
 import { Product } from '../../types';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { getActiveTenantStoreId, isClientDemoScope } from '../../utils/tenantScope';
+import {
+  getActiveStockAlertsSummary,
+  getProductStockAlertThreshold,
+  pruneDismissedAlertIds,
+  readStoredDismissedAlertIds,
+  STOCK_ALERTS_UPDATED_EVENT,
+  writeStoredDismissedAlertIds,
+} from '../../utils/stockAlerts';
 
 interface StockAlertNotificationModalProps {
   isOpen: boolean;
@@ -27,6 +35,8 @@ interface StockAlertNotificationModalProps {
   products: Product[];
   onRestockClick: (product: Product) => void;
   onViewInventoryProduct: (product: Product) => void;
+  defaultLowStockThreshold?: number;
+  enableRestockAlerts?: boolean;
 }
 
 interface EmailLog {
@@ -43,7 +53,9 @@ export const StockAlertNotificationModal: React.FC<StockAlertNotificationModalPr
   onClose,
   products,
   onRestockClick,
-  onViewInventoryProduct
+  onViewInventoryProduct,
+  defaultLowStockThreshold = 5,
+  enableRestockAlerts = true,
 }) => {
   const [activeTab, setActiveTab] = useState<'alerts' | 'digest' | 'settings'>('alerts');
   const getDefaultEmailSettings = () => ({
@@ -55,7 +67,7 @@ export const StockAlertNotificationModal: React.FC<StockAlertNotificationModalPr
   });
 
   const [dismissedIds, setDismissedIds] = useState<string[]>(() =>
-    safeGetJSON<string[]>('rofani_dismissed_alert_ids', [])
+    readStoredDismissedAlertIds()
   );
 
   // Email Settings state
@@ -71,21 +83,39 @@ export const StockAlertNotificationModal: React.FC<StockAlertNotificationModalPr
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const loadedScopeRef = React.useRef<string>(getActiveTenantStoreId());
 
-  // Rehydrate alert preferences when switching store/demo scopes
+  // Rehydrate alert preferences when switching store/demo scopes or receiving external updates
+  useEffect(() => {
+    const syncFromStorage = () => {
+      setDismissedIds(readStoredDismissedAlertIds());
+    };
+    window.addEventListener(STOCK_ALERTS_UPDATED_EVENT, syncFromStorage);
+    return () => {
+      window.removeEventListener(STOCK_ALERTS_UPDATED_EVENT, syncFromStorage);
+    };
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
     const currentScope = getActiveTenantStoreId();
     if (loadedScopeRef.current !== currentScope) {
       loadedScopeRef.current = currentScope;
-      setDismissedIds(safeGetJSON<string[]>('rofani_dismissed_alert_ids', []));
+      setDismissedIds(readStoredDismissedAlertIds());
       setEmailSettings(safeGetJSON('rofani_email_alert_settings', getDefaultEmailSettings()));
       setEmailLogs(safeGetJSON<EmailLog[]>('rofani_email_dispatch_logs', []));
     }
   }, [isOpen]);
 
+  // Automatically prune stale dismissed IDs if items were restocked or deleted
   useEffect(() => {
-    safeSetJSON('rofani_dismissed_alert_ids', dismissedIds);
-  }, [dismissedIds]);
+    const pruned = pruneDismissedAlertIds(products, dismissedIds, defaultLowStockThreshold);
+    if (
+      pruned.length !== dismissedIds.length ||
+      pruned.some((id, idx) => id !== dismissedIds[idx])
+    ) {
+      setDismissedIds(pruned);
+      writeStoredDismissedAlertIds(pruned);
+    }
+  }, [products, dismissedIds, defaultLowStockThreshold]);
 
   useEffect(() => {
     safeSetJSON('rofani_email_alert_settings', emailSettings);
@@ -95,28 +125,31 @@ export const StockAlertNotificationModal: React.FC<StockAlertNotificationModalPr
     safeSetJSON('rofani_email_dispatch_logs', emailLogs);
   }, [emailLogs]);
 
-  // Filter products needing attention (stockQuantity <= minStockAlert)
-  const alertProducts = products.filter(p => {
-    const minAlert = p.minStockAlert ?? 5;
-    return p.stockQuantity <= minAlert;
+  const {
+    alertProducts,
+    activeAlerts,
+    dismissedAlerts,
+    outOfStockCount,
+    lowStockCount,
+  } = getActiveStockAlertsSummary(products, dismissedIds, {
+    defaultThreshold: defaultLowStockThreshold,
+    enableRestockAlerts,
   });
-
-  const activeAlerts = alertProducts.filter(p => !dismissedIds.includes(p.id));
-  const dismissedAlerts = alertProducts.filter(p => dismissedIds.includes(p.id));
-
-  const outOfStockCount = alertProducts.filter(p => p.stockQuantity <= 0).length;
-  const lowStockCount = alertProducts.filter(p => p.stockQuantity > 0).length;
 
   const handleDismiss = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!dismissedIds.includes(id)) {
-      setDismissedIds([...dismissedIds, id]);
+      const next = [...dismissedIds, id];
+      setDismissedIds(next);
+      writeStoredDismissedAlertIds(next);
     }
   };
 
   const handleRestore = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    setDismissedIds(dismissedIds.filter(i => i !== id));
+    const next = dismissedIds.filter(i => i !== id);
+    setDismissedIds(next);
+    writeStoredDismissedAlertIds(next);
   };
 
   const handleSendDailyDigestNow = () => {
@@ -150,14 +183,16 @@ export const StockAlertNotificationModal: React.FC<StockAlertNotificationModalPr
               <Bell className="w-6 h-6 animate-bounce" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                Stock Alert & Automated Digest Center
+              <h2 className="text-lg font-bold text-white flex items-center gap-2 flex-wrap">
+                Stock Alert &amp; Automated Digest Center
                 <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-mono">
-                  {alertProducts.length} Needs Attention
+                  {activeAlerts.length} Active
                 </span>
               </h2>
               <p className="text-xs text-slate-400">
-                Real-time inventory threshold monitoring & automated daily owner email dispatch.
+                {enableRestockAlerts
+                  ? 'Real-time inventory threshold monitoring & automated daily owner email dispatch.'
+                  : 'Stock alert badges are paused in Store Settings — threshold monitoring remains visible below.'}
               </p>
             </div>
           </div>
@@ -284,7 +319,7 @@ export const StockAlertNotificationModal: React.FC<StockAlertNotificationModalPr
                 ) : (
                   activeAlerts.map(product => {
                     const isOut = product.stockQuantity <= 0;
-                    const minAlert = product.minStockAlert ?? 5;
+                    const minAlert = getProductStockAlertThreshold(product, defaultLowStockThreshold);
                     return (
                       <div 
                         key={product.id}

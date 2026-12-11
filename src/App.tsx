@@ -219,6 +219,12 @@ import {
 import { AccessRestrictedView } from './components/Auth/AccessRestrictedView';
 import { getEffectiveBranchStatus } from './utils/branchLicensing';
 import {
+  getScopedSettingKey,
+  loadUnifiedStoreSettings,
+  saveUnifiedStoreSettingsLocal,
+  STORE_SETTINGS_UPDATED_EVENT,
+} from './utils/storeSettings';
+import {
   saveProductToCloud,
   deleteProductFromCloud,
   batchDeleteProductsFromCloud,
@@ -345,6 +351,7 @@ import {
 } from './utils/itemSettings';
 import {
   DEFAULT_SHOP_FEATURES,
+  loadShopFeatures,
   normalizeShopFeatures,
   syncShopFeaturesToModuleSettings,
 } from './utils/shopFeatures';
@@ -359,9 +366,11 @@ import {
 } from './utils/expenseCategories';
 import {
   DEFAULT_BUSINESS_TYPE,
-  getBusinessTypeConfig,
+  getCombinedBusinessTypeExperience,
   isValidBusinessTypeId,
-  mergeStarterCategories,
+  mergeStarterCategoriesMulti,
+  normalizeBusinessTypesList,
+  normalizeCustomBusinessLines,
 } from './utils/businessTypes';
 import {
   AppLanguageCode,
@@ -424,7 +433,14 @@ import {
   buildFreshDemoCustomerComplaints,
   buildFreshDemoCustomerReturns,
 } from './utils/demoPreset';
-import { safeGetJSON, safeSetJSON, safeRemove, checkAndRunRollingSalesArchive } from './utils/safeStorage';
+import {
+  safeGetJSON,
+  safeSetJSON,
+  safeRemove,
+  checkAndRunRollingSalesArchive,
+  offloadHeavyLocalStorageToIDB,
+  getLocalStorageUsageStats,
+} from './utils/safeStorage';
 import {
   getAllProductImagesFromIndexedDB,
   saveProductImageToIndexedDB,
@@ -469,6 +485,13 @@ import {
   normalizeMatchText,
 } from './utils/deduplicate';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import {
+  getActiveStockAlertsSummary,
+  pruneDismissedAlertIds,
+  readStoredDismissedAlertIds,
+  STOCK_ALERTS_UPDATED_EVENT,
+  writeStoredDismissedAlertIds,
+} from './utils/stockAlerts';
 
 function haveProductListsChanged(a: Product[], b: Product[]): boolean {
   if (a === b) return false;
@@ -1123,9 +1146,26 @@ export default function App() {
       return false;
     }
   });
-  const [storeProfile, setStoreProfile] = useState<StoreSubscriptionProfile | null>(() =>
-    safeGetJSON<StoreSubscriptionProfile | null>('rofani_pos_store_profile', null)
-  );
+  const [storeProfile, setStoreProfile] = useState<StoreSubscriptionProfile | null>(() => {
+    const cached = safeGetJSON<StoreSubscriptionProfile | null>('rofani_pos_store_profile', null);
+    if (!cached) return null;
+    const scope = getActiveTenantStoreId();
+    const hydrated = loadUnifiedStoreSettings(scope, cached);
+    return {
+      ...cached,
+      ...(hydrated.storeName ? { storeName: hydrated.storeName } : {}),
+      ...(hydrated.phone ? { phone: hydrated.phone } : {}),
+      ...(hydrated.kraPin ? { kraPin: hydrated.kraPin } : {}),
+      ...(hydrated.paybillTillNumber ? { mpesaShortcode: hydrated.paybillTillNumber } : {}),
+      ...(hydrated.businessType ? { businessType: hydrated.businessType } : {}),
+      ...(hydrated.businessTypes?.length ? { businessTypes: hydrated.businessTypes } : {}),
+      ...(hydrated.customBusinessLines?.length
+        ? { customBusinessLines: hydrated.customBusinessLines }
+        : {}),
+      ...(hydrated.backupEmail ? { backupEmail: hydrated.backupEmail } : {}),
+      storeSettings: hydrated,
+    };
+  });
   const [isCheckingStoreProfile, setIsCheckingStoreProfile] = useState<boolean>(false);
   const [showPlansModal, setShowPlansModal] = useState<boolean>(false);
   const [showSuperAdminModal, setShowSuperAdminModal] = useState<boolean>(false);
@@ -1543,20 +1583,48 @@ export default function App() {
     setMasterPin(safeGetJSON<string>('retail_pos_master_pin', '1234'));
     setIsTerminalLocked(isDemoScope ? false : safeGetJSON<boolean>('retail_pos_terminal_locked', savedPinReq));
 
+    const savedSettings = loadUnifiedStoreSettings(targetScope, profileOverride);
     const savedStores = safeGetJSON<StoreLocation[] | null>('retail_pos_stores', null);
     if (savedStores && Array.isArray(savedStores) && savedStores.length > 0) {
-      setStores(savedStores);
+      setStores(
+        savedStores.map((s, idx) =>
+          idx === 0 || s.id === 'store-main'
+            ? {
+                ...s,
+                name: savedSettings.storeName || s.name,
+                phone: savedSettings.phone || s.phone,
+                address: savedSettings.address || s.address,
+                city: savedSettings.city || s.city,
+                country: savedSettings.country || s.country,
+                landmarkNote: savedSettings.landmarkNote || s.landmarkNote,
+                latitude: savedSettings.latitude !== undefined ? savedSettings.latitude : s.latitude,
+                longitude: savedSettings.longitude !== undefined ? savedSettings.longitude : s.longitude,
+                googleMapsUrl: savedSettings.googleMapsUrl || s.googleMapsUrl,
+                whatsappPhone: savedSettings.whatsappPhone || s.whatsappPhone,
+              }
+            : s
+        )
+      );
     } else if (isDemoScope) {
       setStores(buildDemoLocations(profileOverride?.storeName || 'Rofani Demo Flagship'));
     } else {
       setStores([
         {
           id: 'store-main',
-          name: profileOverride?.storeName || (isOwnerScope ? 'Rofani POS' : 'My Store'),
+          name:
+            savedSettings.storeName ||
+            profileOverride?.storeName ||
+            (isOwnerScope ? 'Rofani POS' : 'My Store'),
           code: 'MAIN-01',
-          city: '',
-          address: '',
-          phone: profileOverride?.phone || '',
+          city: savedSettings.city || '',
+          address: savedSettings.address || '',
+          country: savedSettings.country || 'Kenya',
+          landmarkNote: savedSettings.landmarkNote,
+          latitude: savedSettings.latitude ?? null,
+          longitude: savedSettings.longitude ?? null,
+          googleMapsUrl: savedSettings.googleMapsUrl,
+          phone: savedSettings.phone || profileOverride?.phone || '',
+          whatsappPhone: savedSettings.whatsappPhone || savedSettings.phone || profileOverride?.phone || '',
           isMainBranch: true,
           active: true,
         },
@@ -1730,163 +1798,271 @@ export default function App() {
 
     const applyStoreProfileToWorkspace = (prof: StoreSubscriptionProfile | null) => {
       if (cancelled) return;
-      setStoreProfile(prof);
-      if (prof) {
-        safeSetJSON('rofani_pos_store_profile', prof);
-        if (prof.businessType && isValidBusinessTypeId(prof.businessType)) {
-          safeSetJSON('rofani_pos_business_type', prof.businessType);
+      if (!prof) {
+        setStoreProfile(null);
+        return;
+      }
+
+      const hydratedSettings = loadUnifiedStoreSettings(prof.id, prof);
+      const resolvedFeatures =
+        hydratedSettings.features || prof.features || loadShopFeatures(prof.id);
+      const cleanProfileStoreName = hydratedSettings.storeName
+        ? isLegacyRofaniStoreBrand(hydratedSettings.storeName)
+          ? 'Rofani POS'
+          : hydratedSettings.storeName
+        : isLegacyRofaniStoreBrand(prof.storeName)
+        ? 'Rofani POS'
+        : prof.storeName || 'Rofani POS';
+
+      const hydratedProfile: StoreSubscriptionProfile = {
+        ...prof,
+        storeName: cleanProfileStoreName,
+        phone: hydratedSettings.phone || prof.phone || '',
+        ...(hydratedSettings.kraPin ? { kraPin: hydratedSettings.kraPin } : {}),
+        ...(hydratedSettings.paybillTillNumber
+          ? { mpesaShortcode: hydratedSettings.paybillTillNumber }
+          : {}),
+        ...(hydratedSettings.businessType ? { businessType: hydratedSettings.businessType } : {}),
+        ...(hydratedSettings.businessTypes?.length
+          ? { businessTypes: hydratedSettings.businessTypes }
+          : {}),
+        ...(hydratedSettings.customBusinessLines?.length
+          ? { customBusinessLines: hydratedSettings.customBusinessLines }
+          : {}),
+        ...(hydratedSettings.backupEmail ? { backupEmail: hydratedSettings.backupEmail } : {}),
+        ...(typeof hydratedSettings.emailAutoBackupEnabled === 'boolean'
+          ? { emailAutoBackupEnabled: hydratedSettings.emailAutoBackupEnabled }
+          : {}),
+        ...(hydratedSettings.backupScheduleTime
+          ? { backupScheduleTime: hydratedSettings.backupScheduleTime }
+          : {}),
+        ...(hydratedSettings.notificationPreferences
+          ? { notificationPreferences: hydratedSettings.notificationPreferences }
+          : {}),
+        ...(hydratedSettings.onlineStoreSettings
+          ? { onlineStoreSettings: hydratedSettings.onlineStoreSettings }
+          : {}),
+        ...(resolvedFeatures ? { features: resolvedFeatures } : {}),
+        locationPin: {
+          ...(prof.locationPin || {}),
+          address: hydratedSettings.address || prof.locationPin?.address || prof.branchAddress || '',
+          city: hydratedSettings.city || prof.locationPin?.city || prof.branchCity || '',
+          country: hydratedSettings.country || prof.locationPin?.country || 'Kenya',
+          landmarkNote: hydratedSettings.landmarkNote || prof.locationPin?.landmarkNote,
+          latitude:
+            hydratedSettings.latitude !== undefined
+              ? hydratedSettings.latitude
+              : prof.locationPin?.latitude ?? null,
+          longitude:
+            hydratedSettings.longitude !== undefined
+              ? hydratedSettings.longitude
+              : prof.locationPin?.longitude ?? null,
+          googleMapsUrl: hydratedSettings.googleMapsUrl || prof.locationPin?.googleMapsUrl,
+        },
+        storeSettings: {
+          ...hydratedSettings,
+          storeName: cleanProfileStoreName,
+        },
+      };
+
+      setStoreProfile(hydratedProfile);
+      safeSetJSON('rofani_pos_store_profile', hydratedProfile);
+      saveUnifiedStoreSettingsLocal(prof.id, {
+        ...hydratedSettings,
+        storeName: cleanProfileStoreName,
+      });
+
+      if (hydratedProfile.businessTypes && hydratedProfile.businessTypes.length > 0) {
+        const cleanTypes = normalizeBusinessTypesList(
+          hydratedProfile.businessTypes,
+          hydratedProfile.businessType
+        );
+        safeSetJSON(getScopedSettingKey('rofani_pos_business_types', prof.id), cleanTypes);
+        safeSetJSON('rofani_pos_business_types', cleanTypes);
+        safeSetJSON('rofani_pos_business_type', cleanTypes[0]);
+      } else if (hydratedProfile.businessType && isValidBusinessTypeId(hydratedProfile.businessType)) {
+        safeSetJSON('rofani_pos_business_type', hydratedProfile.businessType);
+        safeSetJSON(
+          getScopedSettingKey('rofani_pos_business_types', prof.id),
+          [hydratedProfile.businessType]
+        );
+        safeSetJSON('rofani_pos_business_types', [hydratedProfile.businessType]);
+      }
+      if (Array.isArray(hydratedProfile.customBusinessLines)) {
+        const cleanCustom = normalizeCustomBusinessLines(hydratedProfile.customBusinessLines);
+        safeSetJSON(getScopedSettingKey('rofani_pos_custom_business_lines', prof.id), cleanCustom);
+        safeSetJSON('rofani_pos_custom_business_lines', cleanCustom);
+      }
+      if (hydratedProfile.skipLegacySeed) {
+        safeSetJSON('rofani_pos_blank_mode', true);
+      }
+      if (hydratedProfile.preferredLabelSizeId) {
+        safeSetJSON('retail_pos_print_format_id', hydratedProfile.preferredLabelSizeId);
+      }
+      if (hydratedProfile.businessCard) {
+        safeSetJSON(BUSINESS_CARD_STORAGE_KEY, hydratedProfile.businessCard);
+      }
+      if (hydratedProfile.features) {
+        syncShopFeaturesToModuleSettings(hydratedProfile.features, hydratedProfile.id);
+      }
+      if (hydratedProfile.notificationPreferences) {
+        const isDefScope =
+          !hydratedProfile.id ||
+          hydratedProfile.id === 'default' ||
+          hydratedProfile.id === 'store-main' ||
+          hydratedProfile.id === 'rofani-pos';
+        const lowKey = isDefScope
+          ? 'rofani_settings_low_stock_threshold'
+          : `rofani_settings_low_stock_threshold_${hydratedProfile.id}`;
+        const restockKey = isDefScope
+          ? 'rofani_settings_restock_alerts'
+          : `rofani_settings_restock_alerts_${hydratedProfile.id}`;
+        safeSetJSON(
+          lowKey,
+          Math.max(0, Number(hydratedProfile.notificationPreferences.lowStockThreshold) || 0)
+        );
+        safeSetJSON(
+          restockKey,
+          Boolean(hydratedProfile.notificationPreferences.enableRestockAlerts)
+        );
+        const curControls = loadShopProtectionSettings(hydratedProfile.id);
+        saveShopProtectionSettingsLocal(
+          {
+            ...curControls,
+            alertOnSaleEditDelete: Boolean(
+              hydratedProfile.notificationPreferences.alertOnSaleEditDelete
+            ),
+            alertOnAnySale: Boolean(hydratedProfile.notificationPreferences.alertOnAnySale),
+            enable9PmDailySummary: Boolean(
+              hydratedProfile.notificationPreferences.enable9PmDailySummary
+            ),
+          },
+          hydratedProfile.id
+        );
+      }
+      if (
+        hydratedProfile.backupEmail ||
+        typeof hydratedProfile.emailAutoBackupEnabled === 'boolean' ||
+        hydratedProfile.dismissedBackupBannerDate ||
+        hydratedProfile.lastAutoBackupDate
+      ) {
+        const cleanProfEmail = (hydratedProfile.backupEmail || '').trim();
+        if (cleanProfEmail) {
+          safeSetJSON('rofani_pos_backup_email', cleanProfEmail);
         }
-        if (prof.skipLegacySeed) {
-          safeSetJSON('rofani_pos_blank_mode', true);
-        }
-        if (prof.preferredLabelSizeId) {
-          safeSetJSON('retail_pos_print_format_id', prof.preferredLabelSizeId);
-        }
-        if (prof.businessCard) {
-          safeSetJSON(BUSINESS_CARD_STORAGE_KEY, prof.businessCard);
-        }
-        if (prof.features) {
-          syncShopFeaturesToModuleSettings(prof.features, prof.id);
-        }
-        if (prof.notificationPreferences) {
-          const isDefScope =
-            !prof.id || prof.id === 'default' || prof.id === 'store-main' || prof.id === 'rofani-pos';
-          const lowKey = isDefScope
-            ? 'rofani_settings_low_stock_threshold'
-            : `rofani_settings_low_stock_threshold_${prof.id}`;
-          const restockKey = isDefScope
-            ? 'rofani_settings_restock_alerts'
-            : `rofani_settings_restock_alerts_${prof.id}`;
-          safeSetJSON(lowKey, Math.max(0, Number(prof.notificationPreferences.lowStockThreshold) || 0));
-          safeSetJSON(restockKey, Boolean(prof.notificationPreferences.enableRestockAlerts));
-          const curControls = loadShopProtectionSettings(prof.id);
-          saveShopProtectionSettingsLocal(
-            {
-              ...curControls,
-              alertOnSaleEditDelete: Boolean(prof.notificationPreferences.alertOnSaleEditDelete),
-              alertOnAnySale: Boolean(prof.notificationPreferences.alertOnAnySale),
-              enable9PmDailySummary: Boolean(prof.notificationPreferences.enable9PmDailySummary),
-            },
-            prof.id
+        if (hydratedProfile.dismissedBackupBannerDate) {
+          safeSetJSON(
+            'rofani_pos_dismissed_backup_banner_date',
+            hydratedProfile.dismissedBackupBannerDate
           );
         }
-        if (
-          prof.backupEmail ||
-          typeof prof.emailAutoBackupEnabled === 'boolean' ||
-          prof.dismissedBackupBannerDate ||
-          prof.lastAutoBackupDate
-        ) {
-          const cleanProfEmail = (prof.backupEmail || '').trim();
-          if (cleanProfEmail) {
-            safeSetJSON('rofani_pos_backup_email', cleanProfEmail);
-          }
-          if (prof.dismissedBackupBannerDate) {
-            safeSetJSON('rofani_pos_dismissed_backup_banner_date', prof.dismissedBackupBannerDate);
-          }
-          const currentLocalBackupCfg = getBackupSettings();
-          const resolvedEmail = cleanProfEmail || (currentLocalBackupCfg.recipientEmail || '').trim();
-          const autoEnabled =
-            typeof prof.emailAutoBackupEnabled === 'boolean'
-              ? prof.emailAutoBackupEnabled
-              : currentLocalBackupCfg.enabled;
+        const currentLocalBackupCfg = getBackupSettings();
+        const resolvedEmail = cleanProfEmail || (currentLocalBackupCfg.recipientEmail || '').trim();
+        const autoEnabled =
+          typeof hydratedProfile.emailAutoBackupEnabled === 'boolean'
+            ? hydratedProfile.emailAutoBackupEnabled
+            : currentLocalBackupCfg.enabled;
 
-          let resolvedLastSentDate = currentLocalBackupCfg.lastSentDate;
-          if (prof.lastAutoBackupDate) {
-            const rawAuto = String(prof.lastAutoBackupDate).trim();
-            const parsedAuto = /^\d{4}-\d{2}-\d{2}$/.test(rawAuto)
-              ? rawAuto
-              : (() => {
-                  const d = new Date(rawAuto);
-                  return Number.isNaN(d.getTime()) ? '' : getLocalDateString(d);
-                })();
-            if (parsedAuto && (!resolvedLastSentDate || parsedAuto > resolvedLastSentDate)) {
-              resolvedLastSentDate = parsedAuto;
-            }
-          }
-
-          saveBackupSettings({
-            ...(resolvedEmail ? { recipientEmail: resolvedEmail } : {}),
-            ...(cleanProfEmail
-              ? { recipientEmailConfirmed: prof.backupEmailConfirmed !== false }
-              : autoEnabled && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedEmail)
-              ? { recipientEmailConfirmed: true }
-              : {}),
-            enabled: autoEnabled,
-            ...(resolvedLastSentDate ? { lastSentDate: resolvedLastSentDate } : {}),
-            ...(prof.dismissedBackupBannerDate
-              ? { dismissedBackupBannerDate: prof.dismissedBackupBannerDate }
-              : {}),
-          });
-
-          const todayLocal = getLocalDateString();
-          if (
-            prof.dismissedBackupBannerDate === todayLocal ||
-            (Boolean(resolvedEmail) && autoEnabled)
-          ) {
-            setBackupBanner((prev) => (prev?.type === 'info' ? null : prev));
+        let resolvedLastSentDate = currentLocalBackupCfg.lastSentDate;
+        if (hydratedProfile.lastAutoBackupDate) {
+          const rawAuto = String(hydratedProfile.lastAutoBackupDate).trim();
+          const parsedAuto = /^\d{4}-\d{2}-\d{2}$/.test(rawAuto)
+            ? rawAuto
+            : (() => {
+                const d = new Date(rawAuto);
+                return Number.isNaN(d.getTime()) ? '' : getLocalDateString(d);
+              })();
+          if (parsedAuto && (!resolvedLastSentDate || parsedAuto > resolvedLastSentDate)) {
+            resolvedLastSentDate = parsedAuto;
           }
         }
-      }
-      if (prof) {
-        const cleanProfileStoreName = isLegacyRofaniStoreBrand(prof.storeName)
-          ? 'Rofani POS'
-          : prof.storeName;
-        const locPin = prof.locationPin;
-        const onlineWhatsapp = prof.onlineStoreSettings?.whatsappPhone;
-        setStores((prev) => {
-          if (!prev || prev.length === 0) {
-            return [
-              {
-                id: 'store-main',
-                name: cleanProfileStoreName,
-                code: 'MAIN-01',
-                city: locPin?.city || prof.branchCity || '',
-                address: locPin?.address || prof.branchAddress || '',
-                country: locPin?.country || 'Kenya',
-                landmarkNote: locPin?.landmarkNote,
-                latitude: typeof locPin?.latitude === 'number' ? locPin.latitude : null,
-                longitude: typeof locPin?.longitude === 'number' ? locPin.longitude : null,
-                googleMapsUrl: locPin?.googleMapsUrl,
-                phone: prof.phone || '',
-                whatsappPhone: onlineWhatsapp || prof.phone || '',
-                isMainBranch: true,
-                active: true,
-              },
-            ];
-          }
-          return prev.map((s, idx) => {
-            if (idx === 0 || s.id === 'store-main') {
-              const nextName = isOwnerCloudUser(firebaseUser)
-                ? isLegacyRofaniStoreBrand(prof.storeName)
-                  ? 'Rofani POS'
-                  : cleanProfileStoreName || s.name
-                : cleanProfileStoreName || s.name;
-              return {
-                ...s,
-                name: nextName,
-                phone: prof.phone || s.phone,
-                ...(locPin
-                  ? {
-                      address: locPin.address || s.address,
-                      city: locPin.city || s.city,
-                      country: locPin.country || s.country,
-                      landmarkNote: locPin.landmarkNote ?? s.landmarkNote,
-                      latitude:
-                        locPin.latitude !== undefined ? locPin.latitude : s.latitude,
-                      longitude:
-                        locPin.longitude !== undefined ? locPin.longitude : s.longitude,
-                      googleMapsUrl: locPin.googleMapsUrl ?? s.googleMapsUrl,
-                    }
-                  : {}),
-                ...(onlineWhatsapp ? { whatsappPhone: onlineWhatsapp } : {}),
-              };
-            }
-            return isOwnerCloudUser(firebaseUser) && isLegacyRofaniStoreBrand(s.name)
-              ? { ...s, name: 'Rofani POS' }
-              : s;
-          });
+
+        saveBackupSettings({
+          ...(resolvedEmail ? { recipientEmail: resolvedEmail } : {}),
+          ...(cleanProfEmail
+            ? { recipientEmailConfirmed: hydratedProfile.backupEmailConfirmed !== false }
+            : autoEnabled && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedEmail)
+            ? { recipientEmailConfirmed: true }
+            : {}),
+          enabled: autoEnabled,
+          ...(resolvedLastSentDate ? { lastSentDate: resolvedLastSentDate } : {}),
+          ...(hydratedProfile.dismissedBackupBannerDate
+            ? { dismissedBackupBannerDate: hydratedProfile.dismissedBackupBannerDate }
+            : {}),
         });
+
+        const todayLocal = getLocalDateString();
+        if (
+          hydratedProfile.dismissedBackupBannerDate === todayLocal ||
+          (Boolean(resolvedEmail) && autoEnabled)
+        ) {
+          setBackupBanner((prev) => (prev?.type === 'info' ? null : prev));
+        }
       }
+
+      const locPin = hydratedProfile.locationPin;
+      const onlineWhatsapp =
+        hydratedProfile.onlineStoreSettings?.whatsappPhone || hydratedSettings.whatsappPhone;
+      setStores((prev) => {
+        if (!prev || prev.length === 0) {
+          return [
+            {
+              id: 'store-main',
+              name: cleanProfileStoreName,
+              code: 'MAIN-01',
+              city: locPin?.city || hydratedProfile.branchCity || '',
+              address: locPin?.address || hydratedProfile.branchAddress || '',
+              country: locPin?.country || 'Kenya',
+              landmarkNote: locPin?.landmarkNote,
+              latitude: typeof locPin?.latitude === 'number' ? locPin.latitude : null,
+              longitude: typeof locPin?.longitude === 'number' ? locPin.longitude : null,
+              googleMapsUrl: locPin?.googleMapsUrl,
+              phone: hydratedProfile.phone || '',
+              whatsappPhone: onlineWhatsapp || hydratedProfile.phone || '',
+              isMainBranch: true,
+              active: true,
+            },
+          ];
+        }
+        return prev.map((s, idx) => {
+          if (idx === 0 || s.id === 'store-main') {
+            const nextName =
+              cleanProfileStoreName && cleanProfileStoreName !== 'Rofani POS'
+                ? cleanProfileStoreName
+                : isOwnerCloudUser(firebaseUser)
+                ? isLegacyRofaniStoreBrand(s.name)
+                  ? 'Rofani POS'
+                  : s.name || 'Rofani POS'
+                : cleanProfileStoreName || s.name;
+            return {
+              ...s,
+              name: nextName,
+              phone: hydratedProfile.phone || s.phone,
+              ...(locPin
+                ? {
+                    address: locPin.address || s.address,
+                    city: locPin.city || s.city,
+                    country: locPin.country || s.country,
+                    landmarkNote: locPin.landmarkNote ?? s.landmarkNote,
+                    latitude:
+                      locPin.latitude !== undefined && locPin.latitude !== null
+                        ? locPin.latitude
+                        : s.latitude,
+                    longitude:
+                      locPin.longitude !== undefined && locPin.longitude !== null
+                        ? locPin.longitude
+                        : s.longitude,
+                    googleMapsUrl: locPin.googleMapsUrl ?? s.googleMapsUrl,
+                  }
+                : {}),
+              ...(onlineWhatsapp ? { whatsappPhone: onlineWhatsapp } : {}),
+            };
+          }
+          return isOwnerCloudUser(firebaseUser) && isLegacyRofaniStoreBrand(s.name)
+            ? { ...s, name: 'Rofani POS' }
+            : s;
+        });
+      });
     };
 
     const runReferralReconciliation = (targetStoreId: string) => {
@@ -2288,6 +2464,22 @@ export default function App() {
         idbClosedFinancialYears,
         idbLastSnapshot,
         idbAutoBackup,
+        idbRestockRecords,
+        idbPurchaseReturns,
+        idbCustomerDeposits,
+        idbCustomerComplaints,
+        idbCustomerReturns,
+        idbOffers,
+        idbStockAudits,
+        idbBadStock,
+        idbOnlineOrders,
+        idbStockTransfers,
+        idbAttendance,
+        idbWorkerLoans,
+        idbFinancingFacilities,
+        idbCommissionPayouts,
+        idbSalaryPayouts,
+        idbCategories,
       ] = await Promise.all([
         getFromIDB(resolveTenantStorageKey('retail_pos_products', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_transactions', activeScope)).catch(() => null),
@@ -2304,6 +2496,22 @@ export default function App() {
         getFromIDB(resolveTenantStorageKey('retail_pos_closed_fy', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('rofani_pos_last_snapshot', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('rofani_pos_auto_backup', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_restock_records', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_purchase_returns', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_customer_deposits', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_customer_complaints', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_customer_returns', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_offers', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_stock_audits', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_bad_stock', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_online_orders', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_stock_transfers', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_attendance', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_worker_loans', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_financing_facilities', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_commission_payouts', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_salary_payouts', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_categories_v2', activeScope)).catch(() => null),
       ]);
 
       if (getActiveTenantStoreId() !== activeScope) return;
@@ -2649,6 +2857,37 @@ export default function App() {
         setClosedFinancialYears(finalFy);
         safeSetJSON('retail_pos_closed_fy', finalFy);
       }
+
+      // 12. Secondary collections hydrated seamlessly when offloaded to IndexedDB
+      const hydrateSecondaryArray = <T extends { id?: string }>(
+        idbList: unknown,
+        setter: React.Dispatch<React.SetStateAction<T[]>>
+      ) => {
+        if (!Array.isArray(idbList) || idbList.length === 0) return;
+        setter((prev) => {
+          if (prev.length === 0) return idbList as T[];
+          const seen = new Set(prev.map((x) => x?.id).filter(Boolean));
+          const extra = (idbList as T[]).filter((x) => !x?.id || !seen.has(x.id));
+          return extra.length > 0 ? [...prev, ...extra] : prev;
+        });
+      };
+
+      hydrateSecondaryArray(idbRestockRecords, setRestockRecords);
+      hydrateSecondaryArray(idbPurchaseReturns, setPurchaseReturnsState);
+      hydrateSecondaryArray(idbCustomerDeposits, setCustomerDeposits);
+      hydrateSecondaryArray(idbCustomerComplaints, setCustomerComplaints);
+      hydrateSecondaryArray(idbCustomerReturns, setCustomerReturns);
+      hydrateSecondaryArray(idbOffers, setOffers);
+      hydrateSecondaryArray(idbStockAudits, setStockAudits);
+      hydrateSecondaryArray(idbBadStock, setBadStockRecords);
+      hydrateSecondaryArray(idbOnlineOrders, setOnlineOrders);
+      hydrateSecondaryArray(idbStockTransfers, setStockTransfers);
+      hydrateSecondaryArray(idbAttendance, setAttendanceRecords);
+      hydrateSecondaryArray(idbWorkerLoans, setWorkerLoans);
+      hydrateSecondaryArray(idbFinancingFacilities, setFinancingFacilities);
+      hydrateSecondaryArray(idbCommissionPayouts, setCommissionPayouts);
+      hydrateSecondaryArray(idbSalaryPayouts, setSalaryPayouts);
+      hydrateSecondaryArray(idbCategories, setCategories);
     } catch (err) {
       console.warn('[Sleep Mode Recovery] IDB hydration notice:', err);
     } finally {
@@ -2656,6 +2895,12 @@ export default function App() {
       hasHydratedProductsFromIdbRef.current = true;
       hasHydratedCoreFromIdbRef.current = true;
       setIsIdbProductsHydrated(true);
+      try {
+        const lsStats = getLocalStorageUsageStats();
+        if (lsStats.totalBytes > 2 * 1024 * 1024 || lsStats.isCritical) {
+          void offloadHeavyLocalStorageToIDB({ forceAllCollections: false });
+        }
+      } catch {}
     }
   }, []);
 
@@ -2729,8 +2974,9 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_categories_v2', categories);
-  }, [categories]);
+  }, [categories, isClientDemoMode]);
 
   // Auto-sync products' categories & subcategories into master categories state (skips user-deleted ones)
   useEffect(() => {
@@ -3361,40 +3607,69 @@ export default function App() {
     const scope = getActiveTenantStoreId();
     const isOwnerScope = scope === OWNER_PRIMARY_STORE_ID;
     const saved = safeGetJSON<StoreLocation[] | null>('retail_pos_stores', null);
+    const savedSettings = loadUnifiedStoreSettings(scope, null);
     if (!saved || !Array.isArray(saved) || saved.length === 0) {
       if (scope === UNAUTHENTICATED_SCOPE_ID) return [];
       if (isClientDemoScope(scope)) return INITIAL_STORES;
-      return [{ id: 'store-main', name: isOwnerScope ? 'Rofani POS' : 'My Store', code: 'MAIN-01', city: '', address: '', phone: '', isMainBranch: true, active: true }];
+      return [
+        {
+          id: 'store-main',
+          name: savedSettings.storeName || (isOwnerScope ? 'Rofani POS' : 'My Store'),
+          code: 'MAIN-01',
+          city: savedSettings.city || '',
+          address: savedSettings.address || '',
+          country: savedSettings.country || 'Kenya',
+          landmarkNote: savedSettings.landmarkNote,
+          latitude: savedSettings.latitude ?? null,
+          longitude: savedSettings.longitude ?? null,
+          googleMapsUrl: savedSettings.googleMapsUrl,
+          phone: savedSettings.phone || '',
+          whatsappPhone: savedSettings.whatsappPhone || savedSettings.phone || '',
+          isMainBranch: true,
+          active: true,
+        },
+      ];
     }
+    const hydrateMainEntry = (entry: StoreLocation): StoreLocation => {
+      const lower = (entry.name || '').trim().toLowerCase();
+      const normalizedEntryName =
+        lower.includes('flagship') || entry.name === 'Main Store' || isLegacyRofaniStoreBrand(entry.name)
+          ? 'Rofani POS'
+          : entry.name;
+      return {
+        ...entry,
+        name: savedSettings.storeName || normalizedEntryName,
+        phone: savedSettings.phone || entry.phone,
+        address: savedSettings.address || entry.address,
+        city: savedSettings.city || entry.city,
+        country: savedSettings.country || entry.country,
+        landmarkNote: savedSettings.landmarkNote ?? entry.landmarkNote,
+        latitude: savedSettings.latitude !== undefined ? savedSettings.latitude : entry.latitude,
+        longitude: savedSettings.longitude !== undefined ? savedSettings.longitude : entry.longitude,
+        googleMapsUrl: savedSettings.googleMapsUrl ?? entry.googleMapsUrl,
+        whatsappPhone: savedSettings.whatsappPhone || entry.whatsappPhone,
+      };
+    };
+
     if (!isOwnerScope) {
-      return saved;
+      return saved.map((s, idx) => (idx === 0 || s.id === 'store-main' ? hydrateMainEntry(s) : s));
     }
     const hasLegacyBranches = saved.some(
       (s) => s.id === 'store-westlands' || s.id === 'store-mombasa' || s.name.toLowerCase().includes('flagship')
     );
     if (hasLegacyBranches) {
       const main = saved.find((s) => s.id === 'store-main') || INITIAL_STORES[0];
-      const singleStore: StoreLocation = {
+      const singleStore: StoreLocation = hydrateMainEntry({
         ...main,
         id: 'store-main',
-        name: 'Rofani POS',
+        name: savedSettings.storeName || 'Rofani POS',
         isMainBranch: true,
-        active: true
-      };
+        active: true,
+      });
       safeSetJSON('retail_pos_stores', [singleStore]);
       return [singleStore];
     }
-    return saved.map((s) => {
-      const lower = (s.name || '').trim().toLowerCase();
-      if (
-        lower.includes('flagship') ||
-        s.name === 'Main Store' ||
-        isLegacyRofaniStoreBrand(s.name)
-      ) {
-        return { ...s, name: 'Rofani POS' };
-      }
-      return s;
-    });
+    return saved.map((s, idx) => (idx === 0 || s.id === 'store-main' ? hydrateMainEntry(s) : s));
   });
 
   const [activeStoreId, setActiveStoreId] = useState<string>(() => {
@@ -3580,6 +3855,8 @@ export default function App() {
   const shouldHideMobileQuickTools =
     isMobileSearchActive ||
     isEditableKeyboardOpen ||
+    activeTab === 'menu' ||
+    activeTab === 'inventory' ||
     activeTab === 'settings' ||
     activeTab === 'cashinhand' ||
     activeTab === 'bankaccounts' ||
@@ -3651,24 +3928,29 @@ export default function App() {
   }, [activeStoreId]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_offers', offers);
-  }, [offers]);
+  }, [offers, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_stock_audits', stockAudits);
-  }, [stockAudits]);
+  }, [stockAudits, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_bad_stock', badStockRecords);
-  }, [badStockRecords]);
+  }, [badStockRecords, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_online_orders', onlineOrders);
-  }, [onlineOrders]);
+  }, [onlineOrders, isClientDemoMode]);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_stock_transfers', stockTransfers);
-  }, [stockTransfers]);
+  }, [stockTransfers, isClientDemoMode]);
 
   const cashTransactionsRef = useRef<CashTransaction[]>(cashTransactions);
   cashTransactionsRef.current = cashTransactions;
@@ -6996,9 +7278,77 @@ export default function App() {
     };
   }, [isClientDemoMode]);
 
-  // Low stock counter
-  const lowStockProducts = products.filter((p) => p.stockQuantity <= p.minStockAlert);
-  const lowStockCount = lowStockProducts.length;
+  // Live stock alert counter synced with dismissed alerts & store notification preferences
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>(() =>
+    readStoredDismissedAlertIds()
+  );
+  const [alertPrefsRevision, setAlertPrefsRevision] = useState(0);
+
+  useEffect(() => {
+    setDismissedAlertIds(readStoredDismissedAlertIds());
+  }, [resolvedSettingsStoreId]);
+
+  useEffect(() => {
+    const handleStockAlertsUpdated = () => {
+      setDismissedAlertIds(readStoredDismissedAlertIds());
+    };
+    const handleStorePrefsUpdated = () => {
+      setAlertPrefsRevision((rev) => rev + 1);
+    };
+    window.addEventListener(STOCK_ALERTS_UPDATED_EVENT, handleStockAlertsUpdated);
+    window.addEventListener(STORE_SETTINGS_UPDATED_EVENT, handleStorePrefsUpdated);
+    return () => {
+      window.removeEventListener(STOCK_ALERTS_UPDATED_EVENT, handleStockAlertsUpdated);
+      window.removeEventListener(STORE_SETTINGS_UPDATED_EVENT, handleStorePrefsUpdated);
+    };
+  }, []);
+
+  const defaultLowStockThreshold = React.useMemo(() => {
+    const fromProfile = storeProfile?.notificationPreferences?.lowStockThreshold;
+    if (typeof fromProfile === 'number' && Number.isFinite(fromProfile)) {
+      return Math.max(0, fromProfile);
+    }
+    const scopedThreshold = safeGetJSON<number>(
+      getScopedSettingKey('rofani_settings_low_stock_threshold', resolvedSettingsStoreId),
+      5
+    );
+    return Number.isFinite(Number(scopedThreshold)) ? Math.max(0, Number(scopedThreshold)) : 5;
+  }, [storeProfile?.notificationPreferences?.lowStockThreshold, resolvedSettingsStoreId, alertPrefsRevision]);
+
+  const enableRestockAlerts = React.useMemo(() => {
+    if (typeof storeProfile?.notificationPreferences?.enableRestockAlerts === 'boolean') {
+      return storeProfile.notificationPreferences.enableRestockAlerts;
+    }
+    return Boolean(
+      safeGetJSON<boolean>(
+        getScopedSettingKey('rofani_settings_restock_alerts', resolvedSettingsStoreId),
+        true
+      )
+    );
+  }, [storeProfile?.notificationPreferences?.enableRestockAlerts, resolvedSettingsStoreId, alertPrefsRevision]);
+
+  // Prune dismissed IDs that no longer exist or were restocked above threshold
+  useEffect(() => {
+    const pruned = pruneDismissedAlertIds(products, dismissedAlertIds, defaultLowStockThreshold);
+    if (
+      pruned.length !== dismissedAlertIds.length ||
+      pruned.some((id, idx) => id !== dismissedAlertIds[idx])
+    ) {
+      setDismissedAlertIds(pruned);
+      writeStoredDismissedAlertIds(pruned);
+    }
+  }, [products, dismissedAlertIds, defaultLowStockThreshold]);
+
+  const stockAlertsSummary = React.useMemo(
+    () =>
+      getActiveStockAlertsSummary(products, dismissedAlertIds, {
+        defaultThreshold: defaultLowStockThreshold,
+        enableRestockAlerts,
+      }),
+    [products, dismissedAlertIds, defaultLowStockThreshold, enableRestockAlerts]
+  );
+  const lowStockProducts = stockAlertsSummary.activeAlerts;
+  const lowStockCount = stockAlertsSummary.activeCount;
 
   // Header Calculations for Today's Sales and Gross Profit
   const todayLocalKey = getLocalDateString();
@@ -10053,8 +10403,18 @@ export default function App() {
   const handleUpdateStoreName = (nextName: string) => {
     const trimmed = (nextName || '').trim();
     const normalizedName = !trimmed || isLegacyRofaniStoreBrand(trimmed) ? 'Rofani POS' : trimmed;
-    safeSetJSON('retail_pos_store_name', normalizedName);
-    safeSetJSON('rofani_settings_shop_name', normalizedName);
+    const targetCloudStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
+    const saveRes = saveUnifiedStoreSettingsLocal(
+      targetCloudStoreId,
+      { storeName: normalizedName },
+      { allowClearKeys: ['storeName'] }
+    );
+    if (saveRes.quotaExceeded) {
+      setBackupBanner({
+        type: 'error',
+        message: 'Browser storage is near capacity — store name saved to Cloud/IndexedDB, please clean temporary caches in Store Settings.',
+      });
+    }
     setStores((prev) =>
       prev.map((s, idx) =>
         s.id === activeStoreId || s.id === 'store-main' || (idx === 0 && s.isMainBranch)
@@ -10062,30 +10422,180 @@ export default function App() {
           : s
       )
     );
-    const targetCloudStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
     if (!activeBranchStoreId || activeBranchStoreId === primaryCloudStoreId) {
-      setStoreProfile((prev) => (prev ? { ...prev, storeName: normalizedName } : prev));
+      setStoreProfile((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          storeName: normalizedName,
+          storeSettings: saveRes.settings,
+          updatedAt: new Date().toISOString(),
+        };
+        safeSetJSON('rofani_pos_store_profile', updated);
+        return updated;
+      });
     }
     setGroupBranches((prev) =>
-      prev.map((b) => (b.id === targetCloudStoreId ? { ...b, storeName: normalizedName } : b))
+      prev.map((b) =>
+        b.id === targetCloudStoreId
+          ? { ...b, storeName: normalizedName, storeSettings: saveRes.settings }
+          : b
+      )
     );
     if (!isClientDemoMode && targetCloudStoreId && targetCloudStoreId !== '__unauthenticated__' && isAuthorizedCloudUser(firebaseUser)) {
-      updateStoreProfileDetails(targetCloudStoreId, { storeName: normalizedName }).catch(() => {});
+      updateStoreProfileDetails(targetCloudStoreId, {
+        storeName: normalizedName,
+        storeSettings: saveRes.settings,
+      }).catch(() => {});
     }
   };
 
-  const activeBusinessType: BusinessTypeId = isValidBusinessTypeId(storeProfile?.businessType)
-    ? storeProfile!.businessType
-    : (() => {
-        const cached = safeGetJSON<string>('rofani_pos_business_type', DEFAULT_BUSINESS_TYPE);
-        return isValidBusinessTypeId(cached) ? cached : DEFAULT_BUSINESS_TYPE;
-      })();
+  const handleUpdateStorePhone = async (nextPhone: string) => {
+    const cleanPhone = (nextPhone || '').trim();
+    const targetCloudStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
+    const saveRes = saveUnifiedStoreSettingsLocal(
+      targetCloudStoreId,
+      { phone: cleanPhone },
+      { allowClearKeys: ['phone'] }
+    );
+    setStores((prev) =>
+      prev.map((s, idx) =>
+        s.id === activeStoreId || s.id === 'store-main' || (idx === 0 && s.isMainBranch)
+          ? { ...s, phone: cleanPhone }
+          : s
+      )
+    );
+    if (!activeBranchStoreId || activeBranchStoreId === primaryCloudStoreId) {
+      setStoreProfile((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          phone: cleanPhone,
+          storeSettings: saveRes.settings,
+          updatedAt: new Date().toISOString(),
+        };
+        safeSetJSON('rofani_pos_store_profile', updated);
+        return updated;
+      });
+    }
+    setGroupBranches((prev) =>
+      prev.map((b) =>
+        b.id === targetCloudStoreId
+          ? { ...b, phone: cleanPhone, storeSettings: saveRes.settings }
+          : b
+      )
+    );
+    if (
+      !isClientDemoMode &&
+      targetCloudStoreId &&
+      targetCloudStoreId !== '__unauthenticated__' &&
+      isAuthorizedCloudUser(firebaseUser)
+    ) {
+      await updateStoreProfileDetails(targetCloudStoreId, {
+        phone: cleanPhone,
+        storeSettings: saveRes.settings,
+      }).catch(() => {});
+    }
+  };
+
+  const handleUpdatePaybillTillNumber = async (nextPaybill: string) => {
+    const cleanPaybill = (nextPaybill || '').trim();
+    const targetCloudStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
+    const saveRes = saveUnifiedStoreSettingsLocal(
+      targetCloudStoreId,
+      { paybillTillNumber: cleanPaybill },
+      { allowClearKeys: ['paybillTillNumber'] }
+    );
+    if (!activeBranchStoreId || activeBranchStoreId === primaryCloudStoreId) {
+      setStoreProfile((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          mpesaShortcode: cleanPaybill,
+          storeSettings: saveRes.settings,
+          updatedAt: new Date().toISOString(),
+        };
+        safeSetJSON('rofani_pos_store_profile', updated);
+        return updated;
+      });
+    }
+    setGroupBranches((prev) =>
+      prev.map((b) =>
+        b.id === targetCloudStoreId
+          ? { ...b, mpesaShortcode: cleanPaybill, storeSettings: saveRes.settings }
+          : b
+      )
+    );
+    if (
+      !isClientDemoMode &&
+      targetCloudStoreId &&
+      targetCloudStoreId !== '__unauthenticated__' &&
+      isAuthorizedCloudUser(firebaseUser)
+    ) {
+      await updateStoreProfileDetails(targetCloudStoreId, {
+        mpesaShortcode: cleanPaybill,
+        storeSettings: saveRes.settings,
+      }).catch(() => {});
+    }
+  };
+
+  const activeBusinessTypes: BusinessTypeId[] = (() => {
+    const profileSource = activeBranchProfile || storeProfile;
+    const fromProfile = profileSource?.storeSettings?.businessTypes || profileSource?.businessTypes;
+    if (Array.isArray(fromProfile) && fromProfile.some((v) => isValidBusinessTypeId(v))) {
+      return normalizeBusinessTypesList(fromProfile, profileSource?.businessType);
+    }
+    const scopedSaved = safeGetJSON<BusinessTypeId[]>(
+      getScopedSettingKey('rofani_pos_business_types', resolvedSettingsStoreId),
+      []
+    );
+    if (Array.isArray(scopedSaved) && scopedSaved.some((v) => isValidBusinessTypeId(v))) {
+      return normalizeBusinessTypesList(scopedSaved, profileSource?.businessType);
+    }
+    const unscopedSaved = safeGetJSON<BusinessTypeId[]>('rofani_pos_business_types', []);
+    if (Array.isArray(unscopedSaved) && unscopedSaved.some((v) => isValidBusinessTypeId(v))) {
+      return normalizeBusinessTypesList(unscopedSaved, profileSource?.businessType);
+    }
+    const singleFallback =
+      profileSource?.storeSettings?.businessType ||
+      profileSource?.businessType ||
+      safeGetJSON<string>(
+        getScopedSettingKey('rofani_pos_business_type', resolvedSettingsStoreId),
+        ''
+      ) ||
+      safeGetJSON<string>('rofani_pos_business_type', DEFAULT_BUSINESS_TYPE);
+    return normalizeBusinessTypesList([singleFallback], DEFAULT_BUSINESS_TYPE);
+  })();
+
+  const activeBusinessType: BusinessTypeId = activeBusinessTypes[0] || DEFAULT_BUSINESS_TYPE;
+
+  const activeCustomBusinessLines: string[] = (() => {
+    const profileSource = activeBranchProfile || storeProfile;
+    const fromProfile =
+      profileSource?.storeSettings?.customBusinessLines ?? profileSource?.customBusinessLines;
+    if (Array.isArray(fromProfile)) {
+      return normalizeCustomBusinessLines(fromProfile);
+    }
+    const scopedCustom = safeGetJSON<string[]>(
+      getScopedSettingKey('rofani_pos_custom_business_lines', resolvedSettingsStoreId),
+      []
+    );
+    if (Array.isArray(scopedCustom) && scopedCustom.length > 0) {
+      return normalizeCustomBusinessLines(scopedCustom);
+    }
+    return normalizeCustomBusinessLines(safeGetJSON<string[]>('rofani_pos_custom_business_lines', []));
+  })();
 
   const handleLoadRecommendedCategories = (
-    targetBusinessType: BusinessTypeId,
+    targetBusinessTypes: BusinessTypeId | BusinessTypeId[],
+    customLines?: string[],
     options?: { replaceBlankInitial?: boolean }
   ) => {
-    const btConfig = getBusinessTypeConfig(targetBusinessType);
+    const selectedList = normalizeBusinessTypesList(targetBusinessTypes, activeBusinessType);
+    const resolvedCustomLines = normalizeCustomBusinessLines(
+      customLines !== undefined ? customLines : activeCustomBusinessLines
+    );
+    const combinedExp = getCombinedBusinessTypeExperience(selectedList, resolvedCustomLines);
     const currentList = Array.isArray(categories) ? categories : [];
     const initialIds = new Set(INITIAL_CATEGORIES.map((c) => c.id));
     const hasOnlyUntouchedInitial =
@@ -10096,16 +10606,17 @@ export default function App() {
       productsRef.current.length === 0 &&
       (hasOnlyUntouchedInitial || currentList.length === 0);
 
-    const merged = mergeStarterCategories(
+    const merged = mergeStarterCategoriesMulti(
       useCleanSeed ? [] : currentList,
-      targetBusinessType,
+      selectedList,
+      resolvedCustomLines,
       { prioritizeNew: true }
     );
 
     safeSetJSON('retail_pos_categories_v2', merged.nextCategories);
     setCategories(merged.nextCategories);
 
-    if (btConfig.suggestExpiryTracking && !shopControls.enableExpiryAlerts) {
+    if (combinedExp.suggestExpiryTracking && !shopControls.enableExpiryAlerts) {
       const nextControls = saveShopProtectionSettingsLocal(
         { ...shopControls, enableExpiryAlerts: true },
         resolvedSettingsStoreId
@@ -10126,22 +10637,56 @@ export default function App() {
     };
   };
 
-  const handleUpdateBusinessType = async (nextType: BusinessTypeId) => {
-    safeSetJSON('rofani_pos_business_type', nextType);
+  const handleUpdateBusinessTypes = async (
+    nextTypes: BusinessTypeId[],
+    nextCustomLines?: string[]
+  ) => {
     const targetCloudStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
+    const normalizedTypes = normalizeBusinessTypesList(nextTypes, activeBusinessType);
+    const normalizedCustom = normalizeCustomBusinessLines(
+      nextCustomLines !== undefined ? nextCustomLines : activeCustomBusinessLines
+    );
+    const primaryType = normalizedTypes[0] || DEFAULT_BUSINESS_TYPE;
+
+    const saveRes = saveUnifiedStoreSettingsLocal(
+      targetCloudStoreId,
+      {
+        businessType: primaryType,
+        businessTypes: normalizedTypes,
+        customBusinessLines: normalizedCustom,
+      },
+      { allowClearKeys: ['businessTypes', 'customBusinessLines'] }
+    );
 
     setStoreProfile((prev) => {
       if (!prev) return prev;
-      const updated = { ...prev, businessType: nextType };
+      const updated: StoreSubscriptionProfile = {
+        ...prev,
+        businessType: primaryType,
+        businessTypes: normalizedTypes,
+        customBusinessLines: normalizedCustom,
+        storeSettings: saveRes.settings,
+        updatedAt: new Date().toISOString(),
+      };
       safeSetJSON('rofani_pos_store_profile', updated);
       return updated;
     });
     setGroupBranches((prev) =>
-      prev.map((b) => (b.id === targetCloudStoreId ? { ...b, businessType: nextType } : b))
+      prev.map((b) =>
+        b.id === targetCloudStoreId
+          ? {
+              ...b,
+              businessType: primaryType,
+              businessTypes: normalizedTypes,
+              customBusinessLines: normalizedCustom,
+              storeSettings: saveRes.settings,
+            }
+          : b
+      )
     );
 
-    const btConfig = getBusinessTypeConfig(nextType);
-    if (btConfig.suggestExpiryTracking && !shopControls.enableExpiryAlerts) {
+    const combinedExp = getCombinedBusinessTypeExperience(normalizedTypes, normalizedCustom);
+    if (combinedExp.suggestExpiryTracking && !shopControls.enableExpiryAlerts) {
       const nextControls = saveShopProtectionSettingsLocal(
         { ...shopControls, enableExpiryAlerts: true },
         resolvedSettingsStoreId
@@ -10162,13 +10707,30 @@ export default function App() {
       targetCloudStoreId !== '__unauthenticated__' &&
       isAuthorizedCloudUser(firebaseUser)
     ) {
-      await updateStoreProfileDetails(targetCloudStoreId, { businessType: nextType }).catch(() => {});
+      await updateStoreProfileDetails(targetCloudStoreId, {
+        businessType: primaryType,
+        businessTypes: normalizedTypes,
+        customBusinessLines: normalizedCustom,
+        storeSettings: saveRes.settings,
+      }).catch(() => {});
     }
+  };
+
+  const handleUpdateBusinessType = async (nextType: BusinessTypeId) => {
+    await handleUpdateBusinessTypes([nextType], activeCustomBusinessLines);
   };
 
   const handleUpdateShopFeatures = async (nextFeatures: ShopFeaturesConfig) => {
     const targetStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
     const normalized = syncShopFeaturesToModuleSettings(nextFeatures, resolvedSettingsStoreId);
+    const saveRes = saveUnifiedStoreSettingsLocal(
+      targetStoreId,
+      {
+        features: normalized,
+        receiptLogoUrl: normalized.receiptShopLogoUrl || '',
+      },
+      { allowClearKeys: ['receiptLogoUrl'] }
+    );
 
     setStoreProfile((prev) => {
       if (!prev) return prev;
@@ -10177,6 +10739,8 @@ export default function App() {
         features: normalized,
         taxMode: normalized.enableTax ? 'vat' : 'none',
         transactionWiseTax: normalized.enableTax,
+        storeSettings: saveRes.settings,
+        updatedAt: new Date().toISOString(),
       };
       safeSetJSON('rofani_pos_store_profile', updated);
       return updated;
@@ -10189,6 +10753,7 @@ export default function App() {
               features: normalized,
               taxMode: normalized.enableTax ? 'vat' : 'none',
               transactionWiseTax: normalized.enableTax,
+              storeSettings: saveRes.settings,
             }
           : b
       )
@@ -10208,37 +10773,61 @@ export default function App() {
     if (!isShopOwner) return;
     const targetStoreScope = resolvedSettingsStoreId || 'default';
     const targetCloudStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
-    const isDefScope =
-      !targetStoreScope ||
-      targetStoreScope === 'default' ||
-      targetStoreScope === 'store-main' ||
-      targetStoreScope === 'rofani-pos';
-    const scopedKey = (base: string) => (isDefScope ? base : `${base}_${targetStoreScope}`);
 
     const cleanName = payload.storeName?.trim()
       ? isLegacyRofaniStoreBrand(payload.storeName.trim())
         ? 'Rofani POS'
         : payload.storeName.trim()
       : undefined;
-    const cleanPhone = payload.phone?.trim();
+    const cleanPhone = payload.phone !== undefined ? payload.phone.trim() : undefined;
 
-    if (cleanName) {
-      safeSetJSON(scopedKey('retail_pos_store_name'), cleanName);
-      safeSetJSON(scopedKey('rofani_settings_shop_name'), cleanName);
-    }
-    if (cleanPhone) {
-      safeSetJSON(scopedKey('rofani_settings_phone'), cleanPhone);
-      safeSetJSON(scopedKey('retail_pos_store_phone'), cleanPhone);
-    }
+    const allowClearKeys: Array<keyof import('./types').StoreSettingsData> = [
+      'address',
+      'city',
+      'country',
+      'landmarkNote',
+      'latitude',
+      'longitude',
+      'googleMapsUrl',
+      'supplierOrderNote',
+      'whatsappPhone',
+    ];
+    if (cleanName) allowClearKeys.push('storeName');
+    if (cleanPhone !== undefined) allowClearKeys.push('phone');
 
-    safeSetJSON(
-      scopedKey('rofani_settings_low_stock_threshold'),
-      Math.max(0, Number(payload.notificationPreferences.lowStockThreshold) || 0)
+    const saveRes = saveUnifiedStoreSettingsLocal(
+      targetCloudStoreId,
+      {
+        ...(cleanName ? { storeName: cleanName } : {}),
+        ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
+        whatsappPhone: payload.onlineStoreSettings.whatsappPhone || '',
+        address: payload.locationPin.address || '',
+        city: payload.locationPin.city || '',
+        country: payload.locationPin.country || 'Kenya',
+        landmarkNote: payload.locationPin.landmarkNote || '',
+        latitude: payload.locationPin.latitude ?? null,
+        longitude: payload.locationPin.longitude ?? null,
+        googleMapsUrl: payload.locationPin.googleMapsUrl || '',
+        isSupplier: payload.isSupplier,
+        supplierOrderingEnabled: payload.supplierOrderingEnabled,
+        supplierMinOrderAmount: payload.supplierMinOrderAmount,
+        supplierOrderNote: payload.supplierOrderNote || '',
+        notificationPreferences: payload.notificationPreferences,
+        onlineStoreSettings: payload.onlineStoreSettings,
+        ...(payload.backupEmail ? { backupEmail: payload.backupEmail } : {}),
+        ...(typeof payload.emailAutoBackupEnabled === 'boolean'
+          ? { emailAutoBackupEnabled: payload.emailAutoBackupEnabled }
+          : {}),
+      },
+      { allowClearKeys }
     );
-    safeSetJSON(
-      scopedKey('rofani_settings_restock_alerts'),
-      Boolean(payload.notificationPreferences.enableRestockAlerts)
-    );
+
+    if (saveRes.quotaExceeded) {
+      setBackupBanner({
+        type: 'error',
+        message: 'Browser storage is near capacity — settings synced to Cloud/IndexedDB, please clean temporary caches in Store Settings.',
+      });
+    }
 
     const curControls = loadShopProtectionSettings(targetStoreScope);
     const nextControls = saveShopProtectionSettingsLocal(
@@ -10253,13 +10842,16 @@ export default function App() {
 
     setStores((prev) =>
       prev.map((s, idx) =>
-        s.id === activeStoreId || s.id === 'store-main' || (idx === 0 && s.isMainBranch)
+        s.id === activeStoreId ||
+        s.id === targetCloudStoreId ||
+        s.id === 'store-main' ||
+        (idx === 0 && s.isMainBranch)
           ? {
               ...s,
               ...(cleanName ? { name: cleanName } : {}),
-              ...(cleanPhone ? { phone: cleanPhone } : {}),
-              address: payload.locationPin.address || s.address,
-              city: payload.locationPin.city || s.city,
+              ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
+              address: payload.locationPin.address,
+              city: payload.locationPin.city,
               country: payload.locationPin.country || s.country,
               landmarkNote: payload.locationPin.landmarkNote,
               latitude: payload.locationPin.latitude ?? null,
@@ -10279,7 +10871,7 @@ export default function App() {
 
     const profilePatch: Partial<StoreSubscriptionProfile> = {
       ...(cleanName ? { storeName: cleanName } : {}),
-      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
       branchCity: payload.locationPin.city || undefined,
       branchAddress: payload.locationPin.address || undefined,
       locationPin: payload.locationPin,
@@ -10295,6 +10887,7 @@ export default function App() {
       ...(typeof payload.emailAutoBackupEnabled === 'boolean'
         ? { emailAutoBackupEnabled: payload.emailAutoBackupEnabled }
         : {}),
+      storeSettings: saveRes.settings,
     };
 
     setStoreProfile((prev) => {
@@ -10426,12 +11019,22 @@ export default function App() {
     });
     setBackupBanner((prev) => (prev?.type === 'info' ? null : prev));
 
+    const targetCloudStoreId = effectiveCloudStoreId || activeCloudStoreId || getActiveTenantStoreId();
+    const saveRes = saveUnifiedStoreSettingsLocal(targetCloudStoreId, {
+      ...(hasValidEmail ? { backupEmail: cleanEmail } : {}),
+      ...(typeof autoBackupEnabled === 'boolean' ? { emailAutoBackupEnabled: autoBackupEnabled } : {}),
+      ...(typeof autoBackupEnabled === 'boolean' || scheduledTime
+        ? { backupScheduleTime: cleanScheduleTime }
+        : {}),
+    });
+
     const profilePatch: Partial<StoreSubscriptionProfile> = {
       ...(hasValidEmail ? { backupEmail: cleanEmail, backupEmailConfirmed: true } : {}),
       ...(typeof autoBackupEnabled === 'boolean' ? { emailAutoBackupEnabled: autoBackupEnabled } : {}),
       ...(typeof autoBackupEnabled === 'boolean' || scheduledTime
         ? { backupScheduleTime: cleanScheduleTime }
         : {}),
+      storeSettings: saveRes.settings,
     };
 
     setStoreProfile((prev) => {
@@ -10441,8 +11044,12 @@ export default function App() {
       }
       return updated;
     });
-    const targetCloudStoreId = activeCloudStoreId || getActiveTenantStoreId();
-    if (targetCloudStoreId && targetCloudStoreId !== '__unauthenticated__' && isAuthorizedCloudUser(firebaseUser)) {
+    if (
+      !isClientDemoMode &&
+      targetCloudStoreId &&
+      targetCloudStoreId !== '__unauthenticated__' &&
+      isAuthorizedCloudUser(firebaseUser)
+    ) {
       await updateStoreProfileDetails(targetCloudStoreId, profilePatch);
     }
   };
@@ -10877,16 +11484,27 @@ export default function App() {
     setActiveStoreId('store-main');
     safeSetJSON('retail_pos_stores', [cleanMainStore]);
     safeSetJSON('retail_pos_active_store_id', 'store-main');
-    safeSetJSON('retail_pos_store_name', 'Rofani POS');
-    safeSetJSON('rofani_settings_shop_name', 'Rofani POS');
+    const cleanResetRes = saveUnifiedStoreSettingsLocal(
+      targetCloudStoreId,
+      { storeName: 'Rofani POS' },
+      { allowClearKeys: ['storeName'] }
+    );
 
     setStoreProfile((prev) =>
-      prev ? { ...prev, storeName: 'Rofani POS', skipLegacySeed: true } : prev
+      prev
+        ? {
+            ...prev,
+            storeName: 'Rofani POS',
+            skipLegacySeed: true,
+            storeSettings: cleanResetRes.settings,
+          }
+        : prev
     );
     if (targetCloudStoreId && targetCloudStoreId !== '__unauthenticated__' && isAuthorizedCloudUser(firebaseUser)) {
       await updateStoreProfileDetails(targetCloudStoreId, {
         storeName: 'Rofani POS',
         skipLegacySeed: true,
+        storeSettings: cleanResetRes.settings,
       }).catch(() => {});
     }
 
@@ -11600,26 +12218,27 @@ export default function App() {
     const restoredSettings = imported.storeInfo || imported.storeSettings;
     if (restoredSettings && typeof restoredSettings === 'object') {
       const sName = restoredSettings.storeName || restoredSettings.name;
-      if (sName) {
-        safeSetJSON('retail_pos_store_name', sName);
-        safeSetJSON('rofani_settings_shop_name', sName);
-      }
-      if (typeof restoredSettings.kraPin === 'string') {
-        safeSetJSON('retail_pos_kra_pin', restoredSettings.kraPin);
-      }
-      if (typeof restoredSettings.phone === 'string') {
-        safeSetJSON('retail_pos_store_phone', restoredSettings.phone);
-        safeSetJSON('rofani_settings_phone', restoredSettings.phone);
-      }
-      if (typeof restoredSettings.paybillTillNumber === 'string') {
-        safeSetJSON('retail_pos_store_paybill', restoredSettings.paybillTillNumber);
-      }
+      saveUnifiedStoreSettingsLocal(effectiveCloudStoreId || getActiveTenantStoreId(), {
+        ...(sName ? { storeName: sName } : {}),
+        ...(typeof restoredSettings.kraPin === 'string'
+          ? { kraPin: restoredSettings.kraPin }
+          : {}),
+        ...(typeof restoredSettings.phone === 'string'
+          ? { phone: restoredSettings.phone }
+          : {}),
+        ...(typeof restoredSettings.paybillTillNumber === 'string'
+          ? { paybillTillNumber: restoredSettings.paybillTillNumber }
+          : {}),
+        ...(typeof restoredSettings.branchLocation === 'string'
+          ? { branchLocation: restoredSettings.branchLocation }
+          : {}),
+        ...(typeof restoredSettings.backupEmail === 'string'
+          ? { backupEmail: restoredSettings.backupEmail }
+          : {}),
+      });
       if (typeof restoredSettings.kraTaxRate === 'number') {
         safeSetJSON('retail_pos_kra_tax_rate', restoredSettings.kraTaxRate);
         safeSetJSON('rofani_settings_tot_rate', restoredSettings.kraTaxRate);
-      }
-      if (typeof restoredSettings.branchLocation === 'string') {
-        safeSetJSON('rofani_settings_branch', restoredSettings.branchLocation);
       }
       if (typeof restoredSettings.receiptFooter === 'string') {
         safeSetJSON('rofani_settings_footer', restoredSettings.receiptFooter);
@@ -12419,6 +13038,8 @@ export default function App() {
           onAddSupplier={handleSaveSupplier}
           onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
           businessType={activeBusinessType}
+          businessTypes={activeBusinessTypes}
+          customBusinessLines={activeCustomBusinessLines}
           inPhoneFrame={deviceFormat === 'phone'}
           onMobileSearchActiveChange={setIsMobileSearchActive}
           onMobileCartOpenChange={setIsMobileCartOpen}
@@ -12519,6 +13140,8 @@ export default function App() {
           onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
           activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
           businessType={activeBusinessType}
+          businessTypes={activeBusinessTypes}
+          customBusinessLines={activeCustomBusinessLines}
           offers={offers}
           onAddOffer={handleAddOffer}
           onToggleOffer={handleToggleOffer}
@@ -12548,6 +13171,8 @@ export default function App() {
           setProducts={setProducts}
           categories={categories}
           businessType={activeBusinessType}
+          businessTypes={activeBusinessTypes}
+          customBusinessLines={activeCustomBusinessLines}
           currentUser={currentUser}
           activeStoreId={resolvedSettingsStoreId}
           onSavePurchaseOrder={handleSavePurchaseOrder}
@@ -12921,28 +13546,74 @@ export default function App() {
           onCloudSyncError={() =>
             setCloudSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error')
           }
-          storeKraPin={storeProfile?.kraPin}
+          storeKraPin={(activeBranchProfile || storeProfile)?.kraPin || (activeBranchProfile || storeProfile)?.storeSettings?.kraPin}
           onUpdateStoreKraPin={async (nextKraPin) => {
-            const cleanPin = nextKraPin.trim().toUpperCase();
-            if (!cleanPin) return;
-            setStoreProfile((prev) => (prev ? { ...prev, kraPin: cleanPin } : prev));
-            const targetCloudStoreId = primaryCloudStoreId || getActiveTenantStoreId();
-            if (!isClientDemoMode && targetCloudStoreId && isAuthorizedCloudUser(firebaseUser)) {
-              await updateStoreProfileDetails(targetCloudStoreId, { kraPin: cleanPin });
+            const cleanPin = (nextKraPin || '').trim().toUpperCase();
+            const targetCloudStoreId =
+              effectiveCloudStoreId || primaryCloudStoreId || getActiveTenantStoreId();
+            const saveRes = saveUnifiedStoreSettingsLocal(
+              targetCloudStoreId,
+              { kraPin: cleanPin },
+              { allowClearKeys: ['kraPin'] }
+            );
+            setStoreProfile((prev) => {
+              if (!prev) return prev;
+              const updated = {
+                ...prev,
+                kraPin: cleanPin,
+                storeSettings: saveRes.settings,
+                updatedAt: new Date().toISOString(),
+              };
+              safeSetJSON('rofani_pos_store_profile', updated);
+              return updated;
+            });
+            setGroupBranches((prev) =>
+              prev.map((b) =>
+                b.id === targetCloudStoreId
+                  ? { ...b, kraPin: cleanPin, storeSettings: saveRes.settings }
+                  : b
+              )
+            );
+            if (
+              !isClientDemoMode &&
+              targetCloudStoreId &&
+              targetCloudStoreId !== '__unauthenticated__' &&
+              isAuthorizedCloudUser(firebaseUser)
+            ) {
+              await updateStoreProfileDetails(targetCloudStoreId, {
+                kraPin: cleanPin,
+                storeSettings: saveRes.settings,
+              });
             }
           }}
           onUpdateStoreName={handleUpdateStoreName}
+          onUpdateStorePhone={handleUpdateStorePhone}
+          paybillTillNumber={
+            (activeBranchProfile || storeProfile)?.mpesaShortcode ||
+            (activeBranchProfile || storeProfile)?.storeSettings?.paybillTillNumber ||
+            ''
+          }
+          onUpdatePaybillTillNumber={handleUpdatePaybillTillNumber}
           onSwitchToBlankPos={handleSwitchToBlankRofaniPos}
           onZeroTransactionsAndResetStock={handleZeroTransactionsAndResetStock}
           openZeroResetSignal={openZeroResetSignal}
           onOpenShopQrShare={() => setShowShopQrModal(true)}
           onPreview9PmSummary={() => setShow9PmSummaryModal(true)}
-          confirmedBackupEmail={storeProfile?.backupEmail || ''}
-          backupEmailConfirmed={Boolean(storeProfile?.backupEmailConfirmed)}
+          confirmedBackupEmail={
+            (activeBranchProfile || storeProfile)?.backupEmail ||
+            (activeBranchProfile || storeProfile)?.storeSettings?.backupEmail ||
+            ''
+          }
+          backupEmailConfirmed={Boolean((activeBranchProfile || storeProfile)?.backupEmailConfirmed)}
           onConfirmBackupEmail={handleConfirmBackupEmail}
           businessType={activeBusinessType}
+          businessTypes={activeBusinessTypes}
+          customBusinessLines={activeCustomBusinessLines}
           onUpdateBusinessType={handleUpdateBusinessType}
-          onLoadRecommendedCategories={(bt) => handleLoadRecommendedCategories(bt)}
+          onUpdateBusinessTypes={handleUpdateBusinessTypes}
+          onLoadRecommendedCategories={(bts, customLines) =>
+            handleLoadRecommendedCategories(bts, customLines)
+          }
           currentUser={currentUser}
           isShopOwner={isShopOwner}
           isSuperAdmin={isSuperAdmin}
@@ -13208,12 +13879,19 @@ export default function App() {
             }
             const chosenLang = normalizeLanguageCode(formData.language || activeLanguage);
             const chosenCurrency = normalizeCurrencyCode(formData.currency || activeCurrency);
+            const chosenTypes = normalizeBusinessTypesList(
+              formData.businessTypes,
+              formData.businessType
+            );
+            const chosenCustomLines = normalizeCustomBusinessLines(formData.customBusinessLines);
             const created = await createMerchantStoreProfile({
               uid: firebaseUser.uid,
               email: firebaseUser.email,
               displayName: firebaseUser.displayName || undefined,
               storeName: formData.storeName,
-              businessType: formData.businessType,
+              businessType: chosenTypes[0],
+              businessTypes: chosenTypes,
+              customBusinessLines: chosenCustomLines,
               language: chosenLang,
               currency: chosenCurrency,
               phone: formData.phone,
@@ -13236,10 +13914,16 @@ export default function App() {
             updatePendingReferralCode('');
             setStoreProfile(created);
             safeSetJSON('rofani_pos_store_profile', created);
-            safeSetJSON('rofani_pos_business_type', formData.businessType);
+            saveUnifiedStoreSettingsLocal(created.id, {
+              businessType: chosenTypes[0],
+              businessTypes: chosenTypes,
+              customBusinessLines: chosenCustomLines,
+            });
             safeSetJSON('rofani_settings_tax_mode', appliedFeatures.enableTax ? 'vat' : 'none');
             safeSetJSON('rofani_settings_enable_vat', appliedFeatures.enableTax);
-            handleLoadRecommendedCategories(formData.businessType, { replaceBlankInitial: true });
+            handleLoadRecommendedCategories(chosenTypes, chosenCustomLines, {
+              replaceBlankInitial: true,
+            });
             if (created.referredBy) {
               setReferralRewardToast({
                 kind: 'welcome',
@@ -13658,6 +14342,8 @@ export default function App() {
           isOpen={showStockAlertModal}
           onClose={() => setShowStockAlertModal(false)}
           products={products}
+          defaultLowStockThreshold={defaultLowStockThreshold}
+          enableRestockAlerts={enableRestockAlerts}
           onRestockClick={(p) => {
             setShowStockAlertModal(false);
             setActiveTab('inventory');
@@ -15048,6 +15734,25 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => setShowStockAlertModal(true)}
+                className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 overflow-visible cursor-pointer"
+                title={
+                  lowStockCount > 0
+                    ? `${lowStockCount} active stock ${lowStockCount === 1 ? 'alert' : 'alerts'}`
+                    : 'Stock Alert Notifications'
+                }
+                aria-label="Stock Alert Notifications"
+              >
+                <Bell className={`w-3.5 h-3.5 ${lowStockCount > 0 ? 'text-amber-400' : 'text-slate-300'}`} />
+                {lowStockCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold font-mono tabular-nums flex items-center justify-center ring-2 ring-slate-900">
+                    {lowStockCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={handleToggleSoundEffects}
                 data-no-feedback="true"
                 className={`p-2 rounded-xl border transition cursor-pointer ${
@@ -15201,14 +15906,14 @@ export default function App() {
               title="Stock Alert & Daily Email Digest Center"
               className={`relative px-3 py-2 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer ${
                 lowStockCount > 0
-                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300 animate-pulse'
+                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
                   : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
               }`}
             >
               <Bell className={`w-4 h-4 ${lowStockCount > 0 ? 'text-amber-600' : 'text-slate-500'}`} />
               <span>{t('header.stockAlerts')}</span>
               {lowStockCount > 0 && (
-                <span className="bg-red-600 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded-full shadow-sm">
+                <span className="bg-red-600 text-white text-[10px] font-extrabold font-mono tabular-nums px-1.5 py-0.2 rounded-full shadow-sm">
                   {lowStockCount}
                 </span>
               )}
@@ -15540,12 +16245,16 @@ export default function App() {
 
             {lowStockCount > 0 && (
               <button
-                onClick={() => setActiveTab('inventory')}
-                className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl hover:bg-rose-100 text-rose-600 relative transition"
-                title={`${lowStockCount} items low on stock`}
+                type="button"
+                onClick={() => setShowStockAlertModal(true)}
+                className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl hover:bg-rose-100 text-rose-600 relative transition cursor-pointer"
+                title={`${lowStockCount} active stock ${lowStockCount === 1 ? 'alert' : 'alerts'}`}
+                aria-label={`${lowStockCount} active stock alerts`}
               >
                 <Bell className="w-4 h-4" />
-                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-rose-500 rounded-full animate-ping" />
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 bg-rose-600 text-white text-[10px] font-extrabold font-mono tabular-nums rounded-full flex items-center justify-center ring-2 ring-white">
+                  {lowStockCount}
+                </span>
               </button>
             )}
           </div>
@@ -15926,6 +16635,8 @@ export default function App() {
         isOpen={showStockAlertModal}
         onClose={() => setShowStockAlertModal(false)}
         products={products}
+        defaultLowStockThreshold={defaultLowStockThreshold}
+        enableRestockAlerts={enableRestockAlerts}
         onRestockClick={(p) => {
           setShowStockAlertModal(false);
           setActiveTab('inventory');
@@ -15933,7 +16644,7 @@ export default function App() {
           setSelectedHistoryProduct(p);
           setShowHistoryModal(true);
         }}
-        onViewInventoryProduct={(p) => {
+        onViewInventoryProduct={() => {
           setShowStockAlertModal(false);
           setActiveTab('inventory');
           setInventoryLowStockOnly(true);

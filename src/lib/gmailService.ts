@@ -1,5 +1,6 @@
 import { auth } from './firebase';
 import { resolveTenantStorageKey, readTenantStorageRaw } from '../utils/tenantScope';
+import { safeSetRawItem } from '../utils/safeStorage';
 import { formatMoney } from '../utils/currency';
 import {
   buildCompleteStoreBackupPayload,
@@ -209,15 +210,15 @@ export const saveBackupSettings = (settings: Partial<BackupSettings>): BackupSet
 
   try {
     const resolvedKey = resolveTenantStorageKey(STORAGE_KEY);
-    localStorage.setItem(resolvedKey, JSON.stringify(updated));
+    safeSetRawItem(resolvedKey, JSON.stringify(updated));
     if (updated.recipientEmailConfirmed && EMAIL_REGEX.test(updated.recipientEmail)) {
-      localStorage.setItem(
+      safeSetRawItem(
         resolveTenantStorageKey(BACKUP_EMAIL_KEY),
         JSON.stringify(updated.recipientEmail)
       );
     }
     if (updated.dismissedBackupBannerDate) {
-      localStorage.setItem(
+      safeSetRawItem(
         resolveTenantStorageKey(DISMISSED_BANNER_DATE_KEY),
         JSON.stringify(updated.dismissedBackupBannerDate)
       );
@@ -238,7 +239,7 @@ export const isBackupBannerDismissedForDate = (dateStr: string): boolean => {
 
 export const dismissBackupBannerForDate = (dateStr: string): BackupSettings => {
   try {
-    localStorage.setItem(
+    safeSetRawItem(
       resolveTenantStorageKey(DISMISSED_BANNER_DATE_KEY),
       JSON.stringify(dateStr)
     );

@@ -31,6 +31,8 @@ interface StoreOnboardingModalProps {
   onCreateStore: (data: {
     storeName: string;
     businessType: BusinessTypeId;
+    businessTypes?: BusinessTypeId[];
+    customBusinessLines?: string[];
     language?: AppLanguageCode;
     currency?: StoreCurrencyCode;
     phone: string;
@@ -53,7 +55,9 @@ export const StoreOnboardingModal: React.FC<StoreOnboardingModalProps> = ({
   const [storeName, setStoreName] = useState(
     userDisplayName ? `${userDisplayName}'s Shop` : ''
   );
-  const [businessType, setBusinessType] = useState<BusinessTypeId>(DEFAULT_BUSINESS_TYPE);
+  const [businessTypes, setBusinessTypes] = useState<BusinessTypeId[]>([DEFAULT_BUSINESS_TYPE]);
+  const [customBusinessLines, setCustomBusinessLines] = useState<string[]>([]);
+  const [customLineInput, setCustomLineInput] = useState('');
   const [phone, setPhone] = useState('');
   const [mpesaShortcodeType, setMpesaShortcodeType] = useState<'till' | 'paybill'>('till');
   const [mpesaShortcode, setMpesaShortcode] = useState('');
@@ -69,14 +73,16 @@ export const StoreOnboardingModal: React.FC<StoreOnboardingModalProps> = ({
   const [userTouchedExpiry, setUserTouchedExpiry] = useState(false);
 
   useEffect(() => {
-    const bt = BUSINESS_TYPES.find((b) => b.id === businessType);
+    const anySuggestsExpiry = BUSINESS_TYPES.some(
+      (b) => businessTypes.includes(b.id) && b.suggestExpiryTracking
+    );
     if (!userTouchedExpiry) {
       setStarterFeatures((prev) => ({
         ...prev,
-        enableExpiryManagement: Boolean(bt?.suggestExpiryTracking),
+        enableExpiryManagement: anySuggestsExpiry,
       }));
     }
-  }, [businessType, userTouchedExpiry]);
+  }, [businessTypes, userTouchedExpiry]);
 
   useEffect(() => {
     const clean = normalizeReferralCode(referralCode);
@@ -131,7 +137,9 @@ export const StoreOnboardingModal: React.FC<StoreOnboardingModalProps> = ({
     try {
       await onCreateStore({
         storeName: storeName.trim(),
-        businessType,
+        businessType: businessTypes[0] || DEFAULT_BUSINESS_TYPE,
+        businessTypes,
+        customBusinessLines,
         language: lang,
         currency,
         phone: phone.trim(),
@@ -148,7 +156,8 @@ export const StoreOnboardingModal: React.FC<StoreOnboardingModalProps> = ({
   };
 
   const hasValidReferral = referralCheckStatus === 'valid' && Boolean(matchedReferrer);
-  const selectedBusinessConfig = BUSINESS_TYPES.find((bt) => bt.id === businessType);
+  const selectedBusinessConfigs = BUSINESS_TYPES.filter((bt) => businessTypes.includes(bt.id));
+  const anySuggestsExpiry = selectedBusinessConfigs.some((bt) => bt.suggestExpiryTracking);
 
   return (
     <div className="min-h-screen bg-[#0f172a] text-slate-100 flex items-center justify-center p-4 sm:p-6 font-sans">
@@ -304,48 +313,119 @@ export const StoreOnboardingModal: React.FC<StoreOnboardingModalProps> = ({
             </div>
           </div>
 
-          {/* Business Type Card Grid Picker */}
+          {/* Business Type Card Grid Picker (Select One or Many + Custom Line) */}
           <div className="bg-[#0f172a]/70 border border-slate-700/70 rounded-2xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <label className="font-semibold text-slate-200 flex items-center gap-1.5">
                 <Briefcase className="w-4 h-4 text-sky-400" />
-                <span>Business Type (Starter Categories &amp; Hints)</span>
+                <span>Business Lines (Select One or Many)</span>
               </label>
-              {selectedBusinessConfig && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300">
-                  {selectedBusinessConfig.emoji} {selectedBusinessConfig.shortLabel}
-                </span>
-              )}
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300">
+                {businessTypes.length + customBusinessLines.length} selected
+              </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {BUSINESS_TYPES.map((bt) => {
-                const isSelected = businessType === bt.id;
+                const isSelected = businessTypes.includes(bt.id);
                 return (
-                  <button
+                  <label
                     key={bt.id}
-                    type="button"
-                    onClick={() => setBusinessType(bt.id)}
-                    className={`text-left p-2.5 rounded-xl border transition cursor-pointer flex items-start gap-2.5 ${
+                    className={`text-left p-2.5 rounded-xl border transition cursor-pointer flex items-start gap-2.5 select-none ${
                       isSelected
                         ? 'bg-sky-500/15 border-sky-400 text-white shadow-sm'
                         : 'bg-[#1e293b]/80 border-slate-700/80 text-slate-300 hover:border-slate-500'
                     }`}
                   >
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => {
+                        if (isSelected) {
+                          if (businessTypes.length <= 1) return;
+                          setBusinessTypes((prev) => prev.filter((id) => id !== bt.id));
+                        } else {
+                          setBusinessTypes((prev) => [...prev, bt.id]);
+                        }
+                      }}
+                      className="sr-only"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={`w-4 h-4 mt-0.5 rounded border flex items-center justify-center shrink-0 transition ${
+                        isSelected
+                          ? 'bg-sky-500 border-sky-400 text-slate-950'
+                          : 'bg-slate-900 border-slate-600 text-transparent'
+                      }`}
+                    >
+                      <Check className="w-3 h-3 stroke-[3]" />
+                    </span>
                     <span className="text-lg leading-none mt-0.5 shrink-0">{bt.emoji}</span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-bold text-xs text-white truncate">{bt.label}</span>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
-                      </div>
+                      <span className="font-bold text-xs text-white block leading-snug">
+                        {bt.label}
+                      </span>
                       <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
                         {bt.subtitle}
                       </p>
                     </div>
-                  </button>
+                  </label>
                 );
               })}
             </div>
-            {selectedBusinessConfig?.suggestExpiryTracking && (
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                type="text"
+                value={customLineInput}
+                onChange={(e) => setCustomLineInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const clean = customLineInput.trim().slice(0, 60);
+                    if (clean && !customBusinessLines.some((l) => l.toLowerCase() === clean.toLowerCase())) {
+                      setCustomBusinessLines((prev) => [...prev, clean]);
+                      setCustomLineInput('');
+                    }
+                  }
+                }}
+                placeholder="+ Custom Business Line (e.g. Cosmetics, Spare Parts...)"
+                className="flex-1 bg-[#1e293b] border border-slate-700 focus:border-sky-400 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = customLineInput.trim().slice(0, 60);
+                  if (clean && !customBusinessLines.some((l) => l.toLowerCase() === clean.toLowerCase())) {
+                    setCustomBusinessLines((prev) => [...prev, clean]);
+                    setCustomLineInput('');
+                  }
+                }}
+                className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer shrink-0"
+              >
+                + Add
+              </button>
+            </div>
+            {customBusinessLines.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {customBusinessLines.map((line) => (
+                  <span
+                    key={line}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 text-[11px] font-semibold"
+                  >
+                    <span>🏷️ {line}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomBusinessLines((prev) => prev.filter((l) => l !== line))
+                      }
+                      className="text-indigo-300 hover:text-white cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {anySuggestsExpiry && (
               <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 text-[11px] text-amber-200">
                 Expiry Date Alerts will be enabled automatically so you get warnings on expiring stock.
               </div>

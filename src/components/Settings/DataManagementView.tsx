@@ -74,6 +74,12 @@ import {
 import { findRecoverableBackups, protectLargestBackup } from '../../utils/backupRecovery';
 import { saveToIDB } from '../../utils/idbStorage';
 import { resolveTenantStorageKey } from '../../utils/tenantScope';
+import {
+  getScopedSettingKey,
+  isPlaceholderStoreName,
+  loadUnifiedStoreSettings,
+  saveUnifiedStoreSettingsLocal,
+} from '../../utils/storeSettings';
 import { APP_BUILD_ID, APP_VERSION_TAG } from '../../utils/appVersion';
 import {
   firebaseConfig,
@@ -169,6 +175,10 @@ interface DataManagementViewProps {
   storeKraPin?: string;
   onUpdateStoreKraPin?: (kraPin: string) => Promise<void> | void;
   onUpdateStoreName?: (storeName: string) => void;
+  storePhoneValue?: string;
+  onUpdateStorePhone?: (phone: string) => Promise<void> | void;
+  paybillTillNumber?: string;
+  onUpdatePaybillTillNumber?: (paybill: string) => Promise<void> | void;
   onSwitchToBlankPos?: (options?: { alsoClearSalesAndExpenses?: boolean }) => Promise<void> | void;
   onZeroTransactionsAndResetStock?: () => Promise<void> | void;
   openZeroResetSignal?: number;
@@ -191,9 +201,16 @@ interface DataManagementViewProps {
   onToggleBiometricUnlock?: (enabled: boolean) => Promise<void> | void;
   onChangePasswordOrPin?: (params: { currentPin: string; newPin: string }) => Promise<void> | void;
   businessType?: BusinessTypeId;
+  businessTypes?: BusinessTypeId[];
+  customBusinessLines?: string[];
   onUpdateBusinessType?: (businessType: BusinessTypeId) => Promise<void> | void;
+  onUpdateBusinessTypes?: (
+    businessTypes: BusinessTypeId[],
+    customBusinessLines?: string[]
+  ) => Promise<void> | void;
   onLoadRecommendedCategories?: (
-    businessType: BusinessTypeId
+    businessTypes: BusinessTypeId | BusinessTypeId[],
+    customBusinessLines?: string[]
   ) => { addedCategoriesCount: number; addedSubcategoriesCount: number } | void;
   currentUser?: User;
   isShopOwner?: boolean;
@@ -266,6 +283,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   storeKraPin,
   onUpdateStoreKraPin,
   onUpdateStoreName,
+  storePhoneValue,
+  onUpdateStorePhone,
+  paybillTillNumber: paybillTillNumberProp,
+  onUpdatePaybillTillNumber,
   onSwitchToBlankPos,
   onZeroTransactionsAndResetStock,
   openZeroResetSignal = 0,
@@ -284,7 +305,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onToggleBiometricUnlock,
   onChangePasswordOrPin,
   businessType = DEFAULT_BUSINESS_TYPE,
+  businessTypes,
+  customBusinessLines = [],
   onUpdateBusinessType,
+  onUpdateBusinessTypes,
   onLoadRecommendedCategories,
   currentUser,
   isShopOwner,
@@ -310,14 +334,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 }) => {
   const canManageShop = isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : false);
   const resolvedStoreScopeId = (activeStoreId || storeProfile?.id || '').trim() || 'active-store';
-  const isDefaultStoreScope =
-    !activeStoreId ||
-    resolvedStoreScopeId === 'default' ||
-    resolvedStoreScopeId === 'store-main' ||
-    resolvedStoreScopeId === 'rofani-pos' ||
-    resolvedStoreScopeId === 'active-store';
   const scopedSettingKey = (base: string) =>
-    isDefaultStoreScope ? base : `${base}_${resolvedStoreScopeId}`;
+    getScopedSettingKey(base, resolvedStoreScopeId);
   const { currency } = useCurrency();
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -680,69 +698,91 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
   const [openDataSectionSignal, setOpenDataSectionSignal] = useState(0);
 
-  // Business settings state stored per-store for header/receipt customization
+  // Business settings state hydrated from unified storeSettings + cloud profile (never clobbering non-empty values on mount)
+  const initialUnifiedSettings = useMemo(
+    () => loadUnifiedStoreSettings(resolvedStoreScopeId, storeProfile, stores[0]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [resolvedStoreScopeId]
+  );
+
   const storeNameStorageKey = scopedSettingKey('retail_pos_store_name');
   const [storeName, setStoreName] = useState(() => {
-    const saved = safeGetJSON<string>(storeNameStorageKey, activeStoreName || 'Rofani POS', (val) => typeof val === 'string');
-    return isLegacyRofaniStoreBrand(saved) ? 'Rofani POS' : saved;
+    const candidate =
+      (activeStoreName && !isPlaceholderStoreName(activeStoreName) ? activeStoreName : '') ||
+      initialUnifiedSettings.storeName ||
+      activeStoreName ||
+      'Rofani POS';
+    return isLegacyRofaniStoreBrand(candidate) ? 'Rofani POS' : candidate;
   });
   useEffect(() => {
-    if (activeStoreName) {
-      const normalized = isLegacyRofaniStoreBrand(activeStoreName) ? 'Rofani POS' : activeStoreName.trim();
-      setStoreName(normalized);
+    const unified = loadUnifiedStoreSettings(resolvedStoreScopeId, storeProfile, stores[0]);
+    const incoming =
+      (activeStoreName && !isPlaceholderStoreName(activeStoreName) ? activeStoreName.trim() : '') ||
+      unified.storeName ||
+      (activeStoreName ? activeStoreName.trim() : '');
+    if (incoming) {
+      const normalized = isLegacyRofaniStoreBrand(incoming) ? 'Rofani POS' : incoming;
+      setStoreName((prev) => {
+        if (isPlaceholderStoreName(normalized) && prev && !isPlaceholderStoreName(prev)) {
+          return prev;
+        }
+        return normalized;
+      });
     }
-  }, [activeStoreName]);
-  useEffect(() => {
-    safeSetJSON(storeNameStorageKey, storeName);
-  }, [storeName, storeNameStorageKey]);
+  }, [activeStoreName, resolvedStoreScopeId, storeProfile?.storeName, storeProfile?.storeSettings?.storeName, stores]);
 
   const showInternalStorePath = Boolean(isSuperAdmin || isSuperAdminEmail(accountEmail));
   const kraPinStorageKey = scopedSettingKey('retail_pos_kra_pin');
   const [kraPin, setKraPin] = useState(() =>
-    (storeKraPin && storeKraPin.trim()) ||
-    safeGetJSON<string>(kraPinStorageKey, '', (val) => typeof val === 'string')
+    ((storeKraPin && storeKraPin.trim()) || initialUnifiedSettings.kraPin || '').toUpperCase()
   );
   useEffect(() => {
-    if (storeKraPin && storeKraPin.trim()) {
-      setKraPin(storeKraPin.trim().toUpperCase());
-    } else {
-      setKraPin(safeGetJSON<string>(kraPinStorageKey, '', (val) => typeof val === 'string'));
+    const unified = loadUnifiedStoreSettings(resolvedStoreScopeId, storeProfile, stores[0]);
+    const nextPin = ((storeKraPin && storeKraPin.trim()) || unified.kraPin || '').toUpperCase();
+    if (nextPin) {
+      setKraPin(nextPin);
     }
-  }, [storeKraPin, kraPinStorageKey]);
-  useEffect(() => {
-    safeSetJSON(kraPinStorageKey, kraPin);
-  }, [kraPin, kraPinStorageKey]);
+  }, [storeKraPin, kraPinStorageKey, resolvedStoreScopeId, storeProfile?.kraPin, storeProfile?.storeSettings?.kraPin, stores]);
 
   const storePhoneStorageKey = scopedSettingKey('retail_pos_store_phone');
   const [storePhone, setStorePhone] = useState(() =>
-    (storeProfile?.phone || ownerPhone || '').trim() ||
-    safeGetJSON<string>(storePhoneStorageKey, '', (val) => typeof val === 'string')
+    (storePhoneValue || storeProfile?.phone || ownerPhone || initialUnifiedSettings.phone || '').trim()
   );
   useEffect(() => {
-    if (storeProfile?.phone || ownerPhone) {
-      setStorePhone((storeProfile?.phone || ownerPhone || '').trim());
-    } else {
-      setStorePhone(safeGetJSON<string>(storePhoneStorageKey, '', (val) => typeof val === 'string'));
+    const unified = loadUnifiedStoreSettings(resolvedStoreScopeId, storeProfile, stores[0]);
+    const nextPhone = (
+      storePhoneValue ||
+      storeProfile?.phone ||
+      storeProfile?.storeSettings?.phone ||
+      ownerPhone ||
+      unified.phone ||
+      ''
+    ).trim();
+    if (nextPhone) {
+      setStorePhone(nextPhone);
     }
-  }, [storeProfile?.phone, ownerPhone, storePhoneStorageKey]);
-  useEffect(() => {
-    safeSetJSON(storePhoneStorageKey, storePhone);
-  }, [storePhone, storePhoneStorageKey]);
+  }, [storePhoneValue, storeProfile?.phone, storeProfile?.storeSettings?.phone, ownerPhone, storePhoneStorageKey, resolvedStoreScopeId, stores]);
 
   const paybillStorageKey = scopedSettingKey('retail_pos_store_paybill');
   const [paybillTillNumber, setPaybillTillNumber] = useState(() =>
-    safeGetJSON<string>(paybillStorageKey, '', (val) => typeof val === 'string')
+    (paybillTillNumberProp || initialUnifiedSettings.paybillTillNumber || '').trim()
   );
   useEffect(() => {
-    safeSetJSON(paybillStorageKey, paybillTillNumber);
-  }, [paybillTillNumber, paybillStorageKey]);
+    const unified = loadUnifiedStoreSettings(resolvedStoreScopeId, storeProfile, stores[0]);
+    const nextPaybill = (paybillTillNumberProp || unified.paybillTillNumber || '').trim();
+    if (nextPaybill) {
+      setPaybillTillNumber(nextPaybill);
+    }
+  }, [paybillTillNumberProp, paybillStorageKey, resolvedStoreScopeId, storeProfile?.mpesaShortcode, storeProfile?.storeSettings?.paybillTillNumber, stores]);
 
   const kraTaxRateStorageKey = scopedSettingKey('retail_pos_kra_tax_rate');
   const [kraTaxRate, setKraTaxRate] = useState(() =>
     safeGetJSON<number>(kraTaxRateStorageKey, 1.5, (val) => typeof val === 'number')
   );
   useEffect(() => {
-    safeSetJSON(kraTaxRateStorageKey, kraTaxRate);
+    if (typeof kraTaxRate === 'number' && Number.isFinite(kraTaxRate)) {
+      safeSetJSON(kraTaxRateStorageKey, kraTaxRate);
+    }
   }, [kraTaxRate, kraTaxRateStorageKey]);
 
 
@@ -1136,11 +1176,18 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
       if (importPayload.storeInfo) {
         const si: any = importPayload.storeInfo;
-        if (si.storeName || si.name) setStoreName(si.storeName || si.name);
+        const importedName = si.storeName || si.name;
+        if (importedName) setStoreName(importedName);
         if (typeof si.kraPin === 'string') setKraPin(si.kraPin);
         if (typeof si.phone === 'string') setStorePhone(si.phone);
         if (typeof si.paybillTillNumber === 'string') setPaybillTillNumber(si.paybillTillNumber);
         if (typeof si.kraTaxRate === 'number') setKraTaxRate(si.kraTaxRate);
+        saveUnifiedStoreSettingsLocal(resolvedStoreScopeId, {
+          ...(importedName ? { storeName: importedName } : {}),
+          ...(typeof si.kraPin === 'string' ? { kraPin: si.kraPin } : {}),
+          ...(typeof si.phone === 'string' ? { phone: si.phone } : {}),
+          ...(typeof si.paybillTillNumber === 'string' ? { paybillTillNumber: si.paybillTillNumber } : {}),
+        });
       }
 
       const restoredParts: string[] = [];
@@ -2334,27 +2381,44 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         storeKraPin={kraPin}
         onUpdateStoreKraPin={async (nextPin) => {
           const cleanPin = nextPin.trim().toUpperCase();
-          if (cleanPin) {
-            setKraPin(cleanPin);
-            if (onUpdateStoreKraPin) {
-              await onUpdateStoreKraPin(cleanPin);
-            }
+          setKraPin(cleanPin);
+          saveUnifiedStoreSettingsLocal(
+            resolvedStoreScopeId,
+            { kraPin: cleanPin },
+            { allowClearKeys: ['kraPin'] }
+          );
+          if (onUpdateStoreKraPin) {
+            await onUpdateStoreKraPin(cleanPin);
           }
         }}
         onUpdateStoreName={(nextName) => {
           setStoreName(nextName);
-          safeSetJSON(storeNameStorageKey, nextName);
+          saveUnifiedStoreSettingsLocal(resolvedStoreScopeId, { storeName: nextName });
           onUpdateStoreName?.(nextName);
         }}
         storePhoneValue={storePhone}
-        onUpdateStorePhone={(nextPhone) => {
+        onUpdateStorePhone={async (nextPhone) => {
           setStorePhone(nextPhone);
-          safeSetJSON(storePhoneStorageKey, nextPhone);
+          saveUnifiedStoreSettingsLocal(
+            resolvedStoreScopeId,
+            { phone: nextPhone },
+            { allowClearKeys: ['phone'] }
+          );
+          if (onUpdateStorePhone) {
+            await onUpdateStorePhone(nextPhone);
+          }
         }}
         paybillTillNumber={paybillTillNumber}
-        onUpdatePaybillTillNumber={(nextPaybill) => {
+        onUpdatePaybillTillNumber={async (nextPaybill) => {
           setPaybillTillNumber(nextPaybill);
-          safeSetJSON(paybillStorageKey, nextPaybill);
+          saveUnifiedStoreSettingsLocal(
+            resolvedStoreScopeId,
+            { paybillTillNumber: nextPaybill },
+            { allowClearKeys: ['paybillTillNumber'] }
+          );
+          if (onUpdatePaybillTillNumber) {
+            await onUpdatePaybillTillNumber(nextPaybill);
+          }
         }}
         onOpenShopQrShare={onOpenShopQrShare}
         onPreview9PmSummary={onPreview9PmSummary}
@@ -2379,7 +2443,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         onToggleBiometricUnlock={onToggleBiometricUnlock}
         onChangePasswordOrPin={onChangePasswordOrPin}
         businessType={businessType}
+        businessTypes={businessTypes}
+        customBusinessLines={customBusinessLines}
         onUpdateBusinessType={onUpdateBusinessType}
+        onUpdateBusinessTypes={onUpdateBusinessTypes}
         onLoadRecommendedCategories={onLoadRecommendedCategories}
         currentUser={currentUser}
         isShopOwner={canManageShop}

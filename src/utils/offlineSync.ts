@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { safeGetJSON, safeSetJSON } from './safeStorage';
+import { safeGetJSON, safeSetJSON, safeSetRawItem } from './safeStorage';
 
 export interface PendingSyncItem {
   id: string;
@@ -72,7 +72,7 @@ export function setSimulatedOffline(offline: boolean): void {
   _simulatedOffline = offline;
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(SIMULATED_OFFLINE_KEY, offline ? 'true' : 'false');
+      safeSetRawItem(SIMULATED_OFFLINE_KEY, offline ? 'true' : 'false');
     }
   } catch {
     // Ignore storage issues
@@ -334,7 +334,7 @@ export function getAggressiveAutoSync(): boolean {
 export function setAggressiveAutoSync(enabled: boolean): void {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(AGGRESSIVE_AUTO_SYNC_KEY, enabled ? 'true' : 'false');
+      safeSetRawItem(AGGRESSIVE_AUTO_SYNC_KEY, enabled ? 'true' : 'false');
     }
   } catch {
     // Ignore storage issues

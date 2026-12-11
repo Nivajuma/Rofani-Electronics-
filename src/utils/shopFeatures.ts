@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ShopFeaturesConfig } from '../types';
 import { safeGetJSON, safeSetJSON } from './safeStorage';
+import { OWNER_PRIMARY_STORE_ID, getActiveTenantStoreId } from './tenantScope';
 import {
   loadItemSettings,
   saveItemSettingsLocal,
@@ -183,22 +184,28 @@ export const SHOP_FEATURE_CATALOG: ShopFeatureDefinition[] = [
   },
 ];
 
+function isDefaultOrPrimaryShopFeatureStore(storeId?: string): boolean {
+  const cleanStore = (storeId || '').trim();
+  if (!cleanStore || cleanStore === 'default' || cleanStore === 'store-main' || cleanStore === OWNER_PRIMARY_STORE_ID) {
+    return true;
+  }
+  return getActiveTenantStoreId() === OWNER_PRIMARY_STORE_ID && !cleanStore.includes('_br_');
+}
+
 export function getShopFeaturesStorageKey(storeId?: string): string {
   const cleanStore = (storeId || 'default').trim() || 'default';
+  if (isDefaultOrPrimaryShopFeatureStore(cleanStore)) {
+    return `rofani_shop_features_${OWNER_PRIMARY_STORE_ID}`;
+  }
   return `rofani_shop_features_${cleanStore}`;
 }
 
 export function getPrintAndTaxStorageKey(storeId?: string): string {
   const cleanStore = (storeId || '').trim();
-  if (!cleanStore || cleanStore === 'default' || cleanStore === 'store-main' || cleanStore === 'rofani-pos') {
+  if (isDefaultOrPrimaryShopFeatureStore(cleanStore)) {
     return 'printAndTaxSettings';
   }
   return `printAndTaxSettings_${cleanStore}`;
-}
-
-function isDefaultOrPrimaryShopFeatureStore(storeId?: string): boolean {
-  const cleanStore = (storeId || '').trim();
-  return !cleanStore || cleanStore === 'default' || cleanStore === 'store-main' || cleanStore === 'rofani-pos';
 }
 
 export function normalizeShopFeatures(raw: any): ShopFeaturesConfig {

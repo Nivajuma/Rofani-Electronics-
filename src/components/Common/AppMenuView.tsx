@@ -52,6 +52,7 @@ import {
   HardDriveDownload,
   Trash2,
   Upload,
+  Calculator,
 } from 'lucide-react';
 import {
   TabKey,
@@ -104,6 +105,7 @@ import {
   RecycleBinModal,
   VerifyDataModal,
 } from './MenuSafetyUtilitiesModals';
+import { CalculatorConverterSuiteModal } from '../Tools/CalculatorConverterSuiteModal';
 
 export interface AppMenuViewProps {
   onSelectTab: (tab: TabKey) => void;
@@ -265,6 +267,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [showRecycleBinModal, setShowRecycleBinModal] = useState(false);
   const [showCloseYearModal, setShowCloseYearModal] = useState(false);
   const [showDirectRestoreModal, setShowDirectRestoreModal] = useState(false);
+  const [showCalculatorModal, setShowCalculatorModal] = useState(false);
   const [commercialDocMode, setCommercialDocMode] = useState<'quotation' | 'delivery_note' | null>(null);
 
   React.useEffect(() => {
@@ -1345,6 +1348,19 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     <ChevronRight className="w-4 h-4 text-slate-500" />
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  id="btn-menu-calculator-tools"
+                  onClick={() => setShowCalculatorModal(true)}
+                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                >
+                  <span className="font-medium flex items-center gap-2">
+                    <Calculator className="w-3.5 h-3.5 text-sky-400" />
+                    Calculator &amp; Tools
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-slate-500" />
+                </button>
               </div>
             )}
           </div>
@@ -2413,6 +2429,15 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         products={products}
         customers={customers}
         onConvertToSale={() => onSelectTab('pos')}
+      />
+
+      <CalculatorConverterSuiteModal
+        isOpen={showCalculatorModal}
+        onClose={() => setShowCalculatorModal(false)}
+        onUseInPos={() => {
+          setShowCalculatorModal(false);
+          onSelectTab('pos');
+        }}
       />
     </div>
   );

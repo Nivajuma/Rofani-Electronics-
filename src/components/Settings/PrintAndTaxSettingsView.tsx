@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { getPrintAndTaxStorageKey } from '../../utils/shopFeatures';
+import { loadUnifiedStoreSettings, saveUnifiedStoreSettingsLocal } from '../../utils/storeSettings';
 
 interface PrintAndTaxSettingsViewProps {
   onBack: () => void;
@@ -73,27 +74,33 @@ export const PrintAndTaxSettingsView: React.FC<PrintAndTaxSettingsViewProps> = (
 
   const [settings, setSettings] = useState<PrintAndTaxSettingsState>(() => {
     const loaded = safeGetJSON<PrintAndTaxSettingsState>(storageKey, PRINT_AND_TAX_SETTINGS_DEFAULT);
-    if (storeKraPin && storeKraPin.trim()) {
-      return { ...loaded, kraPinNumber: storeKraPin.trim().toUpperCase() };
-    }
-    return loaded;
+    const unified = loadUnifiedStoreSettings(activeStoreId);
+    const preferredPin = (storeKraPin || loaded.kraPinNumber || unified.kraPin || '').trim().toUpperCase();
+    return preferredPin ? { ...loaded, kraPinNumber: preferredPin } : loaded;
   });
 
-  useEffect(() => {
-    const loaded = safeGetJSON<PrintAndTaxSettingsState>(storageKey, PRINT_AND_TAX_SETTINGS_DEFAULT);
-    setSettings(
-      storeKraPin && storeKraPin.trim()
-        ? { ...loaded, kraPinNumber: storeKraPin.trim().toUpperCase() }
-        : loaded
-    );
-  }, [storageKey, storeKraPin]);
+  const skipFirstWriteRef = React.useRef(true);
 
   useEffect(() => {
+    skipFirstWriteRef.current = true;
+    const loaded = safeGetJSON<PrintAndTaxSettingsState>(storageKey, PRINT_AND_TAX_SETTINGS_DEFAULT);
+    const unified = loadUnifiedStoreSettings(activeStoreId);
+    const preferredPin = (storeKraPin || loaded.kraPinNumber || unified.kraPin || '').trim().toUpperCase();
+    setSettings(preferredPin ? { ...loaded, kraPinNumber: preferredPin } : loaded);
+  }, [storageKey, storeKraPin, activeStoreId]);
+
+  useEffect(() => {
+    if (skipFirstWriteRef.current) {
+      skipFirstWriteRef.current = false;
+      return;
+    }
     safeSetJSON(storageKey, settings);
     if (settings.kraPinNumber?.trim()) {
-      safeSetJSON('retail_pos_kra_pin', settings.kraPinNumber.trim().toUpperCase());
+      saveUnifiedStoreSettingsLocal(activeStoreId, {
+        kraPin: settings.kraPinNumber.trim().toUpperCase(),
+      });
     }
-  }, [settings, storageKey]);
+  }, [settings, storageKey, activeStoreId]);
 
   const triggerToast = (msg: string) => {
     setSuccessToast(msg);
@@ -476,6 +483,11 @@ export const PrintAndTaxSettingsView: React.FC<PrintAndTaxSettingsViewProps> = (
                     type="button"
                     onClick={() => {
                       const clean = (settings.kraPinNumber || '').trim().toUpperCase();
+                      saveUnifiedStoreSettingsLocal(
+                        activeStoreId,
+                        { kraPin: clean },
+                        { allowClearKeys: ['kraPin'] }
+                      );
                       Promise.resolve(onSaveStoreKraPin(clean))
                         .then(() => triggerToast('Store Tax PIN saved to cloud store profile!'))
                         .catch(() => triggerToast('Store Tax PIN saved locally.'));

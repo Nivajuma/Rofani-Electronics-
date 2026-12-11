@@ -7,7 +7,16 @@ import {
   Database,
   ShieldCheck,
   X,
+  ArrowLeft,
+  ArrowUpRight,
+  Loader2,
 } from 'lucide-react';
+import { getAllKeysFromIDB } from '../../utils/idbStorage';
+import {
+  clearTransientLocalCaches,
+  offloadHeavyLocalStorageToIDB,
+  STORAGE_USAGE_UPDATED_EVENT,
+} from '../../utils/safeStorage';
 
 interface StorageAnalyzerTabProps {
   activeStoreId: string;
@@ -41,6 +50,8 @@ const TEMP_CACHE_KEY_PATTERNS = [
   'retail_pos_ai_cache',
   'retail_pos_search_cache',
   'retail_pos_sync_conflicts',
+  'retail_pos_barcode_scan_logs',
+  'retail_pos_ai_messages',
 ];
 
 function formatKb(bytes: number): string {
@@ -58,7 +69,27 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
 }) => {
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [browserQuota, setBrowserQuota] = useState<{ usage: number; quota: number } | null>(null);
+  const [idbKeyCount, setIdbKeyCount] = useState<number | null>(null);
+  const [isOffloading, setIsOffloading] = useState(false);
   const [clearFeedback, setClearFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    const handleUsageUpdated = () => setRefreshNonce((n) => n + 1);
+    window.addEventListener(STORAGE_USAGE_UPDATED_EVENT, handleUsageUpdated);
+    return () => window.removeEventListener(STORAGE_USAGE_UPDATED_EVENT, handleUsageUpdated);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -72,6 +103,11 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
         })
         .catch(() => {});
     }
+    getAllKeysFromIDB()
+      .then((keys) => {
+        if (active) setIdbKeyCount(keys.length);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -162,33 +198,28 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
   }, [activeStoreId, refreshNonce]);
 
   const handleClearTempCaches = () => {
-    let clearedCount = 0;
-    let freedBytes = 0;
-    try {
-      const toRemove: string[] = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (!k) continue;
-        const kl = k.toLowerCase();
-        if (TEMP_CACHE_KEY_PATTERNS.some((pat) => kl.includes(pat))) {
-          const val = localStorage.getItem(k) || '';
-          freedBytes += (k.length + val.length) * 2;
-          toRemove.push(k);
-        }
-      }
-      toRemove.forEach((k) => {
-        localStorage.removeItem(k);
-        clearedCount += 1;
-      });
-    } catch {
-      // Ignore
-    }
+    const res = clearTransientLocalCaches();
     setRefreshNonce((n) => n + 1);
     setClearFeedback(
-      clearedCount > 0
-        ? `Cleared ${clearedCount} temporary cache entries (${formatKb(freedBytes)} freed). Store records were preserved safely.`
-        : 'Temporary caches are already clean. All store sales and stock records remain untouched.'
+      res.clearedCount > 0
+        ? `Cleared ${res.clearedCount} temporary cache entries (${res.freedKb} KB freed). Store records and settings stay intact.`
+        : 'Temporary caches are already clean. All store sales, stock, and settings remain untouched.'
     );
+  };
+
+  const handleOffloadHeavyCache = async () => {
+    setIsOffloading(true);
+    try {
+      const res = await offloadHeavyLocalStorageToIDB({ forceAllCollections: true });
+      setRefreshNonce((n) => n + 1);
+      setClearFeedback(
+        res.offloadedCount > 0 || res.freedKb > 0
+          ? `Moved ${res.offloadedCount} heavy dataset(s) safely into IndexedDB (${res.freedKb} KB freed from localStorage). Remaining localStorage: ${res.remainingUsedKb} KB.`
+          : 'Heavy datasets are already stored safely in IndexedDB. Store Settings have plenty of localStorage headroom.'
+      );
+    } finally {
+      setIsOffloading(false);
+    }
   };
 
   const quotaPct = browserQuota && browserQuota.quota > 0
@@ -196,15 +227,16 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
     : 0;
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-5 text-slate-100">
-      <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
-        <div className="flex items-start gap-3">
+    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-5 text-slate-100 shadow-2xl">
+      {/* Sticky Header with Refresh + Prominent Close (×) */}
+      <div className="sticky top-0 z-10 -mx-4 sm:-mx-5 -mt-4 sm:-mt-5 px-4 sm:px-5 pt-4 sm:pt-5 pb-3.5 bg-slate-900/95 backdrop-blur-sm border-b border-slate-800 rounded-t-2xl flex items-start justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
             <HardDrive className="w-5 h-5 text-sky-400" />
           </div>
-          <div>
+          <div className="min-w-0">
             <h3 className="text-base font-extrabold text-white">Store Storage Analyzer</h3>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-slate-400 mt-0.5 truncate">
               Offline cache &amp; local database breakdown for <strong className="text-slate-200">{storeName}</strong>
               {isSuperAdmin && (
                 <>
@@ -219,8 +251,9 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
           <button
             type="button"
             onClick={() => setRefreshNonce((n) => n + 1)}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
             title="Recalculate storage usage"
+            aria-label="Recalculate storage usage"
           >
             <RefreshCw className="w-4 h-4" />
           </button>
@@ -228,7 +261,9 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
+              className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600/20 border border-slate-700 hover:border-rose-500/40 text-slate-200 hover:text-rose-200 transition cursor-pointer"
+              title="Close Store Storage Analyzer"
+              aria-label="Close Store Storage Analyzer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -278,8 +313,13 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
               style={{ width: `${Math.max(2, quotaPct)}%` }}
             />
           </div>
-          <p className="text-[11px] text-slate-400">
-            Available Quota: <strong className="text-slate-200 font-mono">{browserQuota ? formatKb(browserQuota.quota) : 'Browser managed'}</strong>
+          <p className="text-[11px] text-slate-400 flex items-center justify-between gap-2">
+            <span>
+              Available Quota: <strong className="text-slate-200 font-mono">{browserQuota ? formatKb(browserQuota.quota) : 'Browser managed'}</strong>
+            </span>
+            {idbKeyCount !== null && (
+              <span className="font-mono text-emerald-400">{idbKeyCount} IDB keys</span>
+            )}
           </p>
         </div>
       </div>
@@ -342,27 +382,60 @@ export const StorageAnalyzerTab: React.FC<StorageAnalyzerTabProps> = ({
         </div>
       </div>
 
-      {/* Safe Temp Cache Clear Action */}
-      <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Safe Cleanup & IndexedDB Offload Actions */}
+      <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex items-start gap-2.5">
           <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
           <div className="text-xs">
-            <div className="font-bold text-white">Safe Cache Cleanup</div>
+            <div className="font-bold text-white">Safe Cache Cleanup &amp; IndexedDB Offload</div>
             <p className="text-slate-400 text-[11px] mt-0.5">
-              Clears temporary sync logs, AI response caches, and scan logs ({analysis.tempCacheKeys} keys •{' '}
-              {formatKb(analysis.tempCacheBytes)}). Your sales, inventory, customers, and settings stay intact.
+              Move heavy catalog/sales/backup caches out of 5MB <code className="text-sky-300">localStorage</code> into persistent IndexedDB, or clear temporary sync &amp; scan logs ({analysis.tempCacheKeys} keys • {formatKb(analysis.tempCacheBytes)}). Store Settings and all business data stay intact.
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={handleClearTempCaches}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold transition cursor-pointer shrink-0"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span>Clear Temporary Caches Only</span>
-        </button>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={handleOffloadHeavyCache}
+            disabled={isOffloading}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-extrabold transition cursor-pointer"
+          >
+            {isOffloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpRight className="w-3.5 h-3.5" />}
+            <span>{isOffloading ? 'Moving to IndexedDB...' : 'Offload Heavy Cache to IndexedDB'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleClearTempCaches}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold transition cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Clear Temporary Caches Only</span>
+          </button>
+        </div>
       </div>
+
+      {/* Bottom Sticky Back / Close Bar */}
+      {onClose && (
+        <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-5 -mb-4 sm:-mb-5 px-4 sm:px-5 py-3 bg-slate-900/95 backdrop-blur-sm border-t border-slate-800 rounded-b-2xl flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-extrabold transition cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold transition cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Close</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };
+

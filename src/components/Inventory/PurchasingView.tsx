@@ -69,6 +69,8 @@ interface PurchasingViewProps {
   setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
   categories?: any[];
   businessType?: BusinessTypeId;
+  businessTypes?: BusinessTypeId[];
+  customBusinessLines?: string[];
   currentUser: User;
   activeStoreId?: string;
   onSavePurchaseOrder?: (order: PurchaseOrder, options?: { isReceiveStockUpdate?: boolean }) => void;
@@ -111,6 +113,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   setProducts,
   categories = [],
   businessType = DEFAULT_BUSINESS_TYPE,
+  businessTypes,
+  customBusinessLines = [],
   currentUser,
   activeStoreId,
   onSavePurchaseOrder,
@@ -4540,6 +4544,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           currentUser={currentUser}
           activeStoreId={activeStoreId}
           businessType={businessType}
+          businessTypes={businessTypes}
+          customBusinessLines={customBusinessLines}
           initialName={quickAddPrefill.name}
           initialCostPrice={quickAddPrefill.costPrice}
           initialBarcode={quickAddPrefill.barcode}

@@ -44,6 +44,7 @@ import {
   setMappedStoreIdForUid,
   setActiveTenantStoreId,
 } from '../utils/tenantScope';
+import { safeSetRawItem } from '../utils/safeStorage';
 import { getIsOnline } from '../utils/offlineSync';
 import { TRANSACTION_SETTINGS_DEFAULT } from '../utils/transactionSettings';
 import {
@@ -2336,7 +2337,10 @@ function readCachedSettingsBundle(storeId: string): StoreSettingsBundle | null {
 function saveCachedSettingsBundle(storeId: string, bundle: StoreSettingsBundle): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
-      window.localStorage.setItem(getModePrefixedCloudKey(SETTINGS_BUNDLE_CACHE_PREFIX, storeId), JSON.stringify(bundle));
+      safeSetRawItem(
+        getModePrefixedCloudKey(SETTINGS_BUNDLE_CACHE_PREFIX, storeId),
+        JSON.stringify(bundle)
+      );
     }
   } catch {}
 }
@@ -3114,13 +3118,43 @@ export async function saveAuditLogToCloud(log: SensitiveActionLog, storeId?: str
 
 const storeProfileMemoryCache = new Map<string, { profile: StoreSubscriptionProfile | null; fetchedAt: number }>();
 
+function resolveProfileCacheStorageScope(storeId: string): string {
+  const activeScope = getActiveTenantStoreId();
+  if (
+    activeScope === OWNER_PRIMARY_STORE_ID &&
+    storeId &&
+    !storeId.includes('_br_') &&
+    !isClientDemoScope(storeId)
+  ) {
+    return OWNER_PRIMARY_STORE_ID;
+  }
+  return storeId;
+}
+
+function writeLocalCachedStoreProfile(storeId: string, profile: StoreSubscriptionProfile): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage || isUnauthenticatedScope(storeId)) return;
+    const serialized = JSON.stringify(profile);
+    const cacheScope = resolveProfileCacheStorageScope(storeId);
+    safeSetRawItem(resolveTenantStorageKey('rofani_pos_store_profile', cacheScope), serialized);
+    if (cacheScope !== storeId) {
+      safeSetRawItem(resolveTenantStorageKey('rofani_pos_store_profile', storeId), serialized);
+    }
+  } catch {}
+}
+
 function readLocalCachedStoreProfile(storeId: string): StoreSubscriptionProfile | null {
   try {
     if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
-      const raw = readTenantStorageRaw('rofani_pos_store_profile', storeId);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed?.id === storeId) return normalizeStoreProfileRecord(parsed);
+      const candidateScopes = Array.from(
+        new Set([storeId, resolveProfileCacheStorageScope(storeId)])
+      );
+      for (const scope of candidateScopes) {
+        const raw = readTenantStorageRaw('rofani_pos_store_profile', scope);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.id === storeId) return normalizeStoreProfileRecord(parsed);
+        }
       }
     }
   } catch {}
@@ -3171,10 +3205,24 @@ export async function fetchOwnedPrimaryStoreProfile(
         const profiles: StoreSubscriptionProfile[] = snap.docs.map((d) => {
           const raw = d.data() as any;
           const resolvedBusinessType = raw?.businessType || raw?.profile?.businessType;
+          const resolvedBusinessTypes = Array.isArray(raw?.businessTypes)
+            ? raw.businessTypes
+            : Array.isArray(raw?.storeSettings?.businessTypes)
+            ? raw.storeSettings.businessTypes
+            : undefined;
+          const resolvedCustomBusinessLines = Array.isArray(raw?.customBusinessLines)
+            ? raw.customBusinessLines
+            : Array.isArray(raw?.storeSettings?.customBusinessLines)
+            ? raw.storeSettings.customBusinessLines
+            : undefined;
           return {
             id: d.id,
             ...raw,
             ...(resolvedBusinessType ? { businessType: resolvedBusinessType } : {}),
+            ...(resolvedBusinessTypes ? { businessTypes: resolvedBusinessTypes } : {}),
+            ...(resolvedCustomBusinessLines
+              ? { customBusinessLines: resolvedCustomBusinessLines }
+              : {}),
           } as StoreSubscriptionProfile;
         });
         const primary =
@@ -3246,10 +3294,24 @@ export async function fetchStoreProfile(
     }
     const raw = snap.data() as any;
     const resolvedBusinessType = raw?.businessType || raw?.profile?.businessType;
+    const resolvedBusinessTypes = Array.isArray(raw?.businessTypes)
+      ? raw.businessTypes
+      : Array.isArray(raw?.storeSettings?.businessTypes)
+      ? raw.storeSettings.businessTypes
+      : undefined;
+    const resolvedCustomBusinessLines = Array.isArray(raw?.customBusinessLines)
+      ? raw.customBusinessLines
+      : Array.isArray(raw?.storeSettings?.customBusinessLines)
+      ? raw.storeSettings.customBusinessLines
+      : undefined;
     const resolved = normalizeStoreProfileRecord({
       id: snap.id,
       ...raw,
       ...(resolvedBusinessType ? { businessType: resolvedBusinessType } : {}),
+      ...(resolvedBusinessTypes ? { businessTypes: resolvedBusinessTypes } : {}),
+      ...(resolvedCustomBusinessLines
+        ? { customBusinessLines: resolvedCustomBusinessLines }
+        : {}),
     });
     storeProfileMemoryCache.set(storeId, { profile: resolved, fetchedAt: Date.now() });
     markLocalCachePresent(storeId, 'store_profile');
@@ -3534,6 +3596,8 @@ export async function createMerchantStoreProfile(params: {
   displayName?: string;
   storeName: string;
   businessType?: BusinessTypeId;
+  businessTypes?: BusinessTypeId[];
+  customBusinessLines?: string[];
   language?: AppLanguageCode;
   currency?: StoreCurrencyCode;
   phone: string;
@@ -3577,7 +3641,14 @@ export async function createMerchantStoreProfile(params: {
     ownerEmail: params.email.trim().toLowerCase(),
     storeName: params.storeName.trim(),
     branchName: params.storeName.trim(),
-    businessType: params.businessType || 'general',
+    businessType: params.businessTypes?.[0] || params.businessType || 'general',
+    businessTypes:
+      params.businessTypes && params.businessTypes.length > 0
+        ? params.businessTypes
+        : [params.businessType || 'general'],
+    ...(params.customBusinessLines && params.customBusinessLines.length > 0
+      ? { customBusinessLines: params.customBusinessLines }
+      : {}),
     phone: params.phone.trim(),
     kraPin: (params.kraPin || '').trim().toUpperCase(),
     mpesaShortcode: (params.mpesaShortcode || '').trim(),
@@ -3866,6 +3937,8 @@ export async function updateStoreProfileDetails(
       StoreSubscriptionProfile,
       | 'storeName'
       | 'businessType'
+      | 'businessTypes'
+      | 'customBusinessLines'
       | 'features'
       | 'taxMode'
       | 'transactionWiseTax'
@@ -3901,29 +3974,58 @@ export async function updateStoreProfileDetails(
       | 'supplierOrderNote'
       | 'onlineStoreSettings'
       | 'notificationPreferences'
+      | 'storeSettings'
     >
   >
 ): Promise<void> {
   const path = `stores/${storeId}`;
   const nowIso = new Date().toISOString();
+  const baseMem =
+    storeProfileMemoryCache.get(storeId)?.profile || readLocalCachedStoreProfile(storeId);
+  const mergedStoreSettings =
+    updates.storeSettings || baseMem?.storeSettings
+      ? {
+          ...(baseMem?.storeSettings || {}),
+          ...(updates.storeSettings || {}),
+          updatedAt: updates.storeSettings?.updatedAt || nowIso,
+        }
+      : undefined;
+  const payloadUpdates = {
+    ...updates,
+    ...(mergedStoreSettings ? { storeSettings: mergedStoreSettings } : {}),
+    updatedAt: nowIso,
+  };
+
+  if (baseMem) {
+    const optimisticProfile = {
+      ...baseMem,
+      ...payloadUpdates,
+    } as StoreSubscriptionProfile;
+    storeProfileMemoryCache.set(storeId, {
+      profile: optimisticProfile,
+      fetchedAt: Date.now(),
+    });
+    writeLocalCachedStoreProfile(storeId, optimisticProfile);
+  }
+
   try {
     await withFirestoreTimeout(
       setDoc(
         doc(db, 'stores', storeId),
-        cleanForFirestore({
-          ...updates,
-          updatedAt: nowIso,
-        }),
+        cleanForFirestore(payloadUpdates),
         { merge: true }
       ),
       'updating store details'
     );
-    const existingMem = storeProfileMemoryCache.get(storeId)?.profile;
+    const existingMem =
+      storeProfileMemoryCache.get(storeId)?.profile || readLocalCachedStoreProfile(storeId);
     if (existingMem) {
+      const syncedProfile = { ...existingMem, ...payloadUpdates } as StoreSubscriptionProfile;
       storeProfileMemoryCache.set(storeId, {
-        profile: { ...existingMem, ...updates, updatedAt: nowIso } as StoreSubscriptionProfile,
+        profile: syncedProfile,
         fetchedAt: Date.now(),
       });
+      writeLocalCachedStoreProfile(storeId, syncedProfile);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -3944,6 +4046,11 @@ export async function saveShopFeaturesToCloud(
     features: normalized,
     taxMode: normalized.enableTax ? 'vat' : 'none',
     transactionWiseTax: normalized.enableTax,
+    storeSettings: {
+      features: normalized,
+      receiptLogoUrl: normalized.receiptShopLogoUrl || '',
+      updatedAt: normalized.updatedAt,
+    },
   });
 }
 
@@ -4605,7 +4712,14 @@ export async function createBranchStoreInGroup(params: {
     ownerEmail: params.ownerEmail.toLowerCase(),
     storeName: cleanBranchName,
     branchName: cleanBranchName,
-    businessType: parent?.businessType || 'general',
+    businessType: parent?.businessTypes?.[0] || parent?.businessType || 'general',
+    businessTypes:
+      parent?.businessTypes && parent.businessTypes.length > 0
+        ? parent.businessTypes
+        : [parent?.businessType || 'general'],
+    ...(parent?.customBusinessLines && parent.customBusinessLines.length > 0
+      ? { customBusinessLines: parent.customBusinessLines }
+      : {}),
     phone: (params.branchPhone || parent?.phone || '').trim(),
     kraPin: parent?.kraPin || '',
     mpesaShortcode: parent?.mpesaShortcode || '',

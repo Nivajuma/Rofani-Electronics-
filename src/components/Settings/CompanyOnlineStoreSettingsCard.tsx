@@ -27,6 +27,11 @@ import {
 import { safeGetJSON } from '../../utils/safeStorage';
 import { getBackupSettings } from '../../lib/gmailService';
 import { loadShopProtectionSettings } from '../../utils/shopProtectionSettings';
+import {
+  getScopedSettingKey,
+  loadUnifiedStoreSettings,
+  saveUnifiedStoreSettingsLocal,
+} from '../../utils/storeSettings';
 import { useCurrency } from '../../utils/currency';
 import { isSuperAdminEmail } from '../../lib/firebase';
 
@@ -91,38 +96,33 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
   }, [externalSearchQuery]);
   const { symbol } = useCurrency();
   const cleanStoreId = (activeStoreId || storeProfile?.id || 'default').trim() || 'default';
-  const isDefaultStore =
-    cleanStoreId === 'default' || cleanStoreId === 'store-main' || cleanStoreId === 'rofani-pos';
 
-  const getScopedLowStock = () => {
-    const key = isDefaultStore
-      ? 'rofani_settings_low_stock_threshold'
-      : `rofani_settings_low_stock_threshold_${cleanStoreId}`;
-    return safeGetJSON<number>(key, 5);
-  };
+  const getScopedLowStock = () =>
+    safeGetJSON<number>(getScopedSettingKey('rofani_settings_low_stock_threshold', cleanStoreId), 5);
 
-  const getScopedRestockAlerts = () => {
-    const key = isDefaultStore
-      ? 'rofani_settings_restock_alerts'
-      : `rofani_settings_restock_alerts_${cleanStoreId}`;
-    return safeGetJSON<boolean>(key, true);
-  };
+  const getScopedRestockAlerts = () =>
+    safeGetJSON<boolean>(getScopedSettingKey('rofani_settings_restock_alerts', cleanStoreId), true);
 
   const buildInitialForm = () => {
+    const unified = loadUnifiedStoreSettings(cleanStoreId, storeProfile, activeStoreLocation);
     const controls = loadShopProtectionSettings(cleanStoreId);
     const backupCfg = getBackupSettings();
     const locPin = storeProfile?.locationPin;
-    const online = storeProfile?.onlineStoreSettings;
-    const notif = storeProfile?.notificationPreferences;
+    const online = storeProfile?.onlineStoreSettings || unified.onlineStoreSettings;
+    const notif = storeProfile?.notificationPreferences || unified.notificationPreferences;
 
     const rawLat =
-      typeof locPin?.latitude === 'number'
+      typeof unified.latitude === 'number'
+        ? unified.latitude
+        : typeof locPin?.latitude === 'number'
         ? locPin.latitude
         : typeof activeStoreLocation?.latitude === 'number'
         ? activeStoreLocation.latitude
         : null;
     const rawLng =
-      typeof locPin?.longitude === 'number'
+      typeof unified.longitude === 'number'
+        ? unified.longitude
+        : typeof locPin?.longitude === 'number'
         ? locPin.longitude
         : typeof activeStoreLocation?.longitude === 'number'
         ? activeStoreLocation.longitude
@@ -137,22 +137,55 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
     const lng = hasPinnedCoords ? String(rawLng) : '';
 
     return {
-      storeName: storeProfile?.storeName || activeStoreName || activeStoreLocation?.name || 'Rofani POS',
-      phone: storeProfile?.phone || ownerPhone || activeStoreLocation?.phone || '',
-      address: locPin?.address || storeProfile?.branchAddress || activeStoreLocation?.address || '',
-      city: locPin?.city || storeProfile?.branchCity || activeStoreLocation?.city || '',
-      country: locPin?.country || activeStoreLocation?.country || 'Kenya',
-      landmarkNote: locPin?.landmarkNote || activeStoreLocation?.landmarkNote || '',
+      storeName:
+        unified.storeName ||
+        storeProfile?.storeName ||
+        activeStoreName ||
+        activeStoreLocation?.name ||
+        'Rofani POS',
+      phone:
+        unified.phone ||
+        storeProfile?.phone ||
+        ownerPhone ||
+        activeStoreLocation?.phone ||
+        '',
+      address:
+        unified.address ||
+        locPin?.address ||
+        storeProfile?.branchAddress ||
+        activeStoreLocation?.address ||
+        '',
+      city:
+        unified.city ||
+        locPin?.city ||
+        storeProfile?.branchCity ||
+        activeStoreLocation?.city ||
+        '',
+      country:
+        unified.country ||
+        locPin?.country ||
+        activeStoreLocation?.country ||
+        'Kenya',
+      landmarkNote:
+        unified.landmarkNote ||
+        locPin?.landmarkNote ||
+        activeStoreLocation?.landmarkNote ||
+        '',
       latitude: lat,
       longitude: lng,
 
-      isSupplier: Boolean(storeProfile?.isSupplier),
-      supplierOrderingEnabled: Boolean(storeProfile?.supplierOrderingEnabled),
+      isSupplier: Boolean(storeProfile?.isSupplier ?? unified.isSupplier),
+      supplierOrderingEnabled: Boolean(
+        storeProfile?.supplierOrderingEnabled ?? unified.supplierOrderingEnabled
+      ),
       supplierMinOrderAmount:
         typeof storeProfile?.supplierMinOrderAmount === 'number'
           ? storeProfile.supplierMinOrderAmount
+          : typeof unified.supplierMinOrderAmount === 'number'
+          ? unified.supplierMinOrderAmount
           : 0,
-      supplierOrderNote: storeProfile?.supplierOrderNote || '',
+      supplierOrderNote:
+        storeProfile?.supplierOrderNote || unified.supplierOrderNote || '',
 
       lowStockThreshold:
         typeof notif?.lowStockThreshold === 'number'
@@ -177,6 +210,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
 
       backupEmail:
         storeProfile?.backupEmail ||
+        unified.backupEmail ||
         confirmedBackupEmail ||
         backupCfg.recipientEmail ||
         accountEmail ||
@@ -184,11 +218,14 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
       emailAutoBackupEnabled:
         typeof storeProfile?.emailAutoBackupEnabled === 'boolean'
           ? storeProfile.emailAutoBackupEnabled
+          : typeof unified.emailAutoBackupEnabled === 'boolean'
+          ? unified.emailAutoBackupEnabled
           : Boolean(backupCfg.enabled),
 
       onlineEnabled: online ? Boolean(online.enabled) : true,
       onlineStorefrontName:
         online?.storefrontName ||
+        unified.storeName ||
         storeProfile?.storeName ||
         activeStoreName ||
         'Online Storefront',
@@ -197,7 +234,9 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
         'Order quality products online with instant M-Pesa delivery or store pickup.',
       onlineWhatsappPhone:
         online?.whatsappPhone ||
+        unified.whatsappPhone ||
         activeStoreLocation?.whatsappPhone ||
+        unified.phone ||
         storeProfile?.phone ||
         ownerPhone ||
         '',
@@ -216,15 +255,32 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
+  const [gpsNotice, setGpsNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+  const lastScopeRef = React.useRef(cleanStoreId);
 
   useEffect(() => {
-    setForm(buildInitialForm());
-    setIsDirty(false);
+    const scopeChanged = lastScopeRef.current !== cleanStoreId;
+    if (scopeChanged) {
+      lastScopeRef.current = cleanStoreId;
+      setForm(buildInitialForm());
+      setIsDirty(false);
+      setGpsNotice(null);
+      return;
+    }
+    if (!isDirty) {
+      setForm(buildInitialForm());
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cleanStoreId, storeProfile?.updatedAt]);
+  }, [
+    cleanStoreId,
+    storeProfile?.updatedAt,
+    storeProfile?.locationPin?.updatedAt,
+    activeStoreLocation?.latitude,
+    activeStoreLocation?.longitude,
+  ]);
 
   if (!isShopOwner) {
     return (
@@ -253,6 +309,8 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
     'map',
     'pin',
     'gps',
+    'latitude',
+    'longitude',
     'address',
     'city',
     'country',
@@ -306,8 +364,52 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
     if (statusMessage) setStatusMessage(null);
   };
 
-  const parsedLat = form.latitude.trim() !== '' ? Number(form.latitude) : null;
-  const parsedLng = form.longitude.trim() !== '' ? Number(form.longitude) : null;
+  const isCoordPairValid = (latStr: string, lngStr: string) => {
+    const lt = latStr.trim();
+    const lg = lngStr.trim();
+    if (!lt || !lg) return false;
+    const nLat = Number(lt);
+    const nLng = Number(lg);
+    return (
+      Number.isFinite(nLat) &&
+      Number.isFinite(nLng) &&
+      Math.abs(nLat) <= 90 &&
+      Math.abs(nLng) <= 180 &&
+      !(nLat === 0 && nLng === 0)
+    );
+  };
+
+  const handleCoordinateChange = (field: 'latitude' | 'longitude', rawValue: string) => {
+    const trimmed = rawValue.trim();
+    const pairMatch = trimmed.match(/^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/);
+    if (pairMatch) {
+      const nextLat = pairMatch[1];
+      const nextLng = pairMatch[2];
+      setForm((prev) => ({ ...prev, latitude: nextLat, longitude: nextLng }));
+      setIsDirty(true);
+      if (isCoordPairValid(nextLat, nextLng)) {
+        setGpsNotice(null);
+      }
+      if (statusMessage) setStatusMessage(null);
+      return;
+    }
+
+    setForm((prev) => {
+      const next = { ...prev, [field]: rawValue };
+      if (isCoordPairValid(next.latitude, next.longitude)) {
+        setGpsNotice(null);
+      }
+      return next;
+    });
+    setIsDirty(true);
+    if (statusMessage) setStatusMessage(null);
+  };
+
+  const latTrimmed = form.latitude.trim();
+  const lngTrimmed = form.longitude.trim();
+  const hasAnyCoordinateInput = latTrimmed !== '' || lngTrimmed !== '';
+  const parsedLat = latTrimmed !== '' ? Number(latTrimmed) : null;
+  const parsedLng = lngTrimmed !== '' ? Number(lngTrimmed) : null;
   const hasValidCoordinates =
     parsedLat !== null &&
     parsedLng !== null &&
@@ -316,6 +418,9 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
     Math.abs(parsedLat) <= 90 &&
     Math.abs(parsedLng) <= 180 &&
     !(parsedLat === 0 && parsedLng === 0);
+
+  const visibleGpsNotice =
+    gpsNotice && !(gpsNotice.type === 'error' && hasValidCoordinates) ? gpsNotice : null;
 
   const mapsPreviewUrl = hasValidCoordinates
     ? `https://www.google.com/maps?q=${parsedLat},${parsedLng}`
@@ -327,13 +432,14 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
 
   const handlePinCurrentGps = () => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setStatusMessage({
+      setGpsNotice({
         type: 'error',
-        text: 'GPS geolocation is not supported on this browser/device. You can enter coordinates manually.',
+        text: 'GPS geolocation is unavailable in this browser. Enter Latitude & Longitude manually below and tap Save Store Settings.',
       });
       return;
     }
     setIsLocating(true);
+    setGpsNotice(null);
     setStatusMessage(null);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -346,19 +452,19 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
           longitude: lng,
         }));
         setIsDirty(true);
-        setStatusMessage({
+        setGpsNotice({
           type: 'success',
-          text: `Pinned current GPS coordinates (${lat}, ${lng}). Click Save Changes to store.`,
+          text: `Detected GPS coordinates (${lat}, ${lng}). Tap Save Store Settings to store them.`,
         });
       },
       (err) => {
         setIsLocating(false);
-        setStatusMessage({
+        setGpsNotice({
           type: 'error',
           text:
             err.code === 1
-              ? 'Location permission denied. Allow GPS access or enter Latitude & Longitude manually.'
-              : 'Unable to fetch GPS position right now. Enter Latitude & Longitude manually.',
+              ? 'Browser GPS permission was denied. Enter Latitude & Longitude manually below (for example: -1.286389, 36.817223) and tap Save Store Settings.'
+              : 'Unable to fetch GPS position right now. Enter Latitude & Longitude manually below and tap Save Store Settings.',
         });
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
@@ -366,6 +472,14 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
   };
 
   const handleSaveAll = async () => {
+    if (hasAnyCoordinateInput && !hasValidCoordinates) {
+      const msg =
+        'Enter both a valid Latitude (-90 to 90) and Longitude (-180 to 180), or clear both coordinate fields before saving.';
+      setGpsNotice({ type: 'error', text: msg });
+      setStatusMessage({ type: 'error', text: msg });
+      return;
+    }
+
     const cleanEmail = form.backupEmail.trim();
     if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setStatusMessage({
@@ -373,6 +487,10 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
         text: 'Please enter a valid Backup Email address before saving.',
       });
       return;
+    }
+
+    if (hasValidCoordinates) {
+      setGpsNotice(null);
     }
 
     setIsSaving(true);
@@ -416,6 +534,43 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
         updatedAt: nowIso,
       };
 
+      const localSave = saveUnifiedStoreSettingsLocal(
+        cleanStoreId,
+        {
+          ...(hideIdentityFields ? {} : { storeName: form.storeName.trim(), phone: form.phone.trim() }),
+          whatsappPhone: onlineStoreSettings.whatsappPhone,
+          address: locationPin.address,
+          city: locationPin.city,
+          country: locationPin.country,
+          landmarkNote: locationPin.landmarkNote || '',
+          latitude: locationPin.latitude,
+          longitude: locationPin.longitude,
+          googleMapsUrl: locationPin.googleMapsUrl || '',
+          isSupplier: Boolean(form.isSupplier),
+          supplierOrderingEnabled: Boolean(form.isSupplier && form.supplierOrderingEnabled),
+          supplierMinOrderAmount: Math.max(0, Number(form.supplierMinOrderAmount) || 0),
+          supplierOrderNote: form.supplierOrderNote.trim(),
+          notificationPreferences,
+          backupEmail: cleanEmail || '',
+          emailAutoBackupEnabled: Boolean(form.emailAutoBackupEnabled),
+          onlineStoreSettings,
+          updatedAt: nowIso,
+        },
+        {
+          allowClearKeys: [
+            'address',
+            'city',
+            'landmarkNote',
+            'latitude',
+            'longitude',
+            'googleMapsUrl',
+            'backupEmail',
+            'supplierOrderNote',
+            'whatsappPhone',
+          ],
+        }
+      );
+
       await onSaveCompanySettings({
         storeName: hideIdentityFields ? undefined : form.storeName.trim() || undefined,
         phone: hideIdentityFields ? undefined : form.phone.trim() || undefined,
@@ -431,10 +586,17 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
       });
 
       setIsDirty(false);
-      setStatusMessage({
-        type: 'success',
-        text: `Company, GPS pin, notifications & online store settings saved strictly for ${activeStoreName}.`,
-      });
+      if (!localSave.saved || localSave.quotaExceeded) {
+        setStatusMessage({
+          type: 'error',
+          text: 'Saved to Cloud Firestore, but browser localStorage is full — clean temporary caches in Store Settings so offline copies save too.',
+        });
+      } else {
+        setStatusMessage({
+          type: 'success',
+          text: `Company, GPS pin, notifications & online store settings saved strictly for ${activeStoreName}.`,
+        });
+      }
     } catch (err: any) {
       setStatusMessage({
         type: 'error',
@@ -523,14 +685,19 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
       {/* 1. Location & GPS Map Pin */}
       {showLocationSection && (
         <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-4 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-sky-400" />
-              <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-200">
-                Shop Location &amp; GPS Map Pin
-              </h4>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-sky-400" />
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-200">
+                  Shop Location &amp; GPS Map Pin
+                </h4>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                Enter Latitude &amp; Longitude manually (or paste e.g. <span className="font-mono text-slate-300">-1.286389, 36.817223</span>), or tap <strong className="text-slate-200">Detect GPS Location</strong> when on-site.
+              </p>
             </div>
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
               <button
                 type="button"
                 onClick={handlePinCurrentGps}
@@ -542,14 +709,15 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
                 ) : (
                   <Navigation className="w-3.5 h-3.5" />
                 )}
-                <span>{isLocating ? 'Locating...' : 'Pin Current GPS Location'}</span>
+                <span>{isLocating ? 'Detecting GPS...' : 'Detect GPS Location'}</span>
               </button>
-              {hasValidCoordinates && (
+              {hasAnyCoordinateInput && (
                 <button
                   type="button"
                   onClick={() => {
                     updateField('latitude', '');
                     updateField('longitude', '');
+                    setGpsNotice(null);
                   }}
                   className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                   title="Clear GPS coordinates"
@@ -560,6 +728,23 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
               )}
             </div>
           </div>
+
+          {visibleGpsNotice && (
+            <div
+              className={`p-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-2 ${
+                visibleGpsNotice.type === 'success'
+                  ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                  : 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+              }`}
+            >
+              {visibleGpsNotice.type === 'success' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              )}
+              <span>{visibleGpsNotice.text}</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             {!hideIdentityFields && (
@@ -640,26 +825,26 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
             </div>
             <div>
               <label className="block text-[11px] font-bold text-slate-400 mb-1">
-                Map Latitude
+                Latitude
               </label>
               <input
                 type="text"
                 inputMode="decimal"
                 value={form.latitude}
-                onChange={(e) => updateField('latitude', e.target.value)}
+                onChange={(e) => handleCoordinateChange('latitude', e.target.value)}
                 placeholder="-1.286389"
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500/70 focus:outline-none focus:border-sky-500"
               />
             </div>
             <div>
               <label className="block text-[11px] font-bold text-slate-400 mb-1">
-                Map Longitude
+                Longitude
               </label>
               <input
                 type="text"
                 inputMode="decimal"
                 value={form.longitude}
-                onChange={(e) => updateField('longitude', e.target.value)}
+                onChange={(e) => handleCoordinateChange('longitude', e.target.value)}
                 placeholder="36.817223"
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500/70 focus:outline-none focus:border-sky-500"
               />

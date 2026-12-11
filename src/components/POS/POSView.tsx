@@ -223,6 +223,8 @@ interface POSViewProps {
   onAddSupplier?: (supplier: Supplier) => void;
   onOpenCategoryManager?: () => void;
   businessType?: BusinessTypeId;
+  businessTypes?: BusinessTypeId[];
+  customBusinessLines?: string[];
   inPhoneFrame?: boolean;
   onMobileSearchActiveChange?: (active: boolean) => void;
   onMobileCartOpenChange?: (isOpen: boolean) => void;
@@ -270,6 +272,8 @@ export const POSView: React.FC<POSViewProps> = ({
   onAddSupplier,
   onOpenCategoryManager,
   businessType = DEFAULT_BUSINESS_TYPE,
+  businessTypes,
+  customBusinessLines = [],
   inPhoneFrame = false,
   onMobileSearchActiveChange,
   onMobileCartOpenChange,
@@ -4494,13 +4498,13 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
             )}
 
-            {/* Single compact action row right below the search bar: + New Sale & AI Scan to Receipt (hidden during mobile compact search) */}
+            {/* Compact action bar right below the search bar: crisp non-truncating buttons on mobile */}
             <div
-              className={`items-center justify-between gap-1.5 flex-nowrap overflow-x-auto no-scrollbar shrink-0 ${
+              className={`items-center justify-between gap-1.5 flex-wrap sm:flex-nowrap shrink-0 ${
                 isMobileSearchActive ? (inPhoneFrame ? 'hidden' : 'hidden lg:flex') : 'flex'
               }`}
             >
-              <div className="flex items-center gap-1.5 flex-nowrap min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                 {/* Prominent New Sale Button */}
                 <button
                   id="btn-pos-new-sale-catalog"
@@ -4535,7 +4539,8 @@ export const POSView: React.FC<POSViewProps> = ({
                   title="AI Visual Scanner: Point camera at counter items or order sheet to automatically add to receipt"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                  <span>AI Scan to Receipt</span>
+                  <span className="sm:hidden">AI Scan</span>
+                  <span className="hidden sm:inline">AI Scan to Receipt</span>
                 </button>
 
                 {/* Retail / Wholesale Price Tier Toggle */}
@@ -4585,7 +4590,7 @@ export const POSView: React.FC<POSViewProps> = ({
                 <button
                   id="btn-pos-view-sms-logs"
                   onClick={() => setShowSmsLogsModal(true)}
-                  className="bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-800 text-indigo-300 font-bold px-2 sm:px-2.5 py-1.5 rounded-xl text-xs transition flex items-center gap-1 shrink-0 shadow-sm cursor-pointer"
+                  className="bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-800 text-indigo-300 font-bold px-2.5 py-1.5 rounded-xl text-xs transition flex items-center gap-1 shrink-0 shadow-sm cursor-pointer whitespace-nowrap"
                   title="View Automated Transaction Summary SMS Delivery Logs"
                 >
                   <Smartphone className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
@@ -4774,13 +4779,13 @@ export const POSView: React.FC<POSViewProps> = ({
           >
           {/* Sales & Profit Velocity Performance Filter Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-xs">
-            <span className="text-[11px] font-bold text-slate-400 mr-1 shrink-0 flex items-center gap-1">
-              <TrendingUp className="w-3.5 h-3.5 text-slate-400" /> Sales & Profit:
+            <span className="text-[11px] font-bold text-slate-400 mr-1 shrink-0 flex items-center gap-1 whitespace-nowrap">
+              <TrendingUp className="w-3.5 h-3.5 text-slate-400" /> Sales &amp; Profit:
             </span>
             <button
               type="button"
               onClick={() => setPerformanceFilter('All')}
-              className={`px-2.5 py-1 rounded-xl whitespace-nowrap font-bold text-[11px] transition ${
+              className={`px-2.5 py-1 rounded-xl whitespace-nowrap shrink-0 font-bold text-[11px] transition ${
                 performanceFilter === 'All'
                   ? 'bg-slate-200 text-slate-900 font-extrabold shadow-sm'
                   : 'bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200'
@@ -4791,38 +4796,38 @@ export const POSView: React.FC<POSViewProps> = ({
             <button
               type="button"
               onClick={() => setPerformanceFilter(performanceFilter === 'high_sales_high_profit' ? 'All' : 'high_sales_high_profit')}
-              className={`px-2.5 py-1 rounded-xl whitespace-nowrap font-extrabold text-[11px] flex items-center gap-1 transition shadow-sm ${
+              className={`px-2.5 py-1 rounded-xl whitespace-nowrap shrink-0 font-extrabold text-[11px] flex items-center gap-1 transition shadow-sm ${
                 performanceFilter === 'high_sales_high_profit'
                   ? 'bg-emerald-500 text-slate-950 ring-2 ring-emerald-400'
                   : 'bg-emerald-950/90 text-emerald-300 border border-emerald-500/70 hover:bg-emerald-900/80'
               }`}
             >
-              <Star className="w-3 h-3 fill-current" />
-              <span>⭐ High Sales & High Profit ({performanceCounts.highSalesHighProfit})</span>
+              <Star className="w-3 h-3 fill-current shrink-0" />
+              <span>⭐ High Sales &amp; High Profit ({performanceCounts.highSalesHighProfit})</span>
             </button>
             <button
               type="button"
               onClick={() => setPerformanceFilter(performanceFilter === 'low_sales' ? 'All' : 'low_sales')}
-              className={`px-2.5 py-1 rounded-xl whitespace-nowrap font-extrabold text-[11px] flex items-center gap-1 transition shadow-sm ${
+              className={`px-2.5 py-1 rounded-xl whitespace-nowrap shrink-0 font-extrabold text-[11px] flex items-center gap-1 transition shadow-sm ${
                 performanceFilter === 'low_sales'
                   ? 'bg-amber-500 text-slate-950 ring-2 ring-amber-400'
                   : 'bg-amber-950/90 text-amber-300 border border-amber-500/70 hover:bg-amber-900/80'
               }`}
             >
-              <AlertTriangle className="w-3 h-3" />
+              <AlertTriangle className="w-3 h-3 shrink-0" />
               <span>⚠️ Lower Sold Items ({performanceCounts.lowSales})</span>
             </button>
             {performanceCounts.highVolume > 0 && (
               <button
                 type="button"
                 onClick={() => setPerformanceFilter(performanceFilter === 'high_sales_low_profit' ? 'All' : 'high_sales_low_profit')}
-                className={`px-2.5 py-1 rounded-xl whitespace-nowrap font-extrabold text-[11px] flex items-center gap-1 transition ${
+                className={`px-2.5 py-1 rounded-xl whitespace-nowrap shrink-0 font-extrabold text-[11px] flex items-center gap-1 transition ${
                   performanceFilter === 'high_sales_low_profit'
                     ? 'bg-sky-500 text-slate-950 ring-2 ring-sky-400'
                     : 'bg-sky-950/90 text-sky-300 border border-sky-500/70 hover:bg-sky-900/80'
                 }`}
               >
-                <Zap className="w-3 h-3" />
+                <Zap className="w-3 h-3 shrink-0" />
                 <span>⚡ High Volume ({performanceCounts.highVolume})</span>
               </button>
             )}
@@ -4830,13 +4835,13 @@ export const POSView: React.FC<POSViewProps> = ({
               <button
                 type="button"
                 onClick={() => setPerformanceFilter(performanceFilter === 'low_sales_high_profit' ? 'All' : 'low_sales_high_profit')}
-                className={`px-2.5 py-1 rounded-xl whitespace-nowrap font-extrabold text-[11px] flex items-center gap-1 transition ${
+                className={`px-2.5 py-1 rounded-xl whitespace-nowrap shrink-0 font-extrabold text-[11px] flex items-center gap-1 transition ${
                   performanceFilter === 'low_sales_high_profit'
                     ? 'bg-purple-500 text-slate-950 ring-2 ring-purple-400'
                     : 'bg-purple-950/90 text-purple-300 border border-purple-500/70 hover:bg-purple-900/80'
                 }`}
               >
-                <Gem className="w-3 h-3" />
+                <Gem className="w-3 h-3 shrink-0" />
                 <span>💎 High Margin ({performanceCounts.highMargin})</span>
               </button>
             )}
@@ -4847,7 +4852,7 @@ export const POSView: React.FC<POSViewProps> = ({
             <button
               id="btn-pos-category-all"
               onClick={() => setSelectedCategory('All')}
-              className={`px-3 py-1.5 rounded-xl whitespace-nowrap font-medium transition ${
+              className={`px-3 py-1.5 rounded-xl whitespace-nowrap shrink-0 font-medium transition cursor-pointer ${
                 selectedCategory === 'All'
                   ? 'bg-sky-600 text-white font-semibold'
                   : 'bg-slate-900 border border-slate-800 text-slate-300 hover:text-white'
@@ -4861,14 +4866,14 @@ export const POSView: React.FC<POSViewProps> = ({
               <button
                 id="btn-pos-category-favorites"
                 onClick={() => setSelectedCategory('Favorites')}
-                className={`px-3 py-1.5 rounded-xl whitespace-nowrap font-bold transition flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-xl whitespace-nowrap shrink-0 font-bold transition flex items-center gap-1.5 cursor-pointer ${
                   selectedCategory === 'Favorites'
                     ? 'bg-amber-500 text-slate-950 font-black ring-2 ring-amber-400 shadow-md'
                     : 'bg-amber-950/80 border border-amber-600/60 text-amber-300 hover:bg-amber-900/80'
                 }`}
                 title="Filter catalog to top 10 most frequently sold items"
               >
-                <Star className="w-3.5 h-3.5 fill-current" />
+                <Star className="w-3.5 h-3.5 fill-current shrink-0" />
                 <span>⭐ Favorites ({favoriteProducts.length})</span>
               </button>
             )}
@@ -4878,14 +4883,14 @@ export const POSView: React.FC<POSViewProps> = ({
               <button
                 id="btn-pos-category-recently-added"
                 onClick={() => setSelectedCategory('Recently Added')}
-                className={`px-3 py-1.5 rounded-xl whitespace-nowrap font-bold transition flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-xl whitespace-nowrap shrink-0 font-bold transition flex items-center gap-1.5 cursor-pointer ${
                   selectedCategory === 'Recently Added'
                     ? 'bg-sky-500 text-slate-950 font-black ring-2 ring-sky-400 shadow-md'
                     : 'bg-sky-950/80 border border-sky-600/60 text-sky-300 hover:bg-sky-900/80'
                 }`}
                 title="Filter catalog to 5 most recently created products"
               >
-                <Clock className="w-3.5 h-3.5" />
+                <Clock className="w-3.5 h-3.5 shrink-0" />
                 <span>✨ Recently Added ({recentlyAddedProducts.length})</span>
               </button>
             )}
@@ -4894,7 +4899,7 @@ export const POSView: React.FC<POSViewProps> = ({
               <button
                 key={catName}
                 onClick={() => setSelectedCategory(catName)}
-                className={`px-3 py-1.5 rounded-xl whitespace-nowrap font-medium transition ${
+                className={`px-3 py-1.5 rounded-xl whitespace-nowrap shrink-0 font-medium transition cursor-pointer ${
                   selectedCategory === catName
                     ? 'bg-sky-600 text-white font-semibold'
                     : 'bg-slate-900 border border-slate-800 text-slate-300 hover:text-white'
@@ -5241,52 +5246,52 @@ export const POSView: React.FC<POSViewProps> = ({
           {/* Item List / Search Results Section (appears immediately below search bar when searching) */}
           <div className={`${searchTerm.trim() ? 'order-2' : 'order-3'} space-y-3 min-w-0`}>
           {/* Item List Quick Downward-Arrow Navigation Bar */}
-          <div className="bg-slate-900 border border-slate-800 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 text-slate-300 font-bold">
-              <Package className="w-3.5 h-3.5 text-sky-400" />
+          <div className="bg-slate-900 border border-slate-800 px-3 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-slate-300 font-bold whitespace-nowrap">
+              <Package className="w-3.5 h-3.5 text-sky-400 shrink-0" />
               <span>
                 Item List ({filteredProducts.length}
                 {filteredProducts.length > visibleProducts.length ? ` • showing top ${visibleProducts.length}` : ''})
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap ml-auto">
               {onSaveProduct && (
                 <button
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => openQuickAddProductModal(searchTerm.trim())}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-emerald-300 hover:text-white border border-emerald-700 font-bold text-[11px] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-emerald-300 hover:text-white border border-emerald-700 font-bold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
                   title="Quickly add a new item to inventory"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
                   <span>Add Item</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={handleScrollPosListDown}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-950 hover:bg-sky-900 text-sky-300 hover:text-white border border-sky-700 font-bold text-[11px] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-950 hover:bg-sky-900 text-sky-300 hover:text-white border border-sky-700 font-bold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
                 title="Scroll down item list"
               >
-                <ArrowDown className="w-3.5 h-3.5" />
+                <ArrowDown className="w-3.5 h-3.5 shrink-0" />
                 <span>Down</span>
               </button>
               <button
                 type="button"
                 onClick={handleScrollPosListBottom}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-[11px] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
                 title="Jump to bottom of item list"
               >
-                <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+                <ChevronDown className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 <span className="hidden sm:inline">Bottom</span>
               </button>
               <button
                 type="button"
                 onClick={handleScrollPosListTop}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-[11px] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
                 title="Back to top of item list"
               >
-                <ArrowUp className="w-3.5 h-3.5 text-sky-400" />
+                <ArrowUp className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 <span className="hidden sm:inline">Top</span>
               </button>
             </div>
@@ -6396,6 +6401,8 @@ export const POSView: React.FC<POSViewProps> = ({
           currentUser={currentUser}
           activeStoreId={activeStoreId}
           businessType={businessType}
+          businessTypes={businessTypes}
+          customBusinessLines={customBusinessLines}
           initialName={quickAddInitialName}
           initialCategory={selectedCategory !== 'All' ? selectedCategory : undefined}
           showAddToCartOption={true}

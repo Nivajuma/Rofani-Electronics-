@@ -1024,7 +1024,8 @@ export type BusinessTypeId =
   | 'hospitality'
   | 'general'
   | 'electronics'
-  | 'pharmacy';
+  | 'pharmacy'
+  | 'multi_department';
 
 export interface ShopFeaturesConfig {
   // Tax & Fiscal
@@ -1058,6 +1059,37 @@ export interface ShopFeaturesConfig {
   updatedAt?: string;
 }
 
+export interface StoreSettingsData {
+  storeName?: string;
+  phone?: string;
+  whatsappPhone?: string;
+  paybillTillNumber?: string;
+  kraPin?: string;
+  receiptLogoUrl?: string;
+  branchLocation?: string;
+  address?: string;
+  city?: string;
+  country?: string;
+  landmarkNote?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  googleMapsUrl?: string;
+  businessType?: BusinessTypeId;
+  businessTypes?: BusinessTypeId[];
+  customBusinessLines?: string[];
+  notificationPreferences?: StoreNotificationPreferences;
+  backupEmail?: string;
+  emailAutoBackupEnabled?: boolean;
+  backupScheduleTime?: string;
+  onlineStoreSettings?: StoreOnlineStoreSettings;
+  features?: ShopFeaturesConfig;
+  isSupplier?: boolean;
+  supplierOrderingEnabled?: boolean;
+  supplierMinOrderAmount?: number;
+  supplierOrderNote?: string;
+  updatedAt?: string;
+}
+
 export interface StoreSubscriptionProfile {
   id: string; // 'rofani-pos' for owner or Firebase Auth UID for merchants
   ownerUid: string;
@@ -1066,6 +1098,8 @@ export interface StoreSubscriptionProfile {
   storeName: string;
   branchName?: string;
   businessType?: BusinessTypeId;
+  businessTypes?: BusinessTypeId[];
+  customBusinessLines?: string[];
   settings?: {
     language?: string;
     currency?: string;
@@ -1124,6 +1158,7 @@ export interface StoreSubscriptionProfile {
   supplierOrderNote?: string;
   onlineStoreSettings?: StoreOnlineStoreSettings;
   notificationPreferences?: StoreNotificationPreferences;
+  storeSettings?: StoreSettingsData;
   createdAt: string;
   updatedAt: string;
 }

@@ -80,7 +80,7 @@ import {
   PurchaseReturnRecord,
 } from '../../types';
 import { computeProductMovementMap } from '../../utils/productHistory';
-import { DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
+import { DEFAULT_BUSINESS_TYPE, getCombinedBusinessTypeExperience } from '../../utils/businessTypes';
 import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
 import { calculateProfitMargin } from '../../utils/margin';
 import {
@@ -177,6 +177,8 @@ interface InventoryViewProps {
   onOpenCategoryManager?: () => void;
   activeStoreId?: string;
   businessType?: BusinessTypeId;
+  businessTypes?: BusinessTypeId[];
+  customBusinessLines?: string[];
   offers?: OfferDeal[];
   onAddOffer?: (offer: Omit<OfferDeal, 'id'>) => void;
   onToggleOffer?: (offerId: string) => void;
@@ -232,6 +234,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onOpenCategoryManager,
   activeStoreId,
   businessType = DEFAULT_BUSINESS_TYPE,
+  businessTypes,
+  customBusinessLines = [],
   offers = [],
   onAddOffer,
   onToggleOffer,
@@ -250,7 +254,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
-  const businessTypeConfig = getBusinessTypeConfig(businessType);
+  const businessTypeConfig = getCombinedBusinessTypeExperience(
+    businessTypes,
+    customBusinessLines,
+    businessType
+  );
   const [shopControls] = useShopProtectionSettings(activeStoreId);
   const [itemSettings] = useItemSettings(activeStoreId);
   const [shopFeatures] = useShopFeatures(activeStoreId);
@@ -2838,7 +2846,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     : 0;
 
   return (
-    <div dir={dir} className="max-w-7xl mx-auto w-full px-1.5 sm:px-6 lg:px-8 py-2 sm:py-5 space-y-3 flex-1 flex flex-col min-h-full pb-2 lg:pb-6">
+    <div dir={dir} className="max-w-7xl mx-auto w-full px-1.5 sm:px-6 lg:px-8 py-2 sm:py-5 space-y-3 flex-1 flex flex-col min-h-full pb-24 lg:pb-6">
       {/* Top 4-Tab Stock & Inventory Switcher */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-1.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5 shadow-md">
         {(
@@ -3083,28 +3091,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </button>
         </div>
 
-        {/* Clean Single-Row Primary Actions: + Add New Item | AI Scanner | More Tools ▾ */}
-        <div className="flex items-center gap-2">
+        {/* Clean Crisp Primary Actions: + Add Item | AI Scan | More Tools ▾ */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2">
           {hasWorkerPermission(currentUser, 'canAddNewProducts') && (
             <>
               <button
                 type="button"
                 id="btn-inventory-add-item"
                 onClick={() => handleOpenNewModal()}
-                className="flex-1 bg-sky-600 hover:bg-sky-500 text-white font-bold px-2.5 sm:px-3.5 py-2.5 rounded-xl text-[11px] sm:text-xs transition flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer min-w-0"
+                className="flex-1 sm:flex-initial min-w-fit bg-sky-600 hover:bg-sky-500 text-white font-bold px-2.5 sm:px-3.5 py-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1 shadow-sm whitespace-nowrap cursor-pointer"
               >
-                <span className="truncate">+ Add New Item</span>
+                <span>+ Add Item</span>
               </button>
 
               <button
                 type="button"
                 id="btn-inventory-camera-auto-add"
                 onClick={() => setShowAiScanModal(true)}
-                className="flex-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold px-2.5 sm:px-3.5 py-2.5 rounded-xl text-[11px] sm:text-xs transition flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer min-w-0"
+                className="flex-1 sm:flex-initial min-w-fit bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold px-2.5 sm:px-3.5 py-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer"
                 title="Snap camera photo, choose from gallery, or batch add multiple items with AI"
               >
                 <Camera className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">AI Scanner</span>
+                <span>AI Scan</span>
               </button>
             </>
           )}
@@ -3114,13 +3122,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             id="btn-inventory-more-tools"
             onClick={() => setShowMoreToolsDrawer((prev) => !prev)}
             aria-expanded={showMoreToolsDrawer}
-            className={`flex-1 font-bold px-2.5 sm:px-3.5 py-2.5 rounded-xl text-[11px] sm:text-xs transition flex items-center justify-center gap-1.5 border whitespace-nowrap cursor-pointer min-w-0 ${
+            className={`flex-1 sm:flex-initial min-w-fit font-bold px-2.5 sm:px-3.5 py-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1 border whitespace-nowrap cursor-pointer ${
               showMoreToolsDrawer
                 ? 'bg-slate-800 border-sky-500/60 text-white'
                 : 'bg-slate-800/90 hover:bg-slate-800 border-slate-700 text-slate-200'
             }`}
           >
-            <span className="truncate">More Tools</span>
+            <span>More Tools</span>
             {moreToolsAlertCount > 0 && (
               <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
                 {moreToolsAlertCount}
@@ -3741,7 +3749,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
 
           {/* Category Selector + Cards / Table Toggle */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
             <select
               aria-label="Filter by category"
               value={selectedCategory}
@@ -3749,7 +3757,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 setSelectedCategory(e.target.value);
                 setSelectedSubcategory('All');
               }}
-              className="flex-1 md:w-52 bg-slate-950 border border-slate-800 text-slate-200 text-xs px-3 py-2.5 rounded-xl focus:outline-none focus:border-sky-500 min-w-0"
+              className="flex-1 min-w-[165px] md:w-52 bg-slate-950 border border-slate-800 text-slate-200 text-xs font-medium px-2.5 sm:px-3 py-2.5 rounded-xl focus:outline-none focus:border-sky-500"
             >
               <option value="All">All Categories ({consolidatedCategories.length})</option>
               {consolidatedCategories.map((c) => (
@@ -3760,18 +3768,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </select>
 
             {/* Compact View Toggle: Cards / Table */}
-            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 shrink-0">
+            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 shrink-0 ml-auto">
               <button
                 type="button"
                 id="btn-inventory-tab-cards"
                 onClick={() => setInventoryViewMode('cards')}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                className={`px-2 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition cursor-pointer whitespace-nowrap ${
                   inventoryViewMode === 'cards'
                     ? 'bg-sky-600 text-white shadow'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <LayoutGrid className="w-3.5 h-3.5" />
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
                 <span>Cards</span>
               </button>
 
@@ -3779,13 +3787,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 type="button"
                 id="btn-inventory-tab-standard"
                 onClick={() => setInventoryViewMode('standard')}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                className={`px-2 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 sm:gap-1.5 transition cursor-pointer whitespace-nowrap ${
                   inventoryViewMode === 'standard'
                     ? 'bg-indigo-600 text-white shadow'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <List className="w-3.5 h-3.5" />
+                <List className="w-3.5 h-3.5 shrink-0" />
                 <span>Table</span>
               </button>
             </div>
@@ -4883,26 +4891,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2 ml-auto">
+            <div className="flex flex-wrap items-center gap-2 ml-auto shrink-0">
               {itemsPerPage > 0 && totalPages > 1 && (
-                <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 shrink-0">
                   <button
                     type="button"
                     disabled={safeCurrentPage <= 1}
                     onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    className="p-1 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-40 transition cursor-pointer"
+                    className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-40 transition cursor-pointer"
                     title="Previous Page"
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-                  <span className="px-2 font-mono font-bold text-slate-200 text-[11px]">
+                  <span className="px-2 font-mono font-bold text-slate-200 text-[11px] whitespace-nowrap">
                     Page {safeCurrentPage}/{totalPages}
                   </span>
                   <button
                     type="button"
                     disabled={safeCurrentPage >= totalPages}
                     onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                    className="p-1 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-40 transition cursor-pointer"
+                    className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-40 transition cursor-pointer"
                     title="Next Page"
                   >
                     <ChevronRight className="w-4 h-4" />
@@ -4914,10 +4922,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 type="button"
                 id="btn-cards-jump-down"
                 onClick={handleScrollToItemListBottom}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 hover:text-white border border-sky-500/40 font-bold text-xs transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 hover:text-white border border-sky-500/40 font-bold text-xs transition cursor-pointer whitespace-nowrap shrink-0"
                 title="Jump down past the cards to bottom controls"
               >
-                <ArrowDown className="w-3.5 h-3.5" />
+                <ArrowDown className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Down</span>
               </button>
             </div>
@@ -5485,26 +5493,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex flex-wrap items-center gap-2 ml-auto shrink-0">
             {itemsPerPage > 0 && totalPages > 1 && (
-              <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
+              <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 shrink-0">
                 <button
                   type="button"
                   disabled={safeCurrentPage <= 1}
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="p-1 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-40 transition cursor-pointer"
+                  className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-40 transition cursor-pointer"
                   title="Previous Page"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <span className="px-2 font-mono font-bold text-slate-200 text-[11px]">
+                <span className="px-2 font-mono font-bold text-slate-200 text-[11px] whitespace-nowrap">
                   Page {safeCurrentPage}/{totalPages}
                 </span>
                 <button
                   type="button"
                   disabled={safeCurrentPage >= totalPages}
                   onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="p-1 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-40 transition cursor-pointer"
+                  className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-40 transition cursor-pointer"
                   title="Next Page"
                 >
                   <ChevronRight className="w-4 h-4" />
@@ -5516,10 +5524,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               type="button"
               id="btn-table-jump-down"
               onClick={handleScrollToItemListBottom}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 hover:text-white border border-sky-500/40 font-bold text-xs transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 hover:text-white border border-sky-500/40 font-bold text-xs transition cursor-pointer whitespace-nowrap shrink-0"
               title="Jump down past rows to bottom controls"
             >
-              <ArrowDown className="w-3.5 h-3.5" />
+              <ArrowDown className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden sm:inline">Down</span>
             </button>
           </div>
@@ -6139,6 +6147,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         currentUser={currentUser}
         activeStoreId={activeStoreId}
         businessType={businessType}
+        businessTypes={businessTypes}
+        customBusinessLines={customBusinessLines}
         initialProduct={editingProduct}
         defaultSupplierId={selectedScanSupplierId}
         onSaveProduct={(savedProd) => {

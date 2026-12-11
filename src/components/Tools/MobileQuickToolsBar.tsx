@@ -74,9 +74,13 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
   const [isCalculatorSuiteOpen, setIsCalculatorSuiteOpen] = useState(false);
   const [showShopDropdown, setShowShopDropdown] = useState(false);
 
-  const isQuickToolsHidden = hidden || activeTab === 'settings';
+  const isQuickToolsHidden =
+    hidden ||
+    activeTab === 'settings' ||
+    activeTab === 'menu' ||
+    activeTab === 'inventory';
 
-  // Automatically collapse bottom sheet if hidden (e.g. keyboard open / cart drawer open / Store Settings open)
+  // Automatically collapse bottom sheet if hidden (e.g. keyboard open / cart drawer open / Menu / Inventory / Store Settings)
   useEffect(() => {
     if (isQuickToolsHidden && isShortcutsOpen) {
       setIsShortcutsOpen(false);

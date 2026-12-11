@@ -12,6 +12,7 @@ import {
   Coins,
   ChevronRight,
   X,
+  Plus,
   Save,
   Check,
   ShieldCheck,
@@ -56,10 +57,30 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, Role, WorkerPermissions, BusinessTypeId, ShopFeaturesConfig, StoreSubscriptionProfile } from '../../types';
-import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, getBusinessTypeConfig } from '../../utils/businessTypes';
+import {
+  BUSINESS_TYPES,
+  DEFAULT_BUSINESS_TYPE,
+  getCombinedBusinessTypeExperience,
+  normalizeBusinessTypesList,
+  normalizeCustomBusinessLines,
+} from '../../utils/businessTypes';
 import { AppLanguageCode, SUPPORTED_LANGUAGES, useI18n } from '../../utils/i18n';
 import { StoreCurrencyCode, STORE_CURRENCIES, useCurrency } from '../../utils/currency';
-import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import {
+  safeGetJSON,
+  safeSetJSON,
+  getLocalStorageUsageStats,
+  clearTransientLocalCaches,
+  offloadHeavyLocalStorageToIDB,
+  STORAGE_QUOTA_WARNING_EVENT,
+  STORAGE_USAGE_UPDATED_EVENT,
+} from '../../utils/safeStorage';
+import {
+  getScopedSettingKey,
+  isPlaceholderStoreName,
+  loadUnifiedStoreSettings,
+  saveUnifiedStoreSettingsLocal,
+} from '../../utils/storeSettings';
 import { saveUserToCloud, deleteUserFromCloud, isLegacyRofaniStoreBrand } from '../../lib/cloudSync';
 import { isSuperAdminEmail } from '../../lib/firebase';
 import { optimizeImageFile } from '../../utils/imageOptimizer';
@@ -133,9 +154,9 @@ interface SettingsDashboardViewProps {
   onUpdateStoreKraPin?: (kraPin: string) => Promise<void> | void;
   onUpdateStoreName?: (storeName: string) => void;
   storePhoneValue?: string;
-  onUpdateStorePhone?: (phone: string) => void;
+  onUpdateStorePhone?: (phone: string) => Promise<void> | void;
   paybillTillNumber?: string;
-  onUpdatePaybillTillNumber?: (paybill: string) => void;
+  onUpdatePaybillTillNumber?: (paybill: string) => Promise<void> | void;
   onOpenShopQrShare?: () => void;
   onPreview9PmSummary?: () => void;
   accountEmail?: string;
@@ -149,9 +170,16 @@ interface SettingsDashboardViewProps {
   onToggleBiometricUnlock?: (enabled: boolean) => Promise<void> | void;
   onChangePasswordOrPin?: (params: { currentPin: string; newPin: string }) => Promise<void> | void;
   businessType?: BusinessTypeId;
+  businessTypes?: BusinessTypeId[];
+  customBusinessLines?: string[];
   onUpdateBusinessType?: (businessType: BusinessTypeId) => Promise<void> | void;
+  onUpdateBusinessTypes?: (
+    businessTypes: BusinessTypeId[],
+    customBusinessLines?: string[]
+  ) => Promise<void> | void;
   onLoadRecommendedCategories?: (
-    businessType: BusinessTypeId
+    businessTypes: BusinessTypeId | BusinessTypeId[],
+    customBusinessLines?: string[]
   ) => { addedCategoriesCount: number; addedSubcategoriesCount: number } | void;
   currentUser?: User;
   isShopOwner?: boolean;
@@ -448,7 +476,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   onToggleBiometricUnlock,
   onChangePasswordOrPin,
   businessType = DEFAULT_BUSINESS_TYPE,
+  businessTypes,
+  customBusinessLines = [],
   onUpdateBusinessType,
+  onUpdateBusinessTypes,
   onLoadRecommendedCategories,
   currentUser,
   isShopOwner,
@@ -469,17 +500,56 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 }) => {
   const canEditStoreSettings = isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : false);
   const resolvedSettingsStoreId = (activeStoreId || storeProfile?.id || 'default').trim() || 'default';
-  const isDefaultStoreScope =
-    resolvedSettingsStoreId === 'default' ||
-    resolvedSettingsStoreId === 'store-main' ||
-    resolvedSettingsStoreId === 'rofani-pos';
-  const scopedKey = (base: string) =>
-    isDefaultStoreScope ? base : `${base}_${resolvedSettingsStoreId}`;
+  const scopedKey = (base: string) => getScopedSettingKey(base, resolvedSettingsStoreId);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSubPanel, setActiveSubPanel] = useState<SettingCategoryKey | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+  const [storageSaveWarning, setStorageSaveWarning] = useState<string | null>(null);
+  const [storageCleanupFeedback, setStorageCleanupFeedback] = useState<string | null>(null);
+  const [storageNonce, setStorageNonce] = useState(0);
   const [showStorageAnalyzerModal, setShowStorageAnalyzerModal] = useState(false);
+  const [customBusinessLineDraft, setCustomBusinessLineDraft] = useState('');
+  const [savingBusinessLines, setSavingBusinessLines] = useState(false);
+
+  const selectedBusinessTypes = useMemo(
+    () => normalizeBusinessTypesList(businessTypes, businessType),
+    [businessTypes, businessType]
+  );
+  const selectedCustomBusinessLines = useMemo(
+    () => normalizeCustomBusinessLines(customBusinessLines),
+    [customBusinessLines]
+  );
+  const combinedBusinessExp = useMemo(
+    () =>
+      getCombinedBusinessTypeExperience(
+        selectedBusinessTypes,
+        selectedCustomBusinessLines,
+        businessType
+      ),
+    [selectedBusinessTypes, selectedCustomBusinessLines, businessType]
+  );
+
+  useEffect(() => {
+    const bump = () => setStorageNonce((n) => n + 1);
+    const onQuota = (e: Event) => {
+      bump();
+      const key = (e as CustomEvent<{ key?: string }>)?.detail?.key;
+      setStorageSaveWarning(
+        `Browser storage quota reached${key ? ` while saving (${key})` : ''}. Clean temporary caches or export a backup so future edits never fail silently.`
+      );
+    };
+    window.addEventListener('storage', bump);
+    window.addEventListener(STORAGE_USAGE_UPDATED_EVENT, bump);
+    window.addEventListener(STORAGE_QUOTA_WARNING_EVENT, onQuota);
+    return () => {
+      window.removeEventListener('storage', bump);
+      window.removeEventListener(STORAGE_USAGE_UPDATED_EVENT, bump);
+      window.removeEventListener(STORAGE_QUOTA_WARNING_EVENT, onQuota);
+    };
+  }, []);
+
+  const storageStats = useMemo(() => getLocalStorageUsageStats(), [storageNonce]);
 
   // 4 Unified Collapsible Sections + Global Expand All / Collapse All
   const [sectionsExpanded, setSectionsExpanded] = useState<boolean | null>(true);
@@ -508,36 +578,93 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     }
   }, [openDataSectionSignal]);
 
+  const activeStoreLocationObj = useMemo(
+    () => stores.find((s) => s.id === activeStoreId) || stores[0],
+    [stores, activeStoreId]
+  );
+
+  const initialUnified = useMemo(
+    () => loadUnifiedStoreSettings(resolvedSettingsStoreId, storeProfile, activeStoreLocationObj),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [resolvedSettingsStoreId]
+  );
+
   // Unified Section 1 Shop Identity & Branding local draft inputs
-  const [identityShopName, setIdentityShopName] = useState(() =>
-    isLegacyRofaniStoreBrand(activeStoreName) ? 'Rofani POS' : activeStoreName || 'Rofani POS'
-  );
+  const [identityDirty, setIdentityDirty] = useState(false);
+  const [identityShopName, setIdentityShopName] = useState(() => {
+    const candidate =
+      (activeStoreName && !isPlaceholderStoreName(activeStoreName) ? activeStoreName : '') ||
+      initialUnified.storeName ||
+      activeStoreName ||
+      'Rofani POS';
+    return isLegacyRofaniStoreBrand(candidate) ? 'Rofani POS' : candidate;
+  });
   const [identityPhone, setIdentityPhone] = useState(
-    () => (storePhoneValue || storeProfile?.phone || ownerPhone || '').trim()
+    () => (storePhoneValue || storeProfile?.phone || ownerPhone || initialUnified.phone || '').trim()
   );
-  const [identityPaybill, setIdentityPaybill] = useState(() => paybillTillNumber || '');
-  const [identityKraPin, setIdentityKraPin] = useState(() => (storeKraPin || '').trim());
+  const [identityPaybill, setIdentityPaybill] = useState(
+    () => (paybillTillNumber || initialUnified.paybillTillNumber || '').trim()
+  );
+  const [identityKraPin, setIdentityKraPin] = useState(
+    () => (storeKraPin || initialUnified.kraPin || '').trim().toUpperCase()
+  );
   const [identitySaving, setIdentitySaving] = useState(false);
   const [identityLogoError, setIdentityLogoError] = useState<string | null>(null);
   const identityLogoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setIdentityShopName(
-      isLegacyRofaniStoreBrand(activeStoreName) ? 'Rofani POS' : activeStoreName || 'Rofani POS'
-    );
-  }, [activeStoreName]);
+    setIdentityDirty(false);
+  }, [resolvedSettingsStoreId]);
 
   useEffect(() => {
-    setIdentityPhone((storePhoneValue || storeProfile?.phone || ownerPhone || '').trim());
-  }, [storePhoneValue, storeProfile?.phone, ownerPhone]);
+    if (identityDirty) return;
+    const unified = loadUnifiedStoreSettings(resolvedSettingsStoreId, storeProfile, activeStoreLocationObj);
+    const candidateName =
+      (activeStoreName && !isPlaceholderStoreName(activeStoreName) ? activeStoreName.trim() : '') ||
+      unified.storeName ||
+      (activeStoreName ? activeStoreName.trim() : '');
+    if (candidateName) {
+      const normalized = isLegacyRofaniStoreBrand(candidateName) ? 'Rofani POS' : candidateName;
+      setIdentityShopName((prev) => {
+        if (isPlaceholderStoreName(normalized) && prev && !isPlaceholderStoreName(prev)) {
+          return prev;
+        }
+        return normalized;
+      });
+    }
 
-  useEffect(() => {
-    setIdentityPaybill(paybillTillNumber || '');
-  }, [paybillTillNumber]);
+    const candidatePhone = (
+      storePhoneValue ||
+      storeProfile?.phone ||
+      storeProfile?.storeSettings?.phone ||
+      ownerPhone ||
+      unified.phone ||
+      ''
+    ).trim();
+    if (candidatePhone) {
+      setIdentityPhone(candidatePhone);
+    }
 
-  useEffect(() => {
-    setIdentityKraPin((storeKraPin || '').trim());
-  }, [storeKraPin]);
+    const candidatePaybill = (paybillTillNumber || unified.paybillTillNumber || '').trim();
+    if (candidatePaybill) {
+      setIdentityPaybill(candidatePaybill);
+    }
+
+    const candidatePin = (storeKraPin || unified.kraPin || '').trim().toUpperCase();
+    if (candidatePin) {
+      setIdentityKraPin(candidatePin);
+    }
+  }, [
+    identityDirty,
+    resolvedSettingsStoreId,
+    activeStoreName,
+    storePhoneValue,
+    storeProfile,
+    ownerPhone,
+    paybillTillNumber,
+    storeKraPin,
+    activeStoreLocationObj,
+  ]);
 
   const resolvedFeatures = useMemo(
     () =>
@@ -838,155 +965,198 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     triggerNotify(`Worker "${name}" removed successfully.`);
   };
 
-  // Persistent settings states (strictly scoped per stores/{storeId})
+  // Persistent settings states (strictly scoped per stores/{storeId}, hydrated from unified storeSettings without mount-time clobbering)
+  const hydratedScopeRef = useRef<string | null>(null);
+
   const shopNameKey = scopedKey('rofani_settings_shop_name');
   const [shopName, setShopName] = useState(() => {
-    const saved = safeGetJSON<string>(shopNameKey, activeStoreName || 'Rofani POS');
+    const saved =
+      initialUnified.storeName ||
+      safeGetJSON<string>(shopNameKey, activeStoreName || 'Rofani POS');
     if (isLegacyRofaniStoreBrand(saved)) {
       return 'Rofani POS';
     }
     return saved;
   });
-  useEffect(() => { safeSetJSON(shopNameKey, shopName); }, [shopNameKey, shopName]);
 
   const branchKey = scopedKey('rofani_settings_branch');
   const [branchLocation, setBranchLocation] = useState(() =>
+    initialUnified.branchLocation ||
     safeGetJSON<string>(branchKey, storeProfile?.branchAddress || '')
   );
-  useEffect(() => { safeSetJSON(branchKey, branchLocation); }, [branchKey, branchLocation]);
 
   const footerKey = scopedKey('rofani_settings_footer');
   const [receiptFooter, setReceiptFooter] = useState(() =>
     safeGetJSON<string>(footerKey, 'Goods once sold are non-returnable after 7 days. Thank you for shopping with Rofani POS!')
   );
-  useEffect(() => { safeSetJSON(footerKey, receiptFooter); }, [footerKey, receiptFooter]);
 
   const phoneKey = scopedKey('rofani_settings_phone');
   const [storePhone, setStorePhone] = useState(() =>
+    initialUnified.phone ||
     safeGetJSON<string>(phoneKey, storeProfile?.phone || ownerPhone || '')
   );
-  useEffect(() => { safeSetJSON(phoneKey, storePhone); }, [phoneKey, storePhone]);
 
   // Transaction settings
   const defaultPaymentKey = scopedKey('rofani_settings_default_payment');
   const [defaultPaymentMethod, setDefaultPaymentMethod] = useState(() =>
     safeGetJSON<string>(defaultPaymentKey, 'mpesa')
   );
-  useEffect(() => { safeSetJSON(defaultPaymentKey, defaultPaymentMethod); }, [defaultPaymentKey, defaultPaymentMethod]);
 
   const autoPrintKey = scopedKey('rofani_settings_auto_print');
   const [autoPrintReceipt, setAutoPrintReceipt] = useState(() =>
     safeGetJSON<boolean>(autoPrintKey, true)
   );
-  useEffect(() => { safeSetJSON(autoPrintKey, autoPrintReceipt); }, [autoPrintKey, autoPrintReceipt]);
 
   const defaultRepKey = scopedKey('rofani_settings_default_rep');
   const [defaultSalesRep, setDefaultSalesRep] = useState(() =>
     safeGetJSON<string>(defaultRepKey, 'Any Available Cashier')
   );
-  useEffect(() => { safeSetJSON(defaultRepKey, defaultSalesRep); }, [defaultRepKey, defaultSalesRep]);
 
   // Invoice Print settings
   const paperSizeKey = scopedKey('rofani_settings_paper_size');
   const [paperSize, setPaperSize] = useState(() =>
     safeGetJSON<string>(paperSizeKey, '58mm')
   );
-  useEffect(() => { safeSetJSON(paperSizeKey, paperSize); }, [paperSizeKey, paperSize]);
 
   const showLogoKey = scopedKey('rofani_settings_show_logo');
   const [showLogoOnReceipt, setShowLogoOnReceipt] = useState(() =>
     safeGetJSON<boolean>(showLogoKey, true)
   );
-  useEffect(() => { safeSetJSON(showLogoKey, showLogoOnReceipt); }, [showLogoKey, showLogoOnReceipt]);
 
   const customHeaderKey = scopedKey('rofani_settings_custom_header');
   const [customHeader, setCustomHeader] = useState(() =>
     safeGetJSON<string>(customHeaderKey, 'ROFANI POS OFFICIAL RECEIPT')
   );
-  useEffect(() => { safeSetJSON(customHeaderKey, customHeader); }, [customHeaderKey, customHeader]);
 
   // Taxes settings
   const totRateKey = scopedKey('rofani_settings_tot_rate');
   const [kraTotRate, setKraTotRate] = useState(() =>
     safeGetJSON<number>(totRateKey, 1.5)
   );
-  useEffect(() => { safeSetJSON(totRateKey, kraTotRate); }, [totRateKey, kraTotRate]);
 
   const enableVatKey = scopedKey('rofani_settings_enable_vat');
   const [enableVat, setEnableVat] = useState(() =>
     safeGetJSON<boolean>(enableVatKey, false)
   );
-  useEffect(() => { safeSetJSON(enableVatKey, enableVat); }, [enableVatKey, enableVat]);
 
   const pricingModeKey = scopedKey('rofani_settings_pricing_mode');
   const [pricingMode, setPricingMode] = useState(() =>
     safeGetJSON<string>(pricingModeKey, 'tax_inclusive')
   );
-  useEffect(() => { safeSetJSON(pricingModeKey, pricingMode); }, [pricingModeKey, pricingMode]);
 
   // Reminders & Notifications
   const lowStockKey = scopedKey('rofani_settings_low_stock_threshold');
   const [lowStockThreshold, setLowStockThreshold] = useState(() =>
-    safeGetJSON<number>(lowStockKey, storeProfile?.notificationPreferences?.lowStockThreshold ?? 5)
+    typeof initialUnified.notificationPreferences?.lowStockThreshold === 'number'
+      ? initialUnified.notificationPreferences.lowStockThreshold
+      : safeGetJSON<number>(lowStockKey, storeProfile?.notificationPreferences?.lowStockThreshold ?? 5)
   );
-  useEffect(() => { safeSetJSON(lowStockKey, lowStockThreshold); }, [lowStockKey, lowStockThreshold]);
 
   const restockAlertsKey = scopedKey('rofani_settings_restock_alerts');
   const [enableRestockAlerts, setEnableRestockAlerts] = useState(() =>
-    safeGetJSON<boolean>(restockAlertsKey, storeProfile?.notificationPreferences?.enableRestockAlerts ?? true)
+    typeof initialUnified.notificationPreferences?.enableRestockAlerts === 'boolean'
+      ? initialUnified.notificationPreferences.enableRestockAlerts
+      : safeGetJSON<boolean>(restockAlertsKey, storeProfile?.notificationPreferences?.enableRestockAlerts ?? true)
   );
-  useEffect(() => { safeSetJSON(restockAlertsKey, enableRestockAlerts); }, [restockAlertsKey, enableRestockAlerts]);
 
   // Party / Customer Management
   const custTypeKey = scopedKey('rofani_settings_default_cust_type');
   const [defaultCustomerType, setDefaultCustomerType] = useState(() =>
     safeGetJSON<string>(custTypeKey, 'Walk-in')
   );
-  useEffect(() => { safeSetJSON(custTypeKey, defaultCustomerType); }, [custTypeKey, defaultCustomerType]);
 
   const creditLimitKey = scopedKey('rofani_settings_default_credit_limit');
   const [defaultCreditLimit, setDefaultCreditLimit] = useState(() =>
     safeGetJSON<number>(creditLimitKey, 10000)
   );
-  useEffect(() => { safeSetJSON(creditLimitKey, defaultCreditLimit); }, [creditLimitKey, defaultCreditLimit]);
 
   // Item / Inventory Defaults
   const defaultUnitKey = scopedKey('rofani_settings_default_unit');
   const [defaultUnitCategory, setDefaultUnitCategory] = useState(() =>
     safeGetJSON<string>(defaultUnitKey, 'pcs')
   );
-  useEffect(() => { safeSetJSON(defaultUnitKey, defaultUnitCategory); }, [defaultUnitKey, defaultUnitCategory]);
 
-  // Keep scoped settings hydrated when store switches or cloud storeProfile loads
+  // Safe local persistence for sub-panel options ONLY after hydration for the current scope completes
   useEffect(() => {
-    setShopName(storeProfile?.storeName || activeStoreName || safeGetJSON<string>(shopNameKey, 'Rofani POS'));
-    if (storeProfile?.phone || ownerPhone) {
-      setStorePhone(storeProfile?.phone || ownerPhone || '');
-    } else {
-      setStorePhone(safeGetJSON<string>(phoneKey, ''));
+    if (hydratedScopeRef.current !== resolvedSettingsStoreId) {
+      hydratedScopeRef.current = resolvedSettingsStoreId;
+      return;
     }
-    if (typeof storeProfile?.notificationPreferences?.lowStockThreshold === 'number') {
-      setLowStockThreshold(storeProfile.notificationPreferences.lowStockThreshold);
-    } else {
-      setLowStockThreshold(safeGetJSON<number>(lowStockKey, 5));
+    safeSetJSON(footerKey, receiptFooter);
+    safeSetJSON(defaultPaymentKey, defaultPaymentMethod);
+    safeSetJSON(autoPrintKey, autoPrintReceipt);
+    safeSetJSON(defaultRepKey, defaultSalesRep);
+    safeSetJSON(paperSizeKey, paperSize);
+    safeSetJSON(showLogoKey, showLogoOnReceipt);
+    safeSetJSON(customHeaderKey, customHeader);
+    safeSetJSON(totRateKey, kraTotRate);
+    safeSetJSON(enableVatKey, enableVat);
+    safeSetJSON(pricingModeKey, pricingMode);
+    safeSetJSON(custTypeKey, defaultCustomerType);
+    safeSetJSON(creditLimitKey, defaultCreditLimit);
+    safeSetJSON(defaultUnitKey, defaultUnitCategory);
+  }, [
+    resolvedSettingsStoreId,
+    footerKey,
+    receiptFooter,
+    defaultPaymentKey,
+    defaultPaymentMethod,
+    autoPrintKey,
+    autoPrintReceipt,
+    defaultRepKey,
+    defaultSalesRep,
+    paperSizeKey,
+    paperSize,
+    showLogoKey,
+    showLogoOnReceipt,
+    customHeaderKey,
+    customHeader,
+    totRateKey,
+    kraTotRate,
+    enableVatKey,
+    enableVat,
+    pricingModeKey,
+    pricingMode,
+    custTypeKey,
+    defaultCustomerType,
+    creditLimitKey,
+    defaultCreditLimit,
+    defaultUnitKey,
+    defaultUnitCategory,
+  ]);
+
+  // Keep scoped settings hydrated when store switches or cloud storeProfile loads (never clobbering non-empty values)
+  useEffect(() => {
+    const unified = loadUnifiedStoreSettings(resolvedSettingsStoreId, storeProfile, activeStoreLocationObj);
+    const nextName =
+      unified.storeName ||
+      (activeStoreName && !isPlaceholderStoreName(activeStoreName) ? activeStoreName : '') ||
+      safeGetJSON<string>(shopNameKey, activeStoreName || 'Rofani POS');
+    if (nextName) {
+      setShopName((prev) =>
+        isPlaceholderStoreName(nextName) && prev && !isPlaceholderStoreName(prev) ? prev : nextName
+      );
     }
-    if (typeof storeProfile?.notificationPreferences?.enableRestockAlerts === 'boolean') {
-      setEnableRestockAlerts(storeProfile.notificationPreferences.enableRestockAlerts);
-    } else {
-      setEnableRestockAlerts(safeGetJSON<boolean>(restockAlertsKey, true));
+    const nextPhone = unified.phone || storeProfile?.phone || ownerPhone || '';
+    if (nextPhone) {
+      setStorePhone(nextPhone);
+    }
+    if (unified.branchLocation) {
+      setBranchLocation(unified.branchLocation);
+    }
+    if (typeof unified.notificationPreferences?.lowStockThreshold === 'number') {
+      setLowStockThreshold(unified.notificationPreferences.lowStockThreshold);
+    }
+    if (typeof unified.notificationPreferences?.enableRestockAlerts === 'boolean') {
+      setEnableRestockAlerts(unified.notificationPreferences.enableRestockAlerts);
     }
   }, [
     resolvedSettingsStoreId,
-    storeProfile?.storeName,
-    storeProfile?.phone,
-    storeProfile?.notificationPreferences?.lowStockThreshold,
-    storeProfile?.notificationPreferences?.enableRestockAlerts,
+    storeProfile,
     activeStoreName,
     ownerPhone,
     shopNameKey,
-    phoneKey,
-    lowStockKey,
-    restockAlertsKey,
+    activeStoreLocationObj,
   ]);
 
   const { currency, currencyConfig, setCurrency, formatMoney } = useCurrency();
@@ -1005,6 +1175,15 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         ...resolvedFeatures,
         receiptShopLogoUrl: optimized,
       });
+      const localSave = saveUnifiedStoreSettingsLocal(resolvedSettingsStoreId, {
+        receiptLogoUrl: optimized,
+        features: nextFeatures,
+      });
+      if (!localSave.saved || localSave.quotaExceeded) {
+        setStorageSaveWarning(
+          'Browser storage is full or near capacity — receipt logo saved to Cloud Sync, but local browser cache could not fit the full image.'
+        );
+      }
       if (onUpdateShopFeatures) {
         await onUpdateShopFeatures(nextFeatures);
       } else {
@@ -1021,6 +1200,11 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       ...resolvedFeatures,
       receiptShopLogoUrl: '',
     });
+    saveUnifiedStoreSettingsLocal(
+      resolvedSettingsStoreId,
+      { receiptLogoUrl: '', features: nextFeatures },
+      { allowClearKeys: ['receiptLogoUrl'] }
+    );
     if (onUpdateShopFeatures) {
       await onUpdateShopFeatures(nextFeatures);
     } else {
@@ -1033,36 +1217,44 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     e.preventDefault();
     if (!canEditStoreSettings) return;
     setIdentitySaving(true);
+    setStorageSaveWarning(null);
     try {
       const trimmedName = identityShopName.trim();
       const cleanName =
         !trimmedName || isLegacyRofaniStoreBrand(trimmedName) ? 'Rofani POS' : trimmedName;
+      const cleanPhone = identityPhone.trim();
+      const cleanPaybill = identityPaybill.trim();
+      const cleanPin = identityKraPin.trim().toUpperCase();
+      const nowIso = new Date().toISOString();
+
       setIdentityShopName(cleanName);
       setShopName(cleanName);
-      safeSetJSON(shopNameKey, cleanName);
-      safeSetJSON(scopedKey('retail_pos_store_name'), cleanName);
-      onUpdateStoreName?.(cleanName);
-
-      const cleanPhone = identityPhone.trim();
       setStorePhone(cleanPhone);
-      safeSetJSON(phoneKey, cleanPhone);
-      safeSetJSON(scopedKey('retail_pos_store_phone'), cleanPhone);
-      onUpdateStorePhone?.(cleanPhone);
-
-      const cleanPaybill = identityPaybill.trim();
-      safeSetJSON(scopedKey('retail_pos_store_paybill'), cleanPaybill);
-      onUpdatePaybillTillNumber?.(cleanPaybill);
-
-      const cleanPin = identityKraPin.trim().toUpperCase();
       setIdentityKraPin(cleanPin);
-      safeSetJSON(scopedKey('retail_pos_kra_pin'), cleanPin);
-      const scopedPrintKey = getPrintAndTaxStorageKey(resolvedSettingsStoreId);
-      const existingPrintTax = safeGetJSON<Record<string, any>>(scopedPrintKey, {});
-      safeSetJSON(scopedPrintKey, {
-        ...existingPrintTax,
-        ...(cleanPin ? { kraPinNumber: cleanPin } : {}),
-      });
-      if (cleanPin && onUpdateStoreKraPin) {
+      setIdentityDirty(false);
+
+      const localSave = saveUnifiedStoreSettingsLocal(
+        resolvedSettingsStoreId,
+        {
+          storeName: cleanName,
+          phone: cleanPhone,
+          paybillTillNumber: cleanPaybill,
+          kraPin: cleanPin,
+          updatedAt: nowIso,
+        },
+        { allowClearKeys: ['phone', 'paybillTillNumber', 'kraPin'] }
+      );
+      if (!localSave.saved || localSave.quotaExceeded) {
+        setStorageSaveWarning(
+          'Browser storage quota reached — some local preferences could not be written to localStorage. Clean temporary caches below to ensure offline saves succeed.'
+        );
+      }
+      setStorageNonce((n) => n + 1);
+
+      await Promise.resolve(onUpdateStoreName?.(cleanName));
+      await Promise.resolve(onUpdateStorePhone?.(cleanPhone));
+      await Promise.resolve(onUpdatePaybillTillNumber?.(cleanPaybill));
+      if (onUpdateStoreKraPin) {
         await onUpdateStoreKraPin(cleanPin);
       }
 
@@ -1070,51 +1262,100 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         const locPin = storeProfile?.locationPin;
         const notif = storeProfile?.notificationPreferences;
         const online = storeProfile?.onlineStoreSettings;
+        const mergedSaved = localSave.settings;
         await onUpdateCompanySettings({
           storeName: cleanName,
-          phone: cleanPhone || undefined,
+          phone: cleanPhone || '',
           locationPin: {
-            address: locPin?.address || storeProfile?.branchAddress || '',
-            city: locPin?.city || storeProfile?.branchCity || '',
-            country: locPin?.country || 'Kenya',
-            landmarkNote: locPin?.landmarkNote,
-            latitude: typeof locPin?.latitude === 'number' ? locPin.latitude : null,
-            longitude: typeof locPin?.longitude === 'number' ? locPin.longitude : null,
-            googleMapsUrl: locPin?.googleMapsUrl,
-            updatedAt: new Date().toISOString(),
+            address: mergedSaved.address || locPin?.address || storeProfile?.branchAddress || '',
+            city: mergedSaved.city || locPin?.city || storeProfile?.branchCity || '',
+            country: mergedSaved.country || locPin?.country || 'Kenya',
+            landmarkNote: mergedSaved.landmarkNote ?? locPin?.landmarkNote,
+            latitude:
+              typeof mergedSaved.latitude === 'number'
+                ? mergedSaved.latitude
+                : typeof locPin?.latitude === 'number'
+                ? locPin.latitude
+                : null,
+            longitude:
+              typeof mergedSaved.longitude === 'number'
+                ? mergedSaved.longitude
+                : typeof locPin?.longitude === 'number'
+                ? locPin.longitude
+                : null,
+            googleMapsUrl: mergedSaved.googleMapsUrl || locPin?.googleMapsUrl,
+            updatedAt: nowIso,
           },
-          isSupplier: Boolean(storeProfile?.isSupplier),
-          supplierOrderingEnabled: Boolean(storeProfile?.supplierOrderingEnabled),
-          supplierMinOrderAmount: Number(storeProfile?.supplierMinOrderAmount) || 0,
-          supplierOrderNote: storeProfile?.supplierOrderNote || '',
+          isSupplier: Boolean(storeProfile?.isSupplier ?? mergedSaved.isSupplier),
+          supplierOrderingEnabled: Boolean(
+            storeProfile?.supplierOrderingEnabled ?? mergedSaved.supplierOrderingEnabled
+          ),
+          supplierMinOrderAmount: Number(
+            storeProfile?.supplierMinOrderAmount ?? mergedSaved.supplierMinOrderAmount ?? 0
+          ),
+          supplierOrderNote:
+            storeProfile?.supplierOrderNote ?? mergedSaved.supplierOrderNote ?? '',
           notificationPreferences: {
-            lowStockThreshold: notif?.lowStockThreshold ?? lowStockThreshold,
-            enableRestockAlerts: notif?.enableRestockAlerts ?? enableRestockAlerts,
-            alertOnSaleEditDelete: notif?.alertOnSaleEditDelete ?? true,
-            alertOnAnySale: notif?.alertOnAnySale ?? false,
-            enable9PmDailySummary: notif?.enable9PmDailySummary ?? true,
-            updatedAt: new Date().toISOString(),
+            lowStockThreshold:
+              notif?.lowStockThreshold ??
+              mergedSaved.notificationPreferences?.lowStockThreshold ??
+              lowStockThreshold,
+            enableRestockAlerts:
+              notif?.enableRestockAlerts ??
+              mergedSaved.notificationPreferences?.enableRestockAlerts ??
+              enableRestockAlerts,
+            alertOnSaleEditDelete:
+              notif?.alertOnSaleEditDelete ??
+              mergedSaved.notificationPreferences?.alertOnSaleEditDelete ??
+              true,
+            alertOnAnySale:
+              notif?.alertOnAnySale ?? mergedSaved.notificationPreferences?.alertOnAnySale ?? false,
+            enable9PmDailySummary:
+              notif?.enable9PmDailySummary ??
+              mergedSaved.notificationPreferences?.enable9PmDailySummary ??
+              true,
+            updatedAt: nowIso,
           },
-          backupEmail: storeProfile?.backupEmail || confirmedBackupEmail || undefined,
-          emailAutoBackupEnabled: storeProfile?.emailAutoBackupEnabled,
+          backupEmail:
+            storeProfile?.backupEmail || mergedSaved.backupEmail || confirmedBackupEmail || undefined,
+          emailAutoBackupEnabled:
+            storeProfile?.emailAutoBackupEnabled ?? mergedSaved.emailAutoBackupEnabled,
           onlineStoreSettings: {
-            enabled: online ? Boolean(online.enabled) : true,
-            storefrontName: online?.storefrontName || cleanName,
+            enabled: online ? Boolean(online.enabled) : mergedSaved.onlineStoreSettings?.enabled ?? true,
+            storefrontName:
+              online?.storefrontName || mergedSaved.onlineStoreSettings?.storefrontName || cleanName,
             tagline:
               online?.tagline ||
+              mergedSaved.onlineStoreSettings?.tagline ||
               'Order quality products online with instant M-Pesa delivery or store pickup.',
-            whatsappPhone: online?.whatsappPhone || cleanPhone || '',
-            enableDelivery: online ? Boolean(online.enableDelivery) : true,
-            deliveryFee: typeof online?.deliveryFee === 'number' ? online.deliveryFee : 300,
+            whatsappPhone:
+              online?.whatsappPhone ||
+              mergedSaved.onlineStoreSettings?.whatsappPhone ||
+              cleanPhone ||
+              '',
+            enableDelivery:
+              online ? Boolean(online.enableDelivery) : mergedSaved.onlineStoreSettings?.enableDelivery ?? true,
+            deliveryFee:
+              typeof online?.deliveryFee === 'number'
+                ? online.deliveryFee
+                : mergedSaved.onlineStoreSettings?.deliveryFee ?? 300,
             freeDeliveryThreshold:
               typeof online?.freeDeliveryThreshold === 'number'
                 ? online.freeDeliveryThreshold
-                : 3000,
-            enableStorePickup: online ? Boolean(online.enableStorePickup) : true,
-            acceptMpesa: online ? Boolean(online.acceptMpesa) : true,
-            acceptCard: online ? Boolean(online.acceptCard) : true,
-            acceptCashOnDelivery: online ? Boolean(online.acceptCashOnDelivery) : true,
-            updatedAt: new Date().toISOString(),
+                : mergedSaved.onlineStoreSettings?.freeDeliveryThreshold ?? 3000,
+            enableStorePickup:
+              online
+                ? Boolean(online.enableStorePickup)
+                : mergedSaved.onlineStoreSettings?.enableStorePickup ?? true,
+            acceptMpesa:
+              online ? Boolean(online.acceptMpesa) : mergedSaved.onlineStoreSettings?.acceptMpesa ?? true,
+            acceptCard:
+              online ? Boolean(online.acceptCard) : mergedSaved.onlineStoreSettings?.acceptCard ?? true,
+            acceptCashOnDelivery:
+              online
+                ? Boolean(online.acceptCashOnDelivery)
+                : mergedSaved.onlineStoreSettings?.acceptCashOnDelivery ?? true,
+            updatedAt: nowIso,
           },
         });
       }
@@ -1222,15 +1463,12 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="font-bold text-lg text-slate-100">{t('settings.title')}</h2>
-              {(() => {
-                const activeBt = getBusinessTypeConfig(businessType);
-                return (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/35 text-sky-300 text-[11px] font-bold">
-                    <span>{activeBt.emoji}</span>
-                    <span>{activeBt.label}</span>
-                  </span>
-                );
-              })()}
+              <span
+                title={combinedBusinessExp.configs.map((c) => c.label).join(' + ')}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-300 text-[11px] font-bold"
+              >
+                <span>{combinedBusinessExp.summaryLabel}</span>
+              </span>
               <span
                 className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-mono font-semibold text-slate-300"
                 title={APP_BUILD_ID ? `Rofani POS ${APP_VERSION_TAG} (${APP_BUILD_ID})` : APP_VERSION_TAG}
@@ -1309,6 +1547,76 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Storage Quota Warning Banner (prevents silent storage write failures) */}
+      {(storageSaveWarning || storageStats.nearCapacity || storageStats.isCritical || storageStats.quotaWarningActive) && (
+        <div
+          role="alert"
+          className={`rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-lg ${
+            storageSaveWarning || storageStats.isCritical || storageStats.quotaWarningActive
+              ? 'bg-rose-950/70 border-rose-500/50 text-rose-100'
+              : 'bg-amber-950/60 border-amber-500/45 text-amber-100'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-extrabold text-white">
+                {storageSaveWarning || storageStats.isCritical || storageStats.quotaWarningActive
+                  ? `Browser Storage At/Near Quota (${storageStats.usedKb.toLocaleString()} / ${storageStats.maxKb.toLocaleString()} KB)`
+                  : `Browser Storage Nearing Capacity (${storageStats.percentUsed.toFixed(1)}% Used)`}
+              </div>
+              <p className="text-[11px] opacity-90 leading-relaxed">
+                {storageSaveWarning ||
+                  'Freeing temporary browser caches ensures Store Settings and offline edits save reliably without hitting browser storage limits.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={async () => {
+                const res = clearTransientLocalCaches();
+                const offloadRes = await offloadHeavyLocalStorageToIDB({ forceAllCollections: true });
+                const totalFreed = Math.round((res.freedKb + offloadRes.freedKb) * 10) / 10;
+                setStorageSaveWarning(null);
+                setStorageNonce((n) => n + 1);
+                setStorageCleanupFeedback(
+                  totalFreed > 0 || res.clearedCount > 0 || offloadRes.offloadedCount > 0
+                    ? `Freed ${totalFreed} KB and moved ${offloadRes.offloadedCount} heavy dataset(s) safely into IndexedDB. Business records & settings stay intact.`
+                    : 'Temporary caches trimmed & heavy datasets are safely in IndexedDB.'
+                );
+              }}
+              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer transition"
+            >
+              Optimize &amp; Clean Cache
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowStorageAnalyzerModal(true)}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs cursor-pointer transition"
+            >
+              Storage Analyzer
+            </button>
+          </div>
+        </div>
+      )}
+
+      {storageCleanupFeedback && (
+        <div className="bg-emerald-950/70 border border-emerald-500/45 text-emerald-200 text-xs p-3.5 rounded-xl flex items-center justify-between gap-2 font-medium shadow-lg">
+          <span className="flex items-center gap-2">
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{storageCleanupFeedback}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setStorageCleanupFeedback(null)}
+            className="text-emerald-300 hover:text-white font-bold text-[11px] cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Success Toast Notification */}
       {successToast && (
@@ -1406,7 +1714,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     <input
                       type="text"
                       value={identityShopName}
-                      onChange={(e) => setIdentityShopName(e.target.value)}
+                      onChange={(e) => {
+                        setIdentityDirty(true);
+                        setIdentityShopName(e.target.value);
+                      }}
                       placeholder="Rofani POS"
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-semibold placeholder:text-slate-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
@@ -1419,7 +1730,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     <input
                       type="text"
                       value={identityPhone}
-                      onChange={(e) => setIdentityPhone(e.target.value)}
+                      onChange={(e) => {
+                        setIdentityDirty(true);
+                        setIdentityPhone(e.target.value);
+                      }}
                       placeholder="e.g. +254 712 345 678"
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
@@ -1432,7 +1746,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     <input
                       type="text"
                       value={identityPaybill}
-                      onChange={(e) => setIdentityPaybill(e.target.value)}
+                      onChange={(e) => {
+                        setIdentityDirty(true);
+                        setIdentityPaybill(e.target.value);
+                      }}
                       placeholder="e.g. Till 1833804"
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
@@ -1445,7 +1762,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     <input
                       type="text"
                       value={identityKraPin}
-                      onChange={(e) => setIdentityKraPin(e.target.value)}
+                      onChange={(e) => {
+                        setIdentityDirty(true);
+                        setIdentityKraPin(e.target.value);
+                      }}
                       placeholder="e.g. P051234567X"
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono font-bold uppercase placeholder:text-slate-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
@@ -1534,9 +1854,81 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               />
             )}
 
-            {/* 1C. Business Type & Smart Starter Categories Card */}
+            {/* 1C. Business Type & Smart Starter Categories Card (Multi-Select + Custom Business Lines) */}
             {canEditStoreSettings && (() => {
-              const activeBt = getBusinessTypeConfig(businessType);
+              const persistBusinessLinesSelection = async (
+                nextTypes: BusinessTypeId[],
+                nextCustom: string[],
+                statusMessage: string
+              ) => {
+                setSavingBusinessLines(true);
+                try {
+                  if (onUpdateBusinessTypes) {
+                    await onUpdateBusinessTypes(nextTypes, nextCustom);
+                  } else if (onUpdateBusinessType) {
+                    await onUpdateBusinessType(nextTypes[0] || DEFAULT_BUSINESS_TYPE);
+                  }
+                  triggerNotify(statusMessage);
+                } finally {
+                  setSavingBusinessLines(false);
+                }
+              };
+
+              const handleToggleBusinessType = async (btId: BusinessTypeId, label: string) => {
+                const isCurrentlyChecked = selectedBusinessTypes.includes(btId);
+                let nextTypes: BusinessTypeId[];
+                if (isCurrentlyChecked) {
+                  if (selectedBusinessTypes.length <= 1) {
+                    triggerNotify('Keep at least one business type selected.');
+                    return;
+                  }
+                  nextTypes = selectedBusinessTypes.filter((id) => id !== btId);
+                } else {
+                  nextTypes = [...selectedBusinessTypes, btId];
+                }
+                await persistBusinessLinesSelection(
+                  nextTypes,
+                  selectedCustomBusinessLines,
+                  isCurrentlyChecked
+                    ? `Removed ${label} from your active business lines.`
+                    : `Added ${label}. Tap "Load Recommended Categories" anytime to add its starter categories.`
+                );
+              };
+
+              const handleAddCustomLine = async () => {
+                const clean = customBusinessLineDraft.trim().replace(/\s+/g, ' ').slice(0, 60);
+                if (!clean) return;
+                const alreadyExists = selectedCustomBusinessLines.some(
+                  (line) => line.toLowerCase() === clean.toLowerCase()
+                );
+                if (alreadyExists) {
+                  setCustomBusinessLineDraft('');
+                  triggerNotify(`"${clean}" is already in your custom business lines.`);
+                  return;
+                }
+                const nextCustom = [...selectedCustomBusinessLines, clean];
+                setCustomBusinessLineDraft('');
+                await persistBusinessLinesSelection(
+                  selectedBusinessTypes,
+                  nextCustom,
+                  `Saved custom business line "${clean}" to your shop profile.`
+                );
+              };
+
+              const handleRemoveCustomLine = async (lineToRemove: string) => {
+                const nextCustom = selectedCustomBusinessLines.filter(
+                  (line) => line.toLowerCase() !== lineToRemove.toLowerCase()
+                );
+                await persistBusinessLinesSelection(
+                  selectedBusinessTypes,
+                  nextCustom,
+                  `Removed "${lineToRemove}" from custom business lines.`
+                );
+              };
+
+              const totalSelectedCount =
+                selectedBusinessTypes.length + selectedCustomBusinessLines.length;
+
               return (
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
@@ -1546,14 +1938,18 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                       </div>
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="font-bold text-sm text-white">Business Type &amp; Starter Setup</h4>
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold">
-                            <span>{activeBt.emoji}</span>
-                            <span>{activeBt.label}</span>
+                          <h4 className="font-bold text-sm text-white">
+                            Business Type &amp; Starter Setup
+                          </h4>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold">
+                            <span>{totalSelectedCount} Selected</span>
+                            {savingBusinessLines && (
+                              <span className="text-sky-300 ml-1">• Saving...</span>
+                            )}
                           </span>
                         </div>
                         <p className="text-xs text-slate-400 mt-0.5">
-                          Tailors item field hints &amp; starter categories without removing existing products, sales, or features.
+                          Select one or many business lines your shop sells. Combines item helper hints &amp; starter categories without modifying existing products, sales, or categories.
                         </p>
                       </div>
                     </div>
@@ -1562,14 +1958,17 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          const res = onLoadRecommendedCategories(activeBt.id);
+                          const res = onLoadRecommendedCategories(
+                            selectedBusinessTypes,
+                            selectedCustomBusinessLines
+                          );
                           if (res && (res.addedCategoriesCount > 0 || res.addedSubcategoriesCount > 0)) {
                             triggerNotify(
-                              `Added ${res.addedCategoriesCount} starter categories (${res.addedSubcategoriesCount} subcategories) for ${activeBt.label}. Existing products & sales untouched.`
+                              `Added ${res.addedCategoriesCount} starter categories (${res.addedSubcategoriesCount} subcategories) across your selected business lines. Existing products & sales untouched.`
                             );
                           } else {
                             triggerNotify(
-                              `All recommended categories for ${activeBt.label} are already in your store!`
+                              'All recommended categories for your selected business lines are already in your store!'
                             );
                           }
                         }}
@@ -1581,48 +1980,137 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     )}
                   </div>
 
+                  {/* Active Selected Summary Chips */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {combinedBusinessExp.configs.map((cfg) => (
+                      <span
+                        key={cfg.id}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-200 text-[11px] font-semibold"
+                      >
+                        <span>{cfg.emoji}</span>
+                        <span>{cfg.label}</span>
+                      </span>
+                    ))}
+                    {selectedCustomBusinessLines.map((line) => (
+                      <span
+                        key={line}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 text-[11px] font-semibold"
+                      >
+                        <span>🏷️ {line}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomLine(line)}
+                          aria-label={`Remove ${line}`}
+                          className="text-indigo-300 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+
+                  {/* Multi-Select Checkbox Cards */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                     {BUSINESS_TYPES.map((bt) => {
-                      const isSelected = activeBt.id === bt.id;
+                      const isSelected = selectedBusinessTypes.includes(bt.id);
                       return (
-                        <button
+                        <label
                           key={bt.id}
-                          type="button"
-                          onClick={async () => {
-                            if (bt.id === activeBt.id) return;
-                            if (onUpdateBusinessType) {
-                              await onUpdateBusinessType(bt.id);
-                            }
-                            triggerNotify(
-                              `Business type updated to ${bt.label}. Tap "Load Recommended Categories" anytime to add starter categories.`
-                            );
-                          }}
-                          className={`text-left p-3 rounded-xl border transition cursor-pointer flex items-start gap-2.5 ${
+                          className={`text-left p-3 rounded-xl border transition cursor-pointer flex items-start gap-2.5 select-none ${
                             isSelected
                               ? 'bg-sky-500/15 border-sky-400 text-white shadow-sm'
                               : 'bg-slate-800/70 border-slate-700/80 text-slate-300 hover:border-slate-500 hover:bg-slate-800'
                           }`}
                         >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => handleToggleBusinessType(bt.id, bt.label)}
+                            className="sr-only"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className={`w-4 h-4 mt-0.5 rounded border flex items-center justify-center shrink-0 transition ${
+                              isSelected
+                                ? 'bg-sky-500 border-sky-400 text-slate-950'
+                                : 'bg-slate-900 border-slate-600 text-transparent'
+                            }`}
+                          >
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </span>
                           <span className="text-lg leading-none mt-0.5 shrink-0">{bt.emoji}</span>
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="font-bold text-xs text-white truncate">{bt.label}</span>
-                              {isSelected && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
-                            </div>
+                            <span className="font-bold text-xs text-white block leading-snug">
+                              {bt.label}
+                            </span>
                             <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
                               {bt.subtitle}
                             </p>
                           </div>
-                        </button>
+                        </label>
                       );
                     })}
                   </div>
 
-                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-300">
-                      <strong className="text-sky-300">Item Helper Tip:</strong> {activeBt.itemHints.helperBanner}
-                    </span>
-                    {activeBt.suggestExpiryTracking && (
+                  {/* + Custom Business Line Input */}
+                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <div className="flex-1 min-w-0">
+                        <label
+                          htmlFor="custom-business-line-input"
+                          className="block text-[11px] font-bold text-slate-300 mb-1"
+                        >
+                          + Custom Business Line
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            id="custom-business-line-input"
+                            type="text"
+                            value={customBusinessLineDraft}
+                            onChange={(e) => setCustomBusinessLineDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleAddCustomLine();
+                              }
+                            }}
+                            placeholder="e.g. Cosmetics & Perfumes, Spare Parts, Baby Shop, Stationery..."
+                            className="flex-1 min-w-0 bg-slate-900 border border-slate-700 focus:border-sky-400 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleAddCustomLine()}
+                            disabled={!customBusinessLineDraft.trim() || savingBusinessLines}
+                            className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs inline-flex items-center gap-1 transition cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Line</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Combined Item Helper Tips */}
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2 text-[11px]">
+                    <div className="space-y-1 text-slate-300">
+                      <div className="font-bold text-sky-300">
+                        Combined Item Helper Tips ({combinedBusinessExp.configs.length} preset
+                        {combinedBusinessExp.configs.length === 1 ? '' : 's'}
+                        {selectedCustomBusinessLines.length > 0
+                          ? ` + ${selectedCustomBusinessLines.length} custom`
+                          : ''}
+                        ):
+                      </div>
+                      <ul className="space-y-0.5 list-disc list-inside text-slate-300">
+                        {combinedBusinessExp.helperTips.map((tip, idx) => (
+                          <li key={idx} className="leading-relaxed">
+                            {tip}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                    {combinedBusinessExp.suggestExpiryTracking && (
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold shrink-0">
                         <Sparkles className="w-3.5 h-3.5" />
                         Expiry Tracking Recommended
@@ -2801,7 +3289,81 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               {activeSubPanel !== 'users' && (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
+                    if (activeSubPanel === 'reminders') {
+                      const saveRes = saveUnifiedStoreSettingsLocal(resolvedSettingsStoreId, {
+                        notificationPreferences: {
+                          ...(storeProfile?.notificationPreferences || {}),
+                          lowStockThreshold: Math.max(0, Number(lowStockThreshold) || 0),
+                          enableRestockAlerts: Boolean(enableRestockAlerts),
+                          alertOnSaleEditDelete:
+                            storeProfile?.notificationPreferences?.alertOnSaleEditDelete ?? true,
+                          alertOnAnySale:
+                            storeProfile?.notificationPreferences?.alertOnAnySale ?? false,
+                          enable9PmDailySummary:
+                            storeProfile?.notificationPreferences?.enable9PmDailySummary ?? true,
+                          updatedAt: new Date().toISOString(),
+                        },
+                      });
+                      if (!saveRes.saved || saveRes.quotaExceeded) {
+                        setStorageSaveWarning(
+                          'Browser storage quota reached while saving notification preferences.'
+                        );
+                      }
+                      if (onUpdateCompanySettings) {
+                        const locPin = storeProfile?.locationPin;
+                        const unifiedLoc = saveRes.settings;
+                        const online = storeProfile?.onlineStoreSettings;
+                        await onUpdateCompanySettings({
+                          locationPin: {
+                            address: unifiedLoc.address || locPin?.address || storeProfile?.branchAddress || '',
+                            city: unifiedLoc.city || locPin?.city || storeProfile?.branchCity || '',
+                            country: unifiedLoc.country || locPin?.country || 'Kenya',
+                            landmarkNote: unifiedLoc.landmarkNote ?? locPin?.landmarkNote,
+                            latitude:
+                              typeof unifiedLoc.latitude === 'number'
+                                ? unifiedLoc.latitude
+                                : typeof locPin?.latitude === 'number'
+                                ? locPin.latitude
+                                : null,
+                            longitude:
+                              typeof unifiedLoc.longitude === 'number'
+                                ? unifiedLoc.longitude
+                                : typeof locPin?.longitude === 'number'
+                                ? locPin.longitude
+                                : null,
+                            googleMapsUrl: unifiedLoc.googleMapsUrl || locPin?.googleMapsUrl,
+                            updatedAt: new Date().toISOString(),
+                          },
+                          isSupplier: Boolean(storeProfile?.isSupplier),
+                          supplierOrderingEnabled: Boolean(storeProfile?.supplierOrderingEnabled),
+                          supplierMinOrderAmount: Number(storeProfile?.supplierMinOrderAmount) || 0,
+                          supplierOrderNote: storeProfile?.supplierOrderNote || '',
+                          notificationPreferences: saveRes.settings.notificationPreferences!,
+                          backupEmail: storeProfile?.backupEmail || confirmedBackupEmail || undefined,
+                          emailAutoBackupEnabled: storeProfile?.emailAutoBackupEnabled,
+                          onlineStoreSettings: {
+                            enabled: online ? Boolean(online.enabled) : true,
+                            storefrontName: online?.storefrontName || activeStoreName || 'Rofani POS',
+                            tagline:
+                              online?.tagline ||
+                              'Order quality products online with instant M-Pesa delivery or store pickup.',
+                            whatsappPhone: online?.whatsappPhone || identityPhone || '',
+                            enableDelivery: online ? Boolean(online.enableDelivery) : true,
+                            deliveryFee: typeof online?.deliveryFee === 'number' ? online.deliveryFee : 300,
+                            freeDeliveryThreshold:
+                              typeof online?.freeDeliveryThreshold === 'number'
+                                ? online.freeDeliveryThreshold
+                                : 3000,
+                            enableStorePickup: online ? Boolean(online.enableStorePickup) : true,
+                            acceptMpesa: online ? Boolean(online.acceptMpesa) : true,
+                            acceptCard: online ? Boolean(online.acceptCard) : true,
+                            acceptCashOnDelivery: online ? Boolean(online.acceptCashOnDelivery) : true,
+                            updatedAt: new Date().toISOString(),
+                          },
+                        });
+                      }
+                    }
                     triggerNotify('Settings updated and saved successfully!');
                     setActiveSubPanel(null);
                   }}
@@ -3060,8 +3622,17 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
       {/* Storage Analyzer Modal */}
       {showStorageAnalyzerModal && (
-        <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto pb-28 sm:pb-0">
+        <div
+          className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setShowStorageAnalyzerModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Store Storage Analyzer"
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <StorageAnalyzerTab
               activeStoreId={resolvedSettingsStoreId}
               storeName={activeStoreName}

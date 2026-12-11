@@ -1,4 +1,5 @@
 // Camera Auto-Authorization & Persistent Permissions Utility for Rofani POS
+import { safeSetRawItem } from './safeStorage';
 
 export type CameraPermissionState = 'granted' | 'prompt' | 'denied' | 'unsupported';
 
@@ -22,7 +23,7 @@ export const isAutoCameraAllowedOnStartup = (): boolean => {
  */
 export const setAutoCameraAllowedOnStartup = (enabled: boolean): void => {
   try {
-    localStorage.setItem(AUTO_CAMERA_STORAGE_KEY, enabled ? 'true' : 'false');
+    safeSetRawItem(AUTO_CAMERA_STORAGE_KEY, enabled ? 'true' : 'false');
   } catch (e) {
     console.warn('Failed to save auto camera preference:', e);
   }

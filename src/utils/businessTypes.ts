@@ -232,9 +232,9 @@ export const BUSINESS_TYPES: BusinessTypeConfig[] = [
   },
   {
     id: 'general',
-    label: 'General Shop / Mini-Mart',
-    shortLabel: 'General Shop',
-    subtitle: 'Groceries, Household, Beverages; quick QR code retail',
+    label: 'General Shop / Household Goods',
+    shortLabel: 'General & Household',
+    subtitle: 'Household goods, groceries, beverages; quick QR code retail',
     emoji: '🛒',
     defaultUnit: 'pcs',
     starterCategories: [
@@ -377,6 +377,60 @@ export const BUSINESS_TYPES: BusinessTypeConfig[] = [
       unitHint: 'pack / bottle / pcs',
     },
   },
+  {
+    id: 'multi_department',
+    label: 'Multi-Department / Variety Retail',
+    shortLabel: 'Multi-Department',
+    subtitle: 'Household, electronics, fashion, hardware & general variety in one shop',
+    emoji: '🏬',
+    defaultUnit: 'pcs',
+    starterCategories: [
+      {
+        name: 'Household Goods',
+        subcategories: [
+          'Kitchenware & Utensils',
+          'Storage & Basins',
+          'Soaps & Cleaning',
+          'Home Decor & Bedding',
+        ],
+      },
+      {
+        name: 'Electronics & Accessories',
+        subcategories: [
+          'Chargers & Cables',
+          'Earphones & Audio',
+          'Phone Covers & Glass',
+          'Small Appliances',
+        ],
+      },
+      {
+        name: 'Clothing & Boutique',
+        subcategories: [
+          'Men & Women Wear',
+          'Kids Wear',
+          'Shoes & Sandals',
+          'Bags & Accessories',
+        ],
+      },
+      {
+        name: 'Personal Care & Cosmetics',
+        subcategories: ['Lotions & Skincare', 'Perfumes & Deodorants', 'Hair Care'],
+      },
+      {
+        name: 'Stationery & Gifts',
+        subcategories: ['Books & Office Supplies', 'Gift Items & Toys', 'Packing & Wrap'],
+      },
+    ],
+    itemHints: {
+      namePlaceholder: 'e.g. Non-Stick Sufuria Set, Fast Charger USB-C, Ladies Handbag...',
+      variantLabel: 'Size / Color / Warranty / Pack Note',
+      variantPlaceholder: 'e.g. Size M / Black, 12-Month Warranty / Serial, 5-Piece Set',
+      subcategoryPlaceholder: 'e.g. Kitchenware, Chargers, Dresses...',
+      helperBanner:
+        'Variety shop tip: Use QR Code / SKU for fast checkout across departments and record Size, Color, or IMEI/Warranty in the variant field.',
+      unitHint: 'pcs / pack / pair / box',
+    },
+  },
 ];
 
 export function isValidBusinessTypeId(value: unknown): value is BusinessTypeId {
@@ -389,6 +443,202 @@ export function isValidBusinessTypeId(value: unknown): value is BusinessTypeId {
 export function getBusinessTypeConfig(id?: string | null): BusinessTypeConfig {
   const found = BUSINESS_TYPES.find((bt) => bt.id === id);
   return found || BUSINESS_TYPES.find((bt) => bt.id === DEFAULT_BUSINESS_TYPE)!;
+}
+
+export function normalizeBusinessTypesList(
+  input?: unknown,
+  fallbackPrimary?: unknown
+): BusinessTypeId[] {
+  const seen = new Set<BusinessTypeId>();
+  const out: BusinessTypeId[] = [];
+  if (Array.isArray(input)) {
+    for (const entry of input) {
+      if (isValidBusinessTypeId(entry) && !seen.has(entry)) {
+        seen.add(entry);
+        out.push(entry);
+      }
+    }
+  } else if (isValidBusinessTypeId(input)) {
+    seen.add(input);
+    out.push(input);
+  }
+  if (out.length === 0) {
+    if (isValidBusinessTypeId(fallbackPrimary)) {
+      out.push(fallbackPrimary);
+    } else {
+      out.push(DEFAULT_BUSINESS_TYPE);
+    }
+  }
+  return out;
+}
+
+export function normalizeCustomBusinessLines(input?: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') continue;
+    const clean = raw.trim().replace(/\s+/g, ' ').slice(0, 60);
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      out.push(clean);
+    }
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export interface CombinedBusinessTypeExperience {
+  selectedIds: BusinessTypeId[];
+  configs: BusinessTypeConfig[];
+  customLines: string[];
+  primaryConfig: BusinessTypeConfig;
+  summaryLabel: string;
+  helperTips: string[];
+  combinedBanner: string;
+  variantLabel: string;
+  variantPlaceholder: string;
+  namePlaceholder: string;
+  subcategoryPlaceholder: string;
+  unitHint: string;
+  defaultUnit: string;
+  suggestExpiryTracking: boolean;
+}
+
+export function getCombinedBusinessTypeExperience(
+  businessTypes?: BusinessTypeId[] | BusinessTypeId | null,
+  customLines?: string[] | null,
+  fallbackPrimary?: BusinessTypeId | null
+): CombinedBusinessTypeExperience {
+  const selectedIds = normalizeBusinessTypesList(businessTypes, fallbackPrimary);
+  const configs = selectedIds.map((id) => getBusinessTypeConfig(id));
+  const cleanCustomLines = normalizeCustomBusinessLines(customLines);
+  const primaryConfig = configs[0] || getBusinessTypeConfig(DEFAULT_BUSINESS_TYPE);
+
+  const summaryParts = [
+    ...configs.map((c) => `${c.emoji} ${c.shortLabel}`),
+    ...cleanCustomLines.map((line) => `🏷️ ${line}`),
+  ];
+  const summaryLabel =
+    summaryParts.length <= 2
+      ? summaryParts.join(' + ')
+      : `${summaryParts.slice(0, 2).join(' + ')} +${summaryParts.length - 2} more`;
+
+  const helperTips = configs.map((c) => c.itemHints.helperBanner);
+  if (cleanCustomLines.length > 0) {
+    helperTips.push(
+      `Custom lines (${cleanCustomLines.join(', ')}): Organize items under matching categories and tag variants or SKUs cleanly.`
+    );
+  }
+
+  const combinedBanner =
+    configs.length === 1 && cleanCustomLines.length === 0
+      ? primaryConfig.itemHints.helperBanner
+      : helperTips.join(' • ');
+
+  let variantLabel = primaryConfig.itemHints.variantLabel;
+  if (configs.length > 1) {
+    const labelPieces: string[] = [];
+    if (selectedIds.includes('boutique') || selectedIds.includes('multi_department')) {
+      labelPieces.push('Size / Color');
+    }
+    if (selectedIds.includes('electronics') || selectedIds.includes('multi_department')) {
+      labelPieces.push('IMEI / Serial / Warranty');
+    }
+    if (selectedIds.includes('general')) {
+      labelPieces.push('Pack / Weight');
+    }
+    if (selectedIds.includes('hardware')) {
+      labelPieces.push('Unit / Gauge');
+    }
+    if (selectedIds.includes('pharmacy')) {
+      labelPieces.push('Dosage / Batch');
+    }
+    if (selectedIds.includes('salon')) {
+      labelPieces.push('Service / Pack');
+    }
+    if (selectedIds.includes('hospitality')) {
+      labelPieces.push('Portion / Note');
+    }
+    const dedupPieces = Array.from(new Set(labelPieces));
+    variantLabel =
+      dedupPieces.length > 0
+        ? dedupPieces.slice(0, 4).join(' / ')
+        : 'Variant / Size / Serial / Pack Note';
+  }
+
+  const variantPlaceholder =
+    configs.length === 1
+      ? primaryConfig.itemHints.variantPlaceholder
+      : Array.from(
+          new Set(
+            configs
+              .map((c) => c.itemHints.variantPlaceholder.replace(/^e\.g\.\s*/i, '').split(',')[0]?.trim())
+              .filter(Boolean)
+          )
+        )
+          .slice(0, 3)
+          .map((s, i) => (i === 0 ? `e.g. ${s}` : s))
+          .join(', ') || primaryConfig.itemHints.variantPlaceholder;
+
+  const namePlaceholder =
+    configs.length === 1
+      ? primaryConfig.itemHints.namePlaceholder
+      : Array.from(
+          new Set(
+            configs
+              .map((c) => c.itemHints.namePlaceholder.replace(/^e\.g\.\s*/i, '').split(',')[0]?.trim())
+              .filter(Boolean)
+          )
+        )
+          .slice(0, 3)
+          .map((s, i) => (i === 0 ? `e.g. ${s}` : s))
+          .join(', ') || primaryConfig.itemHints.namePlaceholder;
+
+  const subcategoryPlaceholder =
+    configs.length === 1
+      ? primaryConfig.itemHints.subcategoryPlaceholder
+      : Array.from(
+          new Set(
+            configs
+              .map((c) => c.itemHints.subcategoryPlaceholder.replace(/^e\.g\.\s*/i, '').split(',')[0]?.trim())
+              .filter(Boolean)
+          )
+        )
+          .slice(0, 3)
+          .map((s, i) => (i === 0 ? `e.g. ${s}` : s))
+          .join(', ') || primaryConfig.itemHints.subcategoryPlaceholder;
+
+  const unitHintTokens = Array.from(
+    new Set(
+      configs.flatMap((c) =>
+        c.itemHints.unitHint
+          .split('/')
+          .map((u) => u.trim())
+          .filter(Boolean)
+      )
+    )
+  );
+  const unitHint = unitHintTokens.slice(0, 4).join(' / ') || primaryConfig.itemHints.unitHint;
+
+  return {
+    selectedIds,
+    configs,
+    customLines: cleanCustomLines,
+    primaryConfig,
+    summaryLabel,
+    helperTips,
+    combinedBanner,
+    variantLabel,
+    variantPlaceholder,
+    namePlaceholder,
+    subcategoryPlaceholder,
+    unitHint,
+    defaultUnit: primaryConfig.defaultUnit || 'pcs',
+    suggestExpiryTracking: configs.some((c) => Boolean(c.suggestExpiryTracking)),
+  };
 }
 
 export interface CategoryRecord {
@@ -410,16 +660,36 @@ export function mergeStarterCategories(
   addedCategoriesCount: number;
   addedSubcategoriesCount: number;
 } {
-  const config = getBusinessTypeConfig(businessTypeId);
+  return mergeStarterCategoriesMulti(existingCategories, [businessTypeId], [], options);
+}
+
+/**
+ * Non-destructively merges starter categories across MULTIPLE selected business types
+ * plus any custom business lines. Never removes or overwrites existing categories, products, or sales.
+ */
+export function mergeStarterCategoriesMulti(
+  existingCategories: CategoryRecord[] | any[],
+  businessTypes: BusinessTypeId[] | BusinessTypeId,
+  customLines: string[] = [],
+  options?: { prioritizeNew?: boolean }
+): {
+  nextCategories: CategoryRecord[];
+  addedCategoriesCount: number;
+  addedSubcategoriesCount: number;
+} {
+  const selectedIds = normalizeBusinessTypesList(businessTypes);
+  const cleanCustomLines = normalizeCustomBusinessLines(customLines);
+
   const currentList: CategoryRecord[] = Array.isArray(existingCategories)
     ? existingCategories
         .filter((c) => c && typeof c.name === 'string' && c.name.trim().length > 0)
         .map((c) => ({
           id: String(c.id || `cat-${c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`),
           name: String(c.name).trim(),
-          subcategories: Array.isArray(c.subcategories) && c.subcategories.length > 0
-            ? c.subcategories.map((s: any) => String(s).trim()).filter(Boolean)
-            : ['General'],
+          subcategories:
+            Array.isArray(c.subcategories) && c.subcategories.length > 0
+              ? c.subcategories.map((s: any) => String(s).trim()).filter(Boolean)
+              : ['General'],
         }))
     : [];
 
@@ -431,22 +701,31 @@ export function mergeStarterCategories(
     subcategories: [...c.subcategories],
   }));
 
-  config.starterCategories.forEach((starter, idx) => {
-    const existingIdx = merged.findIndex(
-      (c) => c.name.toLowerCase() === starter.name.toLowerCase()
+  const applyStarterEntry = (
+    sourceId: string,
+    starterName: string,
+    starterSubs: string[],
+    idx: number
+  ) => {
+    const existingInMerged = merged.find(
+      (c) => c.name.toLowerCase() === starterName.toLowerCase()
     );
-    if (existingIdx === -1) {
-      const slug = starter.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const existingInNew = newlyCreated.find(
+      (c) => c.name.toLowerCase() === starterName.toLowerCase()
+    );
+    const target = existingInMerged || existingInNew;
+
+    if (!target) {
+      const slug = starterName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
       newlyCreated.push({
-        id: `cat-${config.id}-${slug}-${Date.now()}-${idx}`,
-        name: starter.name,
-        subcategories: [...starter.subcategories],
+        id: `cat-${sourceId}-${slug}-${Date.now()}-${idx}`,
+        name: starterName,
+        subcategories: starterSubs.length > 0 ? [...starterSubs] : ['General'],
       });
       addedCategoriesCount += 1;
-      addedSubcategoriesCount += starter.subcategories.length;
+      addedSubcategoriesCount += starterSubs.length > 0 ? starterSubs.length : 1;
     } else {
-      const target = merged[existingIdx];
-      starter.subcategories.forEach((sub) => {
+      starterSubs.forEach((sub) => {
         const hasSub = target.subcategories.some(
           (existingSub) => existingSub.toLowerCase() === sub.toLowerCase()
         );
@@ -456,7 +735,19 @@ export function mergeStarterCategories(
         }
       });
     }
-  });
+  };
+
+  let entryIdx = 0;
+  for (const btId of selectedIds) {
+    const config = getBusinessTypeConfig(btId);
+    config.starterCategories.forEach((starter) => {
+      applyStarterEntry(config.id, starter.name, starter.subcategories, entryIdx++);
+    });
+  }
+
+  for (const customLine of cleanCustomLines) {
+    applyStarterEntry('custom', customLine, ['General'], entryIdx++);
+  }
 
   const nextCategories = options?.prioritizeNew
     ? [...newlyCreated, ...merged]

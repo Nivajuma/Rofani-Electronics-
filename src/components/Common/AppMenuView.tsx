@@ -166,6 +166,7 @@ export interface AppMenuViewProps {
   purchaseOrders?: PurchaseOrder[];
   customers?: Customer[];
   suppliers?: Supplier[];
+  onAddCustomer?: (customer: Customer) => void;
   recycleBin?: RecycleBinEntry[];
   closedFinancialYears?: ClosedFinancialYear[];
   onRestoreFromRecycleBin?: (entry: RecycleBinEntry) => void;
@@ -237,6 +238,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   purchaseOrders = [],
   customers = [],
   suppliers = [],
+  onAddCustomer,
   recycleBin = [],
   closedFinancialYears = [],
   onRestoreFromRecycleBin,
@@ -2462,6 +2464,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         }
         products={products}
         customers={customers}
+        onAddCustomer={onAddCustomer}
         onConvertToSale={() => onSelectTab('pos')}
       />
 

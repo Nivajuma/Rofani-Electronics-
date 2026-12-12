@@ -13413,6 +13413,7 @@ export default function App() {
             setActiveTab('cashmanagement');
           }}
           onOpenCashInHand={() => setActiveTab('cashinhand')}
+          onAddCustomer={handleAddCustomer}
         />
       )}
 
@@ -13443,6 +13444,7 @@ export default function App() {
           offers={offers}
           stores={stores}
           customers={customers}
+          onAddCustomer={handleAddCustomer}
           products={products}
           activeStore={stores.find((s) => s.id === activeStoreId) || stores[0]}
           activeCloudStoreId={resolvedSettingsStoreId}
@@ -13775,6 +13777,7 @@ export default function App() {
           bankAccounts={bankAccounts}
           purchaseOrders={purchaseOrders}
           customers={customers}
+          onAddCustomer={handleAddCustomer}
           suppliers={suppliers}
           recycleBin={recycleBin}
           closedFinancialYears={closedFinancialYears}

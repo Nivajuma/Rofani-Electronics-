@@ -24,13 +24,15 @@ import {
   ExternalLink,
   History,
   ShieldAlert,
-  ChevronDown
+  ChevronDown,
+  Search
 } from 'lucide-react';
 import { Customer, Product, User } from '../../types';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
 import {
   formatFriendlyAiError,
   parseAiHttpResponse,
@@ -46,6 +48,7 @@ interface CustomerPromotionGeneratorModalProps {
   storeName?: string;
   storePhone?: string;
   currentUser?: User;
+  onAddCustomer?: (customer: Customer) => void;
 }
 
 type AudienceType = 'all' | 'vip' | 'debtors' | 'wholesalers' | 'inactive' | 'single';
@@ -82,13 +85,15 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
   initialCustomer = null,
   storeName = 'Rofani POS',
   storePhone = '0700 000 000',
-  currentUser
+  currentUser,
+  onAddCustomer,
 }) => {
   const { formatMoney, symbol } = useCurrency();
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   // Campaign Setup State
   const [audience, setAudience] = useState<AudienceType>(initialCustomer ? 'single' : 'all');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(initialCustomer?.id || '');
+  const [showCustomerPicker, setShowCustomerPicker] = useState<boolean>(false);
   const [campaignGoal, setCampaignGoal] = useState<CampaignGoal>('flash_sale');
   const [offerType, setOfferType] = useState<OfferType>('percentage');
   const [discountValue, setDiscountValue] = useState<number>(15);
@@ -390,19 +395,22 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
                   <label className="text-[10px] font-bold text-slate-400 uppercase">
                     Select Customer to Personalize For:
                   </label>
-                  <select
-                    value={selectedCustomerId}
-                    onChange={(e) => setSelectedCustomerId(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white text-xs rounded-xl p-2 focus:outline-none focus:border-purple-500"
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomerPicker(true)}
+                    className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-purple-500 text-white text-xs rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left transition cursor-pointer"
                   >
-                    <option value="">-- Choose Customer --</option>
-                    {customers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.phone || 'No phone'}) - {c.customerType || 'Individual'}
-                        {(c.currentBalanceDue || 0) > 0 ? ` [Owes ${formatMoney(c.currentBalanceDue)}]` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    <span className="truncate font-semibold">
+                      {targetCustomer
+                        ? `${targetCustomer.name} (${targetCustomer.phone || 'No phone'})${
+                            (targetCustomer.currentBalanceDue || 0) > 0
+                              ? ` [Owes ${formatMoney(targetCustomer.currentBalanceDue)}]`
+                              : ''
+                          }`
+                        : '-- Choose Customer --'}
+                    </span>
+                    <Search className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                  </button>
 
                   {targetCustomer && (
                     <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1 border-t border-slate-800/80">
@@ -879,6 +887,16 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
           </div>
         </div>
       </div>
+
+      <SearchableCustomerPickerModal
+        isOpen={showCustomerPicker}
+        onClose={() => setShowCustomerPicker(false)}
+        customers={customers}
+        selectedCustomerId={selectedCustomerId}
+        onSelectCustomer={(cust) => setSelectedCustomerId(cust.id)}
+        onAddCustomer={onAddCustomer}
+        title="Select Customer for Promotion"
+      />
     </div>
   );
 };

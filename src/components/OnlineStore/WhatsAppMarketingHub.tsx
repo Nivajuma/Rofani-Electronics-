@@ -25,6 +25,7 @@ import {
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
 
 interface WhatsAppMarketingHubProps {
   offers: OfferDeal[];
@@ -33,6 +34,7 @@ interface WhatsAppMarketingHubProps {
   stores: StoreLocation[];
   activeStore: StoreLocation;
   onUpdateStoreWhatsApp?: (storeId: string, whatsappNumber: string) => void;
+  onAddCustomer?: (customer: Customer) => void;
 }
 
 export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
@@ -41,7 +43,8 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
   products,
   stores,
   activeStore,
-  onUpdateStoreWhatsApp
+  onUpdateStoreWhatsApp,
+  onAddCustomer,
 }) => {
   const { formatMoney, currency } = useCurrency();
   const { isBusy: isShareBusy, isActionActive, runLockedAction } = useExportShareLock();
@@ -60,6 +63,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('all');
   const [customPhone, setCustomPhone] = useState<string>('');
   const [customerSearch, setCustomerSearch] = useState<string>('');
+  const [showCustomerPicker, setShowCustomerPicker] = useState<boolean>(false);
 
   // Template Type
   const [templateType, setTemplateType] = useState<
@@ -388,23 +392,22 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
             <div className="space-y-3 text-xs">
               <div>
                 <label className="text-slate-400 block mb-1">Select Customer from POS Database:</label>
-                <select
-                  value={selectedCustomerId}
-                  onChange={(e) => {
-                    setSelectedCustomerId(e.target.value);
-                    if (templateType === 'debt_reminder') {
-                      setTimeout(() => handleRegenerateMessage('debt_reminder'), 50);
-                    }
-                  }}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-500"
+                <button
+                  type="button"
+                  onClick={() => setShowCustomerPicker(true)}
+                  className="w-full bg-slate-950 hover:bg-slate-800 border border-slate-700 hover:border-emerald-500 rounded-xl px-3 py-2 text-slate-100 flex items-center justify-between gap-2 text-left transition cursor-pointer"
                 >
-                  <option value="all">📢 General Broadcast / Any Contact</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.phone}) {c.currentBalanceDue > 0 ? `- Debt: ${formatMoney(c.currentBalanceDue)}` : ''}
-                    </option>
-                  ))}
-                </select>
+                  <span className="truncate font-semibold">
+                    {selectedCustomerId === 'all' || !selectedCustomer
+                      ? '📢 General Broadcast / Any Contact'
+                      : `${selectedCustomer.name} (${selectedCustomer.phone || 'No phone'})${
+                          selectedCustomer.currentBalanceDue > 0
+                            ? ` - Debt: ${formatMoney(selectedCustomer.currentBalanceDue)}`
+                            : ''
+                        }`}
+                  </span>
+                  <Search className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                </button>
               </div>
 
               {selectedCustomerId === 'all' && (
@@ -502,7 +505,7 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
             </div>
 
             <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-              {filteredCustomers.map((c) => (
+              {filteredCustomers.slice(0, 80).map((c) => (
                 <div
                   key={c.id}
                   className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 flex items-center justify-between gap-3 text-xs"
@@ -541,6 +544,28 @@ export const WhatsAppMarketingHub: React.FC<WhatsAppMarketingHubProps> = ({
           </div>
         </div>
       </div>
+
+      <SearchableCustomerPickerModal
+        isOpen={showCustomerPicker}
+        onClose={() => setShowCustomerPicker(false)}
+        customers={customers}
+        selectedCustomerId={selectedCustomerId}
+        onSelectCustomer={(cust) => {
+          setSelectedCustomerId(cust.id);
+          if (templateType === 'debt_reminder') {
+            setTimeout(() => handleRegenerateMessage('debt_reminder'), 50);
+          }
+        }}
+        onAddCustomer={onAddCustomer}
+        title="Select Target Customer"
+        extraTopOption={{
+          id: 'all',
+          label: '📢 General Broadcast / Any Contact',
+          subtitle: 'Send to any phone number or group chat',
+        }}
+        isExtraTopOptionSelected={selectedCustomerId === 'all'}
+        onSelectExtraTopOption={() => setSelectedCustomerId('all')}
+      />
     </div>
   );
 };

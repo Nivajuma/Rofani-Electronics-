@@ -50,6 +50,7 @@ import {
   triggerBrowserDownload,
 } from '../../utils/storeBackup';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
+import { SearchableCustomerPickerModal } from './SearchableCustomerPickerModal';
 
 /* =========================================================================
    1. VERIFY MY DATA MODAL
@@ -1439,6 +1440,7 @@ interface QuotationDeliveryNoteModalProps {
   currentUser: User;
   products: Product[];
   customers: Customer[];
+  onAddCustomer?: (customer: Customer) => void;
   onConvertToSale?: () => void;
 }
 
@@ -1451,6 +1453,7 @@ export const QuotationDeliveryNoteModal: React.FC<QuotationDeliveryNoteModalProp
   currentUser,
   products,
   customers,
+  onAddCustomer,
   onConvertToSale,
 }) => {
   const currency = getActiveStoreCurrency();
@@ -1468,6 +1471,7 @@ export const QuotationDeliveryNoteModal: React.FC<QuotationDeliveryNoteModalProp
     safeGetJSON<StoreDocumentDraft[]>(storageKey, [])
   );
   const [notice, setNotice] = useState<string | null>(null);
+  const [showCustomerPicker, setShowCustomerPicker] = useState(false);
 
   React.useEffect(() => {
     if (isOpen) {
@@ -1644,26 +1648,22 @@ export const QuotationDeliveryNoteModal: React.FC<QuotationDeliveryNoteModalProp
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div>
                 <label className="text-[11px] text-slate-400 block mb-1">Customer</label>
-                <select
-                  value={customerId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setCustomerId(id);
-                    const found = customers.find((c) => c.id === id);
-                    if (found) {
-                      setCustomerName(found.name);
-                      setCustomerPhone(found.phone || '');
-                    }
-                  }}
-                  className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                <button
+                  type="button"
+                  onClick={() => setShowCustomerPicker(true)}
+                  className="w-full bg-[#0f172a] hover:bg-slate-800 border border-slate-700 hover:border-sky-500 rounded-xl px-3 py-2 text-xs text-white flex items-center justify-between gap-2 text-left transition cursor-pointer"
                 >
-                  <option value="">Walk-in / Custom Customer</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.phone ? `(${c.phone})` : ''}
-                    </option>
-                  ))}
-                </select>
+                  <span className="truncate font-semibold">
+                    {(() => {
+                      const found = customers.find((c) => c.id === customerId);
+                      if (found) {
+                        return `${found.name}${found.phone && found.phone !== 'N/A' ? ` (${found.phone})` : ''}`;
+                      }
+                      return customerName || 'Walk-in / Custom Customer';
+                    })()}
+                  </span>
+                  <Search className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                </button>
               </div>
               <div>
                 <label className="text-[11px] text-slate-400 block mb-1">Customer / Recipient Name</label>
@@ -1828,6 +1828,31 @@ export const QuotationDeliveryNoteModal: React.FC<QuotationDeliveryNoteModalProp
           )}
         </div>
       </div>
+
+      <SearchableCustomerPickerModal
+        isOpen={showCustomerPicker}
+        onClose={() => setShowCustomerPicker(false)}
+        customers={customers}
+        selectedCustomerId={customerId}
+        onSelectCustomer={(cust) => {
+          setCustomerId(cust.id);
+          setCustomerName(cust.name);
+          setCustomerPhone(cust.phone && cust.phone !== 'N/A' ? cust.phone : '');
+        }}
+        onAddCustomer={onAddCustomer}
+        title={`Select Customer (${docType === 'quotation' ? 'Estimate / Quotation' : 'Delivery Note'})`}
+        extraTopOption={{
+          id: '',
+          label: 'Walk-in / Custom Customer',
+          subtitle: 'Enter recipient name manually on the document',
+        }}
+        isExtraTopOptionSelected={customerId === ''}
+        onSelectExtraTopOption={() => {
+          setCustomerId('');
+          setCustomerName('Walk-in Customer');
+          setCustomerPhone('');
+        }}
+      />
     </div>
   );
 };

@@ -41,6 +41,7 @@ interface OnlineOrdersManagerViewProps {
   onToggleOffer: (offerId: string) => void;
   onDeleteOffer: (offerId: string) => void;
   onUpdateStoreWhatsApp?: (storeId: string, whatsappNumber: string) => void;
+  onAddCustomer?: (customer: Customer) => void;
 }
 
 export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = ({
@@ -55,7 +56,8 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
   onAddOffer,
   onToggleOffer,
   onDeleteOffer,
-  onUpdateStoreWhatsApp
+  onUpdateStoreWhatsApp,
+  onAddCustomer,
 }) => {
   const { formatMoney, symbol } = useCurrency();
   const VALID_ONLINE_TABS = ['orders', 'offers', 'whatsapp'] as const;
@@ -466,6 +468,7 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
           stores={stores}
           activeStore={activeStore}
           onUpdateStoreWhatsApp={onUpdateStoreWhatsApp}
+          onAddCustomer={onAddCustomer}
         />
       )}
 

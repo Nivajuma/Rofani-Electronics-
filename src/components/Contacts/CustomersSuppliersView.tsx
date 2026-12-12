@@ -83,6 +83,7 @@ import { PhonebookImportModal } from './PhonebookImportModal';
 import { CustomerPromotionGeneratorModal } from '../Marketing/CustomerPromotionGeneratorModal';
 import { BulkCustomerSmsModal, BulkSmsAudienceFilter } from '../Marketing/BulkCustomerSmsModal';
 import { WhatsAppMarketingSection } from './WhatsAppMarketingSection';
+import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { OfferDeal } from '../../types';
 
@@ -385,6 +386,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   const [depositModalMode, setDepositModalMode] = useState<'deposit' | 'partial_payment'>('deposit');
   const [depositModalTxId, setDepositModalTxId] = useState<string | undefined>(undefined);
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
+  const [isDepositCustomerPickerOpen, setIsDepositCustomerPickerOpen] = useState(false);
 
   const [returnModalCustomer, setReturnModalCustomer] = useState<Customer | null>(null);
   const [returnModalTxId, setReturnModalTxId] = useState<string | undefined>(undefined);
@@ -1676,10 +1678,14 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setDepositModalCustomer(customers[0]);
-                    setDepositModalMode('deposit');
-                    setDepositModalTxId(undefined);
-                    setIsDepositModalOpen(true);
+                    if (customers.length > 1) {
+                      setIsDepositCustomerPickerOpen(true);
+                    } else {
+                      setDepositModalCustomer(customers[0]);
+                      setDepositModalMode('deposit');
+                      setDepositModalTxId(undefined);
+                      setIsDepositModalOpen(true);
+                    }
                   }}
                   className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
@@ -2646,20 +2652,38 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
       />
 
       {onRecordCustomerDepositOrPayment && (
-        <CustomerDepositModal
-          isOpen={isDepositModalOpen}
-          onClose={() => {
-            setIsDepositModalOpen(false);
-            setDepositModalCustomer(null);
-            setDepositModalTxId(undefined);
-          }}
-          customer={depositModalCustomer}
-          transactions={transactions}
-          currentUser={currentUser}
-          initialMode={depositModalMode}
-          initialTransactionId={depositModalTxId}
-          onRecordDepositOrPayment={onRecordCustomerDepositOrPayment}
-        />
+        <>
+          <CustomerDepositModal
+            isOpen={isDepositModalOpen}
+            onClose={() => {
+              setIsDepositModalOpen(false);
+              setDepositModalCustomer(null);
+              setDepositModalTxId(undefined);
+            }}
+            customer={depositModalCustomer}
+            customers={customers}
+            onSelectCustomer={(cust) => setDepositModalCustomer(cust)}
+            onAddCustomer={onSaveCustomer}
+            transactions={transactions}
+            currentUser={currentUser}
+            initialMode={depositModalMode}
+            initialTransactionId={depositModalTxId}
+            onRecordDepositOrPayment={onRecordCustomerDepositOrPayment}
+          />
+          <SearchableCustomerPickerModal
+            isOpen={isDepositCustomerPickerOpen}
+            onClose={() => setIsDepositCustomerPickerOpen(false)}
+            customers={customers}
+            onSelectCustomer={(cust) => {
+              setDepositModalCustomer(cust);
+              setDepositModalMode('deposit');
+              setDepositModalTxId(undefined);
+              setIsDepositModalOpen(true);
+            }}
+            onAddCustomer={onSaveCustomer}
+            title="Select Customer (Payment-In / Deposit)"
+          />
+        </>
       )}
 
       {onProcessCustomerReturn && (
@@ -2808,6 +2832,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
         products={products}
         initialCustomer={selectedPromoCustomer}
         currentUser={currentUser}
+        onAddCustomer={onSaveCustomer}
       />
 
       {/* MODAL: BULK CUSTOMER SMS & PROMO MESSAGING */}

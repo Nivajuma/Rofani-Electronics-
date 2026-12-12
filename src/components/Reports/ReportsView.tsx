@@ -93,6 +93,7 @@ import {
 import { hasWorkerPermission, canViewGrossProfit } from '../../utils/permissions';
 import { ReceiptModal } from '../POS/ReceiptModal';
 import { OwnerPinPromptModal } from '../Auth/OwnerPinPromptModal';
+import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
 
 const formatReportPaymentMethod = (method?: string): string => {
   switch (method) {
@@ -187,6 +188,7 @@ interface ReportsViewProps {
     methodFilter?: 'ALL' | 'cash' | 'mpesa' | 'bank_transfer'
   ) => void;
   onOpenCashInHand?: () => void;
+  onAddCustomer?: (customer: Customer) => void;
 }
 
 interface ReportItem {
@@ -230,6 +232,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onNavigateToInventory,
   onNavigateToCashbook,
   onOpenCashInHand,
+  onAddCustomer,
 }) => {
   const { dir, t } = useI18n();
   const { symbol, formatMoney } = useCurrency();
@@ -269,6 +272,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
     setSelectedReport(report);
     setModalSearchQuery('');
+    setReportCustomerFilterId(null);
     setReportFilterTag('all');
     setSelectedMetricDetail(metricDetail);
     setMetricDrillSearch('');
@@ -289,6 +293,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedReport, setSelectedReport] = useState<ReportItem | null>(null);
+  const [reportCustomerFilterId, setReportCustomerFilterId] = useState<string | null>(null);
+  const [reportCustomerPickerMode, setReportCustomerPickerMode] = useState<'filter' | 'edit_receipt' | null>(null);
   const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
@@ -416,6 +422,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   // Historical Transaction Edit & PIN-Protected Delete State & Handlers
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+  const [editCustomerId, setEditCustomerId] = useState('');
   const [editCustomerName, setEditCustomerName] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editPaymentMethod, setEditPaymentMethod] = useState('');
@@ -434,6 +441,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const openEditReceiptDirect = (tx: Transaction) => {
     setEditingTransaction(tx);
+    setEditCustomerId(tx.customerId || '');
     setEditCustomerName(tx.customerName || '');
     setEditDate(toLocalDateTimeInput(tx.date));
     setEditPaymentMethod(tx.paymentMethod || 'cash');
@@ -557,6 +565,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ...editingTransaction,
       date: updatedDateIso,
       saleDate: updatedSaleDate,
+      customerId: editCustomerId || editingTransaction.customerId,
       customerName: editCustomerName,
       paymentMethod: editPaymentMethod as any,
       cuin: editCuin,
@@ -740,10 +749,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       return true;
     };
 
+    const selectedFilterCustomer = reportCustomerFilterId
+      ? customers.find((c) => c.id === reportCustomerFilterId)
+      : undefined;
+
     const filteredTx = transactions.filter((tx) => {
       const txKey = getTransactionLocalDateKey(tx);
       if (!txKey) return false;
       if (!isDateInRange(txKey)) return false;
+      if (selectedFilterCustomer) {
+        const matchesCustomer =
+          tx.customerId === selectedFilterCustomer.id ||
+          (selectedFilterCustomer.name && tx.customerName === selectedFilterCustomer.name);
+        if (!matchesCustomer) return false;
+      }
       if (modalSearchQuery.trim()) {
         const q = modalSearchQuery.toLowerCase();
         const matchesHeader =
@@ -908,6 +927,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         };
       }),
     ].filter((p) => {
+      if (selectedFilterCustomer) {
+        const matchesSelectedCustomer =
+          p.partyType === 'Customer' &&
+          (p.id === selectedFilterCustomer.id ||
+            (selectedFilterCustomer.name && p.name === selectedFilterCustomer.name));
+        if (!matchesSelectedCustomer) return false;
+      }
       if (!modalSearchQuery.trim()) return true;
       const q = modalSearchQuery.toLowerCase();
       return (p.name || '').toLowerCase().includes(q) || (p.phone || '').toLowerCase().includes(q);
@@ -1105,6 +1131,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     workerLoans,
     financingFacilities,
     modalSearchQuery,
+    reportCustomerFilterId,
     isTaxFeatureEnabled,
     shopFeatures.taxRatePercent,
   ]);
@@ -1933,6 +1960,41 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
+                {(selectedReport.id === 'sale_report' ||
+                  selectedReport.id === 'all_transactions' ||
+                  selectedReport.id === 'day_book' ||
+                  selectedReport.id === 'bill_wise_profit' ||
+                  selectedReport.id === 'party' ||
+                  selectedReport.id === 'all_parties_report' ||
+                  selectedReport.id === 'party_statement' ||
+                  selectedReport.id === 'party_wp_loss') && (
+                  <div className="flex items-center gap-2 pt-0.5 print:hidden">
+                    <button
+                      type="button"
+                      onClick={() => setReportCustomerPickerMode('filter')}
+                      className="flex-1 min-w-0 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-slate-100 flex items-center justify-between gap-2 transition cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <Users className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span className="truncate">
+                          {reportCustomerFilterId
+                            ? customers.find((c) => c.id === reportCustomerFilterId)?.name || 'Selected Customer'
+                            : 'Filter by Customer: All Customers'}
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-bold text-emerald-400 shrink-0">Pick</span>
+                    </button>
+                    {reportCustomerFilterId && (
+                      <button
+                        type="button"
+                        onClick={() => setReportCustomerFilterId(null)}
+                        className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px] shrink-0 cursor-pointer transition"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             {/* Date Filter Presets & Instant Search Bar closing wrapper */}
             </div>
@@ -4699,7 +4761,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Customer Name</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block font-bold text-slate-700">Customer Name</label>
+                  <button
+                    type="button"
+                    onClick={() => setReportCustomerPickerMode('edit_receipt')}
+                    className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-0.5 transition cursor-pointer"
+                  >
+                    Pick Customer
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={editCustomerName}
@@ -5205,6 +5276,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           if (action.type === 'report') {
             setSelectedReport(action.report);
             setModalSearchQuery('');
+            setReportCustomerFilterId(null);
             setReportFilterTag('all');
             setSelectedMetricDetail(action.metricDetail ?? null);
             setMetricDrillSearch('');
@@ -5214,6 +5286,58 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             setSelectedMetricDetail(action.metric);
             setExpandedMetricTxId(null);
           }
+        }}
+      />
+
+      <SearchableCustomerPickerModal
+        isOpen={reportCustomerPickerMode !== null}
+        onClose={() => setReportCustomerPickerMode(null)}
+        customers={customers}
+        selectedCustomerId={
+          reportCustomerPickerMode === 'filter'
+            ? reportCustomerFilterId || undefined
+            : editCustomerId || undefined
+        }
+        onSelectCustomer={(customer) => {
+          if (reportCustomerPickerMode === 'filter') {
+            setReportCustomerFilterId(customer.id);
+          } else if (reportCustomerPickerMode === 'edit_receipt') {
+            setEditCustomerId(customer.id);
+            setEditCustomerName(customer.name || '');
+          }
+          setReportCustomerPickerMode(null);
+        }}
+        onAddCustomer={onAddCustomer}
+        canAddCustomer={Boolean(onAddCustomer)}
+        title={
+          reportCustomerPickerMode === 'edit_receipt'
+            ? 'Select Invoice Customer'
+            : 'Filter Report by Customer'
+        }
+        extraTopOption={
+          reportCustomerPickerMode === 'filter'
+            ? {
+                id: '__all_customers__',
+                label: 'All Customers',
+                subtitle: 'Show transactions & ledgers for every customer',
+              }
+            : {
+                id: '__walkin_custom__',
+                label: 'Walk-in / Custom Customer',
+                subtitle: 'Use standard Walk-in Customer on this receipt',
+              }
+        }
+        isExtraTopOptionSelected={
+          reportCustomerPickerMode === 'filter' ? !reportCustomerFilterId : false
+        }
+        onSelectExtraTopOption={() => {
+          if (reportCustomerPickerMode === 'filter') {
+            setReportCustomerFilterId(null);
+          } else if (reportCustomerPickerMode === 'edit_receipt') {
+            setEditCustomerId('cust-walkin');
+            setEditCustomerName('Walk-in Customer');
+          }
+          setReportCustomerPickerMode(null);
         }}
       />
     </div>

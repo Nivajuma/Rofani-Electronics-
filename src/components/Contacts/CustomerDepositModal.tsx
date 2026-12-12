@@ -13,11 +13,15 @@ import {
 import { Customer, PaymentMethod, Transaction, User } from '../../types';
 import { MpesaPromptModal } from '../POS/MpesaPromptModal';
 import { useCurrency } from '../../utils/currency';
+import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
 
 interface CustomerDepositModalProps {
   isOpen: boolean;
   onClose: () => void;
   customer: Customer | null;
+  customers?: Customer[];
+  onSelectCustomer?: (customer: Customer) => void;
+  onAddCustomer?: (customer: Customer) => void;
   transactions: Transaction[];
   currentUser: User;
   initialMode?: 'deposit' | 'partial_payment';
@@ -37,6 +41,9 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
   isOpen,
   onClose,
   customer,
+  customers,
+  onSelectCustomer,
+  onAddCustomer,
   transactions,
   currentUser,
   initialMode = 'deposit',
@@ -52,6 +59,7 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [showMpesaPrompt, setShowMpesaPrompt] = useState<boolean>(false);
+  const [showCustomerPicker, setShowCustomerPicker] = useState<boolean>(false);
 
   const unpaidOrPartialInvoices = useMemo(() => {
     if (!customer) return [];
@@ -139,8 +147,19 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
               <h3 className="font-extrabold text-base text-white">
                 Customer Deposit &amp; Partial Payment
               </h3>
-              <p className="text-xs text-slate-400">
-                Customer: <strong className="text-slate-200">{customer.name}</strong>
+              <p className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+                <span>
+                  Customer: <strong className="text-slate-200">{customer.name}</strong>
+                </span>
+                {customers && customers.length > 0 && onSelectCustomer && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomerPicker(true)}
+                    className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-sky-300 cursor-pointer transition"
+                  >
+                    Switch Customer
+                  </button>
+                )}
               </p>
             </div>
           </div>
@@ -426,6 +445,18 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
             setShowMpesaPrompt(false);
           }}
         />
+
+        {customers && onSelectCustomer && (
+          <SearchableCustomerPickerModal
+            isOpen={showCustomerPicker}
+            onClose={() => setShowCustomerPicker(false)}
+            customers={customers}
+            selectedCustomerId={customer.id}
+            onSelectCustomer={(cust) => onSelectCustomer(cust)}
+            onAddCustomer={onAddCustomer}
+            title="Select Customer (Payment-In)"
+          />
+        )}
       </div>
     </div>
   );

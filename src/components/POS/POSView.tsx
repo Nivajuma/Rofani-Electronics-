@@ -92,6 +92,7 @@ import { getSharedAudioContext } from '../../utils/uiFeedback';
 import { findDuplicateProduct, findDuplicateCustomer } from '../../utils/deduplicate';
 import { refreshFirestoreConnection } from '../../lib/firebase';
 import { POSProductListRow, POSProductGridCard } from './POSProductItem';
+import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
 import {
   useTransactionSettings,
   getActiveFirmPrefixes,
@@ -938,6 +939,7 @@ export const POSView: React.FC<POSViewProps> = ({
   const [showAddCustomerModal, setShowAddCustomerModal] = useState<boolean>(() =>
     Boolean(initialSavedDraftRef.current?.showAddCustomerModal)
   );
+  const [showCustomerPickerModal, setShowCustomerPickerModal] = useState<boolean>(false);
   const [showNewSaleConfirmModal, setShowNewSaleConfirmModal] = useState(false);
   const [posNotice, setPosNotice] = useState<{ message: string; type: 'success' | 'warning' | 'info' } | null>(null);
 
@@ -3327,31 +3329,42 @@ export const POSView: React.FC<POSViewProps> = ({
         </div>
       </div>
 
-      {/* Customer Selection Row */}
-      <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          <User className="w-4 h-4 text-slate-400 shrink-0" />
-          <select
-            value={selectedCustomer.id}
-            onChange={(e) => {
-              const cust = customers.find((c) => c.id === e.target.value);
-              if (cust) setSelectedCustomer(cust);
-            }}
-            className="bg-transparent text-slate-200 text-xs font-semibold focus:outline-none w-full truncate cursor-pointer"
-          >
-            {customers.map((c) => (
-              <option key={c.id} value={c.id} className="bg-slate-900 text-slate-200">
-                {c.name} {c.currentBalanceDue > 0 ? `(Debt: ${formatMoney(c.currentBalanceDue)})` : ''}
-              </option>
-            ))}
-          </select>
-        </div>
+      {/* Customer Selection Row (Searchable Dark-Mode Modal Trigger) */}
+      <div className="bg-slate-950 p-2 rounded-xl border border-slate-800 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setShowCustomerPickerModal(true)}
+          className="flex items-center justify-between gap-2 flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-500/60 transition text-left cursor-pointer"
+          title="Search or switch customer"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <User className="w-4 h-4 text-sky-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-slate-100 text-xs font-bold truncate">
+                {selectedCustomer.name}
+              </div>
+              <div className="text-[10px] text-slate-400 font-mono truncate">
+                {selectedCustomer.phone && selectedCustomer.phone !== 'N/A'
+                  ? selectedCustomer.phone
+                  : 'Walk-in / No phone'}
+                {(liveSelectedCustomer?.currentBalanceDue || 0) > 0
+                  ? ` • Debt: ${formatMoney(liveSelectedCustomer.currentBalanceDue)}`
+                  : ''}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 shrink-0 text-[10px] font-bold text-sky-400">
+            <Search className="w-3.5 h-3.5" />
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+          </div>
+        </button>
 
         {hasWorkerPermission(currentUser, 'canViewManageCustomers') && (
           <button
+            type="button"
             onClick={() => setShowAddCustomerModal(true)}
             title="Add New Customer"
-            className="p-1.5 bg-slate-800 hover:bg-slate-700 text-sky-400 rounded-lg transition cursor-pointer"
+            className="p-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-400 rounded-lg transition cursor-pointer shrink-0"
           >
             <UserPlus className="w-4 h-4" />
           </button>
@@ -5602,7 +5615,14 @@ export const POSView: React.FC<POSViewProps> = ({
                 <div className="text-right text-xs space-y-1">
                   <div>
                     <span className="text-slate-400">{t('pos.customer')}: </span>
-                    <span className="font-semibold text-slate-200">{selectedCustomer.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomerPickerModal(true)}
+                      className="font-semibold text-sky-300 hover:text-sky-200 underline decoration-dotted underline-offset-2 cursor-pointer"
+                      title="Tap to change customer"
+                    >
+                      {selectedCustomer.name}
+                    </button>
                   </div>
                   <div>
                     <span className="text-slate-400">{t('pos.salesRep')}: </span>
@@ -6220,6 +6240,18 @@ export const POSView: React.FC<POSViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL 1B: FAST SEARCHABLE CUSTOMER PICKER (1,000+ CUSTOMERS) */}
+      <SearchableCustomerPickerModal
+        isOpen={showCustomerPickerModal}
+        onClose={() => setShowCustomerPickerModal(false)}
+        customers={customers}
+        selectedCustomerId={selectedCustomer.id}
+        onSelectCustomer={(cust) => setSelectedCustomer(cust)}
+        onAddCustomer={onAddCustomer}
+        canAddCustomer={hasWorkerPermission(currentUser, 'canViewManageCustomers')}
+        title="Select Customer (POS Checkout)"
+      />
 
       {/* MODAL 2: ADD NEW CUSTOMER */}
       {showAddCustomerModal && (

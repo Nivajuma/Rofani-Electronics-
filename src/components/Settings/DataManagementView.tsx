@@ -182,6 +182,7 @@ interface DataManagementViewProps {
   onSwitchToBlankPos?: (options?: { alsoClearSalesAndExpenses?: boolean }) => Promise<void> | void;
   onZeroTransactionsAndResetStock?: () => Promise<void> | void;
   openZeroResetSignal?: number;
+  openStorageAnalyzerSignal?: number;
   onOpenShopQrShare?: () => void;
   onPreview9PmSummary?: () => void;
   confirmedBackupEmail?: string;
@@ -290,6 +291,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onSwitchToBlankPos,
   onZeroTransactionsAndResetStock,
   openZeroResetSignal = 0,
+  openStorageAnalyzerSignal = 0,
   onOpenShopQrShare,
   onPreview9PmSummary,
   confirmedBackupEmail = '',
@@ -2464,6 +2466,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         dataSyncSection={canManageShop ? dataSyncSectionContent : undefined}
         dataSyncSectionBadge={`${totalDbRecords} Records`}
         openDataSectionSignal={openDataSectionSignal}
+        openStorageAnalyzerSignal={openStorageAnalyzerSignal}
       />
 
       {/* Confirmation Modal (Owner / Super Admin PIN Protected) */}

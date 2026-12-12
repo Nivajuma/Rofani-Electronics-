@@ -54,12 +54,23 @@ import {
   Upload,
   Calculator,
   Send,
+  Package,
+  Truck,
+  ClipboardList,
+  Tag,
+  UserCheck,
+  Users,
+  ShieldAlert,
+  Sparkles,
+  HardDrive,
+  Smartphone,
 } from 'lucide-react';
 import {
   TabKey,
   hasTabPermission,
   hasWorkerPermission,
   canEditInventory,
+  canManageStaff,
   hasRole,
   isShopOwnerRole,
 } from '../../utils/permissions';
@@ -107,6 +118,7 @@ import {
   VerifyDataModal,
 } from './MenuSafetyUtilitiesModals';
 import { CalculatorConverterSuiteModal } from '../Tools/CalculatorConverterSuiteModal';
+import { StorageAnalyzerTab } from '../Settings/StorageAnalyzerTab';
 
 export interface AppMenuViewProps {
   onSelectTab: (tab: TabKey) => void;
@@ -174,6 +186,16 @@ export interface AppMenuViewProps {
   onEmptyRecycleBin?: () => void;
   onAutoFixReconcileData?: () => Promise<{ fixedProducts: number; fixedSales: number; fixedParties: number }>;
   onCloseFinancialYear?: (closure: ClosedFinancialYear, options: { carryForwardBalances: boolean }) => Promise<void>;
+  // Live badge counts & Storage Analyzer parity with slide-out drawer
+  storesCount?: number;
+  pendingPurchaseOrdersCount?: number;
+  pendingOnlineOrdersCount?: number;
+  creditCustomersCount?: number;
+  auditLogsCount?: number;
+  offersCount?: number;
+  stockAuditsCount?: number;
+  badStockCount?: number;
+  onOpenStorageAnalyzer?: () => void;
 }
 
 type InfoModalType =
@@ -246,6 +268,16 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onEmptyRecycleBin,
   onAutoFixReconcileData,
   onCloseFinancialYear,
+  onSwitchToComputer,
+  storesCount,
+  pendingPurchaseOrdersCount,
+  pendingOnlineOrdersCount,
+  creditCustomersCount,
+  auditLogsCount,
+  offersCount = 0,
+  stockAuditsCount = 0,
+  badStockCount = 0,
+  onOpenStorageAnalyzer,
 }) => {
   const [accordions, setAccordions] = useState<Record<string, boolean>>({
     sale: true,
@@ -273,6 +305,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [showCloseYearModal, setShowCloseYearModal] = useState(false);
   const [showDirectRestoreModal, setShowDirectRestoreModal] = useState(false);
   const [showCalculatorModal, setShowCalculatorModal] = useState(false);
+  const [showStorageAnalyzerModal, setShowStorageAnalyzerModal] = useState(false);
   const [commercialDocMode, setCommercialDocMode] = useState<'quotation' | 'delivery_note' | null>(null);
 
   React.useEffect(() => {
@@ -466,14 +499,37 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const isSuperAdmin = Boolean(isOwnerAccount && isShopOwner);
   const canManageBranches = isShopOwner || (currentUser ? hasRole(currentUser, 'Manager') : false);
   const allowTab = (tab: TabKey) => !currentUser || hasTabPermission(currentUser, tab);
+  const canInventoryRow = allowTab('inventory');
+  const canStocktakeRow = allowTab('stocktake');
+  const canOnlineOrdersRow = allowTab('onlineorders');
   const canSaleSection = allowTab('pos') || allowTab('reports');
   const canPurchaseSection = allowTab('purchasing');
   const canExpensesRow = allowTab('expenses');
   const canOnlineStoreRow = allowTab('onlinestore');
   const canReportsRow = allowTab('reports');
+  const canWorkersLoansRow =
+    allowTab('attendance') || (currentUser ? canManageStaff(currentUser) : false);
+  const canContactsRow = allowTab('contacts');
+  const canAuditLogsRow = allowTab('auditlogs');
+  const canSettingsRow = isShopOwner && allowTab('settings');
+  const canPrintQrLabels =
+    isShopOwner || (currentUser ? hasWorkerPermission(currentUser, 'canGenerateBarcode') : false);
   const hasMyBusinessItems =
-    canSaleSection || canPurchaseSection || canExpensesRow || canOnlineStoreRow || canReportsRow;
+    canSaleSection ||
+    canInventoryRow ||
+    canPurchaseSection ||
+    canStocktakeRow ||
+    canOnlineOrdersRow ||
+    canExpensesRow ||
+    canOnlineStoreRow;
   const canCashBankSection = allowTab('cashmanagement');
+  const hasFinanceStaffSection =
+    canCashBankSection ||
+    canExpensesRow ||
+    canWorkersLoansRow ||
+    canContactsRow ||
+    canReportsRow ||
+    canAuditLogsRow;
   const canUseInventoryTools =
     isShopOwner ||
     (currentUser
@@ -481,7 +537,14 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       : false);
   const canUseContactsMessaging = isShopOwner || allowTab('contacts');
   const hasImportantUtilitiesItems =
-    isShopOwner || canManageBranches || canUseInventoryTools || canUseContactsMessaging;
+    isShopOwner || canManageBranches || canUseInventoryTools || canUseContactsMessaging || canSettingsRow;
+
+  const resolvedPendingPoCount =
+    pendingPurchaseOrdersCount ?? purchaseOrders.filter((p) => p.status === 'Pending').length;
+  const resolvedPendingOrdersCount = pendingOnlineOrdersCount ?? 0;
+  const resolvedCreditCustomersCount =
+    creditCustomersCount ?? customers.filter((c) => (c.currentBalanceDue || 0) > 0).length;
+  const resolvedAuditLogsCount = auditLogsCount ?? 0;
 
   const syncDotClass =
     cloudSyncStatus === 'quota_exceeded'
@@ -495,7 +558,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       : 'bg-emerald-400';
 
   return (
-    <div className="w-full min-h-full flex-1 flex flex-col bg-[#0f172a] text-slate-100 pb-2 font-sans">
+    <div className="w-full min-h-full flex-1 flex flex-col bg-[#0f172a] text-slate-100 pb-28 font-sans">
       {/* 1. Single Compact Top Mobile Header (skipped when PhoneDeviceFrame renders it above) */}
       {!inPhoneFrame && (
         <header className="sticky top-0 z-20 bg-[#0f172a]/95 backdrop-blur-md border-b border-slate-800 py-2 px-3 mb-3 flex items-center justify-between gap-2">
@@ -674,34 +737,63 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           )}
         </section>
 
-        {/* Instant Mobile Make Sale Shortcut */}
-        {allowTab('pos') && (
-          <button
-            type="button"
-            id="btn-menu-make-sale-shortcut"
-            onClick={() => onSelectTab('pos')}
-            className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-[0.99] text-white rounded-2xl px-4 py-3.5 flex items-center justify-between shadow-lg shadow-emerald-950/40 border border-emerald-400/30 transition cursor-pointer"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                <Plus className="w-5 h-5 text-white" />
-              </div>
-              <div className="text-left">
-                <div className="text-sm font-extrabold tracking-tight">Make Sale</div>
-                <div className="text-[11px] text-emerald-100/90 font-medium">
-                  Jump straight to POS checkout &amp; M-Pesa Push
+        {/* Instant Mobile Quick Actions: Make Sale & Print QR Labels side-by-side */}
+        {(allowTab('pos') || canPrintQrLabels) && (
+          <div className={`grid gap-2.5 ${allowTab('pos') && canPrintQrLabels ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            {allowTab('pos') && (
+              <button
+                type="button"
+                id="btn-menu-make-sale-shortcut"
+                onClick={() => onSelectTab('pos')}
+                className="w-full min-h-[60px] bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-[0.99] text-white rounded-2xl px-3 py-3 flex items-center justify-between gap-2 shadow-lg shadow-emerald-950/40 border border-emerald-400/30 transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                    <Plus className="w-4 h-4 text-white" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <div className="text-[13px] font-extrabold tracking-tight leading-tight">Make Sale</div>
+                    <div className="text-[10px] text-emerald-100/90 font-medium leading-tight">
+                      POS &amp; M-Pesa
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
-            <ChevronRight className="w-5 h-5 text-white/90 shrink-0" />
-          </button>
+                <ChevronRight className="w-4 h-4 text-white/90 shrink-0" />
+              </button>
+            )}
+
+            {canPrintQrLabels && (
+              <button
+                type="button"
+                id="btn-menu-print-qr-labels"
+                onClick={() => {
+                  if (onOpenBarcodePrinter) onOpenBarcodePrinter();
+                  else onSelectTab('inventory');
+                }}
+                className="w-full min-h-[60px] bg-[#1e293b] hover:bg-slate-800 active:scale-[0.99] text-slate-100 rounded-2xl px-3 py-3 flex items-center justify-between gap-2 shadow-lg shadow-slate-950/30 border border-sky-500/40 transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
+                    <QrCode className="w-4 h-4 text-sky-400" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <div className="text-[13px] font-extrabold tracking-tight text-white leading-tight">Print QR Labels</div>
+                    <div className="text-[10px] text-sky-300/90 font-medium leading-tight">
+                      Scan &amp; Batch Print
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-sky-400/90 shrink-0" />
+              </button>
+            )}
+          </div>
         )}
 
-        {/* Card 1: My Business */}
+        {/* Card 1: Operations & My Business */}
         {hasMyBusinessItems && (
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 overflow-hidden divide-y divide-slate-700/70">
           <div className="px-4 py-3 text-xs font-bold text-slate-300 tracking-wide">
-            My Business
+            Operations &amp; My Business
           </div>
 
           {/* Sale Accordion */}
@@ -868,6 +960,88 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           </div>
           )}
 
+          {/* Direct Operations Rows (100% Parity with Slide-Out Drawer) */}
+          {canInventoryRow && (
+            <button
+              type="button"
+              id="btn-menu-stock-inventory"
+              onClick={() => onSelectTab('inventory')}
+              className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5">
+                <Package className="w-4 h-4 text-sky-400 shrink-0" strokeWidth={1.75} />
+                <span className="text-[13px] font-semibold text-white">Stock &amp; Inventory</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {lowStockCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-500/90 text-white text-[10px] font-bold font-mono tabular-nums">
+                    {lowStockCount}
+                  </span>
+                )}
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </div>
+            </button>
+          )}
+
+          {canPurchaseSection && (
+            <button
+              type="button"
+              id="btn-menu-purchasing-suppliers"
+              onClick={() => onSelectTab('purchasing')}
+              className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5">
+                <Truck className="w-4 h-4 text-emerald-400 shrink-0" strokeWidth={1.75} />
+                <span className="text-[13px] font-semibold text-white">Purchasing &amp; Suppliers</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {resolvedPendingPoCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold font-mono tabular-nums">
+                    {resolvedPendingPoCount}
+                  </span>
+                )}
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </div>
+            </button>
+          )}
+
+          {canStocktakeRow && (
+            <button
+              type="button"
+              id="btn-menu-physical-audit"
+              onClick={() => onSelectTab('stocktake')}
+              className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5">
+                <ClipboardList className="w-4 h-4 text-sky-300 shrink-0" strokeWidth={1.75} />
+                <span className="text-[13px] font-semibold text-white">Physical Audit</span>
+              </div>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            </button>
+          )}
+
+          {canOnlineOrdersRow && (
+            <button
+              type="button"
+              id="btn-menu-orders-deals"
+              onClick={() => onSelectTab('onlineorders')}
+              className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5">
+                <Tag className="w-4 h-4 text-amber-400 shrink-0" strokeWidth={1.75} />
+                <span className="text-[13px] font-semibold text-white">Orders &amp; Deals</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {resolvedPendingOrdersCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold font-mono tabular-nums">
+                    {resolvedPendingOrdersCount}
+                  </span>
+                )}
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </div>
+            </button>
+          )}
+
           {/* My Online Store */}
           {canOnlineStoreRow && (
           <button
@@ -876,7 +1050,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
           >
             <div className="flex items-center gap-3.5">
-              <Globe className="w-4 h-4 text-slate-300 shrink-0" strokeWidth={1.75} />
+              <Globe className="w-4 h-4 text-sky-400 shrink-0" strokeWidth={1.75} />
               <span className="text-[13px] font-semibold text-white">My Online Store</span>
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -885,15 +1059,17 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         </section>
         )}
 
-        {/* Card 2: Cash & Bank (Collapsible) */}
-        {(canCashBankSection || canReportsRow) && (
+        {/* Card 2: Finance, Staff & Reports (Cash & Bank + Staff & CRM + Audit) */}
+        {hasFinanceStaffSection && (
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 overflow-hidden divide-y divide-slate-700/70">
           <button
             type="button"
             onClick={() => toggleAccordion('cashBank')}
             className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
           >
-            <span className="text-xs font-bold text-slate-300 tracking-wide">Cash &amp; Bank</span>
+            <span className="text-xs font-bold text-slate-300 tracking-wide">
+              Finance, Staff &amp; Cash Bank
+            </span>
             {accordions.cashBank ? (
               <ChevronUp className="w-4 h-4 text-[#38bdf8] shrink-0" />
             ) : (
@@ -905,6 +1081,19 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             <div className="divide-y divide-slate-700/70">
               {canCashBankSection && (
                 <>
+                  <button
+                    type="button"
+                    id="btn-menu-cash-in-out"
+                    onClick={() => onSelectTab('cashmanagement')}
+                    className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <Landmark className="w-4 h-4 text-emerald-400 shrink-0" strokeWidth={1.75} />
+                      <span className="text-[13px] font-semibold text-white">Cash In &amp; Out</span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => onSelectTab('cashinhand')}
@@ -955,6 +1144,58 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 </>
               )}
 
+              {canExpensesRow && (
+                <button
+                  type="button"
+                  id="btn-menu-expenses-shortcut"
+                  onClick={() => onSelectTab('expenses')}
+                  className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <DollarSign className="w-4 h-4 text-amber-400 shrink-0" strokeWidth={1.75} />
+                    <span className="text-[13px] font-semibold text-white">Expenses</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              {canWorkersLoansRow && (
+                <button
+                  type="button"
+                  id="btn-menu-workers-loans"
+                  onClick={() => onSelectTab('attendance')}
+                  className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" strokeWidth={1.75} />
+                    <span className="text-[13px] font-semibold text-white">Workers &amp; Loans</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              {canContactsRow && (
+                <button
+                  type="button"
+                  id="btn-menu-contacts-crm"
+                  onClick={() => onSelectTab('contacts')}
+                  className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <Users className="w-4 h-4 text-sky-400 shrink-0" strokeWidth={1.75} />
+                    <span className="text-[13px] font-semibold text-white">Contacts &amp; CRM</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {resolvedCreditCustomersCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-500/90 text-white text-[10px] font-bold font-mono tabular-nums">
+                        {resolvedCreditCustomersCount}
+                      </span>
+                    )}
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  </div>
+                </button>
+              )}
+
               {canReportsRow && (
                 <button
                   type="button"
@@ -968,17 +1209,134 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                 </button>
               )}
+
+              {canAuditLogsRow && (
+                <button
+                  type="button"
+                  id="btn-menu-audit-trail"
+                  onClick={() => onSelectTab('auditlogs')}
+                  className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <ShieldAlert className="w-4 h-4 text-purple-400 shrink-0" strokeWidth={1.75} />
+                    <span className="text-[13px] font-semibold text-white">Audit Trail</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {resolvedAuditLogsCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300 font-mono tabular-nums">
+                        {resolvedAuditLogsCount}
+                      </span>
+                    )}
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  </div>
+                </button>
+              )}
             </div>
           )}
         </section>
         )}
 
-        {/* Card 3: Important Utilities (Backup/Restore & Data Safety) */}
+        {/* Card 3: Storefront, AI & Growth */}
+        <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 overflow-hidden divide-y divide-slate-700/70">
+          <div className="px-4 py-3 text-xs font-bold text-slate-300 tracking-wide">
+            Storefront, AI &amp; Growth
+          </div>
+
+          <button
+            type="button"
+            id="btn-menu-ai-worker-copilot"
+            onClick={() => {
+              if (onOpenAiAssistant) onOpenAiAssistant();
+              else showToast('AI Worker Co-Pilot is available for store guidance.');
+            }}
+            className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3.5">
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" strokeWidth={1.75} />
+              <span className="text-[13px] font-semibold text-white">AI Worker Co-Pilot</span>
+            </div>
+            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+          </button>
+
+          {isShopOwner && (
+            <button
+              type="button"
+              id="btn-menu-share-menu-hub"
+              onClick={openShareAppModal}
+              className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5">
+                <Share2 className="w-4 h-4 text-sky-400 shrink-0" strokeWidth={1.75} />
+                <span className="text-[13px] font-semibold text-white">Share &amp; Menu Hub</span>
+              </div>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            </button>
+          )}
+        </section>
+
+        {/* Card 4: Data & Store Settings + Important Utilities */}
         {hasImportantUtilitiesItems && (
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 overflow-hidden divide-y divide-slate-700/70">
           <div className="px-4 py-3 text-xs font-bold text-slate-300 tracking-wide">
-            Important Utilities
+            Data &amp; Store Settings &middot; Utilities
           </div>
+
+          {canSettingsRow && (
+            <>
+              <button
+                type="button"
+                id="btn-menu-data-store-settings"
+                onClick={() => onSelectTab('settings')}
+                className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <Database className="w-4 h-4 text-sky-400 shrink-0" strokeWidth={1.75} />
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold text-white truncate">
+                      Data &amp; Store Settings
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      Store Settings, Business Type, Tax &amp; Staff PINs
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                id="btn-menu-store-settings-direct"
+                onClick={() => onSelectTab('settings')}
+                className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5">
+                  <Settings className="w-4 h-4 text-slate-300 shrink-0" strokeWidth={1.75} />
+                  <span className="text-[13px] font-semibold text-white">Store Settings</span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                id="btn-menu-storage-analyzer"
+                onClick={() => setShowStorageAnalyzerModal(true)}
+                className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <HardDrive className="w-4 h-4 text-emerald-400 shrink-0" strokeWidth={1.75} />
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold text-white truncate">
+                      Store Storage Analyzer
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      Inspect cache, IndexedDB &amp; optimize browser storage
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+            </>
+          )}
 
           {isShopOwner && (
           <button
@@ -991,7 +1349,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           >
             <div className="flex items-center gap-3.5">
               <Cloud className="w-4 h-4 text-slate-300 shrink-0" strokeWidth={1.75} />
-              <span className="text-[13px] font-semibold text-white">Sync & Share</span>
+              <span className="text-[13px] font-semibold text-white">Sync &amp; Share</span>
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
@@ -1040,10 +1398,17 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
           >
             <div className="flex items-center gap-3.5">
-              <Building2 className="w-4 h-4 text-slate-300 shrink-0" strokeWidth={1.75} />
-              <span className="text-[13px] font-semibold text-white">Manage Stores / Branches</span>
+              <Building2 className="w-4 h-4 text-indigo-400 shrink-0" strokeWidth={1.75} />
+              <span className="text-[13px] font-semibold text-white">Multi-Store Switch / Branches</span>
             </div>
-            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            <div className="flex items-center gap-2 shrink-0">
+              {typeof storesCount === 'number' && storesCount > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300 font-mono">
+                  {storesCount}
+                </span>
+              )}
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            </div>
           </button>
           )}
 
@@ -1861,12 +2226,29 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           </section>
         )}
 
+        {onSwitchToComputer && (
+          <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 overflow-hidden">
+            <button
+              type="button"
+              id="btn-menu-switch-computer-view"
+              onClick={onSwitchToComputer}
+              className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5">
+                <Smartphone className="w-4 h-4 text-sky-400 shrink-0" strokeWidth={1.75} />
+                <span className="text-[13px] font-semibold text-white">Switch to Computer View</span>
+              </div>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            </button>
+          </section>
+        )}
+
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 px-4 py-3.5 flex items-center justify-between">
           <span className="text-[13px] font-semibold text-slate-200">App Version</span>
           <span className="text-[13px] font-mono tabular-nums font-bold text-[#38bdf8]">{APP_VERSION_TAG}</span>
         </section>
 
-        <div className="pt-2 pb-4 flex flex-col items-center text-center space-y-3">
+        <div className="pt-2 pb-6 flex flex-col items-center text-center space-y-3">
           <button
             type="button"
             onClick={() => setActiveModal('privacy')}
@@ -2476,6 +2858,45 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           onSelectTab('pos');
         }}
       />
+
+      {/* Store Storage Analyzer Modal (Direct from MENU tab) */}
+      {showStorageAnalyzerModal && (
+        <div
+          className="fixed inset-0 z-[140] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pb-24 sm:pb-4"
+          onClick={() => setShowStorageAnalyzerModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Store Storage Analyzer"
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <StorageAnalyzerTab
+              activeStoreId={activeStoreId || storeProfile?.id || 'default'}
+              storeName={displayName}
+              counts={{
+                products: products.length,
+                sales: transactions.length,
+                customers: customers.length,
+                suppliers: suppliers.length,
+                expenses: expenses.length,
+                staff: allUsers.length,
+                offers: offersCount,
+                stockAudits: stockAuditsCount,
+                badStock: badStockCount,
+              }}
+              onClose={() => {
+                setShowStorageAnalyzerModal(false);
+                if (onOpenStorageAnalyzer) {
+                  // Already handled locally; keep callback optional for external telemetry/hooks
+                }
+              }}
+              isSuperAdmin={isSuperAdmin}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -201,6 +201,7 @@ interface SettingsDashboardViewProps {
   dataSyncSection?: React.ReactNode;
   dataSyncSectionBadge?: string;
   openDataSectionSignal?: number;
+  openStorageAnalyzerSignal?: number;
 }
 
 type SettingCategoryKey =
@@ -497,6 +498,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   dataSyncSection,
   dataSyncSectionBadge,
   openDataSectionSignal = 0,
+  openStorageAnalyzerSignal = 0,
 }) => {
   const canEditStoreSettings = isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : false);
   const resolvedSettingsStoreId = (activeStoreId || storeProfile?.id || 'default').trim() || 'default';
@@ -577,6 +579,12 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       setSectionDataOpen(true);
     }
   }, [openDataSectionSignal]);
+
+  useEffect(() => {
+    if (openStorageAnalyzerSignal > 0) {
+      setShowStorageAnalyzerModal(true);
+    }
+  }, [openStorageAnalyzerSignal]);
 
   const activeStoreLocationObj = useMemo(
     () => stores.find((s) => s.id === activeStoreId) || stores[0],

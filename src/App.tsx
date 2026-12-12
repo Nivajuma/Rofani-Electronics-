@@ -57,7 +57,13 @@ import {
   ArrowLeft,
   GitBranch,
   Check,
-  Wallet
+  Wallet,
+  HardDrive,
+  Send,
+  CreditCard,
+  HardDriveDownload,
+  MessageCircle,
+  Calculator
 } from 'lucide-react';
 import {
   Product,
@@ -171,6 +177,7 @@ import { SuperAdminSubscribersModal } from './components/Admin/SuperAdminSubscri
 import { SuggestFeatureModal } from './components/Common/SuggestFeatureModal';
 import { WhatsAppTemplatesModal } from './components/Common/WhatsAppTemplatesModal';
 import { BulkCustomerSmsModal } from './components/Marketing/BulkCustomerSmsModal';
+import { CalculatorConverterSuiteModal } from './components/Tools/CalculatorConverterSuiteModal';
 import { CompanyCustomizationPayload } from './components/Settings/CompanyOnlineStoreSettingsCard';
 import {
   DigitalBusinessCardModal,
@@ -3717,6 +3724,8 @@ export default function App() {
   );
 
   const [openZeroResetSignal, setOpenZeroResetSignal] = useState(0);
+  const [openStorageAnalyzerSignal, setOpenStorageAnalyzerSignal] = useState(0);
+  const [showDrawerCalculatorModal, setShowDrawerCalculatorModal] = useState(false);
   const [showStoreManagerModal, setShowStoreManagerModal] = useState<boolean>(() =>
     safeGetJSON<boolean>('retail_pos_show_store_modal', false, (val) => typeof val === 'boolean')
   );
@@ -13602,6 +13611,7 @@ export default function App() {
           onSwitchToBlankPos={handleSwitchToBlankRofaniPos}
           onZeroTransactionsAndResetStock={handleZeroTransactionsAndResetStock}
           openZeroResetSignal={openZeroResetSignal}
+          openStorageAnalyzerSignal={openStorageAnalyzerSignal}
           onOpenShopQrShare={() => setShowShopQrModal(true)}
           onPreview9PmSummary={() => setShow9PmSummaryModal(true)}
           confirmedBackupEmail={
@@ -13786,6 +13796,18 @@ export default function App() {
           onEmptyRecycleBin={handleEmptyRecycleBin}
           onAutoFixReconcileData={handleAutoFixReconcileData}
           onCloseFinancialYear={handleCloseFinancialYear}
+          storesCount={stores.length}
+          pendingPurchaseOrdersCount={purchaseOrders.filter((p) => p.status === 'Pending').length}
+          pendingOnlineOrdersCount={onlineOrders.filter((o) => o.orderStatus === 'Pending').length}
+          creditCustomersCount={customers.filter((c) => (c.currentBalanceDue || 0) > 0).length}
+          auditLogsCount={auditLogs.length}
+          offersCount={offers.length}
+          stockAuditsCount={stockAudits.length}
+          badStockCount={badStockRecords.length}
+          onOpenStorageAnalyzer={() => {
+            setActiveTab('settings');
+            setOpenStorageAnalyzerSignal((n) => n + 1);
+          }}
         />
       )}
 
@@ -15104,6 +15126,85 @@ export default function App() {
                   )}
 
                   {isShopOwner && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowBulkSmsModal(true);
+                          setIsMobileMenuOpen(false);
+                        }}
+                        title="Bulk Customer SMS & Promo"
+                        className={navRowClass(showBulkSmsModal)}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Send className={`w-4 h-4 shrink-0 ${showBulkSmsModal ? 'text-white' : 'text-sky-400'}`} />
+                          {showSidebarLabels && <span className="truncate whitespace-nowrap">Bulk Customer SMS</span>}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowWhatsAppTemplatesModal(true);
+                          setIsMobileMenuOpen(false);
+                        }}
+                        title="WhatsApp Share Templates"
+                        className={navRowClass(showWhatsAppTemplatesModal)}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <MessageCircle className={`w-4 h-4 shrink-0 ${showWhatsAppTemplatesModal ? 'text-white' : 'text-emerald-400'}`} />
+                          {showSidebarLabels && <span className="truncate whitespace-nowrap">WhatsApp Templates</span>}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowShopQrModal(true);
+                          setIsMobileMenuOpen(false);
+                        }}
+                        title="Shop QR & Share Link"
+                        className={navRowClass(showShopQrModal)}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <QrCode className={`w-4 h-4 shrink-0 ${showShopQrModal ? 'text-white' : 'text-sky-400'}`} />
+                          {showSidebarLabels && <span className="truncate whitespace-nowrap">Shop QR &amp; Share</span>}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowBusinessCardModal(true);
+                          setIsMobileMenuOpen(false);
+                        }}
+                        title="Digital Business Card"
+                        className={navRowClass(showBusinessCardModal)}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <CreditCard className={`w-4 h-4 shrink-0 ${showBusinessCardModal ? 'text-white' : 'text-emerald-400'}`} />
+                          {showSidebarLabels && <span className="truncate whitespace-nowrap">Digital Business Card</span>}
+                        </span>
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDrawerCalculatorModal(true);
+                      setIsMobileMenuOpen(false);
+                    }}
+                    title="Calculator & Tools"
+                    className={navRowClass(showDrawerCalculatorModal)}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Calculator className={`w-4 h-4 shrink-0 ${showDrawerCalculatorModal ? 'text-white' : 'text-sky-400'}`} />
+                      {showSidebarLabels && <span className="truncate whitespace-nowrap">Calculator &amp; Tools</span>}
+                    </span>
+                  </button>
+
+                  {isShopOwner && (
                     <button
                       type="button"
                       id="btn-sidebar-suggest-feature"
@@ -15128,20 +15229,131 @@ export default function App() {
                 {showSidebarLabels && <div className={sectionHeaderClass}>SYSTEM &amp; ACCOUNT</div>}
                 <div className="space-y-0.5">
                   {canSettingsTab && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTab('settings');
-                        setIsMobileMenuOpen(false);
-                      }}
-                      title={t('sidebar.dataSettings')}
-                      className={navRowClass(activeTab === 'settings')}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Database className={`w-4 h-4 shrink-0 ${activeTab === 'settings' ? 'text-white' : 'text-slate-400'}`} />
-                        {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.dataSettings')}</span>}
-                      </span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('settings');
+                          setIsMobileMenuOpen(false);
+                        }}
+                        title={t('sidebar.dataSettings')}
+                        className={navRowClass(activeTab === 'settings')}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Database className={`w-4 h-4 shrink-0 ${activeTab === 'settings' ? 'text-white' : 'text-slate-400'}`} />
+                          {showSidebarLabels && <span className="truncate whitespace-nowrap">{t('sidebar.dataSettings')}</span>}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('settings');
+                          setOpenStorageAnalyzerSignal((n) => n + 1);
+                          setIsMobileMenuOpen(false);
+                        }}
+                        title="Store Storage Analyzer"
+                        className={navRowClass(false)}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <HardDrive className="w-4 h-4 shrink-0 text-emerald-400" />
+                          {showSidebarLabels && <span className="truncate whitespace-nowrap">Store Storage Analyzer</span>}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            const payload = buildCompleteStoreBackupPayload({
+                              storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
+                              accountEmail: firebaseUser?.email || storeProfile?.ownerEmail || cachedCloudSession?.email || '',
+                              storeName: displayedStoreName,
+                              products,
+                              categories,
+                              transactions,
+                              customers,
+                              suppliers,
+                              expenses,
+                              attendanceRecords,
+                              allUsers,
+                              stores,
+                              purchaseOrders,
+                              purchaseReturns,
+                              cashTransactions,
+                              bankAccounts,
+                              onlineOrders,
+                              offers,
+                              stockAudits,
+                              badStockRecords,
+                              workerLoans,
+                              financingFacilities,
+                            });
+                            const fileName = getStoreBackupFileName(displayedStoreName);
+                            triggerBrowserDownload(JSON.stringify(payload, null, 2), fileName);
+                            recordLastBackupMeta({
+                              timestamp: new Date().toISOString(),
+                              method: 'local_download',
+                              fileName,
+                              productsCount: products.length,
+                              categoriesCount: categories.length,
+                              salesCount: transactions.length,
+                              customersCount: customers.length,
+                              storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
+                              storeName: displayedStoreName,
+                            });
+                            setBackupBanner({
+                              message: `Saved ${fileName} backup to your device.`,
+                              type: 'success',
+                            });
+                          } catch (err) {
+                            setBackupBanner({
+                              message: err instanceof Error ? err.message : 'Failed to create device backup.',
+                              type: 'error',
+                            });
+                          }
+                          setIsMobileMenuOpen(false);
+                        }}
+                        title="Backup to Phone (.JSON)"
+                        className={navRowClass(false)}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <HardDriveDownload className="w-4 h-4 shrink-0 text-emerald-400" />
+                          {showSidebarLabels && <span className="truncate whitespace-nowrap">Backup to Phone (.JSON)</span>}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDailyEmailBackupModal(true);
+                          setIsMobileMenuOpen(false);
+                        }}
+                        title="Backup to Email"
+                        className={navRowClass(showDailyEmailBackupModal)}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Mail className={`w-4 h-4 shrink-0 ${showDailyEmailBackupModal ? 'text-white' : 'text-sky-400'}`} />
+                          {showSidebarLabels && <span className="truncate whitespace-nowrap">Backup to Email</span>}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('settings');
+                          setOpenZeroResetSignal((n) => n + 1);
+                          setIsMobileMenuOpen(false);
+                        }}
+                        title="Zero Transactions & Reset Stock (0)"
+                        className={navRowClass(false)}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <RotateCcw className="w-4 h-4 shrink-0 text-rose-400" />
+                          {showSidebarLabels && <span className="truncate whitespace-nowrap">Zero Sales &amp; Stock</span>}
+                        </span>
+                      </button>
+                    </>
                   )}
 
                   {isShopOwner && (
@@ -16854,6 +17066,15 @@ export default function App() {
         storeName={displayedStoreName}
         customers={customers}
         transactions={transactions}
+      />
+
+      <CalculatorConverterSuiteModal
+        isOpen={showDrawerCalculatorModal}
+        onClose={() => setShowDrawerCalculatorModal(false)}
+        onUseInPos={() => {
+          setShowDrawerCalculatorModal(false);
+          setActiveTab('pos');
+        }}
       />
 
       {/* Automatic Camera Authorization on App Launch */}

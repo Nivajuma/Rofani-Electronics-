@@ -81,6 +81,7 @@ import { SupplierPaymentHistoryModal } from './SupplierPaymentHistoryModal';
 import { ContactsImportExportModal } from './ContactsImportExportModal';
 import { PhonebookImportModal } from './PhonebookImportModal';
 import { CustomerPromotionGeneratorModal } from '../Marketing/CustomerPromotionGeneratorModal';
+import { BulkCustomerSmsModal, BulkSmsAudienceFilter } from '../Marketing/BulkCustomerSmsModal';
 import { WhatsAppMarketingSection } from './WhatsAppMarketingSection';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { OfferDeal } from '../../types';
@@ -96,6 +97,7 @@ interface CustomersSuppliersViewProps {
   customerDeposits?: CustomerDepositRecord[];
   customerComplaints?: CustomerComplaint[];
   customerReturns?: CustomerReturnRecord[];
+  storeId?: string;
   storeName?: string;
   storeKraPin?: string;
   onSaveCustomer: (customer: Customer) => void;
@@ -161,6 +163,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   customerDeposits = [],
   customerComplaints = [],
   customerReturns = [],
+  storeId = 'default',
   storeName,
   storeKraPin,
   onSaveCustomer,
@@ -337,6 +340,9 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   const [isPhonebookModalOpen, setIsPhonebookModalOpen] = useState(false);
   const [isPromoGeneratorOpen, setIsPromoGeneratorOpen] = useState(false);
   const [selectedPromoCustomer, setSelectedPromoCustomer] = useState<Customer | null>(null);
+  const [isBulkSmsOpen, setIsBulkSmsOpen] = useState(false);
+  const [bulkSmsPreselectedIds, setBulkSmsPreselectedIds] = useState<string[] | undefined>(undefined);
+  const [bulkSmsInitialFilter, setBulkSmsInitialFilter] = useState<BulkSmsAudienceFilter>('all');
 
   // Customer contactsList and Delete Confirmation States
   const [selectedCustomerForContactsList, setSelectedCustomerForContactsList] = useState<Customer | null>(null);
@@ -566,6 +572,12 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
     if (selectedCustomerIds.size === 0) return;
     setPreselectedMarketingIds(Array.from(selectedCustomerIds));
     setActiveTab('whatsapp');
+  };
+
+  const handleLaunchBulkSms = (preselectedIds?: string[], filter: BulkSmsAudienceFilter = 'all') => {
+    setBulkSmsPreselectedIds(preselectedIds && preselectedIds.length > 0 ? preselectedIds : undefined);
+    setBulkSmsInitialFilter(filter);
+    setIsBulkSmsOpen(true);
   };
 
   const handleExportSelectedCSV = () =>
@@ -1117,6 +1129,22 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
             {activeTab === 'customers' && (
               <>
                 <button
+                  id="btn-bulk-customer-sms"
+                  type="button"
+                  onClick={() =>
+                    handleLaunchBulkSms(
+                      undefined,
+                      customerFilter === 'debt' ? 'credit' : 'all'
+                    )
+                  }
+                  className="px-3.5 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-2xl text-xs font-bold transition flex items-center gap-1.5 shadow-md shadow-sky-600/20 active:scale-95 cursor-pointer"
+                  title="Send Bulk Customer SMS & Promo Messages via Phone Queue or Bulk SMS Gateway"
+                >
+                  <MessageSquare className="w-4 h-4 text-white" />
+                  <span>Bulk SMS &amp; Promo</span>
+                </button>
+
+                <button
                   id="btn-whatsapp-marketing-shortcut"
                   onClick={() => setActiveTab('whatsapp')}
                   className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl text-xs font-bold transition flex items-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 cursor-pointer"
@@ -1394,6 +1422,16 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                 <span>Select All Filtered ({totalFilteredCustomers.toLocaleString()})</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => handleLaunchBulkSms(Array.from(selectedCustomerIds), 'manual')}
+              className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-md shadow-sky-600/30 active:scale-95 cursor-pointer"
+              title="Open Bulk Customer SMS with selected customers"
+            >
+              <MessageSquare className="w-4 h-4 text-white" />
+              <span>Bulk SMS ({selectedCustomerIds.size.toLocaleString()})</span>
+            </button>
 
             <button
               type="button"
@@ -2770,6 +2808,18 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
         products={products}
         initialCustomer={selectedPromoCustomer}
         currentUser={currentUser}
+      />
+
+      {/* MODAL: BULK CUSTOMER SMS & PROMO MESSAGING */}
+      <BulkCustomerSmsModal
+        isOpen={isBulkSmsOpen}
+        onClose={() => setIsBulkSmsOpen(false)}
+        storeId={storeId || 'default'}
+        storeName={storeName || 'Our Shop'}
+        customers={customers}
+        transactions={transactions}
+        initialSelectedCustomerIds={bulkSmsPreselectedIds}
+        initialFilter={bulkSmsInitialFilter}
       />
 
       {/* MODAL: DELETE CUSTOMER CONFIRMATION */}

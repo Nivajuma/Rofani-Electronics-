@@ -6,6 +6,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import dotenv from 'dotenv';
 import backupEmailHandler from './api/backup/email';
 import dailyBackupCronHandler from './api/cron/daily-backup';
+import bulkSmsHandler from './api/sms/bulk';
 
 dotenv.config();
 
@@ -1833,6 +1834,9 @@ Generate high-converting, realistic copy in JSON format with these exact keys:
 
   // Endpoint: Scheduled Daily Backup Cron
   app.all('/api/cron/daily-backup', (req, res) => dailyBackupCronHandler(req, res));
+
+  // Endpoint: Bulk Customer SMS Gateway (Africa's Talking / Advanta)
+  app.all('/api/sms/bulk', (req, res) => bulkSmsHandler(req, res));
 
   // Health check endpoint
   app.get('/api/health', (req, res) => {

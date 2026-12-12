@@ -559,6 +559,8 @@ function isOffloadableCollectionFullKey(fullKey: string): boolean {
     lower.includes('audit_logs') ||
     lower.includes('sensitive_action_logs') ||
     lower.includes('ai_messages') ||
+    lower.includes('promotions_history') ||
+    lower.includes('email_dispatch_logs') ||
     lower.includes('deleted_products')
   );
 }
@@ -732,7 +734,11 @@ export function safeSetJSON(key: string, value: any): boolean {
       saveAllProductImagesToIndexedDB(value);
     } catch {}
     toStore = stripLargeMediaFromProducts(value);
-  } else if (key === 'retail_pos_inv_editing_product' && value && typeof value === 'object') {
+  } else if (
+    (key === 'retail_pos_inv_editing_product' || key === 'retail_pos_history_product') &&
+    value &&
+    typeof value === 'object'
+  ) {
     if (typeof value.imageUrl === 'string' && (value.imageUrl.startsWith('data:') || value.imageUrl.length > 200)) {
       toStore = { ...value, imageUrl: '' };
     }
@@ -766,6 +772,8 @@ export function safeSetJSON(key: string, value: any): boolean {
       retail_pos_ai_messages: 50,
       retail_pos_pos_payment_entries: 20,
       retail_pos_pending_sync_queue: 100,
+      rofani_ai_promotions_history: 25,
+      rofani_email_dispatch_logs: 50,
     };
     if (transientLogLimits[key] && toStore.length > transientLogLimits[key]) {
       toStore = toStore.slice(0, transientLogLimits[key]);

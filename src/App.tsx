@@ -170,6 +170,7 @@ import { SubscriptionPlansModal } from './components/Subscription/SubscriptionPl
 import { SuperAdminSubscribersModal } from './components/Admin/SuperAdminSubscribersModal';
 import { SuggestFeatureModal } from './components/Common/SuggestFeatureModal';
 import { WhatsAppTemplatesModal } from './components/Common/WhatsAppTemplatesModal';
+import { BulkCustomerSmsModal } from './components/Marketing/BulkCustomerSmsModal';
 import { CompanyCustomizationPayload } from './components/Settings/CompanyOnlineStoreSettingsCard';
 import {
   DigitalBusinessCardModal,
@@ -2379,6 +2380,7 @@ export default function App() {
   const [showCategoryManagerModal, setShowCategoryManagerModal] = useState<boolean>(false);
   const [showExpenseCategoryManagerModal, setShowExpenseCategoryManagerModal] = useState<boolean>(false);
   const [showWhatsAppTemplatesModal, setShowWhatsAppTemplatesModal] = useState<boolean>(false);
+  const [showBulkSmsModal, setShowBulkSmsModal] = useState<boolean>(false);
   const [soundEffectsEnabled, setSoundEffectsEnabled] = useState<boolean>(() => isSoundEnabled());
 
   useEffect(() => {
@@ -13211,6 +13213,7 @@ export default function App() {
           customerDeposits={customerDeposits}
           customerComplaints={customerComplaints}
           customerReturns={customerReturns}
+          storeId={effectiveCloudStoreId || getActiveTenantStoreId()}
           storeName={displayedStoreName}
           storeKraPin={storeProfile?.kraPin}
           onSaveCustomer={handleSaveCustomer}
@@ -13709,6 +13712,7 @@ export default function App() {
             setOpenZeroResetSignal((n) => n + 1);
           }}
           onOpenWhatsAppTemplates={() => setShowWhatsAppTemplatesModal(true)}
+          onOpenBulkSms={() => setShowBulkSmsModal(true)}
           onOpenStockAlerts={() => setShowStockAlertModal(true)}
           onOpenAiAssistant={() => setShowAiAssistantModal(true)}
           onOpenBarcodePrinter={() => setShowPrintBarcodesModal(true)}
@@ -16838,6 +16842,15 @@ export default function App() {
         expenses={expenses}
         customers={customers}
         products={products}
+      />
+
+      <BulkCustomerSmsModal
+        isOpen={showBulkSmsModal}
+        onClose={() => setShowBulkSmsModal(false)}
+        storeId={effectiveCloudStoreId || getActiveTenantStoreId()}
+        storeName={displayedStoreName}
+        customers={customers}
+        transactions={transactions}
       />
 
       {/* Automatic Camera Authorization on App Launch */}

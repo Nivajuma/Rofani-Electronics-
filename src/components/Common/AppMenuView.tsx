@@ -53,6 +53,7 @@ import {
   Trash2,
   Upload,
   Calculator,
+  Send,
 } from 'lucide-react';
 import {
   TabKey,
@@ -119,6 +120,7 @@ export interface AppMenuViewProps {
   onRestoreBackupPayload?: (payload: any, options?: { mode?: 'merge' | 'replace' }) => void;
   onOpenZeroTransactionsReset?: () => void;
   onOpenWhatsAppTemplates?: () => void;
+  onOpenBulkSms?: () => void;
   onOpenStockAlerts?: () => void;
   onOpenAiAssistant?: () => void;
   onOpenBarcodePrinter?: () => void;
@@ -192,6 +194,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onRestoreBackupPayload,
   onOpenZeroTransactionsReset,
   onOpenWhatsAppTemplates,
+  onOpenBulkSms,
   onOpenStockAlerts,
   onOpenAiAssistant,
   onOpenBarcodePrinter,
@@ -474,7 +477,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     (currentUser
       ? canEditInventory(currentUser) || hasWorkerPermission(currentUser, 'canGenerateBarcode')
       : false);
-  const hasImportantUtilitiesItems = isShopOwner || canManageBranches || canUseInventoryTools;
+  const canUseContactsMessaging = isShopOwner || allowTab('contacts');
+  const hasImportantUtilitiesItems =
+    isShopOwner || canManageBranches || canUseInventoryTools || canUseContactsMessaging;
 
   const syncDotClass =
     cloudSyncStatus === 'quota_exceeded'
@@ -1205,7 +1210,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           )}
 
           {/* Utilities Accordion */}
-          {canUseInventoryTools && (
+          {(canUseInventoryTools || canUseContactsMessaging) && (
           <div>
             <button
               type="button"
@@ -1346,6 +1351,29 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   >
                     <span className="font-medium">Bulk Price Update</span>
                     <ChevronRight className="w-4 h-4 text-slate-500" />
+                  </button>
+                )}
+
+                {canUseContactsMessaging && (
+                  <button
+                    type="button"
+                    id="btn-menu-bulk-customer-sms"
+                    onClick={() => {
+                      if (onOpenBulkSms) onOpenBulkSms();
+                      else onSelectTab('contacts');
+                    }}
+                    className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-sky-300 hover:text-sky-200 transition cursor-pointer"
+                  >
+                    <span className="font-semibold flex items-center gap-2">
+                      <Send className="w-3.5 h-3.5 text-sky-400" />
+                      Bulk Customer SMS &amp; Promo
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-bold text-sky-300">
+                        SMS / WA
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                    </div>
                   </button>
                 )}
 
@@ -1600,10 +1628,16 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSelectTab('contacts')}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                  onClick={() => {
+                    if (onOpenBulkSms) onOpenBulkSms();
+                    else onSelectTab('contacts');
+                  }}
+                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-sky-300 hover:text-sky-200 transition cursor-pointer"
                 >
-                  <span className="font-medium">Promo Messages</span>
+                  <span className="font-semibold flex items-center gap-2">
+                    <Send className="w-3.5 h-3.5 text-sky-400" />
+                    Bulk Customer SMS &amp; Promo
+                  </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
                 <button

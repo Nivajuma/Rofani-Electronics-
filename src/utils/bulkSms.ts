@@ -115,6 +115,7 @@ export function interpolateSmsTemplate(
     shopName?: string;
     balanceDue?: number;
     currency?: string;
+    dueDate?: string;
   }
 ): string {
   const firstName = (vars.customerName || 'Valued Customer').trim() || 'Valued Customer';
@@ -122,11 +123,13 @@ export function interpolateSmsTemplate(
   const currency = vars.currency || getActiveStoreCurrency();
   const bal = Math.max(0, Number(vars.balanceDue || 0));
   const formattedBalance = `${currency} ${bal.toLocaleString()}`;
+  const formattedDueDate = (vars.dueDate || '').trim() || 'as soon as possible';
 
   return (template || '')
     .replace(/\{customer_name\}/gi, firstName)
     .replace(/\{shop_name\}/gi, shopName)
-    .replace(/\{balance_due\}/gi, formattedBalance);
+    .replace(/\{balance_due\}/gi, formattedBalance)
+    .replace(/\{due_date\}/gi, formattedDueDate);
 }
 
 export function calculateSmsSegments(text: string): {
@@ -192,7 +195,7 @@ export const BULK_SMS_TEMPLATES: BulkSmsTemplateItem[] = [
     label: 'Payment / Balance Reminder',
     badge: 'Credit Due',
     suggestedAudience: 'credit',
-    body: 'Hello {customer_name}, friendly reminder from {shop_name} regarding your pending balance of {balance_due}. Thank you for your continued business!',
+    body: 'Hello {customer_name}, friendly reminder from {shop_name} regarding your pending balance of {balance_due}, due on {due_date}. Thank you for your continued business!',
   },
   {
     id: 'holiday_greeting',

@@ -971,7 +971,21 @@ export default function App() {
     subView?: 'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints';
     customerFilter?: 'all' | 'debt' | 'clear';
     supplierFilter?: 'all' | 'payable' | 'clear';
+    openCustomerId?: string;
+    openCustomerName?: string;
   } | null>(null);
+
+  const handleOpenCustomerProfile = (customerId?: string, customerName?: string) => {
+    setContactsNavIntent({
+      nonce: Date.now(),
+      tab: 'customers',
+      subView: 'directory',
+      customerFilter: 'all',
+      openCustomerId: customerId,
+      openCustomerName: customerName,
+    });
+    setActiveTab('contacts');
+  };
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -12342,6 +12356,7 @@ export default function App() {
   const handleUpdateTransaction = (updatedTx: Transaction, updatedProducts: Product[]) => {
     const nowIso = new Date().toISOString();
     const persistedTx: Transaction = { ...updatedTx, editedAt: nowIso, updatedAt: nowIso };
+    const previousTx = transactions.find((t) => t.id === updatedTx.id);
     setTransactions((prev) => {
       const next = prev.map((t) =>
         t.id === updatedTx.id ? persistedTx : t
@@ -12351,6 +12366,41 @@ export default function App() {
       return next;
     });
     setProducts(updatedProducts);
+
+    // Keep customer's credit balance & creditDueDate synchronized if edited
+    const targetCustomerId = persistedTx.customerId || previousTx?.customerId;
+    if (
+      targetCustomerId &&
+      targetCustomerId !== 'cust-1' &&
+      targetCustomerId !== 'cust-walkin' &&
+      previousTx &&
+      (previousTx.balanceDue !== persistedTx.balanceDue || previousTx.dueDate !== persistedTx.dueDate || previousTx.dueTime !== persistedTx.dueTime)
+    ) {
+      const balanceDelta = (Number(persistedTx.balanceDue) || 0) - (Number(previousTx.balanceDue) || 0);
+      setCustomers((prevCusts) => {
+        const nextCusts = prevCusts.map((c) => {
+          if (c.id !== targetCustomerId) return c;
+          const nextBal = Math.max(0, (Number(c.currentBalanceDue) || 0) + balanceDelta);
+          const nextCust: Customer = {
+            ...c,
+            currentBalanceDue: nextBal,
+            ...(persistedTx.dueDate && persistedTx.balanceDue > 0
+              ? {
+                  creditDueDate: persistedTx.dueDate,
+                  ...(persistedTx.dueTime ? { creditDueTime: persistedTx.dueTime } : {}),
+                }
+              : {}),
+          };
+          if (isCloudAuthReady && (effectiveCloudStoreId || (isOwnerAccount && firebaseUser?.uid))) {
+            saveCustomerToCloud(nextCust).catch(() => {});
+          }
+          return nextCust;
+        });
+        safeSetJSON('retail_pos_customers', nextCusts);
+        return nextCusts;
+      });
+    }
+
     if (isCloudAuthReady && (effectiveCloudStoreId || (isOwnerAccount && firebaseUser?.uid))) {
       saveTransactionToCloud(persistedTx).catch(() =>
         addPendingSyncItem({
@@ -13071,6 +13121,7 @@ export default function App() {
           cashTransactions={cashTransactions}
           customerReturns={customerReturns}
           bankAccounts={bankAccounts}
+          onOpenCustomerProfile={handleOpenCustomerProfile}
           onSummaryCardDrillDown={(cardKey) => {
             const nonce = Date.now();
             if (cardKey === 'cashInHand') {
@@ -13423,6 +13474,7 @@ export default function App() {
           }}
           onOpenCashInHand={() => setActiveTab('cashinhand')}
           onAddCustomer={handleAddCustomer}
+          onOpenCustomerProfile={handleOpenCustomerProfile}
         />
       )}
 

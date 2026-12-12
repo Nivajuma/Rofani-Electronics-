@@ -119,6 +119,10 @@ import {
   getTransactionLocalDateKey,
   parseLocalYmd,
 } from '../../utils/dateHelpers';
+import {
+  addDaysYmd,
+  getDueDateStatus,
+} from '../../utils/creditDueDate';
 
 const SEARCH_RESULT_PAGE_SIZE = 25;
 const ACTIVE_SALE_DRAFT_KEY = 'retail_pos_active_sale_draft';
@@ -196,6 +200,7 @@ interface ActiveSaleDraft {
   paymentDiscountAmount?: number;
   linkedInvoiceRef?: string;
   dueDateInput?: string;
+  dueTimeInput?: string;
   paymentTermsInput?: string;
   transportMode?: string;
   transportDriverName?: string;
@@ -252,6 +257,7 @@ interface POSViewProps {
   cashTransactions?: CashTransaction[];
   customerReturns?: CustomerReturnRecord[];
   bankAccounts?: BankAccount[];
+  onOpenCustomerProfile?: (customerId?: string, customerName?: string) => void;
   onSummaryCardDrillDown?: (cardKey: import('./HomepageSummaryStrip').HomepageSummaryCardKey) => void;
 }
 
@@ -295,6 +301,7 @@ export const POSView: React.FC<POSViewProps> = ({
   cashTransactions = [],
   customerReturns = [],
   bankAccounts = [],
+  onOpenCustomerProfile,
   onSummaryCardDrillDown,
 }) => {
   const { dir, t } = useI18n();
@@ -838,6 +845,18 @@ export const POSView: React.FC<POSViewProps> = ({
   const [belowCostPinError, setBelowCostPinError] = useState('');
   const [pendingBelowCostPayments, setPendingBelowCostPayments] = useState<PaymentBreakdown[] | undefined>(undefined);
 
+  // Guard state for Credit Customer Required (blocking anonymous Walk-in credit sales)
+  const [creditCustName, setCreditCustName] = useState('');
+  const [creditCustPhone, setCreditCustPhone] = useState('');
+  const [creditCustLocation, setCreditCustLocation] = useState('');
+  const [creditCustError, setCreditCustError] = useState('');
+  const creditCustomerSectionRef = useRef<HTMLDivElement | null>(null);
+
+  // Guard state for KSh 0 selling price confirmation before completing sale
+  const [showZeroPriceWarningModal, setShowZeroPriceWarningModal] = useState(false);
+  const [pendingZeroPricePayments, setPendingZeroPricePayments] = useState<PaymentBreakdown[] | undefined>(undefined);
+  const [zeroPriceDraftInputs, setZeroPriceDraftInputs] = useState<Record<string, string>>({});
+
   // Sales Representative Attributed to this Sale (defaults to current logged-in user)
   const [selectedSalesRepId, setSelectedSalesRepId] = useState<string>(
     () => initialSavedDraftRef.current?.selectedSalesRepId || currentUser.id
@@ -993,9 +1012,18 @@ export const POSView: React.FC<POSViewProps> = ({
   const [dueDateInput, setDueDateInput] = useState<string>(
     () => initialSavedDraftRef.current?.dueDateInput ?? ''
   );
-  const [paymentTermsInput, setPaymentTermsInput] = useState<string>(
-    () => initialSavedDraftRef.current?.paymentTermsInput ?? (txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days')
+  const [dueTimeInput, setDueTimeInput] = useState<string>(
+    () => initialSavedDraftRef.current?.dueTimeInput ?? ''
   );
+  const dueDateInputRef = useRef<HTMLInputElement>(null);
+  const dueTimeInputRef = useRef<HTMLInputElement>(null);
+  const [paymentTermsInput, setPaymentTermsInput] = useState<string>(
+    () => initialSavedDraftRef.current?.paymentTermsInput ?? (txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 14 Days')
+  );
+  const getDefaultCreditDueDays = (): number => {
+    const configured = Number(txSettings.dueDatesPaymentTerms.defaultDueDays);
+    return Number.isFinite(configured) && configured > 0 ? configured : 14;
+  };
   const [transportMode, setTransportMode] = useState<string>(
     () => initialSavedDraftRef.current?.transportMode ?? (txSettings.transportationDetails.defaultMode || 'Boda Boda')
   );
@@ -1042,12 +1070,10 @@ export const POSView: React.FC<POSViewProps> = ({
 
     if (isInitialRun || txChanged) {
       setPaymentTermsInput((prev) =>
-        isInitialRun && prev ? prev : (txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days')
+        isInitialRun && prev ? prev : (txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 14 Days')
       );
       if (txSettings.dueDatesPaymentTerms.enabled && txSettings.dueDatesPaymentTerms.defaultDueDays > 0 && !dueDateInput) {
-        const d = new Date();
-        d.setDate(d.getDate() + txSettings.dueDatesPaymentTerms.defaultDueDays);
-        setDueDateInput(d.toISOString().slice(0, 10));
+        setDueDateInput(addDaysYmd(txSettings.dueDatesPaymentTerms.defaultDueDays));
       }
       setTransportMode((prev) =>
         isInitialRun && prev ? prev : (txSettings.transportationDetails.defaultMode || 'Boda Boda')
@@ -1339,13 +1365,11 @@ export const POSView: React.FC<POSViewProps> = ({
       ? (txSettings.additionalCharges.defaultAmount || 0)
       : 0;
     const defaultAddLabel = txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee';
-    const defaultTerms = txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days';
+    const defaultTerms = txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 14 Days';
     const defaultTransport = txSettings.transportationDetails.defaultMode || 'Boda Boda';
     let defaultDue = '';
     if (txSettings.dueDatesPaymentTerms.enabled && txSettings.dueDatesPaymentTerms.defaultDueDays > 0) {
-      const d = new Date();
-      d.setDate(d.getDate() + txSettings.dueDatesPaymentTerms.defaultDueDays);
-      defaultDue = d.toISOString().slice(0, 10);
+      defaultDue = addDaysYmd(txSettings.dueDatesPaymentTerms.defaultDueDays);
     }
 
     setCart([]);
@@ -1363,6 +1387,13 @@ export const POSView: React.FC<POSViewProps> = ({
       setDiscountAuthorizedBy(null);
     }
     setBelowCostOverrideAuthorizedBy(null);
+    setCreditCustName('');
+    setCreditCustPhone('');
+    setCreditCustLocation('');
+    setCreditCustError('');
+    setShowZeroPriceWarningModal(false);
+    setPendingZeroPricePayments(undefined);
+    setZeroPriceDraftInputs({});
     setSearchTerm('');
     setDebouncedSearchTerm('');
     setIsSearchFocused(false);
@@ -1393,6 +1424,7 @@ export const POSView: React.FC<POSViewProps> = ({
     setPaymentDiscountAmount(0);
     setLinkedInvoiceRef('');
     setDueDateInput(defaultDue);
+    setDueTimeInput('');
     setPaymentTermsInput(defaultTerms);
     setTransportMode(defaultTransport);
     setTransportDriverName('');
@@ -1588,6 +1620,7 @@ export const POSView: React.FC<POSViewProps> = ({
     paymentDiscountAmount,
     linkedInvoiceRef,
     dueDateInput,
+    dueTimeInput,
     paymentTermsInput,
     transportMode,
     transportDriverName,
@@ -1605,7 +1638,7 @@ export const POSView: React.FC<POSViewProps> = ({
       ? (txSettings.additionalCharges.defaultAmount || 0)
       : 0;
     const defaultAdditionalLbl = txSettings.additionalCharges.defaultLabel || 'Delivery / Packaging Fee';
-    const defaultTerms = txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days';
+    const defaultTerms = txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 14 Days';
     const defaultTransport = txSettings.transportationDetails.defaultMode || 'Boda Boda';
     const hasCustomFields = Boolean(
       draft.additionalFieldsValues &&
@@ -1652,6 +1685,7 @@ export const POSView: React.FC<POSViewProps> = ({
         Boolean(draft.linkedInvoiceRef?.trim()) ||
         Boolean(draft.transportDriverName?.trim() || draft.transportVehicleRef?.trim()) ||
         (typeof draft.transportMode === 'string' && draft.transportMode !== defaultTransport) ||
+        Boolean(draft.dueTimeInput?.trim()) ||
         (typeof draft.paymentTermsInput === 'string' && draft.paymentTermsInput !== defaultTerms) ||
         (typeof draft.additionalChargeLabel === 'string' && draft.additionalChargeLabel !== defaultAdditionalLbl) ||
         (typeof draft.additionalChargeAmount === 'number' && draft.additionalChargeAmount !== defaultAdditionalAmt) ||
@@ -1729,8 +1763,9 @@ export const POSView: React.FC<POSViewProps> = ({
       setPaymentDiscountAmount(saved.paymentDiscountAmount ?? 0);
       setLinkedInvoiceRef(saved.linkedInvoiceRef ?? '');
       setDueDateInput(saved.dueDateInput ?? '');
+      setDueTimeInput(saved.dueTimeInput ?? '');
       setPaymentTermsInput(
-        saved.paymentTermsInput ?? (txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days')
+        saved.paymentTermsInput ?? (txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 14 Days')
       );
       setTransportMode(
         saved.transportMode ?? (txSettings.transportationDetails.defaultMode || 'Boda Boda')
@@ -1790,7 +1825,8 @@ export const POSView: React.FC<POSViewProps> = ({
       setPaymentDiscountAmount(0);
       setLinkedInvoiceRef('');
       setDueDateInput('');
-      setPaymentTermsInput(txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 15 Days');
+      setDueTimeInput('');
+      setPaymentTermsInput(txSettings.dueDatesPaymentTerms.defaultTerms || 'Net 14 Days');
       setTransportMode(txSettings.transportationDetails.defaultMode || 'Boda Boda');
       setTransportDriverName('');
       setTransportVehicleRef('');
@@ -1894,6 +1930,7 @@ export const POSView: React.FC<POSViewProps> = ({
     paymentDiscountAmount,
     linkedInvoiceRef,
     dueDateInput,
+    dueTimeInput,
     paymentTermsInput,
     transportMode,
     transportDriverName,
@@ -2549,6 +2586,29 @@ export const POSView: React.FC<POSViewProps> = ({
     customers.find((c) => c.id === selectedCustomer.id) || selectedCustomer;
   const availableCustomerDeposit = Math.max(0, Number(liveSelectedCustomer?.depositBalance) || 0);
 
+  // Auto-populate Payment Due Date (+14 Days or store setting) whenever Credit / Partial Payment becomes active
+  useEffect(() => {
+    if (cart.length === 0) return;
+    const cashPaidSum = paymentEntries.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const depApplied = Math.min(availableCustomerDeposit, Math.max(0, Number(applyDepositAmount) || 0), grandTotal);
+    const isCreditOrPartialActive =
+      paymentEntries.some((p) => p.method === 'credit') ||
+      (showCheckoutModal && cashPaidSum + depApplied < grandTotal);
+    if (isCreditOrPartialActive && !dueDateInput) {
+      setDueDateInput(addDaysYmd(getDefaultCreditDueDays(), saleDate || undefined));
+    }
+  }, [
+    cart.length,
+    paymentEntries,
+    applyDepositAmount,
+    availableCustomerDeposit,
+    grandTotal,
+    showCheckoutModal,
+    dueDateInput,
+    saleDate,
+    txSettings.dueDatesPaymentTerms.defaultDueDays,
+  ]);
+
   const computeCartTaxBreakdown = () => {
     if (!shopFeatures.enableTax) {
       return {
@@ -2647,6 +2707,16 @@ export const POSView: React.FC<POSViewProps> = ({
   // Direct 1-Tap M-PESA STK Push Prompt for Current Cart
   const handleOpenMpesaStkPushDirect = () => {
     if (cart.length === 0) return;
+    if (zeroPriceCartItems.length > 0) {
+      const initialInputs: Record<string, string> = {};
+      zeroPriceCartItems.forEach((it) => {
+        initialInputs[it.product.id] = String(Number(it.unitPrice) || 0);
+      });
+      setZeroPriceDraftInputs(initialInputs);
+      setPendingZeroPricePayments(undefined);
+      setShowZeroPriceWarningModal(true);
+      return;
+    }
     setMpesaPromptAmount(grandTotal);
     setMpesaActiveRowIndex(null);
     setIsDirectMpesaCheckout(true);
@@ -2747,6 +2817,8 @@ export const POSView: React.FC<POSViewProps> = ({
       customerId: selectedCustomer.id,
       customerName: selectedCustomer.name,
       customerPhone: phone || selectedCustomer.phone,
+      ...(selectedCustomer.address ? { customerAddress: selectedCustomer.address } : {}),
+      ...(selectedCustomer.notes ? { customerNotes: selectedCustomer.notes } : {}),
       cashierName: currentUser.name,
       cashierId: currentUser.id,
       salesRepId: selectedSalesRep.id,
@@ -2920,6 +2992,122 @@ export const POSView: React.FC<POSViewProps> = ({
     });
   }, [cart]);
 
+  // Items currently priced at KSh 0 (or 0 net rate) requiring explicit cashier confirmation
+  const zeroPriceCartItems = React.useMemo(() => {
+    return cart.filter((item) => {
+      const unit = Number(item.unitPrice) || 0;
+      const netUnit = Math.max(0, unit - (Number(item.discount) || 0));
+      return unit <= 0 || netUnit <= 0;
+    });
+  }, [cart]);
+
+  const isAnonymousOrMissingPhoneCustomer = (cust?: Customer | null): boolean => {
+    if (!cust) return true;
+    const cleanName = (cust.name || '').trim();
+    const cleanPhone = (cust.phone || '').trim();
+    const isGenericWalkIn =
+      cust.id === 'cust-1' ||
+      cust.id === 'cust-walkin' ||
+      /^walk[-\s]?in(\s+customer)?$/i.test(cleanName);
+    if (isGenericWalkIn || !cleanName) return true;
+    if (
+      !cleanPhone ||
+      cleanPhone === 'N/A' ||
+      cleanPhone === '-' ||
+      cleanPhone.replace(/\D/g, '').length < 7
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const resolveInlineCreditCustomer = ():
+    | { ok: true; customer: Customer }
+    | { ok: false; error: string } => {
+    const selectedIsGenericWalkIn =
+      !selectedCustomer ||
+      selectedCustomer.id === 'cust-1' ||
+      selectedCustomer.id === 'cust-walkin' ||
+      /^walk[-\s]?in(\s+customer)?$/i.test((selectedCustomer.name || '').trim());
+
+    const typedName = creditCustName.trim();
+    const typedPhone = creditCustPhone.trim();
+    const typedLocation = creditCustLocation.trim();
+
+    const finalName = selectedIsGenericWalkIn
+      ? typedName
+      : typedName || (selectedCustomer.name || '').trim();
+    const finalPhone =
+      typedPhone ||
+      (selectedCustomer.phone && selectedCustomer.phone !== 'N/A' && selectedCustomer.phone !== '-'
+        ? selectedCustomer.phone.trim()
+        : '');
+
+    if (!finalName || /^walk[-\s]?in(\s+customer)?$/i.test(finalName)) {
+      return {
+        ok: false,
+        error: 'Credit / partial sales require a real Customer Name and Phone Number (cannot save as Walk-in Customer).',
+      };
+    }
+    if (!finalPhone || finalPhone === 'N/A' || finalPhone.replace(/\D/g, '').length < 7) {
+      return {
+        ok: false,
+        error: `Please enter a valid Phone Number for credit customer "${finalName}".`,
+      };
+    }
+
+    if (!selectedIsGenericWalkIn && selectedCustomer) {
+      const updatedCustomer: Customer = {
+        ...selectedCustomer,
+        name: finalName,
+        phone: finalPhone,
+        ...(typedLocation ? { address: typedLocation } : {}),
+      };
+      setSelectedCustomer(updatedCustomer);
+      setCreditCustError('');
+      setCreditCustName('');
+      setCreditCustPhone('');
+      setCreditCustLocation('');
+      return { ok: true, customer: updatedCustomer };
+    }
+
+    const existingDuplicateMatch = findDuplicateCustomer(
+      { name: finalName, phone: finalPhone },
+      customers
+    );
+    if (existingDuplicateMatch?.existingRecord) {
+      const matchedCust = existingDuplicateMatch.existingRecord;
+      const mergedExisting: Customer = {
+        ...matchedCust,
+        phone: matchedCust.phone && matchedCust.phone !== 'N/A' ? matchedCust.phone : finalPhone,
+        ...(typedLocation && !matchedCust.address ? { address: typedLocation } : {}),
+      };
+      setSelectedCustomer(mergedExisting);
+      setCreditCustError('');
+      setCreditCustName('');
+      setCreditCustPhone('');
+      setCreditCustLocation('');
+      return { ok: true, customer: mergedExisting };
+    }
+
+    const newCustomer: Customer = {
+      id: `cust-${Date.now()}`,
+      name: finalName,
+      phone: finalPhone,
+      ...(typedLocation ? { address: typedLocation } : {}),
+      totalPurchases: 0,
+      currentBalanceDue: 0,
+      createdAt: new Date().toISOString(),
+    };
+    onAddCustomer(newCustomer);
+    setSelectedCustomer(newCustomer);
+    setCreditCustError('');
+    setCreditCustName('');
+    setCreditCustPhone('');
+    setCreditCustLocation('');
+    return { ok: true, customer: newCustomer };
+  };
+
   useEffect(() => {
     if (belowCostCartItems.length === 0 && belowCostOverrideAuthorizedBy) {
       setBelowCostOverrideAuthorizedBy(null);
@@ -2927,10 +3115,55 @@ export const POSView: React.FC<POSViewProps> = ({
   }, [belowCostCartItems.length, belowCostOverrideAuthorizedBy]);
 
   // Process Final Sale (supports optional direct override payments e.g. 1-tap Mobile Cash checkout)
-  const handleFinalizeSale = (overridePayments?: PaymentBreakdown[] | unknown, skipBelowCostGuard?: boolean) => {
+  const handleFinalizeSale = (
+    overridePayments?: PaymentBreakdown[] | unknown,
+    skipBelowCostGuard?: boolean,
+    skipZeroPriceGuard?: boolean
+  ) => {
     if (!cart || cart.length === 0) {
       setPosNotice({ message: 'Cannot complete sale: Receipt cart is empty. Please add items first.', type: 'warning' });
       setShowCheckoutModal(false);
+      return;
+    }
+
+    const activePayments = Array.isArray(overridePayments)
+      ? (overridePayments as PaymentBreakdown[])
+      : paymentEntries;
+
+    const appliedDeposit = Array.isArray(overridePayments)
+      ? 0
+      : Math.min(availableCustomerDeposit, Math.max(0, Number(applyDepositAmount) || 0), grandTotal);
+    const cashAndDigitalPaid = activePayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const totalPaid = cashAndDigitalPaid + appliedDeposit;
+    const balanceDue = Math.max(0, grandTotal - totalPaid);
+    const isCreditOrPartialSale =
+      activePayments.some((p) => p.method === 'credit') || balanceDue > 0;
+
+    let activeCustomer = selectedCustomer;
+    if (isCreditOrPartialSale && isAnonymousOrMissingPhoneCustomer(activeCustomer)) {
+      const resolved = resolveInlineCreditCustomer();
+      if ('error' in resolved) {
+        setCreditCustError(resolved.error);
+        setPosNotice({ type: 'warning', message: resolved.error });
+        setShowCheckoutModal(true);
+        setTimeout(() => {
+          creditCustomerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 80);
+        return;
+      }
+      activeCustomer = resolved.customer;
+    }
+
+    if (!skipZeroPriceGuard && zeroPriceCartItems.length > 0) {
+      const initialInputs: Record<string, string> = {};
+      zeroPriceCartItems.forEach((it) => {
+        initialInputs[it.product.id] = String(Number(it.unitPrice) || 0);
+      });
+      setZeroPriceDraftInputs(initialInputs);
+      setPendingZeroPricePayments(
+        Array.isArray(overridePayments) ? (overridePayments as PaymentBreakdown[]) : undefined
+      );
+      setShowZeroPriceWarningModal(true);
       return;
     }
 
@@ -2949,16 +3182,6 @@ export const POSView: React.FC<POSViewProps> = ({
       return;
     }
 
-    const activePayments = Array.isArray(overridePayments)
-      ? (overridePayments as PaymentBreakdown[])
-      : paymentEntries;
-
-    const appliedDeposit = Array.isArray(overridePayments)
-      ? 0
-      : Math.min(availableCustomerDeposit, Math.max(0, Number(applyDepositAmount) || 0), grandTotal);
-    const cashAndDigitalPaid = activePayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-    const totalPaid = cashAndDigitalPaid + appliedDeposit;
-    const balanceDue = Math.max(0, grandTotal - totalPaid);
     let paymentStatus: 'Paid' | 'Partial' | 'Unpaid' = 'Paid';
 
     if (totalPaid === 0) {
@@ -2982,8 +3205,8 @@ export const POSView: React.FC<POSViewProps> = ({
     const taxBreakdown = computeCartTaxBreakdown();
     const etimsCfg = safeGetJSON<EtimsComplianceConfig | null>('rofani_kra_etims_config', null);
 
-    const effectiveCustomerName = selectedCustomer.name;
-    const effectiveCustomerPhone = selectedCustomer.phone;
+    const effectiveCustomerName = activeCustomer.name;
+    const effectiveCustomerPhone = activeCustomer.phone;
 
     const enabledCustomFieldPairs = txSettings.additionalFields.enabled
       ? txSettings.additionalFields.fields
@@ -3037,9 +3260,11 @@ export const POSView: React.FC<POSViewProps> = ({
             bankAccountName: primaryLinkedBank.bankAccountName,
           }
         : {}),
-      customerId: selectedCustomer.id,
+      customerId: activeCustomer.id,
       customerName: effectiveCustomerName,
       customerPhone: effectiveCustomerPhone,
+      ...(activeCustomer.address ? { customerAddress: activeCustomer.address } : {}),
+      ...(activeCustomer.notes ? { customerNotes: activeCustomer.notes } : {}),
       cashierName: currentUser.name,
       cashierId: currentUser.id,
       salesRepId: selectedSalesRep.id,
@@ -3064,8 +3289,25 @@ export const POSView: React.FC<POSViewProps> = ({
       roundOffAmount: roundOffAmount !== 0 ? roundOffAmount : undefined,
       paymentDiscount: activePaymentDiscount > 0 ? activePaymentDiscount : undefined,
       linkedInvoiceRef: txSettings.linkPaymentsToInvoices && linkedInvoiceRef.trim() ? linkedInvoiceRef.trim() : undefined,
-      dueDate: txSettings.dueDatesPaymentTerms.enabled && dueDateInput ? dueDateInput : undefined,
-      paymentTerms: txSettings.dueDatesPaymentTerms.enabled && paymentTermsInput.trim() ? paymentTermsInput.trim() : undefined,
+      ...((): Partial<Transaction> => {
+        const defaultCreditDays = getDefaultCreditDueDays();
+        const computedDue =
+          isCreditOrPartialSale || txSettings.dueDatesPaymentTerms.enabled
+            ? (dueDateInput.trim() || (isCreditOrPartialSale ? addDaysYmd(defaultCreditDays, finalSaleDate) : ''))
+            : '';
+        const computedTime = computedDue && dueTimeInput.trim() ? dueTimeInput.trim() : '';
+        const computedTerms =
+          txSettings.dueDatesPaymentTerms.enabled && paymentTermsInput.trim()
+            ? paymentTermsInput.trim()
+            : isCreditOrPartialSale && computedDue
+            ? (paymentTermsInput.trim() || `Net ${defaultCreditDays} Days`)
+            : '';
+        return {
+          ...(computedDue ? { dueDate: computedDue } : {}),
+          ...(computedTime ? { dueTime: computedTime } : {}),
+          ...(computedTerms ? { paymentTerms: computedTerms } : {}),
+        };
+      })(),
       termsAndConditionsText: txSettings.termsAndConditions.enabled ? txSettings.termsAndConditions.text : undefined,
       additionalFieldsValues: enabledCustomFieldPairs.length > 0 ? enabledCustomFieldPairs : undefined,
       transportationDetails:
@@ -3107,14 +3349,40 @@ export const POSView: React.FC<POSViewProps> = ({
       return prod;
     });
 
-    // Update Customer Purchase History, Deposit Wallet & Credit Balance
-    const updatedCustomers = customers.map((cust) => {
-      if (cust.id === selectedCustomer.id) {
+    // Update Customer Purchase History, Deposit Wallet & Credit Balance (including newly created inline credit customer)
+    const baseCustomersList = customers.some((c) => c.id === activeCustomer.id)
+      ? customers
+      : [...customers, activeCustomer];
+    const updatedCustomers = baseCustomersList.map((cust) => {
+      if (cust.id === activeCustomer.id) {
+        const nextBal = cust.currentBalanceDue + balanceDue;
+        const saleDueDate = newTx.dueDate;
+        const saleDueTime = newTx.dueTime;
+        const hasCreditDue = isCreditOrPartialSale && Boolean(saleDueDate);
+        const keepEarlierExistingDue =
+          hasCreditDue &&
+          cust.currentBalanceDue > 0 &&
+          Boolean(cust.creditDueDate) &&
+          String(cust.creditDueDate) < String(saleDueDate);
         return {
           ...cust,
+          phone: activeCustomer.phone || cust.phone,
+          ...(activeCustomer.address ? { address: activeCustomer.address } : {}),
           totalPurchases: cust.totalPurchases + grandTotal,
-          currentBalanceDue: cust.currentBalanceDue + balanceDue,
+          currentBalanceDue: nextBal,
           depositBalance: Math.max(0, (cust.depositBalance || 0) - appliedDeposit),
+          ...(hasCreditDue && saleDueDate
+            ? {
+                creditDueDate: keepEarlierExistingDue ? cust.creditDueDate : saleDueDate,
+                ...(keepEarlierExistingDue
+                  ? cust.creditDueTime
+                    ? { creditDueTime: cust.creditDueTime }
+                    : {}
+                  : saleDueTime
+                  ? { creditDueTime: saleDueTime }
+                  : {}),
+              }
+            : {}),
         };
       }
       return cust;
@@ -4128,22 +4396,18 @@ export const POSView: React.FC<POSViewProps> = ({
                         return;
                       }
                       if (pm.key === 'credit') {
-                        const isWalkIn =
-                          !selectedCustomer ||
-                          selectedCustomer.id === 'cust-1' ||
-                          selectedCustomer.id === 'cust-walkin' ||
-                          /walk[-\s]?in/i.test(selectedCustomer.name || '');
-                        if (isWalkIn) {
-                          setPosNotice({
-                            type: 'warning',
-                            message: 'Please select or add a named customer before recording a Credit sale.',
-                          });
-                          return;
-                        }
                         setApplyDepositAmount(0);
                         setPaymentEntries([
                           { method: 'credit', amount: 0, reference: 'Credit Account' },
                         ]);
+                        if (isAnonymousOrMissingPhoneCustomer(selectedCustomer)) {
+                          setCreditCustError('');
+                          setShowCheckoutModal(true);
+                          setPosNotice({
+                            type: 'warning',
+                            message: 'Credit sales require a named Customer & Phone Number. Pick or enter customer details in Checkout.',
+                          });
+                        }
                         return;
                       }
                       setApplyDepositAmount(0);
@@ -5769,20 +6033,14 @@ export const POSView: React.FC<POSViewProps> = ({
                             return;
                           }
                           if (pm.key === 'credit') {
-                            const isWalkIn =
-                              !selectedCustomer ||
-                              selectedCustomer.id === 'cust-1' ||
-                              selectedCustomer.id === 'cust-walkin' ||
-                              /walk[-\s]?in/i.test(selectedCustomer.name || '');
-                            if (isWalkIn) {
-                              setPosNotice({
-                                type: 'warning',
-                                message: 'Select or add a named customer to sell on Credit.',
-                              });
-                              return;
-                            }
                             setApplyDepositAmount(0);
                             setPaymentEntries([{ method: 'credit', amount: 0, reference: 'Credit Account' }]);
+                            if (isAnonymousOrMissingPhoneCustomer(selectedCustomer)) {
+                              setCreditCustError('');
+                              setTimeout(() => {
+                                creditCustomerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }, 60);
+                            }
                             return;
                           }
                           setApplyDepositAmount(0);
@@ -5944,41 +6202,285 @@ export const POSView: React.FC<POSViewProps> = ({
                 </div>
               )}
 
-              {/* Payment Math Summary */}
+              {/* Payment Math Summary + Credit Customer Requirement Guard */}
               {(() => {
                 const cashAndDigitalPaid = paymentEntries.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
                 const appliedDeposit = Math.min(availableCustomerDeposit, Math.max(0, Number(applyDepositAmount) || 0), grandTotal);
                 const totalPaid = cashAndDigitalPaid + appliedDeposit;
                 const balanceDue = grandTotal - totalPaid;
+                const isCreditOrPartial =
+                  paymentEntries.some((p) => p.method === 'credit') || balanceDue > 0;
+                const needsCreditCustomerInfo =
+                  isCreditOrPartial && isAnonymousOrMissingPhoneCustomer(selectedCustomer);
+                const selectedIsNamedWithoutPhone =
+                  selectedCustomer &&
+                  selectedCustomer.id !== 'cust-1' &&
+                  selectedCustomer.id !== 'cust-walkin' &&
+                  !/^walk[-\s]?in(\s+customer)?$/i.test((selectedCustomer.name || '').trim());
 
                 return (
-                  <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs space-y-1.5">
-                    {appliedDeposit > 0 && (
-                      <div className="flex justify-between text-emerald-300">
-                        <span>Applied from Deposit Wallet:</span>
-                        <span className="font-mono font-bold">{formatMoney(appliedDeposit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                  <div className="space-y-3">
+                    <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs space-y-1.5">
+                      {appliedDeposit > 0 && (
+                        <div className="flex justify-between text-emerald-300">
+                          <span>Applied from Deposit Wallet:</span>
+                          <span className="font-mono font-bold">{formatMoney(appliedDeposit, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-slate-400">
+                        <span>{t('pos.totalPaidNow')}:</span>
+                        <span className="font-mono font-bold text-slate-200">{formatMoney(totalPaid, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                       </div>
-                    )}
-                    <div className="flex justify-between text-slate-400">
-                      <span>{t('pos.totalPaidNow')}:</span>
-                      <span className="font-mono font-bold text-slate-200">{formatMoney(totalPaid, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                      {balanceDue > 0 ? (
+                        <div className="flex justify-between text-amber-400 font-bold bg-amber-950/40 p-2 rounded-lg border border-amber-800/60">
+                          <span>{t('pos.remainingBalance')}:</span>
+                          <span className="font-mono">{formatMoney(balanceDue, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                        </div>
+                      ) : balanceDue < 0 ? (
+                        <div className="flex justify-between text-emerald-400 font-bold bg-emerald-950/40 p-2 rounded-lg border border-emerald-800/60">
+                          <span>{t('pos.changeToReturn')}:</span>
+                          <span className="font-mono">{formatMoney(Math.abs(balanceDue), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                        </div>
+                      ) : (
+                        <div className="flex justify-between text-emerald-400 font-semibold">
+                          <span>{t('pos.status')}:</span>
+                          <span>{t('pos.fullyPaid')}</span>
+                        </div>
+                      )}
                     </div>
-                    {balanceDue > 0 ? (
-                      <div className="flex justify-between text-amber-400 font-bold bg-amber-950/40 p-2 rounded-lg border border-amber-800/60">
-                        <span>{t('pos.remainingBalance')}:</span>
-                        <span className="font-mono">{formatMoney(balanceDue, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                      </div>
-                    ) : balanceDue < 0 ? (
-                      <div className="flex justify-between text-emerald-400 font-bold bg-emerald-950/40 p-2 rounded-lg border border-emerald-800/60">
-                        <span>{t('pos.changeToReturn')}:</span>
-                        <span className="font-mono">{formatMoney(Math.abs(balanceDue), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                      </div>
-                    ) : (
-                      <div className="flex justify-between text-emerald-400 font-semibold">
-                        <span>{t('pos.status')}:</span>
-                        <span>{t('pos.fullyPaid')}</span>
+
+                    {needsCreditCustomerInfo && (
+                      <div
+                        ref={creditCustomerSectionRef}
+                        className="bg-amber-950/50 border-2 border-amber-500/70 rounded-xl p-3.5 space-y-3 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                            <div>
+                              <div className="font-extrabold text-amber-200 text-xs">
+                                Credit Customer Name &amp; Phone Required
+                              </div>
+                              <p className="text-[11px] text-amber-100/85 leading-snug mt-0.5">
+                                {selectedIsNamedWithoutPhone
+                                  ? `"${selectedCustomer.name}" does not have a phone number saved. Add their phone number or pick another customer before recording Credit.`
+                                  : 'Credit or partial-payment sales cannot be saved under Walk-in Customer. Pick an existing customer or enter Customer Name & Phone below.'}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCreditCustError('');
+                              setShowCustomerPickerModal(true);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Pick Existing
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[11px] font-semibold text-amber-200 block mb-1">
+                              Customer Name *
+                            </label>
+                            <input
+                              type="text"
+                              value={
+                                selectedIsNamedWithoutPhone && !creditCustName
+                                  ? selectedCustomer.name
+                                  : creditCustName
+                              }
+                              onChange={(e) => {
+                                setCreditCustName(e.target.value);
+                                setCreditCustError('');
+                              }}
+                              placeholder="e.g. Jane Wanjiku"
+                              className="w-full bg-slate-900 border border-slate-700 text-white placeholder-slate-500 px-3 py-2 rounded-lg text-xs focus:outline-none focus:border-amber-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-semibold text-amber-200 block mb-1">
+                              Phone Number *
+                            </label>
+                            <input
+                              type="tel"
+                              value={creditCustPhone}
+                              onChange={(e) => {
+                                setCreditCustPhone(e.target.value);
+                                setCreditCustError('');
+                              }}
+                              placeholder="e.g. 0712 345 678"
+                              className="w-full bg-slate-900 border border-slate-700 text-white placeholder-slate-500 px-3 py-2 rounded-lg text-xs font-mono focus:outline-none focus:border-amber-400"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <input
+                            type="text"
+                            value={creditCustLocation}
+                            onChange={(e) => setCreditCustLocation(e.target.value)}
+                            placeholder="Optional location / estate / note..."
+                            className="flex-1 bg-slate-900 border border-slate-700 text-slate-200 placeholder-slate-500 px-3 py-1.5 rounded-lg text-xs focus:outline-none focus:border-amber-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = resolveInlineCreditCustomer();
+                              if ('error' in res) {
+                                setCreditCustError(res.error);
+                                return;
+                              }
+                              setPosNotice({
+                                type: 'success',
+                                message: `Customer "${res.customer.name}" (${res.customer.phone}) saved & selected for Credit.`,
+                              });
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs whitespace-nowrap cursor-pointer"
+                          >
+                            Save &amp; Select Customer
+                          </button>
+                        </div>
+
+                        {creditCustError && (
+                          <div className="text-[11px] font-bold text-rose-300 bg-rose-950/70 border border-rose-700/70 rounded-lg px-2.5 py-1.5">
+                            {creditCustError}
+                          </div>
+                        )}
                       </div>
                     )}
+
+                    {isCreditOrPartial && (() => {
+                      const defaultDays = getDefaultCreditDueDays();
+                      const activeDueYmd =
+                        dueDateInput || addDaysYmd(defaultDays, saleDate || undefined);
+                      const preset7 = addDaysYmd(7, saleDate || undefined);
+                      const preset14 = addDaysYmd(14, saleDate || undefined);
+                      const preset30 = addDaysYmd(30, saleDate || undefined);
+                      const duePreviewStatus = getDueDateStatus(activeDueYmd, dueTimeInput, Math.max(1, balanceDue));
+                      return (
+                        <div className="bg-slate-950 border border-sky-500/40 rounded-xl p-3.5 space-y-2.5 text-xs">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2">
+                              <Clock className="w-4 h-4 text-sky-400 shrink-0" />
+                              <div>
+                                <div className="font-bold text-slate-100">
+                                  Payment Due Date &amp; Time Limit
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  Default store policy: +{defaultDays} Days from sale date
+                                </div>
+                              </div>
+                            </div>
+                            {duePreviewStatus.hasDueDate && (
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                  duePreviewStatus.isOverdue
+                                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                    : duePreviewStatus.isDueToday
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                    : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                }`}
+                              >
+                                {duePreviewStatus.formattedDate} ({duePreviewStatus.badgeText})
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Quick Select Presets */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            {[
+                              { label: '+7 Days', days: 7, ymd: preset7 },
+                              { label: '+14 Days', days: 14, ymd: preset14 },
+                              { label: '+30 Days', days: 30, ymd: preset30 },
+                            ].map((preset) => {
+                              const isSelectedPreset = activeDueYmd === preset.ymd;
+                              return (
+                                <button
+                                  key={preset.days}
+                                  type="button"
+                                  onClick={() => {
+                                    setDueDateInput(preset.ymd);
+                                    setPaymentTermsInput(`Net ${preset.days} Days`);
+                                  }}
+                                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                                    isSelectedPreset
+                                      ? 'bg-sky-600 border-sky-400 text-white shadow-sm'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!dueDateInput) {
+                                  setDueDateInput(activeDueYmd);
+                                }
+                                dueDateInputRef.current?.focus();
+                                if (typeof (dueDateInputRef.current as any)?.showPicker === 'function') {
+                                  try {
+                                    (dueDateInputRef.current as any).showPicker();
+                                  } catch {}
+                                }
+                              }}
+                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                                activeDueYmd !== preset7 &&
+                                activeDueYmd !== preset14 &&
+                                activeDueYmd !== preset30
+                                  ? 'bg-amber-600/25 border-amber-400 text-amber-200'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
+                              }`}
+                            >
+                              Custom Date/Time
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="text-[11px] text-slate-400 font-semibold block mb-1">
+                                Payment Due Date
+                              </label>
+                              <input
+                                ref={dueDateInputRef}
+                                type="date"
+                                value={activeDueYmd}
+                                onChange={(e) => setDueDateInput(e.target.value)}
+                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-sky-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[11px] text-slate-400 font-semibold block mb-1">
+                                Payment Time Limit (Optional)
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  ref={dueTimeInputRef}
+                                  type="time"
+                                  value={dueTimeInput}
+                                  onChange={(e) => setDueTimeInput(e.target.value)}
+                                  className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-sky-500"
+                                />
+                                {dueTimeInput && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDueTimeInput('')}
+                                    className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-semibold cursor-pointer"
+                                    title="Clear optional time limit"
+                                  >
+                                    Clear
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })()}
@@ -6036,7 +6538,13 @@ export const POSView: React.FC<POSViewProps> = ({
                     </div>
                   )}
 
-                  {txSettings.dueDatesPaymentTerms.enabled && (
+                  {txSettings.dueDatesPaymentTerms.enabled &&
+                    !(
+                      paymentEntries.some((p) => p.method === 'credit') ||
+                      paymentEntries.reduce((sum, p) => sum + (Number(p.amount) || 0), 0) +
+                        Math.min(availableCustomerDeposit, Math.max(0, Number(applyDepositAmount) || 0), grandTotal) <
+                        grandTotal
+                    ) && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
                         <label className="text-[11px] text-slate-400 block mb-1">Payment Terms</label>
@@ -6044,7 +6552,7 @@ export const POSView: React.FC<POSViewProps> = ({
                           type="text"
                           value={paymentTermsInput}
                           onChange={(e) => setPaymentTermsInput(e.target.value)}
-                          placeholder="Net 15 Days"
+                          placeholder="Net 14 Days"
                           className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
                         />
                       </div>
@@ -6247,7 +6755,10 @@ export const POSView: React.FC<POSViewProps> = ({
         onClose={() => setShowCustomerPickerModal(false)}
         customers={customers}
         selectedCustomerId={selectedCustomer.id}
-        onSelectCustomer={(cust) => setSelectedCustomer(cust)}
+        onSelectCustomer={(cust) => {
+          setSelectedCustomer(cust);
+          setCreditCustError('');
+        }}
         onAddCustomer={onAddCustomer}
         canAddCustomer={hasWorkerPermission(currentUser, 'canViewManageCustomers')}
         title="Select Customer (POS Checkout)"
@@ -6474,6 +6985,12 @@ export const POSView: React.FC<POSViewProps> = ({
           activeStoreId={activeStoreId}
           storeKraPin={storeKraPin}
           shopFeatures={shopFeatures}
+          customers={customers}
+          onOpenCustomerProfile={(custId, custName) => {
+            setCompletedTx(null);
+            executeNewSale();
+            onOpenCustomerProfile?.(custId, custName);
+          }}
           onClose={() => {
             setCompletedTx(null);
             executeNewSale();
@@ -6951,6 +7468,135 @@ export const POSView: React.FC<POSViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* KSH 0 SELLING PRICE CONFIRMATION WARNING MODAL */}
+      {showZeroPriceWarningModal && (
+        <div className="fixed inset-0 z-[142] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-amber-500/60 rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="font-extrabold text-sm text-white">Item Price is {symbol} 0</h4>
+                  <p className="text-[11px] text-amber-200/85">
+                    Item price is {symbol} 0 — confirm free/warranty item or enter selling price
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowZeroPriceWarningModal(false)}
+                className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                aria-label="Close zero price warning"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2.5 max-h-56 overflow-y-auto text-xs">
+              {zeroPriceCartItems.map((it) => {
+                const draftVal = zeroPriceDraftInputs[it.product.id] ?? String(Number(it.unitPrice) || 0);
+                return (
+                  <div
+                    key={it.product.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-800/70 last:border-0 last:pb-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">{it.product.name}</div>
+                      <div className="text-[10px] text-slate-400 font-mono">
+                        Qty: {it.quantity} • Current Price: {formatMoney(Math.max(0, (Number(it.unitPrice) || 0) - (Number(it.discount) || 0)))}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] text-slate-400 font-mono">{symbol}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="1"
+                        value={draftVal}
+                        onFocus={(e) => e.target.select()}
+                        onChange={(e) =>
+                          setZeroPriceDraftInputs((prev) => ({
+                            ...prev,
+                            [it.product.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Enter price"
+                        className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono font-bold text-white focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const updatesById = new Map<string, number>();
+                  let addedAmount = 0;
+                  zeroPriceCartItems.forEach((it) => {
+                    const parsed = Math.max(0, parseFloat(zeroPriceDraftInputs[it.product.id] ?? '') || 0);
+                    if (parsed > 0) {
+                      updatesById.set(it.product.id, parsed);
+                      const oldNet = Math.max(0, (Number(it.unitPrice) || 0) - (Number(it.discount) || 0));
+                      addedAmount += Math.max(0, parsed - oldNet) * it.quantity;
+                    }
+                  });
+                  const updatedAnyPrice = updatesById.size > 0;
+                  if (updatedAnyPrice) {
+                    setCart((prev) =>
+                      prev.map((item) => {
+                        const nextPrice = updatesById.get(item.product.id);
+                        if (nextPrice === undefined) return item;
+                        const safeDiscount =
+                          item.discount >= nextPrice ? 0 : item.discount;
+                        return {
+                          ...item,
+                          unitPrice: nextPrice,
+                          discount: safeDiscount,
+                          total: (nextPrice - safeDiscount) * item.quantity,
+                        };
+                      })
+                    );
+                  }
+                  if (updatedAnyPrice && paymentEntries.length === 1 && paymentEntries[0].method !== 'credit' && paymentEntries[0].method !== 'wallet') {
+                    const nextProjectedTotal = Math.max(0, grandTotal + addedAmount);
+                    setPaymentEntries([{ ...paymentEntries[0], amount: nextProjectedTotal }]);
+                  }
+                  setShowZeroPriceWarningModal(false);
+                  if (!updatedAnyPrice) {
+                    setShowCheckoutModal(false);
+                    setMobileTab('cart');
+                    setPosNotice({
+                      type: 'info',
+                      message: 'Enter a selling price for your KSh 0 cart item before completing checkout.',
+                    });
+                  }
+                }}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Enter / Apply Selling Price
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const savedPayments = pendingZeroPricePayments;
+                  setShowZeroPriceWarningModal(false);
+                  setPendingZeroPricePayments(undefined);
+                  handleFinalizeSale(savedPayments, false, true);
+                }}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-extrabold cursor-pointer"
+              >
+                Confirm Free / Warranty Item
+              </button>
+            </div>
           </div>
         </div>
       )}

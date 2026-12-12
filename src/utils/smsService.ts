@@ -3,6 +3,7 @@ import { Transaction } from '../types';
 import { normalizeKenyanPhone } from './mpesa';
 import { safeGetJSON, safeSetJSON } from './safeStorage';
 import { formatMoney } from './currency';
+import { formatDueDateDisplay } from './creditDueDate';
 
 export interface SmsDeliveryRecord {
   id: string; // e.g. "MSG-AT-984210"
@@ -109,6 +110,9 @@ export const formatTransactionSummarySms = (
 
   if (tx.balanceDue > 0) {
     text += ` Bal Due: ${formatMoney(tx.balanceDue)}.`;
+    if (tx.dueDate) {
+      text += ` Due Date: ${formatDueDateDisplay(tx.dueDate, tx.dueTime)}.`;
+    }
   }
 
   if (options?.customNote) {

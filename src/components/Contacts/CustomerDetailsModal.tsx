@@ -42,6 +42,7 @@ import { useCurrency } from '../../utils/currency';
 import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
 import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
+import { getDueDateStatus, resolveCustomerCreditDueInfo } from '../../utils/creditDueDate';
 
 interface CustomerDetailsModalProps {
   isOpen: boolean;
@@ -93,6 +94,7 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
 
   const totalSpent = customerTxs.reduce((sum, tx) => sum + tx.grandTotal, 0) || customer.totalPurchases;
   const balanceDue = customer.currentBalanceDue || 0;
+  const customerDueInfo = resolveCustomerCreditDueInfo(customer, customerTxs);
   const depositBalance = customer.depositBalance || 0;
   const creditLimit = customer.creditLimit || 20000;
   const creditUtilization = creditLimit > 0 ? Math.min(100, Math.round((balanceDue / creditLimit) * 100)) : 0;
@@ -104,8 +106,11 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
 
   const buildStatementShareText = () =>
     `Hello ${customer.name},\n\nThis is a friendly statement from *Rofani POS*.\n\n` +
-    `Your current outstanding balance is: *${formatMoney(Number(balanceDue || 0), { showDecimals: true })}*.\n` +
-    `Total Lifetime Purchases: ${formatMoney(Number(totalSpent || 0))}.\n\n` +
+    `Your current outstanding balance is: *${formatMoney(Number(balanceDue || 0), { showDecimals: true })}*.` +
+    (balanceDue > 0 && customerDueInfo.status.hasDueDate
+      ? `\nPayment Due Date: *${customerDueInfo.status.reminderDuePhrase}*.`
+      : '') +
+    `\nTotal Lifetime Purchases: ${formatMoney(Number(totalSpent || 0))}.\n\n` +
     `Thank you for being our valued customer!`;
 
   const handleShareStatement = () =>
@@ -168,9 +173,29 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                   {customer.customerType || 'Individual'}
                 </span>
                 {balanceDue > 0 ? (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3" /> Credit Due: {formatMoney(balanceDue)}
-                  </span>
+                  <>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" /> Credit Due: {formatMoney(balanceDue)}
+                    </span>
+                    {customerDueInfo.status.hasDueDate && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border flex items-center gap-1 ${
+                          customerDueInfo.status.isOverdue
+                            ? 'bg-rose-950 text-rose-200 border-rose-500'
+                            : customerDueInfo.status.isDueToday
+                            ? 'bg-amber-950 text-amber-200 border-amber-500'
+                            : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                        }`}
+                      >
+                        <Clock className="w-3 h-3" />
+                        <span>
+                          {customerDueInfo.status.isOverdue
+                            ? `${customerDueInfo.status.badgeText} (${customerDueInfo.status.formattedDate})`
+                            : `Due ${customerDueInfo.status.formattedDate}`}
+                        </span>
+                      </span>
+                    )}
+                  </>
                 ) : (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3" /> Account Clear
@@ -299,6 +324,20 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
             <span className="text-[10px] text-slate-500 mt-0.5 block">
               {creditUtilization}% of {formatMoney(creditLimit)} cap
             </span>
+            {balanceDue > 0 && customerDueInfo.status.hasDueDate && (
+              <span
+                className={`text-[10px] font-bold mt-1 block ${
+                  customerDueInfo.status.isOverdue
+                    ? 'text-rose-400'
+                    : customerDueInfo.status.isDueToday
+                    ? 'text-amber-300'
+                    : 'text-sky-300'
+                }`}
+              >
+                Due: {customerDueInfo.status.formattedDate}
+                {customerDueInfo.status.isOverdue ? ' • OVERDUE' : ''}
+              </span>
+            )}
           </div>
 
           <div className="bg-slate-950 p-3 rounded-2xl border border-slate-800">
@@ -406,12 +445,15 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                         <th className="p-3 text-right">Grand Total</th>
                         <th className="p-3 text-right">Paid</th>
                         <th className="p-3 text-right">Balance</th>
+                        <th className="p-3">Due Date</th>
                         <th className="p-3 text-center">Status</th>
                         <th className="p-3 text-center">Receipt</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
-                      {customerTxs.map((tx) => (
+                      {customerTxs.map((tx) => {
+                        const txDue = getDueDateStatus(tx.dueDate, tx.dueTime, tx.balanceDue);
+                        return (
                         <tr key={tx.id} className="hover:bg-slate-800/50 transition">
                           <td className="p-3 font-bold text-sky-400">{tx.receiptNumber}</td>
                           <td className="p-3 text-slate-400">
@@ -428,6 +470,38 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                           </td>
                           <td className={`p-3 text-right font-bold ${tx.balanceDue > 0 ? 'text-rose-400' : 'text-slate-500'}`}>
                             {formatMoney(tx.balanceDue, { showDecimals: true })}
+                          </td>
+                          <td className="p-3">
+                            {txDue.hasDueDate ? (
+                              <div className="space-y-0.5">
+                                <div
+                                  className={`font-semibold ${
+                                    txDue.isOverdue
+                                      ? 'text-rose-300'
+                                      : txDue.isDueToday
+                                      ? 'text-amber-300'
+                                      : 'text-slate-300'
+                                  }`}
+                                >
+                                  {txDue.formattedDate}
+                                </div>
+                                {tx.balanceDue > 0 && (
+                                  <span
+                                    className={`inline-block px-1.5 py-0.2 rounded text-[9px] font-bold border ${
+                                      txDue.isOverdue
+                                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                        : txDue.isDueToday
+                                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                        : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                                    }`}
+                                  >
+                                    {txDue.badgeText}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-600">—</span>
+                            )}
                           </td>
                           <td className="p-3 text-center">
                             <span
@@ -484,7 +558,8 @@ export const CustomerDetailsModal: React.FC<CustomerDetailsModalProps> = ({
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

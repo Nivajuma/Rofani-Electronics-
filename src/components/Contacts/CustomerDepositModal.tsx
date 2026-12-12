@@ -14,6 +14,7 @@ import { Customer, PaymentMethod, Transaction, User } from '../../types';
 import { MpesaPromptModal } from '../POS/MpesaPromptModal';
 import { useCurrency } from '../../utils/currency';
 import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
+import { getDueDateStatus } from '../../utils/creditDueDate';
 
 interface CustomerDepositModalProps {
   isOpen: boolean;
@@ -250,15 +251,27 @@ export const CustomerDepositModal: React.FC<CustomerDepositModalProps> = ({
                 className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl px-3 py-2.5 text-slate-100 outline-none"
               >
                 <option value="">Auto-allocate across oldest open invoices (General Balance)</option>
-                {unpaidOrPartialInvoices.map((tx) => (
-                  <option key={tx.id} value={tx.id}>
-                    {tx.receiptNumber} • {new Date(tx.date).toLocaleDateString()} • Due: {formatMoney(tx.balanceDue)} (Paid {formatMoney(tx.amountPaid)}/{formatMoney(tx.grandTotal)})
-                  </option>
-                ))}
+                {unpaidOrPartialInvoices.map((tx) => {
+                  const txDue = getDueDateStatus(tx.dueDate, tx.dueTime, tx.balanceDue);
+                  return (
+                    <option key={tx.id} value={tx.id}>
+                      {tx.receiptNumber} • {new Date(tx.date).toLocaleDateString()} • Due: {formatMoney(tx.balanceDue)} (Paid {formatMoney(tx.amountPaid)}/{formatMoney(tx.grandTotal)})
+                      {txDue.hasDueDate ? ` • Deadline ${txDue.formattedDate}${txDue.isOverdue ? ' [OVERDUE]' : ''}` : ''}
+                    </option>
+                  );
+                })}
               </select>
               {selectedInvoice && (
-                <div className="mt-1.5 flex items-center gap-2 text-[11px] text-amber-300">
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-amber-300">
                   <span>Selected balance: {formatMoney(selectedInvoice.balanceDue, { showDecimals: true })}</span>
+                  {selectedInvoice.dueDate && (() => {
+                    const selDue = getDueDateStatus(selectedInvoice.dueDate, selectedInvoice.dueTime, selectedInvoice.balanceDue);
+                    return (
+                      <span className={`font-semibold ${selDue.isOverdue ? 'text-rose-400' : 'text-sky-300'}`}>
+                        (Due {selDue.formattedDate}{selDue.isOverdue ? ' • OVERDUE' : ''})
+                      </span>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => setAmount(String(Math.round(selectedInvoice.balanceDue / 2)))}

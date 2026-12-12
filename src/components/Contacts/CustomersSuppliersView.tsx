@@ -86,6 +86,7 @@ import { WhatsAppMarketingSection } from './WhatsAppMarketingSection';
 import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { OfferDeal } from '../../types';
+import { getDueDateStatus, resolveCustomerCreditDueInfo } from '../../utils/creditDueDate';
 
 interface CustomersSuppliersViewProps {
   customers: Customer[];
@@ -150,6 +151,8 @@ interface CustomersSuppliersViewProps {
     subView?: 'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints';
     customerFilter?: 'all' | 'debt' | 'clear';
     supplierFilter?: 'all' | 'payable' | 'clear';
+    openCustomerId?: string;
+    openCustomerName?: string;
   } | null;
 }
 
@@ -374,6 +377,25 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
     setActiveLetter('ALL');
     if (navIntent.customerFilter === 'debt' || navIntent.supplierFilter === 'payable') {
       setSortBy('debt');
+    }
+    if (navIntent.openCustomerId || navIntent.openCustomerName) {
+      setActiveTab('customers');
+      setCustomerSubView('directory');
+      const targetNameLower = (navIntent.openCustomerName || '').trim().toLowerCase();
+      const matched =
+        customers.find((c) => navIntent.openCustomerId && c.id === navIntent.openCustomerId) ||
+        customers.find(
+          (c) =>
+            targetNameLower &&
+            !/^walk[-\s]?in(\s+customer)?$/i.test(targetNameLower) &&
+            c.name.trim().toLowerCase() === targetNameLower
+        );
+      if (matched) {
+        setViewingCustomer(matched);
+        setIsCustomerDetailsOpen(true);
+      } else if (targetNameLower && !/^walk[-\s]?in(\s+customer)?$/i.test(targetNameLower)) {
+        setSearchQuery(navIntent.openCustomerName || '');
+      }
     }
     scrollContactsListIntoView();
   }, [navIntent?.nonce]);
@@ -647,9 +669,14 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
     if (!c.phone || c.phone === 'N/A') return;
     const clean = c.phone.replace(/[^0-9]/g, '');
     const debt = c.currentBalanceDue || 0;
+    const dueInfo = resolveCustomerCreditDueInfo(c, transactions);
+    const dueSnippet =
+      debt > 0 && dueInfo.status.hasDueDate
+        ? ` Payment Due Date: ${dueInfo.status.reminderDuePhrase}.`
+        : '';
     const msg = debt > 0
-      ? encodeURIComponent(`Hello ${c.name}, greeting from Rofani POS. Reminder of your pending balance: ${formatMoney(debt)}. Paybill 247247 Acc 0180293. Thank you!`)
-      : encodeURIComponent(`Hello ${c.name}, thank you for choosing Rofani POS! Let us know if you need any new arrivals.`);
+      ? encodeURIComponent(`Hello ${c.name}, greeting from ${storeName || 'Rofani POS'}. Reminder of your pending balance: ${formatMoney(debt)}.${dueSnippet} Paybill 247247 Acc 0180293. Thank you!`)
+      : encodeURIComponent(`Hello ${c.name}, thank you for choosing ${storeName || 'Rofani POS'}! Let us know if you need any new arrivals.`);
     window.open(`https://wa.me/${clean}?text=${msg}`, '_blank');
   };
 
@@ -1598,20 +1625,45 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                             {formatMoney(tx.amountPaid, { showDecimals: true })}
                           </td>
                           <td className={`p-3 text-right font-mono font-extrabold ${tx.balanceDue > 0 ? 'text-rose-400' : 'text-slate-500'}`}>
-                            {formatMoney(tx.balanceDue, { showDecimals: true })}
+                            <div>{formatMoney(tx.balanceDue, { showDecimals: true })}</div>
+                            {tx.balanceDue > 0 && tx.dueDate && (() => {
+                              const txDue = getDueDateStatus(tx.dueDate, tx.dueTime, tx.balanceDue);
+                              return (
+                                <div className={`text-[10px] font-semibold mt-0.5 ${txDue.isOverdue ? 'text-rose-300' : 'text-sky-300'}`}>
+                                  Due {txDue.formattedDate}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="p-3 text-center">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                tx.paymentStatus === 'Paid'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : tx.paymentStatus === 'Partial'
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-rose-500/20 text-rose-300'
-                              }`}
-                            >
-                              {tx.paymentStatus}
-                            </span>
+                            <div className="flex flex-col items-center gap-1">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  tx.paymentStatus === 'Paid'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : tx.paymentStatus === 'Partial'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : 'bg-rose-500/20 text-rose-300'
+                                }`}
+                              >
+                                {tx.paymentStatus}
+                              </span>
+                              {tx.balanceDue > 0 && tx.dueDate && (() => {
+                                const txDue = getDueDateStatus(tx.dueDate, tx.dueTime, tx.balanceDue);
+                                if (!txDue.isOverdue && !txDue.isDueToday) return null;
+                                return (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold border ${
+                                      txDue.isOverdue
+                                        ? 'bg-rose-950 text-rose-200 border-rose-500'
+                                        : 'bg-amber-950 text-amber-200 border-amber-500'
+                                    }`}
+                                  >
+                                    {txDue.badgeText}
+                                  </span>
+                                );
+                              })()}
+                            </div>
                             {tx.returnStatus && tx.returnStatus !== 'None' && (
                               <div className="text-[9px] text-amber-300 mt-0.5 font-bold">{tx.returnStatus}</div>
                             )}
@@ -1996,6 +2048,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                     {paginatedCustomers.map((c) => {
                       const debt = c.currentBalanceDue || 0;
                       const isSelected = selectedCustomerIds.has(c.id);
+                      const creditDueInfo = debt > 0 ? resolveCustomerCreditDueInfo(c, transactions) : null;
 
                       return (
                         <tr
@@ -2105,9 +2158,24 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                           {/* Balance Due */}
                           <td className="p-4 text-right font-mono font-black text-sm">
                             {debt > 0 ? (
-                              <span className="text-rose-400">
-                                {formatMoney(debt, { showDecimals: true })}
-                              </span>
+                              <div>
+                                <span className="text-rose-400">
+                                  {formatMoney(debt, { showDecimals: true })}
+                                </span>
+                                {creditDueInfo?.status.hasDueDate && (
+                                  <div
+                                    className={`text-[10px] font-semibold mt-0.5 ${
+                                      creditDueInfo.status.isOverdue
+                                        ? 'text-rose-300'
+                                        : creditDueInfo.status.isDueToday
+                                        ? 'text-amber-300'
+                                        : 'text-sky-300'
+                                    }`}
+                                  >
+                                    Due: {creditDueInfo.status.formattedDate}
+                                  </div>
+                                )}
+                              </div>
                             ) : (
                               <span className="text-slate-500 font-normal">{formatMoney(0, { showDecimals: true })}</span>
                             )}
@@ -2116,9 +2184,21 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                           {/* Status */}
                           <td className="p-4 text-center">
                             {debt > 0 ? (
-                              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1">
-                                <AlertTriangle className="w-3 h-3" /> Credit Due
-                              </span>
+                              <div className="flex flex-col items-center gap-1">
+                                <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1">
+                                  <AlertTriangle className="w-3 h-3" /> Credit Due
+                                </span>
+                                {creditDueInfo?.status.isOverdue && (
+                                  <span className="px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-rose-950 text-rose-200 border border-rose-500">
+                                    {creditDueInfo.status.badgeText}
+                                  </span>
+                                )}
+                                {creditDueInfo?.status.isDueToday && !creditDueInfo.status.isOverdue && (
+                                  <span className="px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-950 text-amber-200 border border-amber-500">
+                                    {creditDueInfo.status.badgeText}
+                                  </span>
+                                )}
+                              </div>
                             ) : (
                               <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
                                 <CheckCircle2 className="w-3 h-3" /> Clear

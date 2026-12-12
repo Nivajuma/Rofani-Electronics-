@@ -205,6 +205,8 @@ export interface Customer {
   currentBalanceDue: number; // For credit / partial payments
   depositBalance?: number; // Advance customer deposit / store credit wallet balance
   debtBalance?: number;
+  creditDueDate?: string; // YYYY-MM-DD payment deadline for active credit balance
+  creditDueTime?: string; // Optional HH:mm payment time limit
   kraPin?: string; // Tax PIN / KRA PIN for invoice
   creditLimit?: number; // Maximum allowed credit balance
   customerType?: 'Individual' | 'Wholesaler' | 'Corporate' | 'VIP';
@@ -451,6 +453,8 @@ export interface Transaction {
   customerId?: string;
   customerName?: string;
   customerPhone?: string;
+  customerAddress?: string;
+  customerNotes?: string;
   billingPartyName?: string;
   customerPoNumber?: string;
   customerPoDate?: string;
@@ -458,6 +462,7 @@ export interface Transaction {
   paymentDiscount?: number;
   linkedInvoiceRef?: string;
   dueDate?: string;
+  dueTime?: string;
   paymentTerms?: string;
   termsAndConditionsText?: string;
   additionalFieldsValues?: { label: string; value: string }[];

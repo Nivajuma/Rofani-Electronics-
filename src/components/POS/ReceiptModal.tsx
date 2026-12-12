@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Transaction, ShopFeaturesConfig } from '../../types';
+import { Transaction, ShopFeaturesConfig, Customer } from '../../types';
 import { exportReceiptPDF } from '../../utils/pdfGenerator';
 import {
   X,
@@ -11,6 +11,13 @@ import {
   Smartphone,
   QrCode,
   Image as ImageIcon,
+  User as UserIcon,
+  Phone,
+  MapPin,
+  Clock,
+  AlertTriangle,
+  ExternalLink,
+  MessageCircle,
 } from 'lucide-react';
 import { TransactionSmsModal } from './TransactionSmsModal';
 import { getSmsDeliveryLogs, SmsDeliveryRecord } from '../../utils/smsService';
@@ -22,6 +29,8 @@ import { useCurrency } from '../../utils/currency';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
 import { formatTransactionDateDisplay } from '../../utils/dateHelpers';
+import { buildWhatsAppLink } from '../../utils/whatsappShare';
+import { getDueDateStatus } from '../../utils/creditDueDate';
 
 interface ReceiptModalProps {
   transaction: Transaction;
@@ -29,6 +38,8 @@ interface ReceiptModalProps {
   activeStoreId?: string;
   storeKraPin?: string;
   shopFeatures?: ShopFeaturesConfig;
+  customers?: Customer[];
+  onOpenCustomerProfile?: (customerId?: string, customerName?: string) => void;
   canReprint?: boolean;
   isReprint?: boolean;
   onClose: () => void;
@@ -74,6 +85,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   activeStoreId,
   storeKraPin,
   shopFeatures: propShopFeatures,
+  customers = [],
+  onOpenCustomerProfile,
   canReprint = true,
   isReprint = false,
   onClose,
@@ -167,6 +180,54 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   const formattedDateDisplay = formatTransactionDateDisplay(currentTx, showTime);
 
+  const matchedCustomer = customers.find(
+    (c) =>
+      (currentTx.customerId && c.id === currentTx.customerId) ||
+      (currentTx.customerName &&
+        c.name.trim().toLowerCase() === currentTx.customerName.trim().toLowerCase())
+  );
+  const resolvedCustomerName = (
+    currentTx.customerName ||
+    matchedCustomer?.name ||
+    'Walk-in Customer'
+  ).trim();
+  const isWalkInCustomer =
+    !resolvedCustomerName ||
+    /^walk[-\s]?in(\s+customer)?$/i.test(resolvedCustomerName) ||
+    currentTx.customerId === 'cust-1' ||
+    currentTx.customerId === 'cust-walkin';
+  const rawPhone = (currentTx.customerPhone || matchedCustomer?.phone || '').trim();
+  const resolvedCustomerPhone = rawPhone && rawPhone !== 'N/A' && rawPhone !== '-' ? rawPhone : '';
+  const resolvedCustomerAddress = (
+    currentTx.customerAddress ||
+    matchedCustomer?.address ||
+    ''
+  ).trim();
+  const resolvedCustomerNotes = (
+    currentTx.customerNotes ||
+    matchedCustomer?.notes ||
+    ''
+  ).trim();
+  const resolvedSaleNotes = (currentTx.notes || '').trim();
+  const balanceDueAmount = Math.max(
+    0,
+    Number(currentTx.balanceDue) ||
+      Math.max(0, (Number(currentTx.grandTotal) || 0) - (Number(currentTx.amountPaid) || 0))
+  );
+  const isCreditSale =
+    currentTx.paymentMethod === 'credit' ||
+    (Array.isArray(currentTx.payments) && currentTx.payments.some((p) => p.method === 'credit')) ||
+    (Number(currentTx.grandTotal) || 0) > (Number(currentTx.amountPaid) || 0) ||
+    balanceDueAmount > 0;
+  const dueStatus = getDueDateStatus(currentTx.dueDate, currentTx.dueTime, balanceDueAmount);
+  const creditReminderWaHref =
+    resolvedCustomerPhone && isCreditSale && balanceDueAmount > 0
+      ? buildWhatsAppLink({
+          phone: resolvedCustomerPhone,
+          message: `Hello ${resolvedCustomerName}, this is a friendly reminder from ${resolvedStoreName} regarding Receipt #${currentTx.receiptNumber} (${formattedDateDisplay}). Outstanding Credit Balance Due: ${formatMoney(balanceDueAmount, { showDecimals: true })}${dueStatus.hasDueDate ? `. Payment Due Date: ${dueStatus.reminderDuePhrase}` : ''}. Thank you!`,
+        })
+      : '';
+
   // Format receipt message string for WhatsApp and SMS sharing
   const formatReceiptText = () => {
     let msg = showInvoiceNumber
@@ -198,6 +259,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     if (currentTx.balanceDue > 0) {
       msg += `Balance Due: ${formatMoney(currentTx.balanceDue)}\n`;
     }
+    if (dueStatus.hasDueDate) {
+      msg += `Payment Due Date: ${dueStatus.formattedDate}${dueStatus.isOverdue ? ' [OVERDUE]' : ''}\n`;
+    }
     msg += `Status: ${currentTx.paymentStatus}\n`;
     msg += currentTx.termsAndConditionsText || `Thank you for shopping with us!`;
     return encodeURIComponent(msg);
@@ -214,9 +278,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   };
 
   const doWhatsAppShare = () => {
-    const text = formatReceiptText();
-    const phone = currentTx.customerPhone ? currentTx.customerPhone.replace(/[^0-9]/g, '') : '';
-    const url = phone ? `https://wa.me/${phone}?text=${text}` : `https://wa.me/?text=${text}`;
+    const text = decodeURIComponent(formatReceiptText());
+    const url = buildWhatsAppLink({
+      phone: resolvedCustomerPhone || currentTx.customerPhone,
+      message: text,
+    });
     triggerExternalHref(url);
   };
 
@@ -260,6 +326,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         `Paid:        ${formatMoney(currentTx.amountPaid)}`,
         ...(currentTx.balanceDue > 0
           ? [`Balance Due: ${formatMoney(currentTx.balanceDue)}`]
+          : []),
+        ...(dueStatus.hasDueDate
+          ? [`Due Date:    ${dueStatus.formattedDate}${dueStatus.isOverdue ? ' [OVERDUE]' : ''}`]
           : []),
         '--------------------------------',
         currentTx.termsAndConditionsText || 'Thank you for shopping with us!',
@@ -409,6 +478,186 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
           )}
 
+          {/* Customer & Transaction Details Card (Above Items Table) */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 max-w-sm mx-auto mb-4 space-y-2.5 text-xs shadow-lg">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                <UserIcon className="w-3.5 h-3.5" />
+                <span>Customer &amp; Transaction Details</span>
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {isCreditSale && balanceDueAmount > 0 && (
+                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-950 border border-amber-600/70 text-amber-300">
+                    Credit Sale
+                  </span>
+                )}
+                {dueStatus.isOverdue && balanceDueAmount > 0 && (
+                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-950 border border-rose-500 text-rose-300">
+                    {dueStatus.badgeText}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-slate-400 text-[11px] shrink-0">Customer Name</span>
+                {onOpenCustomerProfile && !isWalkInCustomer ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenCustomerProfile(matchedCustomer?.id || currentTx.customerId, resolvedCustomerName);
+                    }}
+                    className="text-right font-extrabold text-sky-300 hover:text-sky-200 underline decoration-dotted underline-offset-2 flex items-center gap-1 cursor-pointer"
+                    title="Open customer ledger & profile"
+                  >
+                    <span>{resolvedCustomerName}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </button>
+                ) : (
+                  <span className="text-right font-bold text-white">{resolvedCustomerName}</span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-slate-400 text-[11px] flex items-center gap-1 shrink-0">
+                  <Phone className="w-3 h-3 text-slate-500" />
+                  <span>Phone Number</span>
+                </span>
+                <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                  <span className="font-mono font-semibold text-slate-200">
+                    {resolvedCustomerPhone || 'Not provided'}
+                  </span>
+                  {resolvedCustomerPhone && isCreditSale && (
+                    <>
+                      <a
+                        href={`tel:${resolvedCustomerPhone.replace(/[^\d+]/g, '')}`}
+                        className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[10px] font-bold inline-flex items-center gap-1 transition"
+                        title={`Call ${resolvedCustomerPhone}`}
+                      >
+                        <Phone className="w-2.5 h-2.5" />
+                        <span>Call</span>
+                      </a>
+                      {creditReminderWaHref && (
+                        <a
+                          href={creditReminderWaHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2 py-0.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 border border-emerald-700 text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1 transition"
+                          title="Send WhatsApp Credit Reminder"
+                        >
+                          <MessageCircle className="w-2.5 h-2.5" />
+                          <span>WhatsApp Reminder</span>
+                        </a>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {(resolvedCustomerAddress || resolvedCustomerNotes || (resolvedSaleNotes && resolvedSaleNotes !== resolvedCustomerNotes)) && (
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-slate-400 text-[11px] flex items-center gap-1 shrink-0">
+                    <MapPin className="w-3 h-3 text-slate-500" />
+                    <span>Location / Notes</span>
+                  </span>
+                  <span className="text-right text-slate-200 text-[11px] leading-snug max-w-[65%]">
+                    {[
+                      resolvedCustomerAddress,
+                      resolvedCustomerNotes,
+                      resolvedSaleNotes && resolvedSaleNotes !== resolvedCustomerNotes ? resolvedSaleNotes : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400 text-[11px] shrink-0">Served By</span>
+                <span className="text-right font-semibold text-slate-200">
+                  {currentTx.cashierName || 'Staff'}
+                  {currentTx.salesRepName && currentTx.salesRepName !== currentTx.cashierName
+                    ? ` (Rep: ${currentTx.salesRepName})`
+                    : ''}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400 text-[11px] flex items-center gap-1 shrink-0">
+                  <Clock className="w-3 h-3 text-slate-500" />
+                  <span>Invoice Date &amp; Time</span>
+                </span>
+                <span className="text-right font-mono text-[11px] text-slate-200">{formattedDateDisplay}</span>
+              </div>
+
+              {(dueStatus.hasDueDate || (isCreditSale && balanceDueAmount > 0)) && (
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-slate-400 text-[11px] shrink-0">Payment Due Date</span>
+                  {dueStatus.hasDueDate ? (
+                    <span
+                      className={`text-right font-mono text-[11px] font-bold flex items-center gap-1.5 ${
+                        dueStatus.isOverdue
+                          ? 'text-rose-300'
+                          : dueStatus.isDueToday
+                          ? 'text-amber-300'
+                          : 'text-sky-300'
+                      }`}
+                    >
+                      <span>{dueStatus.formattedDate}</span>
+                      {balanceDueAmount > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border ${
+                            dueStatus.isOverdue
+                              ? 'bg-rose-500/20 border-rose-500/60 text-rose-200'
+                              : dueStatus.isDueToday
+                              ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
+                              : 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                          }`}
+                        >
+                          {dueStatus.badgeText}
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-right text-[11px] text-slate-400">Not set</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {isCreditSale && balanceDueAmount > 0 && (
+              <div
+                className={`rounded-lg px-3 py-2 space-y-1 border ${
+                  dueStatus.isOverdue
+                    ? 'bg-rose-950/75 border-rose-500'
+                    : 'bg-amber-950/70 border-rose-500/60'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-amber-200 font-bold text-[11px] flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>
+                      Credit Balance Due ({formatPaymentLabel(currentTx.paymentMethod || 'credit')})
+                    </span>
+                  </span>
+                  <span className="font-mono font-extrabold text-sm text-rose-300">
+                    {formatMoney(balanceDueAmount, { showDecimals: true })}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-slate-300 font-mono">
+                  <span>Paid: {formatMoney(currentTx.amountPaid, { showDecimals: true })}</span>
+                  {dueStatus.hasDueDate && (
+                    <span className={dueStatus.isOverdue ? 'text-rose-300 font-bold' : 'text-sky-300'}>
+                      Due: {dueStatus.formattedDate}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="bg-white text-slate-900 rounded-xl p-6 shadow-xl font-mono text-xs max-w-sm mx-auto space-y-3 border border-slate-200">
             {/* Store branding */}
             <div className="text-center space-y-1 pb-3 border-b border-dashed border-slate-300">
@@ -439,7 +688,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <span>{formattedDateDisplay}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Cashier:</span>
+                <span className="text-slate-500">Served By:</span>
                 <span>{currentTx.cashierName}</span>
               </div>
               {currentTx.salesRepName && (
@@ -450,8 +699,20 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               )}
               <div className="flex justify-between">
                 <span className="text-slate-500">Customer:</span>
-                <span>{currentTx.customerName || 'Walk-in'}</span>
+                <span className="font-semibold">{resolvedCustomerName}</span>
               </div>
+              {resolvedCustomerPhone && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Phone:</span>
+                  <span>{resolvedCustomerPhone}</span>
+                </div>
+              )}
+              {resolvedCustomerAddress && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 shrink-0">Location:</span>
+                  <span className="text-right">{resolvedCustomerAddress}</span>
+                </div>
+              )}
               {currentTx.billingPartyName && (
                 <div className="flex justify-between">
                   <span className="text-slate-500">Billing Party:</span>
@@ -474,11 +735,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 </div>
               )}
               {currentTx.dueDate && (
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Due / Terms:</span>
-                  <span>
-                    {currentTx.paymentTerms ? `${currentTx.paymentTerms} • ` : ''}
-                    {currentTx.dueDate}
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 shrink-0">Payment Due Date:</span>
+                  <span className={`font-semibold text-right ${dueStatus.isOverdue ? 'text-red-600 font-bold' : ''}`}>
+                    {dueStatus.formattedDate}
+                    {currentTx.paymentTerms ? ` (${currentTx.paymentTerms})` : ''}
+                    {dueStatus.isOverdue ? ' • OVERDUE' : ''}
                   </span>
                 </div>
               )}
@@ -598,6 +860,21 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   <span>Credit / Balance Due</span>
                   <span>
                     {formatMoney(currentTx.balanceDue, { showDecimals: true })}
+                  </span>
+                </div>
+              )}
+              {dueStatus.hasDueDate && (
+                <div
+                  className={`flex justify-between text-[10px] font-bold px-1.5 py-1 rounded ${
+                    dueStatus.isOverdue
+                      ? 'bg-red-100 text-red-700'
+                      : 'bg-sky-50 text-sky-800'
+                  }`}
+                >
+                  <span>Payment Due Date</span>
+                  <span>
+                    {dueStatus.formattedDate}
+                    {dueStatus.isOverdue ? ' (OVERDUE)' : ''}
                   </span>
                 </div>
               )}

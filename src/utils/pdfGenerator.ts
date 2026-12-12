@@ -10,6 +10,7 @@ import {
 } from './supportConfig';
 import { formatMoney, getActiveCurrencySymbol } from './currency';
 import { formatTransactionDateDisplay } from './dateHelpers';
+import { getDueDateStatus } from './creditDueDate';
 
 /**
  * Common Header styling for reports
@@ -399,6 +400,7 @@ export const exportReceiptPDF = (
     (tx.customerPoNumber ? 1 : 0) +
     ((tx.additionalChargeAmount || 0) > 0 ? 1 : 0) +
     (tx.roundOffAmount ? 1 : 0) +
+    (tx.dueDate ? 1 : 0) +
     (tx.isEtimsRequested ? 4 : 1);
 
   const doc = new jsPDF({
@@ -546,6 +548,24 @@ export const exportReceiptPDF = (
     doc.text(`Balance Due (Credit):`, 6, y);
     doc.text(formatMoney(tx.balanceDue, { showDecimals: true }), 74, y, { align: 'right' });
     doc.setTextColor(0, 0, 0);
+    y += 4;
+  }
+
+  if (tx.dueDate) {
+    const dueInfo = getDueDateStatus(tx.dueDate, tx.dueTime, tx.balanceDue);
+    doc.setFont('helvetica', 'bold');
+    if (dueInfo.isOverdue) {
+      doc.setTextColor(220, 38, 38);
+    }
+    doc.text('Payment Due:', 6, y);
+    doc.text(
+      `${dueInfo.formattedDate}${dueInfo.isOverdue ? ' (OVERDUE)' : ''}`,
+      74,
+      y,
+      { align: 'right' }
+    );
+    doc.setTextColor(0, 0, 0);
+    doc.setFont('helvetica', 'normal');
     y += 4;
   }
 

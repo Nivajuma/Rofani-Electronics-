@@ -128,8 +128,8 @@ export const TRANSACTION_SETTINGS_DEFAULT: TransactionSettingsState = {
 
   dueDatesPaymentTerms: {
     enabled: false,
-    defaultTerms: 'Net 15 Days',
-    defaultDueDays: 15,
+    defaultTerms: 'Net 14 Days',
+    defaultDueDays: 14,
   },
   termsAndConditions: {
     enabled: false,

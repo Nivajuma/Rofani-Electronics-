@@ -31,7 +31,12 @@ import {
   Trash2,
   GitBranch,
   RefreshCw,
-  AlertTriangle
+  AlertTriangle,
+  Phone,
+  MapPin,
+  ExternalLink,
+  MessageCircle,
+  User as UserIcon,
 } from 'lucide-react';
 import {
   Transaction,
@@ -94,6 +99,8 @@ import { hasWorkerPermission, canViewGrossProfit } from '../../utils/permissions
 import { ReceiptModal } from '../POS/ReceiptModal';
 import { OwnerPinPromptModal } from '../Auth/OwnerPinPromptModal';
 import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
+import { buildWhatsAppLink } from '../../utils/whatsappShare';
+import { addDaysYmd, getDueDateStatus } from '../../utils/creditDueDate';
 
 const formatReportPaymentMethod = (method?: string): string => {
   switch (method) {
@@ -189,6 +196,7 @@ interface ReportsViewProps {
   ) => void;
   onOpenCashInHand?: () => void;
   onAddCustomer?: (customer: Customer) => void;
+  onOpenCustomerProfile?: (customerId?: string, customerName?: string) => void;
 }
 
 interface ReportItem {
@@ -233,6 +241,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onNavigateToCashbook,
   onOpenCashInHand,
   onAddCustomer,
+  onOpenCustomerProfile,
 }) => {
   const { dir, t } = useI18n();
   const { symbol, formatMoney } = useCurrency();
@@ -426,6 +435,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [editCustomerName, setEditCustomerName] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editPaymentMethod, setEditPaymentMethod] = useState('');
+  const [editAmountPaid, setEditAmountPaid] = useState('');
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editDueTime, setEditDueTime] = useState('');
   const [editCuin, setEditCuin] = useState('');
   const [editItems, setEditItems] = useState<Array<{ product: Product; quantity: number; unitPrice: number }>>([]);
   const [pinPromptAction, setPinPromptAction] = useState<{ mode: 'edit' | 'delete'; tx: Transaction } | null>(null);
@@ -445,6 +457,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     setEditCustomerName(tx.customerName || '');
     setEditDate(toLocalDateTimeInput(tx.date));
     setEditPaymentMethod(tx.paymentMethod || 'cash');
+    setEditAmountPaid(String(Number(tx.amountPaid ?? tx.grandTotal ?? 0)));
+    setEditDueDate(tx.dueDate || '');
+    setEditDueTime(tx.dueTime || '');
     setEditCuin(tx.cuin || '');
     setEditItems(tx.items.map(item => ({ ...item })));
   };
@@ -561,6 +576,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       }
     }
 
+    const isCreditMode = editPaymentMethod === 'credit';
+    const rawPaidNum =
+      editAmountPaid.trim() === ''
+        ? isCreditMode
+          ? 0
+          : grandTotal
+        : parseFloat(editAmountPaid);
+    const safePaid = Number.isFinite(rawPaidNum)
+      ? Math.max(0, Math.min(grandTotal, rawPaidNum))
+      : isCreditMode
+      ? 0
+      : grandTotal;
+    const newBalanceDue = Math.max(0, grandTotal - safePaid);
+    const newPaymentStatus: 'Paid' | 'Partial' | 'Unpaid' =
+      safePaid <= 0 && grandTotal > 0 ? 'Unpaid' : newBalanceDue > 0 ? 'Partial' : 'Paid';
+    const cleanDueDate = editDueDate.trim();
+    const cleanDueTime = cleanDueDate && editDueTime.trim() ? editDueTime.trim() : '';
+
     const updatedTx: Transaction = {
       ...editingTransaction,
       date: updatedDateIso,
@@ -572,10 +605,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       items: newTxItems,
       subtotal: newSubtotal,
       grandTotal: grandTotal,
-      amountPaid: grandTotal,
-      balanceDue: 0,
+      totalAmount: grandTotal,
+      amountPaid: safePaid,
+      balanceDue: newBalanceDue,
+      paymentStatus: newPaymentStatus,
       editedAt: new Date().toISOString()
     };
+
+    if (cleanDueDate) {
+      updatedTx.dueDate = cleanDueDate;
+      if (cleanDueTime) {
+        updatedTx.dueTime = cleanDueTime;
+      } else {
+        delete updatedTx.dueTime;
+      }
+    } else {
+      delete updatedTx.dueDate;
+      delete updatedTx.dueTime;
+    }
 
     if (onUpdateTransaction) {
       onUpdateTransaction(updatedTx, updatedProducts);
@@ -3667,6 +3714,48 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           return s + uCost * (Number(it.quantity) || 0);
         }, 0);
         const txProfit = (selectedTransactionDetail.grandTotal || 0) - txCogs;
+        const matchedCust = customers.find(
+          (c) =>
+            (selectedTransactionDetail.customerId && c.id === selectedTransactionDetail.customerId) ||
+            (selectedTransactionDetail.customerName &&
+              c.name.trim().toLowerCase() === selectedTransactionDetail.customerName.trim().toLowerCase())
+        );
+        const custName = (selectedTransactionDetail.customerName || matchedCust?.name || 'Walk-in Customer').trim();
+        const isWalkInCust =
+          !custName ||
+          /^walk[-\s]?in(\s+customer)?$/i.test(custName) ||
+          selectedTransactionDetail.customerId === 'cust-1' ||
+          selectedTransactionDetail.customerId === 'cust-walkin';
+        const rawCustPhone = (selectedTransactionDetail.customerPhone || matchedCust?.phone || '').trim();
+        const custPhone = rawCustPhone && rawCustPhone !== 'N/A' && rawCustPhone !== '-' ? rawCustPhone : '';
+        const custLocation = (selectedTransactionDetail.customerAddress || matchedCust?.address || '').trim();
+        const custNotes = (selectedTransactionDetail.customerNotes || matchedCust?.notes || '').trim();
+        const txNotes = (selectedTransactionDetail.notes || '').trim();
+        const balanceDueAmt = Math.max(
+          0,
+          Number(selectedTransactionDetail.balanceDue) ||
+            Math.max(0, (Number(selectedTransactionDetail.grandTotal) || 0) - (Number(selectedTransactionDetail.amountPaid) || 0))
+        );
+        const isCreditTx =
+          selectedTransactionDetail.paymentMethod === 'credit' ||
+          (Array.isArray(selectedTransactionDetail.payments) &&
+            selectedTransactionDetail.payments.some((p) => p.method === 'credit')) ||
+          (Number(selectedTransactionDetail.grandTotal) || 0) > (Number(selectedTransactionDetail.amountPaid) || 0) ||
+          balanceDueAmt > 0;
+        const formattedTxDateTime = formatTransactionDateDisplay(selectedTransactionDetail, true);
+        const dueStatus = getDueDateStatus(
+          selectedTransactionDetail.dueDate,
+          selectedTransactionDetail.dueTime,
+          balanceDueAmt
+        );
+        const creditWaHref =
+          custPhone && isCreditTx && balanceDueAmt > 0
+            ? buildWhatsAppLink({
+                phone: custPhone,
+                message: `Hello ${custName}, friendly reminder from ${storeName || 'our shop'} regarding Receipt #${selectedTransactionDetail.receiptNumber} (${formattedTxDateTime}). Outstanding Credit Balance Due: ${formatMoney(balanceDueAmt)}${dueStatus.hasDueDate ? `. Payment Due Date: ${dueStatus.reminderDuePhrase}` : ''}. Thank you!`,
+              })
+            : '';
+
         return (
           <div className="fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[75] bg-slate-950 text-slate-100 flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in">
             <div className="w-full sticky top-0 bg-slate-900 border-b border-slate-800 text-white px-4 py-3.5 z-10 flex items-center justify-between shadow-md shrink-0">
@@ -3681,7 +3770,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="min-w-0">
                   <h3 className="font-bold text-base text-white font-mono truncate">{selectedTransactionDetail.receiptNumber}</h3>
                   <p className="text-[11px] text-slate-400 truncate">
-                    {selectedTransactionDetail.customerName || 'Walk-in Customer'} • {new Date(selectedTransactionDetail.date).toLocaleString()}
+                    {custName} • {formattedTxDateTime}
                   </p>
                 </div>
               </div>
@@ -3701,6 +3790,179 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
 
             <div className="w-full min-h-0 flex-1 px-4 sm:px-6 py-4 space-y-4 overflow-y-auto text-xs pb-6">
+              {/* Customer & Transaction Details Box (Above Items Table) */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 w-full">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                    <UserIcon className="w-3.5 h-3.5" />
+                    <span>Customer &amp; Transaction Details</span>
+                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {isCreditTx && balanceDueAmt > 0 && (
+                      <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-amber-950 border border-amber-600/70 text-amber-300">
+                        Credit / Balance Due
+                      </span>
+                    )}
+                    {dueStatus.isOverdue && balanceDueAmt > 0 && (
+                      <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-rose-950 border border-rose-500 text-rose-300">
+                        {dueStatus.badgeText}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between sm:justify-start sm:gap-2">
+                      <span className="text-slate-400 text-[11px]">Customer Name:</span>
+                      {onOpenCustomerProfile && !isWalkInCust ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedTransactionDetail(null);
+                            onOpenCustomerProfile(matchedCust?.id || selectedTransactionDetail.customerId, custName);
+                          }}
+                          className="font-extrabold text-sky-300 hover:text-sky-200 underline decoration-dotted underline-offset-2 inline-flex items-center gap-1 cursor-pointer"
+                          title="Open customer profile & ledger"
+                        >
+                          <span>{custName}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </button>
+                      ) : (
+                        <span className="font-bold text-white">{custName}</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-start sm:gap-2 flex-wrap">
+                      <span className="text-slate-400 text-[11px] flex items-center gap-1">
+                        <Phone className="w-3 h-3 text-slate-500" />
+                        <span>Phone:</span>
+                      </span>
+                      <span className="font-mono font-semibold text-slate-200">
+                        {custPhone || 'Not provided'}
+                      </span>
+                      {custPhone && isCreditTx && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <a
+                            href={`tel:${custPhone.replace(/[^\d+]/g, '')}`}
+                            className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[10px] font-bold inline-flex items-center gap-1 transition"
+                          >
+                            <Phone className="w-2.5 h-2.5" />
+                            <span>Call</span>
+                          </a>
+                          {creditWaHref && (
+                            <a
+                              href={creditWaHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2 py-0.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 border border-emerald-700 text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1 transition"
+                            >
+                              <MessageCircle className="w-2.5 h-2.5" />
+                              <span>WhatsApp Reminder</span>
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {(custLocation || custNotes || (txNotes && txNotes !== custNotes)) && (
+                      <div className="flex items-start gap-1.5 text-slate-300">
+                        <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+                        <span>
+                          <span className="text-slate-400">Location / Notes: </span>
+                          <span className="text-slate-200">
+                            {[custLocation, custNotes, txNotes && txNotes !== custNotes ? txNotes : '']
+                              .filter(Boolean)
+                              .join(' • ')}
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between sm:justify-end gap-2">
+                      <span className="text-slate-400 text-[11px]">Served By:</span>
+                      <span className="font-semibold text-slate-200">
+                        {selectedTransactionDetail.cashierName || 'Staff'}
+                        {selectedTransactionDetail.salesRepName &&
+                        selectedTransactionDetail.salesRepName !== selectedTransactionDetail.cashierName
+                          ? ` (Rep: ${selectedTransactionDetail.salesRepName})`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between sm:justify-end gap-2">
+                      <span className="text-slate-400 text-[11px] flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-slate-500" />
+                        <span>Invoice Date &amp; Time:</span>
+                      </span>
+                      <span className="font-mono text-slate-200">{formattedTxDateTime}</span>
+                    </div>
+                    {(dueStatus.hasDueDate || (isCreditTx && balanceDueAmt > 0)) && (
+                      <div className="flex items-center justify-between sm:justify-end gap-2 flex-wrap">
+                        <span className="text-slate-400 text-[11px]">Payment Due Date:</span>
+                        {dueStatus.hasDueDate ? (
+                          <span
+                            className={`font-mono font-bold inline-flex items-center gap-1.5 ${
+                              dueStatus.isOverdue
+                                ? 'text-rose-300'
+                                : dueStatus.isDueToday
+                                ? 'text-amber-300'
+                                : 'text-sky-300'
+                            }`}
+                          >
+                            <span>{dueStatus.formattedDate}</span>
+                            {balanceDueAmt > 0 && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border ${
+                                  dueStatus.isOverdue
+                                    ? 'bg-rose-500/20 border-rose-500/60 text-rose-200'
+                                    : dueStatus.isDueToday
+                                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
+                                    : 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                                }`}
+                              >
+                                {dueStatus.badgeText}
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Not set</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {isCreditTx && balanceDueAmt > 0 && (
+                  <div
+                    className={`rounded-xl px-3.5 py-2.5 space-y-1 border ${
+                      dueStatus.isOverdue
+                        ? 'bg-rose-950/75 border-rose-500'
+                        : 'bg-amber-950/70 border-rose-500/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-amber-200 font-bold text-xs flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>Credit Balance Due</span>
+                      </span>
+                      <span className="font-mono font-extrabold text-sm text-rose-300">
+                        {formatMoney(balanceDueAmt)}
+                      </span>
+                    </div>
+                    {dueStatus.hasDueDate && (
+                      <div className="flex items-center justify-between text-[11px] font-mono">
+                        <span className="text-slate-300">Payment Mode: {formatReportPaymentMethod(selectedTransactionDetail.paymentMethod)}</span>
+                        <span className={dueStatus.isOverdue ? 'text-rose-300 font-bold' : 'text-sky-300'}>
+                          Due: {dueStatus.formattedDate} ({dueStatus.badgeText})
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 w-full">
                 <div className="flex justify-between font-bold text-slate-300 border-b border-slate-800 pb-2">
                   <span>Item Description</span>
@@ -3748,8 +4010,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
                 {(selectedTransactionDetail.balanceDue || 0) > 0 && (
                   <div className="flex justify-between">
-                    <span className="text-slate-300">Balance Due:</span>
+                    <span className="text-slate-300">Credit Balance Due:</span>
                     <span className="font-bold text-amber-400">{formatMoney(selectedTransactionDetail.balanceDue)}</span>
+                  </div>
+                )}
+                {(dueStatus.hasDueDate || (selectedTransactionDetail.balanceDue || 0) > 0) && (
+                  <div className="flex justify-between items-center gap-2">
+                    <span className="text-slate-300">Payment Due Date:</span>
+                    {dueStatus.hasDueDate ? (
+                      <span
+                        className={`font-bold ${
+                          dueStatus.isOverdue
+                            ? 'text-rose-400'
+                            : dueStatus.isDueToday
+                            ? 'text-amber-300'
+                            : 'text-sky-300'
+                        }`}
+                      >
+                        {dueStatus.formattedDate}
+                        {balanceDueAmt > 0 ? ` (${dueStatus.badgeText})` : ''}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">Not set</span>
+                    )}
                   </div>
                 )}
                 {canViewProfit && (
@@ -4296,11 +4579,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                 <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-200">
                                   {formatReportPaymentMethod(tx.paymentMethod)}
                                 </span>
-                                {ch.credit > 0 && (
-                                  <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
-                                    Due {formatMoney(ch.credit)}
-                                  </span>
-                                )}
+                                {ch.credit > 0 && (() => {
+                                  const txDue = getDueDateStatus(tx.dueDate, tx.dueTime, ch.credit);
+                                  return (
+                                    <>
+                                      <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300">
+                                        Due {formatMoney(ch.credit)}
+                                      </span>
+                                      {txDue.hasDueDate && (
+                                        <span
+                                          className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                                            txDue.isOverdue
+                                              ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+                                              : txDue.isDueToday
+                                              ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                                              : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                                          }`}
+                                        >
+                                          {txDue.isOverdue ? `${txDue.badgeText} (${txDue.formattedDate})` : `Due ${txDue.formattedDate}`}
+                                        </span>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </div>
                               <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="font-medium text-slate-300">
@@ -4782,12 +5083,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <label className="block font-bold text-slate-700 mb-1">Payment Method</label>
                 <select
                   value={editPaymentMethod}
-                  onChange={(e) => setEditPaymentMethod(e.target.value)}
+                  onChange={(e) => {
+                    const nextMethod = e.target.value;
+                    setEditPaymentMethod(nextMethod);
+                    if (nextMethod === 'credit') {
+                      const itemsSub = editItems.reduce((s, it) => s + (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0), 0);
+                      const estGrand = Math.max(0, itemsSub - (editingTransaction.discountTotal || 0) + (editingTransaction.taxTotal || 0));
+                      if ((parseFloat(editAmountPaid) || 0) >= estGrand && estGrand > 0) {
+                        setEditAmountPaid('0');
+                      }
+                      if (!editDueDate) {
+                        setEditDueDate(addDaysYmd(txSettings.dueDatesPaymentTerms.defaultDueDays > 0 ? txSettings.dueDatesPaymentTerms.defaultDueDays : 14));
+                      }
+                    }
+                  }}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold text-slate-900"
                 >
                   <option value="cash">Cash</option>
                   <option value="mpesa">M-Pesa</option>
-                  <option value="card">Card</option>
+                  <option value="credit_card">Card</option>
+                  <option value="bank_transfer">Bank Transfer</option>
+                  <option value="cheque">Cheque</option>
                   <option value="credit">Credit / Account</option>
                 </select>
               </div>
@@ -4801,6 +5117,131 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 />
               </div>
             </div>
+
+            {(() => {
+              const editSub = editItems.reduce(
+                (s, it) => s + (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0),
+                0
+              );
+              const editGrand = Math.max(
+                0,
+                editSub - (editingTransaction.discountTotal || 0) + (editingTransaction.taxTotal || 0)
+              );
+              const isCreditChoice = editPaymentMethod === 'credit';
+              const paidNum =
+                editAmountPaid.trim() === ''
+                  ? isCreditChoice
+                    ? 0
+                    : editGrand
+                  : Math.max(0, Math.min(editGrand, parseFloat(editAmountPaid) || 0));
+              const computedBal = Math.max(0, editGrand - paidNum);
+              const editDueStatus = getDueDateStatus(editDueDate, editDueTime, computedBal);
+              return (
+                <div className="bg-slate-900 text-slate-100 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-800 pb-2">
+                    <div className="font-bold text-xs text-sky-300 flex items-center gap-1.5">
+                      <Clock className="w-4 h-4" />
+                      <span>Payment Status &amp; Credit Due Date</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] font-mono">
+                      <span className="text-slate-300">
+                        Total: <strong className="text-white">{formatMoney(editGrand)}</strong>
+                      </span>
+                      <span className={computedBal > 0 ? 'text-amber-300 font-bold' : 'text-emerald-400 font-bold'}>
+                        Balance Due: {formatMoney(computedBal)}
+                      </span>
+                      {editDueStatus.isOverdue && computedBal > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-950 border border-rose-500 text-rose-300 text-[10px] font-extrabold">
+                          {editDueStatus.badgeText}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="font-bold text-slate-300 text-[11px]">Amount Paid ({symbol})</label>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditAmountPaid('0')}
+                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[10px] font-bold cursor-pointer"
+                          >
+                            0 Credit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditAmountPaid(String(editGrand))}
+                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[10px] font-bold cursor-pointer"
+                          >
+                            Full Paid
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        max={editGrand}
+                        value={editAmountPaid}
+                        onChange={(e) => setEditAmountPaid(e.target.value)}
+                        className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 font-mono font-bold text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="font-bold text-slate-300 text-[11px]">Payment Due Date</label>
+                        <div className="flex gap-1">
+                          {[7, 14, 30].map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              onClick={() => setEditDueDate(addDaysYmd(d))}
+                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-[10px] font-bold cursor-pointer"
+                            >
+                              +{d}d
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <input
+                        type="date"
+                        value={editDueDate}
+                        onChange={(e) => setEditDueDate(e.target.value)}
+                        className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-slate-300 text-[11px] mb-1">
+                        Due Time Limit (Optional)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="time"
+                          value={editDueTime}
+                          onChange={(e) => setEditDueTime(e.target.value)}
+                          className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 font-mono text-white"
+                        />
+                        {editDueDate && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditDueDate('');
+                              setEditDueTime('');
+                            }}
+                            className="px-2 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-semibold cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="space-y-3">
               <label className="block font-bold text-slate-800">Sold Items & Quantities (Auto-Inventory Reversal & Re-calc)</label>
@@ -5255,6 +5696,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           activeStoreId={activeStoreId}
           storeKraPin={storeKraPin}
           shopFeatures={shopFeatures}
+          customers={customers}
+          onOpenCustomerProfile={(custId, custName) => {
+            setReprintPreviewTx(null);
+            setSelectedTransactionDetail(null);
+            onOpenCustomerProfile?.(custId, custName);
+          }}
           canReprint={true}
           isReprint={true}
           onClose={() => setReprintPreviewTx(null)}

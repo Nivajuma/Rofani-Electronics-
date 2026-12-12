@@ -34,6 +34,7 @@ import {
   resolveCustomerBestPhone,
   saveBulkSmsLogLocal,
 } from '../../utils/bulkSms';
+import { resolveCustomerCreditDueInfo } from '../../utils/creditDueDate';
 
 export type BulkSmsAudienceFilter = 'all' | 'credit' | 'repeat' | 'manual';
 
@@ -56,6 +57,9 @@ interface EnrichedCustomerRecipient {
   hasValidPhone: boolean;
   rawPhone: string;
   balanceDue: number;
+  dueDateDisplay: string;
+  dueBadgeText: string;
+  isOverdueDueDate: boolean;
   purchaseCount: number;
   isRepeatBuyer: boolean;
 }
@@ -111,6 +115,7 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
     return customers.map((customer) => {
       const phoneInfo = resolveCustomerBestPhone(customer);
       const balanceDue = getCustomerBalanceDue(customer);
+      const dueInfo = balanceDue > 0 ? resolveCustomerCreditDueInfo(customer, transactions) : null;
       const txCount = purchaseCounts.get(customer.id) || 0;
       const isRepeatBuyer = txCount >= 2 || ((customer.totalPurchases || 0) > 0 && txCount >= 1);
       return {
@@ -121,6 +126,9 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
         hasValidPhone: phoneInfo.valid,
         rawPhone: phoneInfo.raw,
         balanceDue,
+        dueDateDisplay: dueInfo?.status.hasDueDate ? dueInfo.status.reminderDuePhrase : '',
+        dueBadgeText: dueInfo?.status.hasDueDate ? dueInfo.status.badgeText : '',
+        isOverdueDueDate: Boolean(dueInfo?.status.isOverdue),
         purchaseCount: txCount,
         isRepeatBuyer,
       };
@@ -284,6 +292,7 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
         shopName: effectiveShopName,
         balanceDue: 1500,
         currency: symbol,
+        dueDate: '26 Dec 2026',
       });
     }
     return interpolateSmsTemplate(messageTemplate, {
@@ -291,6 +300,7 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
       shopName: effectiveShopName,
       balanceDue: first.balanceDue,
       currency: symbol,
+      dueDate: first.dueDateDisplay || undefined,
     });
   }, [messageTemplate, selectedRecipients, validRecipients, effectiveShopName, symbol]);
 
@@ -353,12 +363,14 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
             shopName: effectiveShopName,
             balanceDue: batch[0].balanceDue,
             currency: symbol,
+            dueDate: batch[0].dueDateDisplay || undefined,
           })
         : interpolateSmsTemplate(messageTemplate, {
             customerName: 'Valued Customer',
             shopName: effectiveShopName,
             balanceDue: 0,
             currency: symbol,
+            dueDate: 'your agreed due date',
           });
     const uri = buildPhoneSmsUri(
       batch.map((r) => r.e164),
@@ -388,6 +400,7 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
       shopName: effectiveShopName,
       balanceDue: nextPendingRecipient.balanceDue,
       currency: symbol,
+      dueDate: nextPendingRecipient.dueDateDisplay || undefined,
     });
     if (channel === 'sms') {
       const uri = buildPhoneSmsUri([nextPendingRecipient.e164], personalized);
@@ -422,6 +435,7 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
             shopName: effectiveShopName,
             balanceDue: r.balanceDue,
             currency: symbol,
+            dueDate: r.dueDateDisplay || undefined,
           }),
         })),
       };
@@ -761,6 +775,17 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
                               Due {formatMoney(r.balanceDue)}
                             </span>
                           )}
+                          {r.balanceDue > 0 && r.dueBadgeText && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${
+                                r.isOverdueDueDate
+                                  ? 'bg-rose-950 border-rose-500 text-rose-200'
+                                  : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                              }`}
+                            >
+                              {r.dueBadgeText}
+                            </span>
+                          )}
                           {r.purchaseCount > 0 && (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono font-bold text-emerald-300">
                               {r.purchaseCount}x
@@ -874,6 +899,13 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
                   >
                     + {'{balance_due}'}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => insertToken('{due_date}')}
+                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-mono text-[11px] cursor-pointer"
+                  >
+                    + {'{due_date}'}
+                  </button>
                 </div>
 
                 <textarea
@@ -974,6 +1006,7 @@ export const BulkCustomerSmsModal: React.FC<BulkCustomerSmsModalProps> = ({
                           shopName: effectiveShopName,
                           balanceDue: r.balanceDue,
                           currency: symbol,
+                          dueDate: r.dueDateDisplay || undefined,
                         });
                         const smsHref = buildPhoneSmsUri([r.e164], personalizedMsg);
                         const waHref = buildWhatsAppLink({

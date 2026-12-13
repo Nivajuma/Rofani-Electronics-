@@ -822,6 +822,9 @@ export default function App() {
   const [activeTab, setRawActiveTab] = useState<AppTab>(() =>
     safeGetJSON<AppTab>('retail_pos_active_tab', 'pos', (val) => VALID_TABS.includes(val))
   );
+  const [workspaceRecoveryNonce, setWorkspaceRecoveryNonce] = useState(0);
+  const workspaceErrorActiveRef = useRef(false);
+  const resetTransientSubViewsAndModalsRef = useRef<((options?: { goHome?: boolean }) => void) | null>(null);
   const [viewHistory, setViewHistory] = useState<AppTab[]>([]);
   const activeTabRef = useRef<AppTab>(activeTab);
   const viewHistoryRef = useRef<AppTab[]>(viewHistory);
@@ -839,6 +842,9 @@ export default function App() {
     const prevTab = activeTabRef.current;
     const nextTab = typeof nextOrUpdater === 'function' ? nextOrUpdater(prevTab) : nextOrUpdater;
     if (!VALID_TABS.includes(nextTab)) return;
+    if (workspaceErrorActiveRef.current) {
+      resetTransientSubViewsAndModalsRef.current?.();
+    }
     if (nextTab !== prevTab) {
       setViewHistory((prev) => {
         const nextHistory = prev[prev.length - 1] === prevTab ? prev : [...prev, prevTab];
@@ -850,6 +856,9 @@ export default function App() {
   }, []);
 
   const navigateBack = useCallback(() => {
+    if (workspaceErrorActiveRef.current) {
+      resetTransientSubViewsAndModalsRef.current?.();
+    }
     const history = viewHistoryRef.current;
     if (history.length > 0) {
       const targetTab = history[history.length - 1];
@@ -968,11 +977,12 @@ export default function App() {
   const [contactsNavIntent, setContactsNavIntent] = useState<{
     nonce: number;
     tab?: 'customers' | 'suppliers' | 'whatsapp';
-    subView?: 'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints';
+    subView?: 'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints' | 'reminders';
     customerFilter?: 'all' | 'debt' | 'clear';
     supplierFilter?: 'all' | 'payable' | 'clear';
     openCustomerId?: string;
     openCustomerName?: string;
+    resetModals?: boolean;
   } | null>(null);
 
   const handleOpenCustomerProfile = (customerId?: string, customerName?: string) => {
@@ -3910,6 +3920,126 @@ export default function App() {
   useEffect(() => {
     safeSetJSON('retail_pos_show_history_modal', showHistoryModal);
   }, [showHistoryModal]);
+
+  const resetTransientSubViewsAndModals = useCallback((options?: { goHome?: boolean }) => {
+    workspaceErrorActiveRef.current = false;
+    setIsMobileMenuOpen(false);
+    setShowCloudSyncModal(false);
+    setShowPlansModal(false);
+    setPlansTargetBranch(null);
+    setShowSuperAdminModal(false);
+    setShowSuggestFeatureModal(false);
+    setShowMultiBranchModal(false);
+    setIsConflictModalOpen(false);
+    setShowDailyEmailBackupModal(false);
+    setShowCategoryManagerModal(false);
+    setShowExpenseCategoryManagerModal(false);
+    setShowWhatsAppTemplatesModal(false);
+    setShowBulkSmsModal(false);
+    setShowDrawerCalculatorModal(false);
+    setShowStoreManagerModal(false);
+    setShowStockAlertModal(false);
+    setShowAiAssistantModal(false);
+    setIsMobileCartOpen(false);
+    setIsMobileSearchActive(false);
+    setShowHistoryModal(false);
+    setSelectedHistoryProduct(null);
+    setAuditUrlProduct(null);
+    setRoleAuthRequest(null);
+    setShowStaffModal(false);
+    setShowInstallModal(false);
+    setShowPrintBarcodesModal(false);
+    setShowShopQrModal(false);
+    setShowBusinessCardModal(false);
+    setShow9PmSummaryModal(false);
+    setShowRoleSwitcher(false);
+    setShowDesktopBranchMenu(false);
+    setShowMobileHeaderBranchMenu(false);
+    setInventoryLowStockOnly(false);
+    setReportsNavIntent(null);
+    setPurchasingNavIntent(null);
+    setContactsNavIntent(null);
+    setCashbookNavIntent(null);
+    setInventoryNavIntent(null);
+
+    const persistedModalFlags = [
+      'retail_pos_inv_show_restock_modal',
+      'retail_pos_inv_show_scan_history_modal',
+      'retail_pos_inv_show_sheet_import',
+      'retail_pos_inv_show_image_studio',
+      'retail_pos_inv_show_modal',
+      'retail_pos_inv_editing_product',
+      'retail_pos_cash_show_cash_in',
+      'retail_pos_cash_show_cash_out',
+      'retail_pos_expenses_show_modal',
+      'retail_pos_attendance_show_clock_modal',
+      'retail_pos_worker_loans_show_issue',
+      'retail_pos_loans_show_add_modal',
+      'retail_pos_denom_slip_modal',
+      'retail_pos_float_tool_open',
+      'retail_pos_store_mgr_show_add',
+      'retail_pos_store_mgr_show_transfer',
+      'retail_pos_show_staff_modal',
+      'retail_pos_show_cloud_sync_modal',
+      'retail_pos_show_print_modal',
+      'retail_pos_show_store_modal',
+      'retail_pos_show_ai_modal',
+      'retail_pos_show_history_modal',
+      'retail_pos_history_product',
+      'retail_pos_online_show_checkout',
+    ];
+    persistedModalFlags.forEach((key) => {
+      try {
+        safeRemove(key);
+      } catch {}
+    });
+
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const storageKey = localStorage.key(i);
+          if (!storageKey) continue;
+          if (storageKey.includes('retail_pos_online_show_checkout')) {
+            localStorage.removeItem(storageKey);
+          } else if (storageKey.includes('retail_pos_active_sale_draft')) {
+            try {
+              const rawDraft = localStorage.getItem(storageKey);
+              if (rawDraft) {
+                const parsedDraft = JSON.parse(rawDraft);
+                if (
+                  parsedDraft &&
+                  typeof parsedDraft === 'object' &&
+                  (parsedDraft.showCheckoutModal ||
+                    parsedDraft.showQuickAddItemModal ||
+                    parsedDraft.showAddCustomerModal)
+                ) {
+                  localStorage.setItem(
+                    storageKey,
+                    JSON.stringify({
+                      ...parsedDraft,
+                      showCheckoutModal: false,
+                      showQuickAddItemModal: false,
+                      showAddCustomerModal: false,
+                    })
+                  );
+                }
+              }
+            } catch {}
+          }
+        }
+      }
+    } catch {}
+
+    setWorkspaceRecoveryNonce((n) => n + 1);
+    if (options?.goHome) {
+      viewHistoryRef.current = [];
+      setViewHistory([]);
+      activeTabRef.current = 'pos';
+      setRawActiveTab('pos');
+    }
+  }, []);
+
+  resetTransientSubViewsAndModalsRef.current = resetTransientSubViewsAndModals;
 
   // Store Manager Dedicated Item Audit Mini-Page state (from QR code scan or direct audit trigger)
   const [auditUrlProduct, setAuditUrlProduct] = useState<Product | null>(null);
@@ -13039,7 +13169,7 @@ export default function App() {
       );
     }
 
-    const hasSelfBackHeader = ['pos', 'cashmanagement', 'cashinhand', 'bankaccounts', 'reports', 'about', 'auditlogs'].includes(activeTab);
+    const hasSelfBackHeader = ['pos', 'cashmanagement', 'cashinhand', 'bankaccounts', 'reports', 'about', 'auditlogs', 'menu'].includes(activeTab);
 
     return (
       <>
@@ -13066,10 +13196,14 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setViewHistory([]);
-                activeTabRef.current = 'pos';
-                setRawActiveTab('pos');
-                setInventoryLowStockOnly(false);
+                if (workspaceErrorActiveRef.current) {
+                  resetTransientSubViewsAndModals({ goHome: true });
+                } else {
+                  setViewHistory([]);
+                  activeTabRef.current = 'pos';
+                  setRawActiveTab('pos');
+                  setInventoryLowStockOnly(false);
+                }
               }}
               className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white inline-flex items-center justify-center cursor-pointer shrink-0 transition active:scale-95"
               title="Close and return to Home POS"
@@ -13294,6 +13428,7 @@ export default function App() {
             setInventoryNavIntent({ nonce: Date.now(), filter: 'all' });
             setActiveTab('inventory');
           }}
+          onBack={navigateBack}
           navIntent={contactsNavIntent}
         />
       )}
@@ -13341,10 +13476,14 @@ export default function App() {
           onDeleteCashTransaction={handleDeleteCashTransaction}
           onBack={navigateBack}
           onCloseHome={() => {
-            setViewHistory([]);
-            activeTabRef.current = 'pos';
-            setRawActiveTab('pos');
-            setInventoryLowStockOnly(false);
+            if (workspaceErrorActiveRef.current) {
+              resetTransientSubViewsAndModals({ goHome: true });
+            } else {
+              setViewHistory([]);
+              activeTabRef.current = 'pos';
+              setRawActiveTab('pos');
+              setInventoryLowStockOnly(false);
+            }
           }}
           onOpenCashbook={() => setActiveTab('cashmanagement')}
           onOpenBankAccounts={() => setActiveTab('bankaccounts')}
@@ -13370,10 +13509,14 @@ export default function App() {
           onDeleteCashTransaction={handleDeleteCashTransaction}
           onBack={navigateBack}
           onCloseHome={() => {
-            setViewHistory([]);
-            activeTabRef.current = 'pos';
-            setRawActiveTab('pos');
-            setInventoryLowStockOnly(false);
+            if (workspaceErrorActiveRef.current) {
+              resetTransientSubViewsAndModals({ goHome: true });
+            } else {
+              setViewHistory([]);
+              activeTabRef.current = 'pos';
+              setRawActiveTab('pos');
+              setInventoryLowStockOnly(false);
+            }
           }}
           onOpenCashInHand={() => setActiveTab('cashinhand')}
         />
@@ -13821,7 +13964,13 @@ export default function App() {
             setActiveTab('purchasing');
           }}
           onNavigateContacts={(subView) => {
-            setContactsNavIntent({ nonce: Date.now(), tab: 'customers', subView });
+            setContactsNavIntent({
+              nonce: Date.now(),
+              tab: 'customers',
+              subView: subView || 'directory',
+              ...(subView === 'directory' ? { customerFilter: 'all' } : {}),
+              resetModals: true,
+            });
             setActiveTab('contacts');
           }}
           onNavigateCashbook={(tab) => {
@@ -13860,6 +14009,7 @@ export default function App() {
             setActiveTab('settings');
             setOpenStorageAnalyzerSignal((n) => n + 1);
           }}
+          onBack={navigateBack}
         />
       )}
 
@@ -14144,6 +14294,7 @@ export default function App() {
             setActiveTab(tab);
             if (tab !== 'inventory') setInventoryLowStockOnly(false);
           }}
+          onBack={navigateBack}
           onSelectStockAlertFilter={() => setInventoryLowStockOnly(true)}
           phoneOrientation={phoneOrientation}
           phoneModel={phoneModel}
@@ -14207,7 +14358,18 @@ export default function App() {
               hidden={shouldHideMobileQuickTools}
               activeTab={activeTab}
               onMakeSale={handleMobileMakeSaleBarClick}
-              onNavigateTab={(tab) => setActiveTab(tab)}
+              onNavigateTab={(tab) => {
+                if (tab === 'contacts') {
+                  setContactsNavIntent({
+                    nonce: Date.now(),
+                    tab: 'customers',
+                    subView: 'directory',
+                    customerFilter: 'all',
+                    resetModals: true,
+                  });
+                }
+                setActiveTab(tab);
+              }}
               onOpenAiAssistant={() => setShowAiAssistantModal(true)}
               onOpenStoreManager={() => setShowStoreManagerModal(true)}
               activeStoreName={displayedStoreName}
@@ -14228,7 +14390,15 @@ export default function App() {
             />
           }
         >
-          <ErrorBoundary resetKey={activeTab} fallbackTitle="Workspace View Recovered">
+          <ErrorBoundary
+            resetKey={`${activeTab}:${workspaceRecoveryNonce}`}
+            fallbackTitle="Workspace View Recovered"
+            onError={() => {
+              workspaceErrorActiveRef.current = true;
+            }}
+            onRecover={() => resetTransientSubViewsAndModals()}
+            onGoHome={() => resetTransientSubViewsAndModals({ goHome: true })}
+          >
             {renderActiveTabContent()}
           </ErrorBoundary>
         </PhoneDeviceFrame>
@@ -15007,6 +15177,13 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
+                        setContactsNavIntent({
+                          nonce: Date.now(),
+                          tab: 'customers',
+                          subView: 'directory',
+                          customerFilter: 'all',
+                          resetModals: true,
+                        });
                         setActiveTab('contacts');
                         setIsMobileMenuOpen(false);
                       }}
@@ -15851,6 +16028,18 @@ export default function App() {
               >
                 <Menu className="w-4 h-4" />
               </button>
+              {activeTab !== 'pos' && (
+                <button
+                  type="button"
+                  onClick={navigateBack}
+                  className="h-8 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer transition active:scale-95"
+                  aria-label="Back to previous screen"
+                  title="Go Back"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>{t('nav.back')}</span>
+                </button>
+              )}
               <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-visible">
                 <div className="w-7 h-7 bg-blue-600 rounded-lg flex items-center justify-center font-black text-white text-xs shrink-0 shadow-md">
                   R
@@ -16127,6 +16316,18 @@ export default function App() {
         {/* Top Header Stats Bar for Desktop & Laptop Viewports */}
         <header className="print:hidden hidden lg:flex min-h-16 h-auto py-2.5 lg:h-20 bg-white border-b border-slate-200 items-center justify-between px-4 xl:px-8 shrink-0 shadow-sm z-10 gap-3">
           <div className="flex items-center gap-4 xl:gap-8 min-w-0">
+            {activeTab !== 'pos' && (
+              <button
+                type="button"
+                onClick={navigateBack}
+                className="h-9 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-sm transition active:scale-95"
+                aria-label="Back to previous screen"
+                title="Go Back"
+              >
+                <ArrowLeft className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>{t('nav.back')}</span>
+              </button>
+            )}
             <div className="flex flex-col shrink-0">
               <span className="text-[10px] xl:text-[11px] text-slate-500 uppercase tracking-widest font-bold">
                 {t('header.todaysSales')}
@@ -16542,7 +16743,15 @@ export default function App() {
               : 'bg-slate-900 text-slate-100 lg:bg-slate-50 lg:text-slate-900'
           }`}
         >
-          <ErrorBoundary resetKey={activeTab} fallbackTitle="Workspace View Recovered">
+          <ErrorBoundary
+            resetKey={`${activeTab}:${workspaceRecoveryNonce}`}
+            fallbackTitle="Workspace View Recovered"
+            onError={() => {
+              workspaceErrorActiveRef.current = true;
+            }}
+            onRecover={() => resetTransientSubViewsAndModals()}
+            onGoHome={() => resetTransientSubViewsAndModals({ goHome: true })}
+          >
             {renderActiveTabContent()}
           </ErrorBoundary>
         </div>
@@ -16554,7 +16763,18 @@ export default function App() {
             hidden={shouldHideMobileQuickTools}
             activeTab={activeTab}
             onMakeSale={handleMobileMakeSaleBarClick}
-            onNavigateTab={(tab) => setActiveTab(tab)}
+            onNavigateTab={(tab) => {
+              if (tab === 'contacts') {
+                setContactsNavIntent({
+                  nonce: Date.now(),
+                  tab: 'customers',
+                  subView: 'directory',
+                  customerFilter: 'all',
+                  resetModals: true,
+                });
+              }
+              setActiveTab(tab);
+            }}
             onOpenAiAssistant={() => setShowAiAssistantModal(true)}
             onOpenStoreManager={() => setShowStoreManagerModal(true)}
             activeStoreName={displayedStoreName}

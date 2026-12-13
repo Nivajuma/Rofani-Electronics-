@@ -832,24 +832,24 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
 
       {/* Checkout Modal */}
       {showCheckoutModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
-            <div className="p-5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
+            <div className="sticky top-0 z-20 shrink-0 p-4 sm:p-5 bg-slate-950/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
                   <CreditCard className="w-5 h-5 text-sky-400" /> Online Customer Order Checkout
                 </h3>
-                <p className="text-xs text-slate-400">Confirm delivery details & M-Pesa payment choice</p>
+                <p className="text-xs text-slate-400">Confirm delivery details &amp; M-Pesa payment choice</p>
               </div>
               <button
                 onClick={() => setShowCheckoutModal(false)}
-                className="text-slate-400 hover:text-slate-200 text-sm"
+                className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl transition text-sm cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
-            <form onSubmit={handleSubmitOrder} className="p-5 pb-28 sm:pb-5 overflow-y-auto space-y-4 flex-1 text-xs">
+            <form onSubmit={handleSubmitOrder} className="p-4 sm:p-5 pb-32 sm:pb-5 overflow-y-auto space-y-4 flex-1 min-h-0 text-xs">
               {/* Delivery Type Option */}
               <div className="grid grid-cols-2 gap-3">
                 {allowDelivery && (
@@ -1024,8 +1024,8 @@ export const OnlineStorefrontView: React.FC<OnlineStorefrontViewProps> = ({
 
       {/* Order Created Success Dialog */}
       {createdOrder && (
-        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="relative bg-slate-900 border border-emerald-500/50 rounded-2xl w-full max-w-md p-6 text-center space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-[125] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="relative bg-slate-900 border border-emerald-500/50 rounded-2xl w-full max-w-md p-6 text-center space-y-4 shadow-2xl my-auto">
             <button
               type="button"
               onClick={() => setCreatedOrder(null)}

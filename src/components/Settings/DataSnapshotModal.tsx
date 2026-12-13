@@ -208,15 +208,15 @@ export const DataSnapshotModal: React.FC<DataSnapshotModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-md flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
       onClick={onClose}
     >
       <div
-        className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden relative text-slate-100 flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-200"
+        className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden relative text-slate-100 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] animate-in fade-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="bg-gradient-to-r from-sky-600 via-indigo-600 to-slate-900 p-5 text-white flex items-center justify-between border-b border-slate-800">
+        <div className="sticky top-0 z-20 shrink-0 bg-gradient-to-r from-sky-600 via-indigo-600 to-slate-900 p-4 sm:p-5 text-white flex items-center justify-between border-b border-slate-800">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-sm border border-white/20 flex items-center justify-center text-white shadow-inner">
               <Database className="w-6 h-6 text-sky-200" />
@@ -268,7 +268,7 @@ export const DataSnapshotModal: React.FC<DataSnapshotModalProps> = ({
         </div>
 
         {/* Body Container */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1">
+        <div className="p-4 sm:p-6 pb-32 sm:pb-6 overflow-y-auto space-y-5 flex-1 min-h-0">
           {activeTab === 'export' ? (
             <>
               {/* Collection Summary Pills */}

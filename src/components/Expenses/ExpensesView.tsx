@@ -1134,14 +1134,35 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
       {/* MODAL: LOG EXPENSE */}
       {showModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md max-h-[92vh] overflow-y-auto shadow-2xl p-5 pb-28 sm:pb-5 space-y-4 text-slate-100">
-            <div className="flex justify-between items-center border-b border-slate-800 pb-3">
-              <h3 className="font-bold text-sm text-slate-200">Log Store Expense</h3>
-              <button onClick={() => setShowModal(false)} className="p-1 text-slate-400 hover:text-white">
+        <div
+          className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
+          onClick={() => setShowModal(false)}
+        >
+          <div
+            className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-md h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] shadow-2xl flex flex-col overflow-hidden text-slate-100"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sticky top-0 z-20 shrink-0 bg-slate-950/95 backdrop-blur-md flex justify-between items-center border-b border-slate-800 px-4 sm:px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 hover:text-white text-xs font-bold cursor-pointer"
+                >
+                  ← Back
+                </button>
+                <h3 className="font-bold text-sm text-slate-200">Log Store Expense</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                aria-label="Close"
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 pt-4 pb-32 sm:pb-6 space-y-4">
 
             {/* Voice Expense Entry Bar */}
             <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
@@ -1197,7 +1218,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               )}
             </div>
 
-            <form onSubmit={handleCreateExpense} className="space-y-3 text-xs">
+            <form id="log-store-expense-form" onSubmit={handleCreateExpense} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-400 mb-1">Expense Date (Backdate OK) *</label>
@@ -1438,29 +1459,35 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                 />
               </div>
 
-              <div className="pt-3 border-t border-slate-800 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="bg-slate-800 text-slate-300 px-4 py-2 rounded-xl"
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-5 py-2 rounded-xl">
-                  Save Expense
-                </button>
-              </div>
             </form>
+            </div>
+
+            <div className="sticky bottom-0 z-20 shrink-0 bg-slate-950/95 backdrop-blur-md px-4 sm:px-5 py-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border-t border-slate-800 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold px-4 py-2.5 rounded-xl text-xs sm:text-sm cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="log-store-expense-form"
+                className="flex-1 sm:flex-none bg-sky-600 hover:bg-sky-500 text-white font-bold px-5 py-2.5 rounded-xl text-xs sm:text-sm cursor-pointer"
+              >
+                Save Expense
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* MODAL: AUTO DELETE REPEATED EXPENSES */}
       {showDeduplicateModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+        <div className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-md flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
             {/* Header */}
-            <div className="p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+            <div className="sticky top-0 z-20 shrink-0 p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/95 backdrop-blur-md">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-amber-500/20 text-amber-400 rounded-xl border border-amber-500/30">
                   <Trash2 className="w-5 h-5 text-amber-400" />
@@ -1477,14 +1504,14 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowDeduplicateModal(false)}
-                className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition"
+                className="p-2 text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <div className="p-5 pb-28 sm:pb-5 overflow-y-auto space-y-4 flex-1">
+            <div className="p-4 sm:p-5 pb-32 sm:pb-6 overflow-y-auto space-y-4 flex-1 min-h-0">
               {duplicateExpenseGroups.length === 0 ? (
                 <div className="py-10 text-center space-y-3">
                   <div className="w-16 h-16 bg-emerald-500/20 text-emerald-400 rounded-full flex items-center justify-center mx-auto border border-emerald-500/30">

@@ -441,19 +441,19 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
 
       {/* Modal: Issue Worker Loan */}
       {showIssueModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-slate-100 my-8">
-            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/50 shrink-0">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-lg h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden text-slate-100 sm:my-8">
+            <div className="sticky top-0 z-20 flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/95 backdrop-blur-md shrink-0">
               <div className="flex items-center gap-2">
                 <CreditCard className="w-5 h-5 text-emerald-400" />
                 <h3 className="font-bold text-slate-100 text-sm">Issue Worker Loan / Salary Advance</h3>
               </div>
-              <button onClick={() => setShowIssueModal(false)} className="p-1 text-slate-400 hover:text-white">
+              <button onClick={() => setShowIssueModal(false)} className="p-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleIssueSubmit} className="p-5 pb-28 sm:pb-5 space-y-4 text-xs overflow-y-auto flex-1">
+            <form onSubmit={handleIssueSubmit} className="p-4 sm:p-5 pb-32 sm:pb-5 space-y-4 text-xs overflow-y-auto flex-1 min-h-0">
               <div>
                 <label className="block text-slate-300 font-bold mb-1">Select Worker / Staff Member *</label>
                 <select
@@ -583,21 +583,21 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
 
       {/* Modal: Record Loan Repayment */}
       {showRepayModal && selectedLoanForRepay && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-slate-100 my-8">
-            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/50 shrink-0">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-lg h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden text-slate-100 sm:my-8">
+            <div className="sticky top-0 z-20 flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/95 backdrop-blur-md shrink-0">
               <div className="flex items-center gap-2">
                 <Receipt className="w-5 h-5 text-emerald-400" />
                 <h3 className="font-bold text-slate-100 text-sm">
                   Record Loan Repayment: {selectedLoanForRepay.workerName}
                 </h3>
               </div>
-              <button onClick={() => setShowRepayModal(false)} className="p-1 text-slate-400 hover:text-white">
+              <button onClick={() => setShowRepayModal(false)} className="p-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleRepaySubmit} className="p-5 pb-28 sm:pb-5 space-y-4 text-xs overflow-y-auto flex-1">
+            <form onSubmit={handleRepaySubmit} className="p-4 sm:p-5 pb-32 sm:pb-5 space-y-4 text-xs overflow-y-auto flex-1 min-h-0">
               <div className="bg-slate-950 border border-slate-800 p-3 rounded-xl flex items-center justify-between">
                 <div>
                   <div className="text-slate-400 text-[10px]">Loan #: {selectedLoanForRepay.loanNumber}</div>
@@ -693,8 +693,8 @@ export const WorkerLoansView: React.FC<WorkerLoansViewProps> = ({
 
       {/* Modal: Loan Statement & Agreement */}
       {selectedLoanForStatement && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden text-slate-100 my-8 print:border-none print:shadow-none print:bg-white print:text-black">
+        <div className="fixed inset-0 z-[110] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-2xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto pb-32 sm:pb-6 shadow-2xl text-slate-100 sm:my-8 print:border-none print:shadow-none print:bg-white print:text-black">
             <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/50 print:hidden">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-sky-400" />

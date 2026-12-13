@@ -770,7 +770,12 @@ export const DailyEmailBackupModal: React.FC<DailyEmailBackupModalProps> = ({
   const historyItems = Array.isArray(settings.history) ? settings.history : [];
 
   return (
-    <ErrorBoundary resetKey={isOpen ? 'open' : 'closed'} fallbackTitle="Email Backup Modal Recovered">
+    <ErrorBoundary
+      resetKey={isOpen ? 'open' : 'closed'}
+      fallbackTitle="Email Backup Modal Recovered"
+      onRecover={onClose}
+      onGoHome={onClose}
+    >
     <div className="fixed inset-0 z-[110] flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
       <div className="relative w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}

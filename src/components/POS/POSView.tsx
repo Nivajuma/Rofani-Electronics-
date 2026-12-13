@@ -5835,14 +5835,30 @@ export const POSView: React.FC<POSViewProps> = ({
 
       {/* MODAL 1: CHECKOUT & MULTI-PAYMENT / PARTIAL PAYMENT */}
       {showCheckoutModal && (
-        <div className="fixed inset-0 z-[120] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-          <div dir={dir} className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 flex flex-col max-h-[90vh]">
-            <div className="p-4 border-b border-slate-800 bg-slate-950/50 flex items-center justify-between">
-              <div>
-                <h3 className="font-bold text-slate-200 text-base">{t('pos.completePayment')}</h3>
-                <p className="text-xs text-slate-400">Multi-payment mode & partial payments allowed</p>
+        <div className="fixed inset-0 z-[120] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div dir={dir} className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
+            <div className="sticky top-0 z-20 shrink-0 p-4 border-b border-slate-800 bg-slate-950/95 backdrop-blur-md flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setShowCheckoutModal(false)}
+                  className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition flex items-center gap-1 text-xs font-bold shrink-0 cursor-pointer"
+                  title="Back to Cart"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span className="sm:hidden">Back</span>
+                </button>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-slate-200 text-base truncate">{t('pos.completePayment')}</h3>
+                  <p className="text-xs text-slate-400 truncate">Multi-payment mode &amp; partial payments allowed</p>
+                </div>
               </div>
-              <button onClick={() => setShowCheckoutModal(false)} className="p-1 hover:bg-slate-800 rounded-lg text-slate-400">
+              <button
+                type="button"
+                onClick={() => setShowCheckoutModal(false)}
+                className="p-2 bg-slate-800 hover:bg-slate-700 rounded-xl text-slate-300 hover:text-white transition shrink-0 cursor-pointer"
+                aria-label="Close checkout"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -5852,7 +5868,7 @@ export const POSView: React.FC<POSViewProps> = ({
               <div
                 role="status"
                 aria-live="polite"
-                className="bg-amber-500/15 border-b-2 border-amber-500/40 px-4 py-2.5 text-amber-300 text-xs font-semibold flex items-center gap-2.5"
+                className="bg-amber-500/15 border-b-2 border-amber-500/40 px-4 py-2.5 text-amber-300 text-xs font-semibold flex items-center gap-2.5 shrink-0"
               >
                 <WifiOff className="w-4 h-4 text-amber-400 shrink-0 animate-pulse" />
                 <div>
@@ -5864,7 +5880,7 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
             )}
 
-            <div className="p-5 pb-28 sm:pb-5 overflow-y-auto space-y-4 flex-1">
+            <div className="p-4 sm:p-5 pb-32 sm:pb-5 overflow-y-auto space-y-4 flex-1 min-h-0">
               {/* Grand Total Summary Box */}
               <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 flex items-center justify-between">
                 <div>
@@ -6714,7 +6730,7 @@ export const POSView: React.FC<POSViewProps> = ({
             </div>
 
             {/* Modal Footer */}
-            <div className="p-4 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div className="sticky bottom-0 z-20 shrink-0 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -6766,8 +6782,8 @@ export const POSView: React.FC<POSViewProps> = ({
 
       {/* MODAL 2: ADD NEW CUSTOMER */}
       {showAddCustomerModal && (
-        <div className="fixed inset-0 z-[125] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-slate-100">
+        <div className="fixed inset-0 z-[125] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md max-h-[92dvh] overflow-y-auto shadow-2xl p-5 space-y-4 text-slate-100 my-auto">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <h3 className="font-bold text-sm text-slate-200">Add New Customer</h3>
               <button
@@ -7000,8 +7016,8 @@ export const POSView: React.FC<POSViewProps> = ({
 
       {/* MODAL: CONFIRM START NEW SALE WHEN CART NOT EMPTY */}
       {showNewSaleConfirmModal && (
-        <div className="fixed inset-0 z-[125] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="relative bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-[125] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="relative bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 my-auto">
             <button
               type="button"
               onClick={() => setShowNewSaleConfirmModal(false)}
@@ -7055,8 +7071,8 @@ export const POSView: React.FC<POSViewProps> = ({
 
       {/* MODAL 5: ADMIN DISCOUNT AUTHORIZATION PIN MODAL */}
       {showAdminDiscountAuthModal && (
-        <div className="fixed inset-0 z-[125] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden text-slate-100">
+        <div className="fixed inset-0 z-[125] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-sm max-h-[92dvh] overflow-y-auto shadow-2xl text-slate-100 my-auto">
             <div className="p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
               <div className="flex items-center gap-2 text-amber-400">
                 <ShieldCheck className="w-5 h-5 text-amber-400" />
@@ -7284,8 +7300,8 @@ export const POSView: React.FC<POSViewProps> = ({
 
       {/* MODAL 7: KRA TURNOVER TAX (TOT) & E-TIMS COMPLIANCE CENTER */}
       {showKraTotModal && (
-        <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-5xl shadow-2xl p-5 sm:p-6 pb-28 sm:pb-6 space-y-4 max-h-[92vh] overflow-y-auto text-slate-100">
+        <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-6 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-5xl shadow-2xl p-4 sm:p-6 pb-32 sm:pb-6 space-y-4 h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto text-slate-100">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <span className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 font-bold flex items-center justify-center text-xs">
@@ -7318,8 +7334,8 @@ export const POSView: React.FC<POSViewProps> = ({
 
       {/* SALES REP MODAL */}
       {showRepModal && (
-        <div className="fixed inset-0 z-[125] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-[125] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto animate-fadeIn">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm max-h-[90dvh] overflow-y-auto p-5 shadow-2xl space-y-4 my-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h4 className="font-extrabold text-sm text-slate-100 flex items-center gap-2">
                 <User className="w-4 h-4 text-sky-400" /> Select Attributing Sales Rep

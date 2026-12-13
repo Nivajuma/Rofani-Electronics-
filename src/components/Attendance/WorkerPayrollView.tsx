@@ -881,8 +881,8 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
 
       {/* Modal 1: Configure Worker Salary / Wage Rate */}
       {editingWorker && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-[115] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-y-auto max-h-[92dvh] my-auto">
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-slate-100 text-sm">Configure Pay Rate</h3>
@@ -1001,9 +1001,9 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
 
       {/* Modal 2: Process Salary / Wage Payout */}
       {payingWorkerRow && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden my-auto">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border border-slate-800 rounded-none sm:rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
+            <div className="sticky top-0 z-20 shrink-0 px-5 py-4 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-slate-100 text-sm">
                   Pay Salary / Wage — {payingWorkerRow.staff.name}
@@ -1017,11 +1017,11 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
                 onClick={() => setPayingWorkerRow(null)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleConfirmPaySalary} className="p-5 pb-28 sm:pb-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto">
+            <form onSubmit={handleConfirmPaySalary} className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 pb-32 sm:pb-5 space-y-4 text-xs">
               {payingWorkerRow.baseRate <= 0 && (
                 <div className="p-3 rounded-lg bg-amber-950/60 border border-amber-700/60 text-amber-200 flex items-center justify-between gap-2">
                   <span>Base rate is currently {formatMoney(0)}. Set a rate first or enter bonus/overtime below.</span>
@@ -1250,9 +1250,9 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
 
       {/* Modal 3: View Official Payslip */}
       {viewingPayslip && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div className="fixed inset-0 z-[110] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-y-auto max-h-[92dvh] my-auto">
+            <div className="sticky top-0 z-20 px-5 py-4 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-slate-100 text-sm">Worker Payslip #{viewingPayslip.id}</h3>
                 <p className="text-xs text-slate-400">{viewingPayslip.payPeriodLabel}</p>
@@ -1266,7 +1266,7 @@ export const WorkerPayrollView: React.FC<WorkerPayrollViewProps> = ({
               </button>
             </div>
 
-            <div className="p-5 space-y-3 text-xs">
+            <div className="p-5 pb-28 sm:pb-5 space-y-3 text-xs">
               <div className="flex justify-between">
                 <span className="text-slate-400">Employee</span>
                 <span className="font-semibold text-slate-100">

@@ -842,9 +842,9 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
 
       {/* MODAL: ADD NEW WORKER */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden p-6 space-y-4 my-6">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg shadow-2xl overflow-y-auto h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] p-5 sm:p-6 pb-32 sm:pb-6 space-y-4">
+            <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 bg-purple-950 border border-purple-800 text-purple-300 rounded-xl">
                   <UserPlus className="w-5 h-5" />
@@ -855,10 +855,12 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setShowAddModal(false)}
-                className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition"
+                className="p-2 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition cursor-pointer"
+                aria-label="Close modal"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
@@ -1097,9 +1099,9 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
 
       {/* MODAL: EDIT WORKER */}
       {editingUser && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden p-6 space-y-4 my-6">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg shadow-2xl overflow-y-auto h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] p-5 sm:p-6 pb-32 sm:pb-6 space-y-4">
+            <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 bg-purple-950 border border-purple-800 text-purple-300 rounded-xl">
                   <Edit2 className="w-5 h-5" />
@@ -1110,10 +1112,12 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setEditingUser(null)}
-                className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition"
+                className="p-2 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition cursor-pointer"
+                aria-label="Close modal"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
@@ -1352,8 +1356,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
 
       {/* MODAL: DELETE CONFIRMATION DIALOG */}
       {deleteTargetUser && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="relative bg-slate-900 border border-rose-900/60 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden p-6 space-y-4">
+        <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="relative bg-slate-900 border border-rose-900/60 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden p-6 space-y-4 my-auto">
             <button
               type="button"
               onClick={() => setDeleteTargetUser(null)}
@@ -1447,8 +1451,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
 
       {/* MODAL: PRINT CREDENTIAL CARD */}
       {printedUser && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-sm shadow-2xl overflow-hidden p-6 space-y-4">
+        <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-sm shadow-2xl overflow-hidden p-6 space-y-4 my-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2 text-slate-100 font-bold text-sm">
                 <Printer className="w-4 h-4 text-emerald-400" />

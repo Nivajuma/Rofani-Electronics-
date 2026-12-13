@@ -1,11 +1,14 @@
 import React, { Component } from 'react';
-import { RotateCcw, RefreshCw, ShieldAlert } from 'lucide-react';
+import { RotateCcw, RefreshCw, ShieldAlert, Home } from 'lucide-react';
 import { saveAllProductImagesToIndexedDB } from '../utils/imageStorage';
 
 interface Props {
   children: React.ReactNode;
   fallbackTitle?: string;
   resetKey?: string | number;
+  onRecover?: () => void;
+  onGoHome?: () => void;
+  onError?: (error: Error) => void;
 }
 
 interface State {
@@ -33,9 +36,31 @@ export class ErrorBoundary extends React.Component<Props, State> {
 
   public override componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.error('ErrorBoundary caught an error:', error, errorInfo);
+    try {
+      this.props.onError?.(error);
+    } catch {
+      // Ignore callback error
+    }
   }
 
   private handleReset = () => {
+    try {
+      this.props.onRecover?.();
+    } catch (err) {
+      console.error('Error during recovery callback:', err);
+    }
+    this.setState({ hasError: false, error: null, confirmingRepair: false });
+  };
+
+  private handleGoHome = () => {
+    try {
+      this.props.onGoHome?.();
+      if (!this.props.onGoHome) {
+        this.props.onRecover?.();
+      }
+    } catch (err) {
+      console.error('Error during home navigation recovery:', err);
+    }
     this.setState({ hasError: false, error: null, confirmingRepair: false });
   };
 
@@ -108,15 +133,36 @@ export class ErrorBoundary extends React.Component<Props, State> {
                 <span>Try Recovering View</span>
               </button>
 
+              {this.props.onGoHome ? (
+                <button
+                  type="button"
+                  onClick={this.handleGoHome}
+                  className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold py-3 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <Home className="w-4 h-4" />
+                  <span>Go to Home POS</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={this.handleFullReload}
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold py-3 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Reload App</span>
+                </button>
+              )}
+            </div>
+            {this.props.onGoHome && (
               <button
                 type="button"
                 onClick={this.handleFullReload}
-                className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold py-3 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                className="w-full bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 <RefreshCw className="w-4 h-4" />
                 <span>Reload App</span>
               </button>
-            </div>
+            )}
 
             {this.state.confirmingRepair ? (
               <div className="bg-amber-950/50 border border-amber-500/40 rounded-2xl p-3.5 space-y-2.5 text-xs">

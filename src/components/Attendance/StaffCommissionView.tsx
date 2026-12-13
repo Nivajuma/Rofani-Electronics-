@@ -1443,22 +1443,23 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
       {/* MODAL 1: DISBURSE COMMISSION PAYOUT                                      */}
       {/* ========================================================================= */}
       {payoutModalItem && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 flex flex-col max-h-[90vh]">
-            <div className="p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
+        <div className="fixed inset-0 z-[115] bg-slate-950/80 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border border-slate-800 rounded-none sm:rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
+            <div className="sticky top-0 z-20 shrink-0 p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Award className="w-5 h-5 text-emerald-400" />
                 <h3 className="font-bold text-sm text-slate-100">Disburse Worker Sales Commission</h3>
               </div>
               <button
+                type="button"
                 onClick={() => setPayoutModalItem(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
+                className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleConfirmPayout} className="p-5 pb-28 sm:pb-5 space-y-4 overflow-y-auto flex-1">
+            <form onSubmit={handleConfirmPayout} className="p-4 sm:p-5 pb-32 sm:pb-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               {/* Earnings Breakdown */}
               <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-2 text-xs">
                 <div className="flex justify-between">
@@ -1597,9 +1598,9 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
       {/* MODAL 2: ITEMIZED SALES DRAWER / MODAL                                   */}
       {/* ========================================================================= */}
       {selectedStaffForSales && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden text-slate-100 flex flex-col max-h-[85vh]">
-            <div className="p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
+        <div className="fixed inset-0 z-[110] bg-slate-950/80 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border border-slate-800 rounded-none sm:rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden text-slate-100 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
+            <div className="sticky top-0 z-20 shrink-0 p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2">
                   <Receipt className="w-4 h-4 text-sky-400" />
@@ -1611,14 +1612,15 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedStaffForSales(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
+                className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-4 pb-28 sm:pb-4 overflow-y-auto flex-1 space-y-3">
+            <div className="p-4 pb-28 sm:pb-4 overflow-y-auto flex-1 min-h-0 space-y-3">
               {selectedStaffForSales.txList.length === 0 ? (
                 <div className="text-center py-8 text-slate-500 text-xs">
                   No sales recorded for this worker in the selected timeframe.
@@ -1667,7 +1669,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               )}
             </div>
 
-            <div className="p-4 border-t border-slate-800 bg-slate-950 flex items-center justify-between text-xs">
+            <div className="sticky bottom-0 z-20 shrink-0 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 border-t border-slate-800 bg-slate-950 flex items-center justify-between text-xs">
               <div className="font-mono">
                 <span className="text-slate-400">Total Accrued: </span>
                 <span className="font-bold text-emerald-400 text-sm">
@@ -1713,9 +1715,9 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
       {/* MODAL 3: EDIT WORKER COMMISSION PLAN                                     */}
       {/* ========================================================================= */}
       {editingStaffPlan && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 flex flex-col max-h-[90vh]">
-            <div className="p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
+        <div className="fixed inset-0 z-[115] bg-slate-950/80 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border border-slate-800 rounded-none sm:rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
+            <div className="sticky top-0 z-20 shrink-0 p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Sliders className="w-5 h-5 text-indigo-400" />
                 <h3 className="font-bold text-sm text-slate-100">
@@ -1723,14 +1725,15 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setEditingStaffPlan(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
+                className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveCommissionPlan} className="p-5 pb-28 sm:pb-5 space-y-4 overflow-y-auto flex-1 text-xs">
+            <form onSubmit={handleSaveCommissionPlan} className="p-4 sm:p-5 pb-32 sm:pb-5 space-y-4 overflow-y-auto flex-1 min-h-0 text-xs">
               {/* Model Selector */}
               <div>
                 <label className="block text-slate-300 font-semibold mb-1.5">Select Commission Model</label>
@@ -1893,8 +1896,8 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
       {/* MODAL 4: RE-ATTRIBUTE SALE                                               */}
       {/* ========================================================================= */}
       {reattributeTx && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden text-slate-100">
+        <div className="fixed inset-0 z-[115] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden text-slate-100 my-auto">
             <div className="p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
               <h3 className="font-bold text-sm text-slate-100">
                 Reassign Sales Rep: {reattributeTx.receiptNumber}
@@ -1964,22 +1967,23 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
       {/* MODAL 5: PRINTABLE VOUCHER MODAL                                         */}
       {/* ========================================================================= */}
       {activeVoucher && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden text-slate-100 flex flex-col max-h-[90vh]">
-            <div className="p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
+        <div className="fixed inset-0 z-[115] bg-slate-950/80 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border border-slate-800 rounded-none sm:rounded-2xl w-full max-w-md shadow-2xl overflow-hidden text-slate-100 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
+            <div className="sticky top-0 z-20 shrink-0 p-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Printer className="w-5 h-5 text-sky-400" />
                 <h3 className="font-bold text-sm text-slate-100">Commission Payment Voucher</h3>
               </div>
               <button
+                type="button"
                 onClick={() => setActiveVoucher(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
+                className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto flex-1 bg-slate-950/40">
+            <div className="p-5 sm:p-6 pb-28 sm:pb-6 overflow-y-auto flex-1 min-h-0 bg-slate-950/40">
               <div className="bg-white text-slate-900 rounded-xl p-6 shadow-xl font-mono text-xs max-w-sm mx-auto space-y-3 border border-slate-200">
                 {/* Header */}
                 <div className="text-center space-y-1 pb-3 border-b border-dashed border-slate-300">
@@ -2040,7 +2044,7 @@ export const StaffCommissionView: React.FC<StaffCommissionViewProps> = ({
               </div>
             </div>
 
-            <div className="p-4 border-t border-slate-800 bg-slate-950 flex items-center justify-end gap-2">
+            <div className="sticky bottom-0 z-20 shrink-0 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 border-t border-slate-800 bg-slate-950 flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={isExportBusy}

@@ -571,10 +571,10 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col text-slate-100 animate-in fade-in zoom-in-95 duration-200 max-h-[94vh]">
+    <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-md flex items-stretch sm:items-center justify-center p-0 sm:p-6 overflow-hidden">
+      <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col text-slate-100 animate-in fade-in zoom-in-95 duration-200 h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[94dvh]">
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-800 bg-slate-950/80 flex items-center justify-between gap-3 shrink-0">
+        <div className="sticky top-0 z-20 p-4 sm:p-5 border-b border-slate-800 bg-slate-950/95 backdrop-blur-md flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
               <QrCode className="w-5 h-5" />
@@ -598,7 +598,7 @@ export const ProductQrCodeModal: React.FC<ProductQrCodeModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-4 sm:p-6 space-y-4 overflow-y-auto">
+        <div className="p-4 sm:p-6 pb-32 sm:pb-6 space-y-4 overflow-y-auto flex-1 min-h-0">
           {/* Toast / Error Alert Message Banner */}
           {toastMessage && (
             <div

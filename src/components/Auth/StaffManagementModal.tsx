@@ -185,6 +185,54 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
     );
   }, [editingUser, users]);
 
+  // Filtered workers list (unconditional top-level hooks)
+  const filteredWorkers = useMemo(() => {
+    return users.filter((u) => {
+      // Search
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase();
+        const matchName = u.name?.toLowerCase().includes(q);
+        const matchUsername = u.username?.toLowerCase().includes(q);
+        const matchAccountType = u.accountType?.toLowerCase().includes(q);
+        const roles = getUserRoles(u);
+        const matchRole = roles.some((r) => r.toLowerCase().includes(q));
+        const matchEmail = u.email?.toLowerCase().includes(q);
+        const matchPhone = u.phone?.toLowerCase().includes(q);
+        const matchDept = u.department?.toLowerCase().includes(q);
+        const matchPin = u.pin?.includes(q);
+        if (!matchName && !matchUsername && !matchAccountType && !matchRole && !matchEmail && !matchPhone && !matchDept && !matchPin) {
+          return false;
+        }
+      }
+
+      // Role filter (matches any of the worker's assigned roles)
+      if (selectedRoleFilter !== 'all' && !hasRole(u, selectedRoleFilter as Role)) {
+        return false;
+      }
+
+      // Status filter
+      if (selectedStatusFilter !== 'all') {
+        const userStatus = u.status || 'active';
+        if (userStatus !== selectedStatusFilter) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [users, searchTerm, selectedRoleFilter, selectedStatusFilter]);
+
+  // Statistics
+  const stats = useMemo(() => {
+    const total = users.length;
+    const active = users.filter((u) => (u.status || 'active') === 'active').length;
+    const cashiers = users.filter((u) => u.role === 'Cashier').length;
+    const managers = users.filter((u) => u.role === 'Manager').length;
+    const inventory = users.filter((u) => u.role === 'Inventory Staff').length;
+    const admins = users.filter((u) => u.role === 'Admin').length;
+    return { total, active, cashiers, managers, inventory, admins };
+  }, [users]);
+
   if (!isOpen) return null;
 
   const showNotification = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
@@ -434,54 +482,6 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
     showNotification(`Worker account "${deletedName}" has been deleted.`, 'info');
   };
 
-  // Filtered workers list
-  const filteredWorkers = useMemo(() => {
-    return users.filter((u) => {
-      // Search
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
-        const matchName = u.name?.toLowerCase().includes(q);
-        const matchUsername = u.username?.toLowerCase().includes(q);
-        const matchAccountType = u.accountType?.toLowerCase().includes(q);
-        const roles = getUserRoles(u);
-        const matchRole = roles.some((r) => r.toLowerCase().includes(q));
-        const matchEmail = u.email?.toLowerCase().includes(q);
-        const matchPhone = u.phone?.toLowerCase().includes(q);
-        const matchDept = u.department?.toLowerCase().includes(q);
-        const matchPin = u.pin?.includes(q);
-        if (!matchName && !matchUsername && !matchAccountType && !matchRole && !matchEmail && !matchPhone && !matchDept && !matchPin) {
-          return false;
-        }
-      }
-
-      // Role filter (matches any of the worker's assigned roles)
-      if (selectedRoleFilter !== 'all' && !hasRole(u, selectedRoleFilter as Role)) {
-        return false;
-      }
-
-      // Status filter
-      if (selectedStatusFilter !== 'all') {
-        const userStatus = u.status || 'active';
-        if (userStatus !== selectedStatusFilter) {
-          return false;
-        }
-      }
-
-      return true;
-    });
-  }, [users, searchTerm, selectedRoleFilter, selectedStatusFilter]);
-
-  // Statistics
-  const stats = useMemo(() => {
-    const total = users.length;
-    const active = users.filter((u) => (u.status || 'active') === 'active').length;
-    const cashiers = users.filter((u) => u.role === 'Cashier').length;
-    const managers = users.filter((u) => u.role === 'Manager').length;
-    const inventory = users.filter((u) => u.role === 'Inventory Staff').length;
-    const admins = users.filter((u) => u.role === 'Admin').length;
-    return { total, active, cashiers, managers, inventory, admins };
-  }, [users]);
-
   const roleBadges: Record<string, { badge: string; border: string }> = {
     Admin: { badge: 'bg-rose-500/20 text-rose-300 border-rose-500/40', border: 'border-rose-900/50' },
     Manager: { badge: 'bg-amber-500/20 text-amber-300 border-amber-500/40', border: 'border-amber-900/50' },
@@ -579,8 +579,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
 
   if (!isDirectlyAuthorized && !isSupervisorUnlocked) {
     return (
-      <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-        <div className="relative bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md shadow-2xl p-6 flex flex-col items-center text-center animate-in fade-in zoom-in-95 duration-200">
+      <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto">
+        <div className="relative bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md shadow-2xl p-6 flex flex-col items-center text-center animate-in fade-in zoom-in-95 duration-200 my-auto">
           <button
             type="button"
             onClick={onClose}
@@ -690,8 +690,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-5xl shadow-2xl overflow-hidden my-4 flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-[115] bg-slate-950/80 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+      <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-5xl shadow-2xl overflow-hidden sm:my-4 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
         
         {/* HEADER */}
         <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950 shrink-0">
@@ -1264,9 +1264,9 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
 
         {/* MODAL 1: ADD NEW WORKER */}
         {showAddModal && (
-          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden p-6 space-y-4 my-6">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+            <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto shadow-2xl p-5 sm:p-6 pb-32 sm:pb-6 space-y-4">
+              <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2 bg-sky-950 border border-sky-800 text-sky-400 rounded-xl">
                     <UserPlus className="w-5 h-5" />
@@ -1571,9 +1571,9 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
 
         {/* MODAL 2: EDIT WORKER */}
         {editingUser && (
-          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden p-6 space-y-4 my-6">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+            <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto shadow-2xl p-5 sm:p-6 pb-32 sm:pb-6 space-y-4">
+              <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2 bg-sky-950 border border-sky-800 text-sky-400 rounded-xl">
                     <Edit2 className="w-5 h-5" />
@@ -1875,8 +1875,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
 
         {/* MODAL 3: DELETE WORKER CONFIRMATION DIALOG */}
         {deleteTargetUser && (
-          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="relative bg-slate-900 border border-rose-900/60 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden p-6 space-y-4">
+          <div className="fixed inset-0 z-[130] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto">
+            <div className="relative bg-slate-900 border border-rose-900/60 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden p-6 space-y-4 my-auto">
               <button
                 type="button"
                 onClick={() => setDeleteTargetUser(null)}
@@ -1977,8 +1977,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
 
         {/* MODAL 4: PRINT WORKER CREDENTIAL CARD */}
         {printedUser && (
-          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-sm shadow-2xl overflow-hidden p-6 space-y-4">
+          <div className="fixed inset-0 z-[130] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto">
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-sm shadow-2xl overflow-hidden p-6 space-y-4 my-auto">
               <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                 <div className="flex items-center gap-2 text-slate-100 font-bold text-sm">
                   <Printer className="w-4 h-4 text-emerald-400" />

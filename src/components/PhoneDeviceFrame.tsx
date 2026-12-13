@@ -12,7 +12,8 @@ import {
   Store,
   GitBranch,
   ChevronDown,
-  Check
+  Check,
+  ArrowLeft
 } from 'lucide-react';
 import { StoreSubscriptionProfile, User } from '../types';
 import { TabKey, isShopOwnerRole, hasRole } from '../utils/permissions';
@@ -26,6 +27,7 @@ interface PhoneDeviceFrameProps {
   children: React.ReactNode;
   activeTab: TabKey;
   onSelectTab: (tab: TabKey) => void;
+  onBack?: () => void;
   onSelectStockAlertFilter?: () => void;
   phoneOrientation: 'portrait' | 'landscape';
   phoneModel: 'iphone15pro' | 'galaxyS24' | 'pixel8';
@@ -59,6 +61,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   children,
   activeTab,
   onSelectTab,
+  onBack,
   onSelectStockAlertFilter,
   phoneOrientation,
   phoneModel,
@@ -150,6 +153,18 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
         {/* SINGLE COMPACT STICKY MOBILE HEADER */}
         <header dir="ltr" className="print:hidden sticky top-0 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 px-3 py-2 shrink-0 z-30">
           <div className="flex items-center gap-2 min-w-0">
+            {activeTab !== 'pos' && (
+              <button
+                type="button"
+                onClick={() => (onBack ? onBack() : onSelectTab('pos'))}
+                className="h-7 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer transition active:scale-95"
+                aria-label="Back to previous screen"
+                title="Go Back"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>{t('nav.back')}</span>
+              </button>
+            )}
             <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-slate-800 border border-slate-700/80 flex items-center justify-center text-sky-400 shrink-0">
               <Store className="w-3.5 h-3.5" />
             </div>

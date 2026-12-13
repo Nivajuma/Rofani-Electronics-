@@ -284,8 +284,8 @@ export const CustomerPromotionGeneratorModal: React.FC<CustomerPromotionGenerato
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-3xl w-full max-w-6xl max-h-[95vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-[115] flex items-stretch sm:items-center justify-center bg-slate-950/90 backdrop-blur-md p-0 sm:p-4 overflow-hidden">
+      <div className="bg-slate-900 border-0 sm:border sm:border-slate-700/80 rounded-none sm:rounded-3xl w-full max-w-6xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[95dvh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-purple-950/50 to-indigo-950/50 border-b border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">

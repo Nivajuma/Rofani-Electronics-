@@ -230,21 +230,21 @@ export const ContactsImportExportModal: React.FC<ContactsImportExportModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
       onClick={onClose}
     >
       <div
-        className="bg-slate-900 border border-slate-800 rounded-3xl max-w-xl w-full p-6 shadow-2xl relative"
+        className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl max-w-xl w-full h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] flex flex-col shadow-2xl relative overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+        <div className="sticky top-0 z-20 shrink-0 bg-slate-950/95 backdrop-blur-md flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-800">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
               <FileSpreadsheet className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-lg text-slate-100">
-                Bulk Import & Export ({isCust ? 'Customers' : 'Suppliers'})
+              <h3 className="font-bold text-base sm:text-lg text-slate-100">
+                Bulk Import &amp; Export ({isCust ? 'Customers' : 'Suppliers'})
               </h3>
               <p className="text-xs text-slate-400">
                 Sync directories using standard Excel / CSV spreadsheets
@@ -252,14 +252,16 @@ export const ContactsImportExportModal: React.FC<ContactsImportExportModalProps>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            aria-label="Close"
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="mt-5 space-y-4 text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pt-4 pb-32 sm:pb-6 space-y-4 text-xs">
           {/* Quick Import from Phonebook Banner */}
           {onOpenPhonebook && (
             <div className="p-3.5 bg-gradient-to-r from-sky-950/70 to-indigo-950/70 border border-sky-800/60 rounded-2xl flex items-center justify-between gap-3">
@@ -374,23 +376,24 @@ export const ContactsImportExportModal: React.FC<ContactsImportExportModalProps>
             </div>
           )}
 
-          {/* Action Buttons */}
-          <div className="pt-3 border-t border-slate-800 flex items-center justify-end gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition font-semibold"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleExecuteImport}
-              className="px-5 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl transition font-bold shadow-lg shadow-sky-600/20"
-            >
-              Import {isCust ? 'Customers' : 'Suppliers'}
-            </button>
-          </div>
+        </div>
+
+        {/* Sticky Action Buttons */}
+        <div className="sticky bottom-0 z-20 shrink-0 bg-slate-950/95 backdrop-blur-md px-4 sm:px-6 py-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border-t border-slate-800 flex items-center justify-end gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition font-semibold text-xs sm:text-sm cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleExecuteImport}
+            className="flex-1 sm:flex-none px-5 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl transition font-bold text-xs sm:text-sm shadow-lg shadow-sky-600/20 cursor-pointer"
+          >
+            Import {isCust ? 'Customers' : 'Suppliers'}
+          </button>
         </div>
       </div>
     </div>

@@ -1114,8 +1114,8 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
 
       {/* MODAL: QUICK RESTOCK BATCH */}
       {showQuickRestockForm && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-28 sm:pb-6 shadow-2xl space-y-4 text-xs my-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2 text-emerald-400">
                 <Truck className="w-5 h-5" />
@@ -1257,8 +1257,8 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
 
       {/* MODAL: PHYSICAL STOCK COUNT ADJUSTMENT */}
       {showAdjustStockModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-md w-full max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-28 sm:pb-6 shadow-2xl space-y-4 text-xs my-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2 text-amber-400">
                 <Edit3 className="w-5 h-5" />

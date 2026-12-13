@@ -123,15 +123,15 @@ export const TransactionSmsModal: React.FC<TransactionSmsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-[150] bg-slate-950/85 backdrop-blur-md flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
       onClick={onClose}
     >
       <div
-        className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden relative text-slate-100 animate-in fade-in zoom-in-95 duration-200"
+        className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden relative text-slate-100 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] animate-in fade-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="bg-gradient-to-r from-indigo-600 via-sky-600 to-indigo-700 p-4 text-white flex items-center justify-between shadow-md">
+        <div className="sticky top-0 z-20 shrink-0 bg-gradient-to-r from-indigo-600 via-sky-600 to-indigo-700 p-4 text-white flex items-center justify-between shadow-md">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-sm border border-white/30 flex items-center justify-center text-white shadow-sm">
               <MessageSquare className="w-5 h-5" />
@@ -157,7 +157,7 @@ export const TransactionSmsModal: React.FC<TransactionSmsModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 pb-32 sm:pb-5 space-y-4">
           {/* Delivered Banner if already sent */}
           {deliveryResult && (
             <div className="bg-emerald-950/60 border border-emerald-500/40 rounded-2xl p-4 text-xs space-y-2">

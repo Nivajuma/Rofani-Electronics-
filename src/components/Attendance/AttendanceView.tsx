@@ -502,8 +502,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
       {/* MODAL: LOG MANUAL ATTENDANCE */}
       {showClockModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-slate-100">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md max-h-[92dvh] overflow-y-auto shadow-2xl p-5 space-y-4 text-slate-100 my-auto">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <h3 className="font-bold text-sm text-slate-200">Log Staff Attendance</h3>
               <button onClick={() => setShowClockModal(false)} className="p-1 text-slate-400 hover:text-white">

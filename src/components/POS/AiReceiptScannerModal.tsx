@@ -698,10 +698,10 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
   const selectedPendingNewCount = pendingNewItems.filter((i) => i.selected).length;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden text-slate-100 flex flex-col max-h-[94vh]">
+    <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+      <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden text-slate-100 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[94dvh]">
         {/* Header */}
-        <div className="flex items-center justify-between p-3.5 sm:p-4 border-b border-slate-800 bg-slate-950/90 shrink-0">
+        <div className="sticky top-0 z-20 flex items-center justify-between p-3.5 sm:p-4 border-b border-slate-800 bg-slate-950/95 backdrop-blur-md shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-purple-500/20 text-purple-400 flex items-center justify-center border border-purple-500/30">
               <Sparkles className="w-4 h-4 text-amber-300" />
@@ -741,7 +741,7 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-3.5 sm:p-4 space-y-3.5 overflow-y-auto flex-1">
+        <div className="p-3.5 sm:p-4 pb-32 sm:pb-4 space-y-3.5 overflow-y-auto flex-1 min-h-0">
           {/* Viewport: Live Camera or Captured Image */}
           {!capturedImage ? (
             <div className="relative bg-slate-950 rounded-2xl overflow-hidden border border-slate-800 aspect-[4/3] flex items-center justify-center shadow-inner">

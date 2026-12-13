@@ -1555,7 +1555,7 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 overflow-hidden">
+    <div className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
       {innerContent}
     </div>
   );

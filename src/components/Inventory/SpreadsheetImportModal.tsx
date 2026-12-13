@@ -46,6 +46,36 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
   const [previewSearch, setPreviewSearch] = useState('');
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
 
+  const duplicateAnnotatedRows = React.useMemo(() => {
+    const seenInSheet: Product[] = [];
+    const baseExisting = replaceExisting ? [] : existingProducts;
+    return parsedProducts.map((item) => {
+      const storeDup = findDuplicateProduct(item, baseExisting);
+      if (storeDup) {
+        return {
+          product: item,
+          duplicateReason: `Already in store (${storeDup.matchReason}: "${storeDup.existingProduct.name}")`,
+        };
+      }
+      const sheetDup = findDuplicateProduct(item, seenInSheet);
+      if (sheetDup) {
+        return {
+          product: item,
+          duplicateReason: `Repeated in sheet (${sheetDup.matchReason}: "${sheetDup.existingProduct.name}")`,
+        };
+      }
+      seenInSheet.push(item);
+      return { product: item, duplicateReason: null as string | null };
+    });
+  }, [parsedProducts, existingProducts, replaceExisting]);
+
+  const uniqueProductsToImport = React.useMemo(
+    () => duplicateAnnotatedRows.filter((r) => !r.duplicateReason).map((r) => r.product),
+    [duplicateAnnotatedRows]
+  );
+
+  const duplicateRowsCount = duplicateAnnotatedRows.length - uniqueProductsToImport.length;
+
   if (!isOpen) return null;
 
   // Helper to parse raw CSV or Tab-separated text from Excel/Google Sheets
@@ -226,36 +256,6 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
 
       downloadBlobFile(sampleHeader + sampleRows, 'sample_300_products_sheet.csv');
     });
-
-  const duplicateAnnotatedRows = React.useMemo(() => {
-    const seenInSheet: Product[] = [];
-    const baseExisting = replaceExisting ? [] : existingProducts;
-    return parsedProducts.map((item) => {
-      const storeDup = findDuplicateProduct(item, baseExisting);
-      if (storeDup) {
-        return {
-          product: item,
-          duplicateReason: `Already in store (${storeDup.matchReason}: "${storeDup.existingProduct.name}")`,
-        };
-      }
-      const sheetDup = findDuplicateProduct(item, seenInSheet);
-      if (sheetDup) {
-        return {
-          product: item,
-          duplicateReason: `Repeated in sheet (${sheetDup.matchReason}: "${sheetDup.existingProduct.name}")`,
-        };
-      }
-      seenInSheet.push(item);
-      return { product: item, duplicateReason: null as string | null };
-    });
-  }, [parsedProducts, existingProducts, replaceExisting]);
-
-  const uniqueProductsToImport = React.useMemo(
-    () => duplicateAnnotatedRows.filter((r) => !r.duplicateReason).map((r) => r.product),
-    [duplicateAnnotatedRows]
-  );
-
-  const duplicateRowsCount = duplicateAnnotatedRows.length - uniqueProductsToImport.length;
 
   // Final Import Confirmation
   const handleConfirmImport = () => {

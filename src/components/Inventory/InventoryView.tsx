@@ -7714,7 +7714,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
       {/* Item Audit Mini-Page Terminal (showing history, current stock level, and recent restock batches) */}
       {localAuditProduct && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[110] bg-slate-950 overflow-y-auto pb-28 sm:pb-6 animate-in fade-in duration-200">
           <ItemAuditMiniPage
             product={localAuditProduct}
             restockRecords={restockRecords || []}
@@ -7731,8 +7731,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
       {/* INTERACTIVE QUICK RESTOCK / STOCK ADJUSTMENT MODAL */}
       {quickRestockModalProduct && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl relative">
+        <div className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden animate-in fade-in duration-200">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl max-w-md w-full p-4 sm:p-6 pb-32 sm:pb-6 space-y-5 shadow-2xl relative h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center font-bold">

@@ -266,10 +266,10 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-7xl max-h-[95vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-[115] flex items-stretch sm:items-center justify-center bg-slate-950/85 backdrop-blur-md p-0 sm:p-4 overflow-hidden">
+      <div className="bg-slate-900 border-0 sm:border sm:border-slate-700/80 rounded-none sm:rounded-2xl w-full max-w-7xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[95dvh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         {/* Header */}
-        <div className="p-4 sm:p-6 bg-gradient-to-r from-slate-900 via-indigo-950/60 to-purple-950/40 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4">
+        <div className="sticky top-0 z-20 shrink-0 p-4 sm:p-6 bg-gradient-to-r from-slate-900 via-indigo-950/60 to-purple-950/40 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-xl bg-gradient-to-tr from-purple-600 via-indigo-600 to-sky-500 p-0.5 shadow-lg shadow-indigo-600/30 flex items-center justify-center">
               <div className="w-full h-full bg-slate-900 rounded-[10px] flex items-center justify-center">
@@ -340,6 +340,7 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
           </div>
         </div>
 
+        <div className="flex-1 min-h-0 overflow-y-auto pb-28 sm:pb-4">
         {/* High-Level Inventory Health & Metrics */}
         <div className="p-4 sm:p-6 bg-slate-900/60 border-b border-slate-800 grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-rose-950/20 border border-rose-500/30 rounded-xl p-3.5 flex flex-col justify-between">
@@ -623,7 +624,7 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
         </div>
 
         {/* Replenishment Table */}
-        <div className="flex-1 overflow-y-auto min-h-[300px] max-h-[500px]">
+        <div className="overflow-x-auto">
           {filteredItems.length === 0 ? (
             <div className="p-12 text-center text-slate-400">
               <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto mb-3 opacity-60" />
@@ -856,9 +857,10 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
             </table>
           )}
         </div>
+        </div>
 
         {/* Footer Summary & Action Bar */}
-        <div className="p-4 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-4">
+        <div className="sticky bottom-0 z-20 shrink-0 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4 text-xs">
             <div>
               <span className="text-slate-400">Filtered Items:</span>{' '}

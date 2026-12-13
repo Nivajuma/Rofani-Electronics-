@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   QrCode,
   ArrowRight,
+  ArrowLeft,
   Download,
 } from 'lucide-react';
 import {
@@ -242,24 +243,36 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
       onClick={onClose}
     >
       <div
-        className="bg-slate-900 border border-slate-800 rounded-3xl max-w-3xl w-full max-h-[93vh] flex flex-col shadow-2xl overflow-hidden text-slate-100"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Customer Goods Return"
+        className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl max-w-3xl w-full h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden text-slate-100"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="p-5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-              <RotateCcw className="w-5 h-5" />
+        {/* Sticky Header */}
+        <div className="sticky top-0 z-20 shrink-0 px-4 sm:px-5 py-3.5 bg-slate-950/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Back"
+              className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 hover:text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span className="hidden xs:inline">Back</span>
+            </button>
+            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+              <RotateCcw className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="font-extrabold text-base sm:text-lg text-white">
+            <div className="min-w-0">
+              <h3 className="font-extrabold text-sm sm:text-lg text-white truncate">
                 Customer Goods Return &amp; Stock Restoration
               </h3>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-400 truncate">
                 Partial qty or full return • Cash/M-Pesa refund or Store Credit • Auto-Restock control
               </p>
             </div>
@@ -267,7 +280,8 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition"
+            aria-label="Close"
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -358,7 +372,8 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleConfirmReturn} className="p-5 pb-28 sm:pb-5 flex-1 overflow-y-auto space-y-4 text-xs">
+          <>
+          <form id="customer-return-form" onSubmit={handleConfirmReturn} className="p-4 sm:p-5 pb-32 sm:pb-6 flex-1 min-h-0 overflow-y-auto space-y-4 text-xs">
             {/* Step 1: Select Receipt */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -642,29 +657,32 @@ export const CustomerReturnModal: React.FC<CustomerReturnModalProps> = ({
                 {error}
               </div>
             )}
-
-            <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-              <span className="text-[11px] text-slate-500">
-                Processed by: <strong className="text-slate-300">{currentUser.name}</strong>
-              </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 bg-amber-600 hover:bg-amber-500 text-white font-extrabold rounded-xl flex items-center gap-1.5 shadow-lg shadow-amber-600/25 cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Confirm Return &amp; Update Stock</span>
-                </button>
-              </div>
-            </div>
           </form>
+
+          {/* Sticky Footer */}
+          <div className="sticky bottom-0 z-20 shrink-0 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 px-4 sm:px-6 py-3.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2.5">
+            <span className="text-[11px] text-slate-500 hidden sm:inline">
+              Processed by: <strong className="text-slate-300">{currentUser.name}</strong>
+            </span>
+            <div className="flex items-center justify-end gap-2.5 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl text-xs sm:text-sm cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="customer-return-form"
+                className="flex-1 sm:flex-none px-5 py-2.5 bg-amber-600 hover:bg-amber-500 text-white font-extrabold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-amber-600/25 cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Confirm Return &amp; Update Stock</span>
+              </button>
+            </div>
+          </div>
+          </>
         )}
       </div>
     </div>

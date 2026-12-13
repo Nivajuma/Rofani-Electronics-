@@ -2680,8 +2680,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {/* INLINE CONFIRMATION DIALOG */}
       {confirmDialog && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto bg-black/80 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 my-auto">
             <div className="flex items-start gap-3">
               <AlertTriangle
                 className={`w-6 h-6 shrink-0 mt-0.5 ${
@@ -2719,13 +2719,13 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {/* CREATE STOCK-IN (DIRECT PURCHASE) OR ORDER FROM SUPPLIER (PO) MODAL */}
       {showCreatePoModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80">
+        <div className="fixed inset-0 z-[115] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
           <div
-            className={`bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-3xl max-h-[92vh] overflow-y-auto shadow-2xl p-5 sm:p-6 ${
-              isModalInputFocused || openProductDropdown !== null ? 'pb-48' : 'pb-28'
+            className={`bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-3xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto shadow-2xl p-4 sm:p-6 ${
+              isModalInputFocused || openProductDropdown !== null ? 'pb-48' : 'pb-32 sm:pb-6'
             }`}
           >
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-5">
+            <div className="sticky top-0 z-20 -mx-4 sm:-mx-6 -mt-4 sm:-mt-6 px-4 sm:px-6 pt-4 pb-4 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between mb-5">
               <div>
                 <h2 className="text-lg sm:text-xl font-bold text-white">
                   {createMode === 'bill'
@@ -3429,9 +3429,9 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {/* PAYMENT - OUT MODAL */}
       {showPaymentOutModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
+        <div className="fixed inset-0 z-[115] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-md h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-32 sm:pb-6 shadow-2xl">
+            <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800 mb-4">
               <div>
                 <h3 className="text-lg font-bold text-white">Record Payment - Out</h3>
                 <p className="text-xs text-slate-400">Settle supplier balances or purchase bills.</p>
@@ -3558,9 +3558,9 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {/* CREATE PURCHASE RETURN (DEBIT NOTE) MODAL */}
       {showCreateReturnModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 pb-28 sm:pb-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-5">
+        <div className="fixed inset-0 z-[115] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-3xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-32 sm:pb-6 shadow-2xl">
+            <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-4 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800 mb-5">
               <div>
                 <h2 className="text-xl font-bold text-white">Issue Purchase Return (Debit Note)</h2>
                 <p className="text-xs text-slate-400">
@@ -3777,9 +3777,9 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {/* QUICK ADD SUPPLIER MODAL */}
       {showQuickSupplierModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
+        <div className="fixed inset-0 z-[125] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-md h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-32 sm:pb-6 shadow-2xl">
+            <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800 mb-4">
               <h3 className="text-lg font-bold text-white">Add New Supplier</h3>
               <button
                 type="button"
@@ -3904,13 +3904,13 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {/* RECEIVE PURCHASE ORDER MODAL (WITH DELIVERY SIGN-OFF SIGNATURE PAD) */}
       {receivePoTarget && (
-        <div className="fixed inset-0 z-[55] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[115] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
           <div
-            className={`bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-2xl p-5 sm:p-6 ${
-              isReceiveInputFocused ? 'pb-48' : 'pb-28 sm:pb-6'
+            className={`bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-2xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto shadow-2xl p-5 sm:p-6 ${
+              isReceiveInputFocused ? 'pb-48' : 'pb-32 sm:pb-6'
             }`}
           >
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-4">
+            <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-4 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800 mb-4">
               <div>
                 <span className="text-xs font-mono text-emerald-400">{receivePoTarget.poNumber}</span>
                 <h2 className="text-lg sm:text-xl font-bold text-white">Receive Purchase Order</h2>
@@ -4019,8 +4019,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {/* PO / BILL DETAILS MODAL */}
       {selectedPoDetails && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="print-po-modal-card bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 pb-28 sm:pb-6 shadow-2xl print:bg-white print:text-slate-900 print:border-0 print:shadow-none">
+        <div className="fixed inset-0 z-[110] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
+          <div className="print-po-modal-card bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-2xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-32 sm:pb-6 shadow-2xl print:bg-white print:text-slate-900 print:border-0 print:shadow-none">
             <div className="flex items-center justify-between pb-4 border-b border-slate-800 print:border-slate-300 mb-4">
               <div>
                 <span className="text-xs font-mono text-emerald-400 print:text-slate-600">
@@ -4235,8 +4235,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {/* DEBIT NOTE DETAILS MODAL */}
       {selectedReturnDetails && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 pb-28 sm:pb-6 shadow-2xl">
+        <div className="fixed inset-0 z-[110] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-2xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-32 sm:pb-6 shadow-2xl">
             <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-4">
               <div>
                 <span className="text-xs font-mono text-rose-400">

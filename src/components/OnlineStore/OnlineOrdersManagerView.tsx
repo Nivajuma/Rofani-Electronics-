@@ -474,9 +474,9 @@ export const OnlineOrdersManagerView: React.FC<OnlineOrdersManagerViewProps> = (
 
       {/* Create Offer Modal */}
       {showOfferModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-lg h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto shadow-2xl p-5 pb-32 sm:pb-5 space-y-4">
+            <div className="sticky top-0 z-20 -mx-5 -mt-5 px-5 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800">
               <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                 <Tag className="w-4 h-4 text-amber-400" /> Create Customer Offer & Promo Code
               </h3>

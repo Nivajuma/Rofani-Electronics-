@@ -42,6 +42,8 @@ import {
   MessageSquareWarning,
   PackageCheck,
   ShoppingBag,
+  ArrowLeft,
+  Bell,
 } from 'lucide-react';
 import {
   Customer,
@@ -145,14 +147,16 @@ interface CustomersSuppliersViewProps {
   onImportSuppliers: (newSuppliers: Supplier[]) => void;
   onNavigateToRestock?: (supplierName: string) => void;
   onNavigateToInventory?: () => void;
+  onBack?: () => void;
   navIntent?: {
     nonce: number;
     tab?: 'customers' | 'suppliers' | 'whatsapp';
-    subView?: 'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints';
+    subView?: 'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints' | 'reminders';
     customerFilter?: 'all' | 'debt' | 'clear';
     supplierFilter?: 'all' | 'payable' | 'clear';
     openCustomerId?: string;
     openCustomerName?: string;
+    resetModals?: boolean;
   } | null;
 }
 
@@ -183,6 +187,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   onImportSuppliers,
   onNavigateToRestock,
   onNavigateToInventory,
+  onBack,
   navIntent,
 }) => {
   const { formatMoney, symbol } = useCurrency();
@@ -252,90 +257,24 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   const [selectedCustomerIds, setSelectedCustomerIds] = useState<Set<string>>(() => new Set());
   const [preselectedMarketingIds, setPreselectedMarketingIds] = useState<string[] | undefined>(undefined);
 
-  // Modal States
-  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(() =>
-    safeGetJSON<Customer | null>('retail_pos_contacts_edit_cust', null, (val) => Boolean(val && val.id))
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_edit_cust', editingCustomer);
-  }, [editingCustomer]);
+  // Modal States (transient — never auto-reopen Payment-In or Edit modals on Contacts navigation)
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
+  const [isCustomerEditOpen, setIsCustomerEditOpen] = useState<boolean>(false);
 
-  const [isCustomerEditOpen, setIsCustomerEditOpen] = useState<boolean>(() =>
-    safeGetJSON<boolean>('retail_pos_contacts_edit_cust_open', false, (val) => typeof val === 'boolean')
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_edit_cust_open', isCustomerEditOpen);
-  }, [isCustomerEditOpen]);
+  const [payingCustomer, setPayingCustomer] = useState<Customer | null>(null);
+  const [isCustomerPayOpen, setIsCustomerPayOpen] = useState<boolean>(false);
 
-  const [payingCustomer, setPayingCustomer] = useState<Customer | null>(() =>
-    safeGetJSON<Customer | null>('retail_pos_contacts_pay_cust', null, (val) => Boolean(val && val.id))
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_pay_cust', payingCustomer);
-  }, [payingCustomer]);
+  const [viewingCustomer, setViewingCustomer] = useState<Customer | null>(null);
+  const [isCustomerDetailsOpen, setIsCustomerDetailsOpen] = useState<boolean>(false);
 
-  const [isCustomerPayOpen, setIsCustomerPayOpen] = useState<boolean>(() =>
-    safeGetJSON<boolean>('retail_pos_contacts_pay_cust_open', false, (val) => typeof val === 'boolean')
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_pay_cust_open', isCustomerPayOpen);
-  }, [isCustomerPayOpen]);
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+  const [isSupplierEditOpen, setIsSupplierEditOpen] = useState<boolean>(false);
 
-  const [viewingCustomer, setViewingCustomer] = useState<Customer | null>(() =>
-    safeGetJSON<Customer | null>('retail_pos_contacts_view_cust', null, (val) => Boolean(val && val.id))
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_view_cust', viewingCustomer);
-  }, [viewingCustomer]);
+  const [payingSupplier, setPayingSupplier] = useState<Supplier | null>(null);
+  const [isSupplierPayOpen, setIsSupplierPayOpen] = useState<boolean>(false);
 
-  const [isCustomerDetailsOpen, setIsCustomerDetailsOpen] = useState<boolean>(() =>
-    safeGetJSON<boolean>('retail_pos_contacts_view_cust_open', false, (val) => typeof val === 'boolean')
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_view_cust_open', isCustomerDetailsOpen);
-  }, [isCustomerDetailsOpen]);
-
-  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(() =>
-    safeGetJSON<Supplier | null>('retail_pos_contacts_edit_supp', null, (val) => Boolean(val && val.id))
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_edit_supp', editingSupplier);
-  }, [editingSupplier]);
-
-  const [isSupplierEditOpen, setIsSupplierEditOpen] = useState<boolean>(() =>
-    safeGetJSON<boolean>('retail_pos_contacts_edit_supp_open', false, (val) => typeof val === 'boolean')
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_edit_supp_open', isSupplierEditOpen);
-  }, [isSupplierEditOpen]);
-
-  const [payingSupplier, setPayingSupplier] = useState<Supplier | null>(() =>
-    safeGetJSON<Supplier | null>('retail_pos_contacts_pay_supp', null, (val) => Boolean(val && val.id))
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_pay_supp', payingSupplier);
-  }, [payingSupplier]);
-
-  const [isSupplierPayOpen, setIsSupplierPayOpen] = useState<boolean>(() =>
-    safeGetJSON<boolean>('retail_pos_contacts_pay_supp_open', false, (val) => typeof val === 'boolean')
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_pay_supp_open', isSupplierPayOpen);
-  }, [isSupplierPayOpen]);
-
-  const [viewingSupplier, setViewingSupplier] = useState<Supplier | null>(() =>
-    safeGetJSON<Supplier | null>('retail_pos_contacts_view_supp', null, (val) => Boolean(val && val.id))
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_view_supp', viewingSupplier);
-  }, [viewingSupplier]);
-
-  const [isSupplierDetailsOpen, setIsSupplierDetailsOpen] = useState<boolean>(() =>
-    safeGetJSON<boolean>('retail_pos_contacts_view_supp_open', false, (val) => typeof val === 'boolean')
-  );
-  useEffect(() => {
-    safeSetJSON('retail_pos_contacts_view_supp_open', isSupplierDetailsOpen);
-  }, [isSupplierDetailsOpen]);
+  const [viewingSupplier, setViewingSupplier] = useState<Supplier | null>(null);
+  const [isSupplierDetailsOpen, setIsSupplierDetailsOpen] = useState<boolean>(false);
 
   const [viewingSupplierHistory, setViewingSupplierHistory] = useState<Supplier | null>(null);
   const [isSupplierHistoryOpen, setIsSupplierHistoryOpen] = useState(false);
@@ -356,10 +295,11 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   const [deleteNoticeMessage, setDeleteNoticeMessage] = useState<string | null>(null);
   const [toastNotice, setToastNotice] = useState<string | null>(null);
 
-  // Customer Sub-View & New Modal States (Sales/Partial Payments, Deposits, Returns & Restock, Complaints)
+  // Customer Sub-View & New Modal States (Sales/Partial Payments, Deposits, Returns & Restock, Complaints, Due Reminders)
   const [customerSubView, setCustomerSubView] = useState<
-    'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints'
+    'directory' | 'sales_partial' | 'deposits' | 'returns' | 'complaints' | 'reminders'
   >('directory');
+  const [dueReminderFilter, setDueReminderFilter] = useState<'all' | 'overdue' | 'due_soon'>('all');
   const listSectionRef = useRef<HTMLDivElement>(null);
 
   const scrollContactsListIntoView = () => {
@@ -368,8 +308,40 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
     }, 60);
   };
 
+  const closeAllTransientModals = () => {
+    setIsCustomerEditOpen(false);
+    setEditingCustomer(null);
+    setIsCustomerPayOpen(false);
+    setPayingCustomer(null);
+    setIsCustomerDetailsOpen(false);
+    setViewingCustomer(null);
+    setIsSupplierEditOpen(false);
+    setEditingSupplier(null);
+    setIsSupplierPayOpen(false);
+    setPayingSupplier(null);
+    setIsSupplierDetailsOpen(false);
+    setViewingSupplier(null);
+    setIsSupplierHistoryOpen(false);
+    setViewingSupplierHistory(null);
+    setIsDepositModalOpen(false);
+    setDepositModalCustomer(null);
+    setIsDepositCustomerPickerOpen(false);
+    setIsReturnModalOpen(false);
+    setReturnModalCustomer(null);
+    setIsComplaintModalOpen(false);
+    setComplaintModalCustomer(null);
+    setIsBulkSmsOpen(false);
+    setIsPromoGeneratorOpen(false);
+    setIsPhonebookModalOpen(false);
+    setIsImportExportOpen(false);
+    setIsCustomerContactsListOpen(false);
+  };
+
   useEffect(() => {
     if (!navIntent?.nonce) return;
+    if (navIntent.resetModals || (!navIntent.openCustomerId && !navIntent.openCustomerName)) {
+      closeAllTransientModals();
+    }
     if (navIntent.tab) setActiveTab(navIntent.tab);
     if (navIntent.subView) setCustomerSubView(navIntent.subView);
     if (navIntent.customerFilter) setCustomerFilter(navIntent.customerFilter);
@@ -396,8 +368,10 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
       } else if (targetNameLower && !/^walk[-\s]?in(\s+customer)?$/i.test(targetNameLower)) {
         setSearchQuery(navIntent.openCustomerName || '');
       }
+      scrollContactsListIntoView();
+    } else if (navIntent.customerFilter === 'debt' || navIntent.supplierFilter === 'payable') {
+      scrollContactsListIntoView();
     }
-    scrollContactsListIntoView();
   }, [navIntent?.nonce]);
   const [complaintStatusFilter, setComplaintStatusFilter] = useState<
     'ALL' | 'Open' | 'In Review' | 'Escalated' | 'Resolved'
@@ -664,26 +638,44 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
     return result;
   }, [suppliers, searchQuery, supplierFilter, sortBy]);
 
-  // Quick WhatsApp helpers
-  const handleQuickWhatsAppCustomer = (c: Customer) => {
-    if (!c.phone || c.phone === 'N/A') return;
-    const clean = c.phone.replace(/[^0-9]/g, '');
+  const sanitizePhoneForDial = (phone?: string): string => {
+    if (!phone || phone === 'N/A') return '';
+    const trimmed = phone.trim();
+    const cleaned = trimmed.replace(/[^\d+]/g, '');
+    return cleaned.replace(/\+/g, '').length >= 7 ? cleaned : '';
+  };
+
+  const buildCustomerReminderMessage = (c: Customer): string => {
     const debt = c.currentBalanceDue || 0;
     const dueInfo = resolveCustomerCreditDueInfo(c, transactions);
     const dueSnippet =
       debt > 0 && dueInfo.status.hasDueDate
         ? ` Payment Due Date: ${dueInfo.status.reminderDuePhrase}.`
         : '';
-    const msg = debt > 0
-      ? encodeURIComponent(`Hello ${c.name}, greeting from ${storeName || 'Rofani POS'}. Reminder of your pending balance: ${formatMoney(debt)}.${dueSnippet} Paybill 247247 Acc 0180293. Thank you!`)
-      : encodeURIComponent(`Hello ${c.name}, thank you for choosing ${storeName || 'Rofani POS'}! Let us know if you need any new arrivals.`);
+    return debt > 0
+      ? `Hello ${c.name}, greeting from ${storeName || 'Rofani POS'}. Reminder of your pending balance: ${formatMoney(debt)}.${dueSnippet} Paybill 247247 Acc 0180293. Thank you!`
+      : `Hello ${c.name}, thank you for choosing ${storeName || 'Rofani POS'}! Let us know if you need any new arrivals.`;
+  };
+
+  const getCustomerSmsHref = (c: Customer): string => {
+    const dial = sanitizePhoneForDial(c.phone);
+    if (!dial) return '';
+    const body = encodeURIComponent(buildCustomerReminderMessage(c));
+    return `sms:${dial}?body=${body}`;
+  };
+
+  // Quick WhatsApp helpers
+  const handleQuickWhatsAppCustomer = (c: Customer) => {
+    if (!c.phone || c.phone === 'N/A') return;
+    const clean = c.phone.replace(/[^0-9]/g, '');
+    const msg = encodeURIComponent(buildCustomerReminderMessage(c));
     window.open(`https://wa.me/${clean}?text=${msg}`, '_blank');
   };
 
   const handleQuickWhatsAppSupplier = (s: Supplier) => {
     if (!s.phone || s.phone === 'N/A') return;
     const clean = s.phone.replace(/[^0-9]/g, '');
-    const msg = encodeURIComponent(`Hello ${s.contactPerson || s.name}, this is Rofani POS regarding product supply and catalog restock.`);
+    const msg = encodeURIComponent(`Hello ${s.contactPerson || s.name}, this is ${storeName || 'Rofani POS'} regarding product supply and catalog restock.`);
     window.open(`https://wa.me/${clean}?text=${msg}`, '_blank');
   };
 
@@ -732,59 +724,84 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
         </div>
       )}
 
-      {/* Top Header & Tab Switcher */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-slate-900 border border-slate-800 p-5 rounded-3xl shadow-xl">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-sky-600 to-indigo-600 flex items-center justify-center text-white font-extrabold shadow-lg shadow-sky-600/20">
-              <Users className="w-6 h-6" />
+      {/* Sticky Top Header & Primary Tabs */}
+      <div className="sticky top-0 z-20 bg-slate-900/95 backdrop-blur-md border border-slate-800 p-4 rounded-3xl shadow-xl space-y-3">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap"
+                aria-label="Back"
+              >
+                <ArrowLeft className="w-4 h-4 text-sky-400" />
+                <span>Back</span>
+              </button>
+            )}
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-sky-600 to-indigo-600 flex items-center justify-center text-white font-extrabold shadow-lg shadow-sky-600/20 shrink-0">
+              <Users className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-xl font-black text-slate-100 flex items-center gap-2">
-                Customers & Suppliers Directory
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-xl font-black text-slate-100 truncate">
+                Contacts &amp; CRM
               </h2>
-              <p className="text-xs text-slate-400">
-                Manage accounts receivables, supplier credit, procurement orders, and contact ledgers
+              <p className="text-[11px] text-slate-400 truncate">
+                {customers.length.toLocaleString()} customers • {suppliers.length.toLocaleString()} suppliers
               </p>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activeTab === 'suppliers') {
+                setEditingSupplier(null);
+                setIsSupplierEditOpen(true);
+              } else {
+                setEditingCustomer(null);
+                setIsCustomerEditOpen(true);
+              }
+            }}
+            className="px-3.5 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-lg shadow-sky-600/25 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>+ Add Contact</span>
+          </button>
         </div>
 
-        {/* Primary Toggle Switch */}
-        <div className="flex items-center gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800 self-start lg:self-auto">
+        {/* Primary Tabs: All Customers, Suppliers, Debtors / Credit Owing, Due Reminders (+ WhatsApp Marketing) */}
+        <div className="flex items-center gap-1.5 bg-slate-950 p-1.5 rounded-2xl border border-slate-800 overflow-x-auto scrollbar-thin scrollbar-thumb-slate-700">
           <button
+            type="button"
             onClick={() => {
               setActiveTab('customers');
-              setSearchQuery('');
+              setCustomerSubView('directory');
+              setCustomerFilter('all');
             }}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs transition flex items-center gap-2 ${
-              activeTab === 'customers'
+            className={`px-3.5 py-2 rounded-xl font-bold text-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              activeTab === 'customers' && customerSubView === 'directory' && customerFilter !== 'debt'
                 ? 'bg-sky-600 text-white shadow-md shadow-sky-600/20'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Users className="w-4 h-4" />
-            <span>Customers & Debtors ({customers.length})</span>
-            {customerMetrics.debtorsCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-500 text-white font-mono font-black">
-                {customerMetrics.debtorsCount}
-              </span>
-            )}
+            <Users className="w-3.5 h-3.5" />
+            <span>All Customers ({customers.length})</span>
           </button>
 
           <button
+            type="button"
             onClick={() => {
               setActiveTab('suppliers');
-              setSearchQuery('');
             }}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs transition flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-xl font-bold text-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
               activeTab === 'suppliers'
                 ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Building2 className="w-4 h-4" />
-            <span>Suppliers & Payables ({suppliers.length})</span>
+            <Building2 className="w-3.5 h-3.5" />
+            <span>Suppliers ({suppliers.length})</span>
             {supplierMetrics.payablesCount > 0 && (
               <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-500 text-white font-mono font-black">
                 {supplierMetrics.payablesCount}
@@ -793,22 +810,64 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
           </button>
 
           <button
+            type="button"
+            onClick={() => {
+              setActiveTab('customers');
+              setCustomerSubView('directory');
+              setCustomerFilter('debt');
+              setSortBy('debt');
+            }}
+            className={`px-3.5 py-2 rounded-xl font-bold text-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              activeTab === 'customers' && customerSubView === 'directory' && customerFilter === 'debt'
+                ? 'bg-rose-600 text-white shadow-md shadow-rose-600/20'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            <span>Debtors / Credit Owing</span>
+            {customerMetrics.debtorsCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-500 text-white font-mono font-black">
+                {customerMetrics.debtorsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('customers');
+              setCustomerSubView('reminders');
+            }}
+            className={`px-3.5 py-2 rounded-xl font-bold text-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              activeTab === 'customers' && customerSubView === 'reminders'
+                ? 'bg-amber-600 text-white shadow-md shadow-amber-600/20'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Bell className="w-3.5 h-3.5" />
+            <span>Due Reminders</span>
+            {customerMetrics.debtorsCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-amber-500 text-slate-950 font-mono font-black">
+                {customerMetrics.debtorsCount}
+              </span>
+            )}
+          </button>
+
+          <button
             id="tab-whatsapp-marketing"
+            type="button"
             onClick={() => {
               setActiveTab('whatsapp');
               setSearchQuery('');
             }}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs transition flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-xl font-bold text-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
               activeTab === 'whatsapp'
                 ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/20'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <MessageSquare className="w-4 h-4 text-emerald-400" />
+            <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
             <span>WhatsApp Marketing</span>
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-300 font-mono font-bold border border-emerald-500/30">
-              Bulk Deals
-            </span>
           </button>
         </div>
       </div>
@@ -1104,11 +1163,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                activeTab === 'customers'
-                  ? 'Search customers by name (e.g. John), phone (e.g. 0712...), email, KRA PIN, address...'
-                  : 'Search suppliers by company, contact person, phone, category...'
-              }
+              placeholder="Search 1,000+ contacts by name or phone..."
               className="w-full bg-slate-950 border border-slate-800 focus:border-sky-500 rounded-2xl pl-10 pr-28 py-2.5 text-xs text-slate-100 placeholder-slate-500 outline-none transition"
             />
             <div className="absolute right-2.5 top-2 flex items-center gap-1.5">
@@ -2003,6 +2058,210 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               </div>
             )}
           </div>
+        ) : customerSubView === 'reminders' ? (
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl p-4 space-y-4">
+            {(() => {
+              const allDebtorRecords = customers
+                .filter((c) => (c.currentBalanceDue || 0) > 0)
+                .map((c) => ({
+                  customer: c,
+                  debt: c.currentBalanceDue || 0,
+                  dueInfo: resolveCustomerCreditDueInfo(c, transactions),
+                }))
+                .filter(({ customer: c }) => {
+                  if (!searchQuery.trim()) return true;
+                  const q = searchQuery.toLowerCase().trim();
+                  return (
+                    c.name.toLowerCase().includes(q) ||
+                    (c.phone || '').toLowerCase().includes(q)
+                  );
+                })
+                .filter(({ dueInfo }) => {
+                  if (dueReminderFilter === 'overdue') return dueInfo.status.isOverdue;
+                  if (dueReminderFilter === 'due_soon') return dueInfo.status.isDueToday || (dueInfo.status.hasDueDate && !dueInfo.status.isOverdue);
+                  return true;
+                })
+                .sort((a, b) => {
+                  const score = (d: typeof a) =>
+                    d.dueInfo.status.isOverdue ? 0 : d.dueInfo.status.isDueToday ? 1 : d.dueInfo.status.hasDueDate ? 2 : 3;
+                  const diff = score(a) - score(b);
+                  return diff !== 0 ? diff : b.debt - a.debt;
+                });
+
+              const overdueCount = allDebtorRecords.filter((r) => r.dueInfo.status.isOverdue).length;
+              const reminderCustomerIds = allDebtorRecords.map((r) => r.customer.id);
+
+              return (
+                <>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-extrabold text-sm text-white flex items-center gap-2">
+                        <Bell className="w-4 h-4 text-amber-400" />
+                        <span>Credit Due Payment Reminders</span>
+                        {overdueCount > 0 && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                            {overdueCount} Overdue
+                          </span>
+                        )}
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Follow up unpaid credit balances via one-tap Call, WhatsApp, SMS, or Bulk SMS, or collect Payment-In.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {([
+                        { id: 'all', label: 'All Credit Owing' },
+                        { id: 'overdue', label: 'Overdue Only' },
+                        { id: 'due_soon', label: 'Scheduled / Due Today' },
+                      ] as const).map((pill) => (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          onClick={() => setDueReminderFilter(pill.id)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition ${
+                            dueReminderFilter === pill.id
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-slate-950 text-slate-400 border border-slate-800 hover:text-white'
+                          }`}
+                        >
+                          {pill.label}
+                        </button>
+                      ))}
+                      {reminderCustomerIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleLaunchBulkSms(reminderCustomerIds, 'credit')}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Bulk SMS ({reminderCustomerIds.length})</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {allDebtorRecords.length === 0 ? (
+                    <div className="p-12 text-center bg-slate-950/60 border border-slate-800 rounded-2xl text-slate-400 text-xs">
+                      No credit balances match this due reminder filter.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                      {allDebtorRecords.map(({ customer: c, debt, dueInfo }) => {
+                        const dialPhone = sanitizePhoneForDial(c.phone);
+                        const smsHref = getCustomerSmsHref(c);
+                        return (
+                          <div
+                            key={c.id}
+                            className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3 flex flex-col justify-between"
+                          >
+                            <div className="space-y-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-rose-600 to-amber-600 flex items-center justify-center text-white font-extrabold text-xs shrink-0">
+                                    {c.name.slice(0, 2).toUpperCase()}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-100 text-sm truncate">{c.name}</div>
+                                    <div className="text-[11px] font-mono text-slate-400 truncate">
+                                      {c.phone && c.phone !== 'N/A' ? c.phone : 'No phone number'}
+                                    </div>
+                                  </div>
+                                </div>
+                                {dueInfo.status.hasDueDate ? (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 ${
+                                      dueInfo.status.isOverdue
+                                        ? 'bg-rose-950 text-rose-200 border-rose-500'
+                                        : dueInfo.status.isDueToday
+                                        ? 'bg-amber-950 text-amber-200 border-amber-500'
+                                        : 'bg-sky-950 text-sky-200 border-sky-500/60'
+                                    }`}
+                                  >
+                                    {dueInfo.status.badgeText || `Due ${dueInfo.status.formattedDate}`}
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 shrink-0">
+                                    Credit Owing
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs">
+                                <div>
+                                  <span className="text-[10px] text-slate-400 block">Total Purchases</span>
+                                  <span className="font-mono font-bold text-slate-100">
+                                    {formatMoney(c.totalPurchases || 0)}
+                                  </span>
+                                </div>
+                                <div className="text-right">
+                                  <span className="text-[10px] text-slate-400 block">Outstanding Debt</span>
+                                  <span className="font-mono font-black text-rose-400">
+                                    {formatMoney(debt, { showDecimals: true })}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {dialPhone && (
+                                <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
+                                  <a
+                                    href={`tel:${dialPhone}`}
+                                    className="py-1.5 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300 flex items-center justify-center gap-1 transition"
+                                  >
+                                    <Phone className="w-3.5 h-3.5" />
+                                    <span>Call</span>
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickWhatsAppCustomer(c)}
+                                    className="py-1.5 px-2 rounded-xl bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/60 text-emerald-300 flex items-center justify-center gap-1 transition cursor-pointer"
+                                  >
+                                    <MessageCircle className="w-3.5 h-3.5" />
+                                    <span>WhatsApp</span>
+                                  </button>
+                                  <a
+                                    href={smsHref}
+                                    className="py-1.5 px-2 rounded-xl bg-sky-950/70 hover:bg-sky-900 border border-sky-700/60 text-sky-300 flex items-center justify-center gap-1 transition"
+                                  >
+                                    <MessageSquare className="w-3.5 h-3.5" />
+                                    <span>SMS</span>
+                                  </a>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setViewingCustomer(c);
+                                  setIsCustomerDetailsOpen(true);
+                                }}
+                                className="flex-1 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition"
+                              >
+                                <Eye className="w-3.5 h-3.5 text-sky-400" />
+                                <span>View Ledger / Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPayingCustomer(c);
+                                  setIsCustomerPayOpen(true);
+                                }}
+                                className="flex-1 py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-sm cursor-pointer transition"
+                              >
+                                <DollarSign className="w-3.5 h-3.5" />
+                                <span>Settle Debt (Payment-In)</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
         ) : (
         <div>
           {filteredCustomers.length === 0 ? (
@@ -2015,57 +2274,54 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
             </div>
           ) : (
             <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs text-slate-300">
-                  <thead className="bg-slate-950 text-slate-400 text-[10px] uppercase font-bold tracking-wider border-b border-slate-800">
-                    <tr>
-                      <th className="p-4 w-12 text-center">
-                        <button
-                          type="button"
-                          onClick={handleToggleSelectPage}
-                          title={isPageSelected ? "Deselect Page" : "Select Entire Page"}
-                          className="p-1 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white transition cursor-pointer"
-                        >
-                          {isPageSelected ? (
-                            <CheckSquare className="w-4 h-4 text-sky-400" />
-                          ) : isPageIndeterminate ? (
-                            <MinusSquare className="w-4 h-4 text-sky-400" />
-                          ) : (
-                            <Square className="w-4 h-4 text-slate-500" />
-                          )}
-                        </button>
-                      </th>
-                      <th className="p-4">Customer Name & Category</th>
-                      <th className="p-4">Contact Info</th>
-                      <th className="p-4">Location / KRA PIN</th>
-                      <th className="p-4 text-right">Lifetime Purchases</th>
-                      <th className="p-4 text-right">Debt Balance (Due)</th>
-                      <th className="p-4 text-center">Status</th>
-                      <th className="p-4 text-center">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {paginatedCustomers.map((c) => {
-                      const debt = c.currentBalanceDue || 0;
-                      const isSelected = selectedCustomerIds.has(c.id);
-                      const creditDueInfo = debt > 0 ? resolveCustomerCreditDueInfo(c, transactions) : null;
+              {/* Select Page Bar */}
+              <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={handleToggleSelectPage}
+                  className="inline-flex items-center gap-2 text-slate-300 hover:text-white font-semibold cursor-pointer"
+                >
+                  {isPageSelected ? (
+                    <CheckSquare className="w-4 h-4 text-sky-400" />
+                  ) : isPageIndeterminate ? (
+                    <MinusSquare className="w-4 h-4 text-sky-400" />
+                  ) : (
+                    <Square className="w-4 h-4 text-slate-500" />
+                  )}
+                  <span>{isPageSelected ? 'Deselect Page' : `Select Page (${paginatedCustomers.length})`}</span>
+                </button>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {totalFilteredCustomers.toLocaleString()} contact{totalFilteredCustomers === 1 ? '' : 's'}
+                </span>
+              </div>
 
-                      return (
-                        <tr
-                          key={c.id}
-                          className={`transition ${
-                            isSelected
-                              ? 'bg-sky-950/40 ring-1 ring-inset ring-sky-500/30'
-                              : 'hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {/* Row Checkbox */}
-                          <td className="p-4 w-12 text-center" onClick={(e) => e.stopPropagation()}>
+              {/* Contact Cards Grid */}
+              <div className="p-3 sm:p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {paginatedCustomers.map((c) => {
+                  const debt = c.currentBalanceDue || 0;
+                  const isSelected = selectedCustomerIds.has(c.id);
+                  const creditDueInfo = debt > 0 ? resolveCustomerCreditDueInfo(c, transactions) : null;
+                  const dialPhone = sanitizePhoneForDial(c.phone);
+                  const smsHref = getCustomerSmsHref(c);
+
+                  return (
+                    <div
+                      key={c.id}
+                      className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition ${
+                        isSelected
+                          ? 'bg-sky-950/35 border-sky-500/60 ring-1 ring-sky-500/30'
+                          : 'bg-slate-950/90 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="space-y-3">
+                        {/* Card Top: Checkbox, Avatar, Name & Status */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2.5 min-w-0">
                             <button
                               type="button"
                               onClick={() => handleToggleCustomer(c.id)}
-                              className="p-1 hover:bg-slate-800 rounded-lg transition cursor-pointer"
-                              title={isSelected ? "Deselect Customer" : "Select Customer"}
+                              className="mt-0.5 p-1 hover:bg-slate-800 rounded-lg transition cursor-pointer shrink-0"
+                              title={isSelected ? 'Deselect Customer' : 'Select Customer'}
                             >
                               {isSelected ? (
                                 <CheckSquare className="w-4 h-4 text-sky-400" />
@@ -2073,252 +2329,211 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                                 <Square className="w-4 h-4 text-slate-600 hover:text-slate-400" />
                               )}
                             </button>
-                          </td>
-
-                          {/* Name & Initials */}
-                          <td className="p-4">
-                            <div className="flex items-center gap-3">
-                              <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-sky-600 to-indigo-600 flex items-center justify-center text-white font-extrabold text-xs shadow-md shadow-sky-600/20">
-                                {c.name.slice(0, 2).toUpperCase()}
-                              </div>
-                              <div>
-                                <span className="font-bold text-slate-100 text-sm block">
-                                  {c.name}
-                                </span>
-                                <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[9px] font-bold bg-sky-500/10 text-sky-400 border border-sky-500/20">
+                            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-sky-600 to-indigo-600 flex items-center justify-center text-white font-extrabold text-xs shadow-md shadow-sky-600/20 shrink-0">
+                              {c.name.slice(0, 2).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <h4 className="font-bold text-slate-100 text-sm truncate">{c.name}</h4>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-sky-500/10 text-sky-400 border border-sky-500/20">
                                   {c.customerType || 'Individual'}
                                 </span>
-                              </div>
-                            </div>
-                          </td>
-
-                          {/* Contact Info & WhatsApp */}
-                          <td className="p-4">
-                            <div className="space-y-1 font-mono text-[11px]">
-                              {c.phone && c.phone !== 'N/A' ? (
-                                <div className="flex items-center gap-2">
-                                  <span className="text-slate-200">{c.phone}</span>
-                                  <button
-                                    onClick={() => handleQuickWhatsAppCustomer(c)}
-                                    title="WhatsApp Customer"
-                                    className="p-1 bg-emerald-950 hover:bg-emerald-900 text-emerald-400 border border-emerald-800/80 rounded-lg transition cursor-pointer"
-                                  >
-                                    <MessageCircle className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className="text-slate-500">No phone</span>
-                              )}
-                              {c.email && (
-                                <div className="text-slate-400 font-sans text-[11px] truncate max-w-xs">
-                                  {c.email}
-                                </div>
-                              )}
-                              {c.contactsList && c.contactsList.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedCustomerForContactsList(c);
-                                    setIsCustomerContactsListOpen(true);
-                                  }}
-                                  className="mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/20 inline-flex items-center gap-1 cursor-pointer transition"
-                                >
-                                  <Users className="w-3 h-3" />
-                                  <span>{c.contactsList.length} Contacts Saved</span>
-                                </button>
-                              )}
-                            </div>
-                          </td>
-
-                          {/* Address & KRA PIN */}
-                          <td className="p-4">
-                            <div className="space-y-1 text-slate-300">
-                              <div className="flex items-center gap-1.5 text-[11px]">
-                                <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                                <span className="truncate max-w-[180px]">{c.address || 'N/A'}</span>
-                              </div>
-                              {c.kraPin && (
-                                <div className="text-[10px] font-mono text-slate-400">
-                                  PIN: <span className="font-bold text-sky-400">{c.kraPin}</span>
-                                </div>
-                              )}
-                            </div>
-                          </td>
-
-                          {/* Lifetime Purchases & Deposit Credit */}
-                          <td className="p-4 text-right font-mono font-bold text-slate-100 text-sm">
-                            <div>{formatMoney(c.totalPurchases || 0, { showDecimals: true })}</div>
-                            {(c.depositBalance || 0) > 0 && (
-                              <div className="text-[10px] text-emerald-400 font-bold">
-                                Deposit: {formatMoney(c.depositBalance || 0, { showDecimals: true })}
-                              </div>
-                            )}
-                          </td>
-
-                          {/* Balance Due */}
-                          <td className="p-4 text-right font-mono font-black text-sm">
-                            {debt > 0 ? (
-                              <div>
-                                <span className="text-rose-400">
-                                  {formatMoney(debt, { showDecimals: true })}
-                                </span>
-                                {creditDueInfo?.status.hasDueDate && (
-                                  <div
-                                    className={`text-[10px] font-semibold mt-0.5 ${
-                                      creditDueInfo.status.isOverdue
-                                        ? 'text-rose-300'
-                                        : creditDueInfo.status.isDueToday
-                                        ? 'text-amber-300'
-                                        : 'text-sky-300'
-                                    }`}
-                                  >
-                                    Due: {creditDueInfo.status.formattedDate}
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-slate-500 font-normal">{formatMoney(0, { showDecimals: true })}</span>
-                            )}
-                          </td>
-
-                          {/* Status */}
-                          <td className="p-4 text-center">
-                            {debt > 0 ? (
-                              <div className="flex flex-col items-center gap-1">
-                                <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1">
-                                  <AlertTriangle className="w-3 h-3" /> Credit Due
-                                </span>
-                                {creditDueInfo?.status.isOverdue && (
-                                  <span className="px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-rose-950 text-rose-200 border border-rose-500">
-                                    {creditDueInfo.status.badgeText}
-                                  </span>
-                                )}
-                                {creditDueInfo?.status.isDueToday && !creditDueInfo.status.isOverdue && (
-                                  <span className="px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-950 text-amber-200 border border-amber-500">
-                                    {creditDueInfo.status.badgeText}
+                                {c.address && (
+                                  <span className="text-[10px] text-slate-400 truncate max-w-[140px] flex items-center gap-0.5">
+                                    <MapPin className="w-2.5 h-2.5 shrink-0" />
+                                    {c.address}
                                   </span>
                                 )}
                               </div>
-                            ) : (
-                              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
-                                <CheckCircle2 className="w-3 h-3" /> Clear
-                              </span>
-                            )}
-                          </td>
+                            </div>
+                          </div>
 
-                          {/* Action Buttons */}
-                          <td className="p-4 text-center">
-                            <div className="flex items-center justify-center gap-1.5">
-                              {debt > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setPayingCustomer(c);
-                                    setIsCustomerPayOpen(true);
-                                  }}
-                                  title="Settle / Receive Credit Payment"
-                                  className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-[11px] font-bold transition flex items-center gap-1 shadow-sm cursor-pointer whitespace-nowrap"
-                                >
-                                  <DollarSign className="w-3.5 h-3.5" /> Settle Debt
-                                </button>
-                              )}
-                              <button
-                                onClick={() => {
-                                  setDepositModalCustomer(c);
-                                  setDepositModalMode(debt > 0 ? 'partial_payment' : 'deposit');
-                                  setDepositModalTxId(undefined);
-                                  setIsDepositModalOpen(true);
-                                }}
-                                title={debt > 0 ? 'Partial Pay / Deposit' : 'Add Advance Deposit'}
-                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[11px] font-bold transition flex items-center gap-1 shadow-sm cursor-pointer"
-                              >
-                                <Wallet className="w-3.5 h-3.5" /> {debt > 0 ? 'Pay' : 'Deposit'}
-                              </button>
+                          {debt > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 shrink-0">
+                              {creditDueInfo?.status.isOverdue ? 'Overdue' : 'Credit Due'}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                              Clear
+                            </span>
+                          )}
+                        </div>
 
+                        {/* Phone Number & One-Tap Call / WhatsApp / SMS */}
+                        <div className="bg-slate-900 border border-slate-800/90 rounded-xl p-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-semibold text-slate-200 truncate">
+                              {c.phone && c.phone !== 'N/A' ? c.phone : 'No phone number'}
+                            </span>
+                            {c.contactsList && c.contactsList.length > 1 && (
                               <button
-                                onClick={() => {
-                                  setReturnModalCustomer(c);
-                                  setReturnModalTxId(undefined);
-                                  setIsReturnModalOpen(true);
-                                }}
-                                title="Process Goods Return & Stock Restoration"
-                                className="p-1.5 bg-amber-950/70 hover:bg-amber-900 text-amber-300 border border-amber-700/60 rounded-xl transition cursor-pointer"
-                              >
-                                <RotateCcw className="w-4 h-4" />
-                              </button>
-
-                              <button
-                                onClick={() => {
-                                  setComplaintModalCustomer(c);
-                                  setEditingComplaint(null);
-                                  setIsComplaintModalOpen(true);
-                                }}
-                                title="Log Customer Complaint"
-                                className="p-1.5 bg-rose-950/60 hover:bg-rose-900 text-rose-300 border border-rose-800/60 rounded-xl transition cursor-pointer"
-                              >
-                                <MessageSquareWarning className="w-4 h-4" />
-                              </button>
-
-                              <button
-                                onClick={() => {
-                                  setViewingCustomer(c);
-                                  setIsCustomerDetailsOpen(true);
-                                }}
-                                title="View Customer Profile, Deposits, Returns & Complaints"
-                                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-sky-400 rounded-xl transition cursor-pointer"
-                              >
-                                <Eye className="w-4 h-4" />
-                              </button>
-
-                              <button
+                                type="button"
                                 onClick={() => {
                                   setSelectedCustomerForContactsList(c);
                                   setIsCustomerContactsListOpen(true);
                                 }}
-                                title={`Manage Contacts List (${c.contactsList?.length || 1}) for ${c.name}`}
-                                className="p-1.5 bg-slate-800 hover:bg-sky-950/80 hover:text-sky-300 text-sky-400 border border-slate-700/80 rounded-xl transition cursor-pointer"
+                                className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-400 text-[10px] font-bold cursor-pointer shrink-0"
                               >
-                                <Phone className="w-4 h-4" />
+                                +{c.contactsList.length - 1} more
                               </button>
-
+                            )}
+                          </div>
+                          {dialPhone ? (
+                            <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
+                              <a
+                                href={`tel:${dialPhone}`}
+                                className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 flex items-center justify-center gap-1 transition"
+                              >
+                                <Phone className="w-3 h-3" />
+                                <span>Call</span>
+                              </a>
                               <button
-                                onClick={() => {
-                                  setSelectedPromoCustomer(c);
-                                  setIsPromoGeneratorOpen(true);
-                                }}
-                                title={`Generate AI Promotion Campaign for ${c.name}`}
-                                className="p-1.5 bg-purple-950/80 hover:bg-purple-900 border border-purple-700/60 text-purple-300 rounded-xl transition cursor-pointer"
+                                type="button"
+                                onClick={() => handleQuickWhatsAppCustomer(c)}
+                                className="py-1.5 px-2 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/60 text-emerald-300 flex items-center justify-center gap-1 transition cursor-pointer"
                               >
-                                <Sparkles className="w-4 h-4 text-amber-300" />
+                                <MessageCircle className="w-3 h-3" />
+                                <span>WhatsApp</span>
                               </button>
-
-                              <button
-                                onClick={() => {
-                                  setEditingCustomer(c);
-                                  setIsCustomerEditOpen(true);
-                                }}
-                                title="Edit Customer Details"
-                                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition cursor-pointer"
+                              <a
+                                href={smsHref}
+                                className="py-1.5 px-2 rounded-lg bg-sky-950/70 hover:bg-sky-900 border border-sky-700/60 text-sky-300 flex items-center justify-center gap-1 transition"
                               >
-                                <Edit2 className="w-4 h-4" />
-                              </button>
-
-                              {c.id !== 'cust-1' && (
-                                <button
-                                  onClick={() => handleDeleteCustomerPrompt(c)}
-                                  title="Delete Customer Profile"
-                                  className="p-1.5 bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-300 rounded-xl transition cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              )}
+                                <MessageSquare className="w-3 h-3" />
+                                <span>SMS</span>
+                              </a>
                             </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                          ) : (
+                            <div className="text-[10px] text-slate-500">Add a phone number to enable Call, WhatsApp &amp; SMS</div>
+                          )}
+                        </div>
+
+                        {/* Total Purchases & Outstanding Debt */}
+                        <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-800/90 text-xs">
+                          <div>
+                            <span className="text-[10px] text-slate-400 block">Total Purchases</span>
+                            <span className="font-mono font-bold text-slate-100">
+                              {formatMoney(c.totalPurchases || 0, { showDecimals: true })}
+                            </span>
+                            {(c.depositBalance || 0) > 0 && (
+                              <span className="block text-[10px] text-emerald-400 font-bold">
+                                Deposit: {formatMoney(c.depositBalance || 0)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[10px] text-slate-400 block">Outstanding Debt</span>
+                            <span className={`font-mono font-black ${debt > 0 ? 'text-rose-400' : 'text-slate-400'}`}>
+                              {formatMoney(debt, { showDecimals: true })}
+                            </span>
+                            {debt > 0 && creditDueInfo?.status.hasDueDate && (
+                              <span
+                                className={`block text-[10px] font-semibold ${
+                                  creditDueInfo.status.isOverdue ? 'text-rose-300' : 'text-sky-300'
+                                }`}
+                              >
+                                Due: {creditDueInfo.status.formattedDate}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Primary Card Actions: View Ledger / Edit + Settle Debt (Payment-In) */}
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewingCustomer(c);
+                              setIsCustomerDetailsOpen(true);
+                            }}
+                            className="flex-1 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-sky-400" />
+                            <span>View Ledger / Edit</span>
+                          </button>
+
+                          {debt > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayingCustomer(c);
+                                setIsCustomerPayOpen(true);
+                              }}
+                              className="flex-1 py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-sm cursor-pointer transition"
+                            >
+                              <DollarSign className="w-3.5 h-3.5" />
+                              <span>Settle Debt (Payment-In)</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDepositModalCustomer(c);
+                                setDepositModalMode('deposit');
+                                setDepositModalTxId(undefined);
+                                setIsDepositModalOpen(true);
+                              }}
+                              className="flex-1 py-2 px-2.5 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1 shadow-sm cursor-pointer transition"
+                            >
+                              <Wallet className="w-3.5 h-3.5" />
+                              <span>Payment-In / Deposit</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Secondary Quick Tools */}
+                        <div className="flex items-center justify-end gap-1 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCustomer(c);
+                              setIsCustomerEditOpen(true);
+                            }}
+                            title="Edit Customer Details"
+                            className="p-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReturnModalCustomer(c);
+                              setReturnModalTxId(undefined);
+                              setIsReturnModalOpen(true);
+                            }}
+                            title="Process Goods Return & Stock Restoration"
+                            className="p-1.5 bg-slate-900 hover:bg-amber-900/50 border border-slate-800 text-amber-300 rounded-lg transition cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPromoCustomer(c);
+                              setIsPromoGeneratorOpen(true);
+                            }}
+                            title={`Generate AI Promotion for ${c.name}`}
+                            className="p-1.5 bg-slate-900 hover:bg-purple-900/50 border border-slate-800 text-purple-300 rounded-lg transition cursor-pointer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                          </button>
+                          {c.id !== 'cust-1' && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomerPrompt(c)}
+                              title="Delete Customer Profile"
+                              className="p-1.5 bg-slate-900 hover:bg-rose-900/60 border border-slate-800 text-slate-400 hover:text-rose-300 rounded-lg transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               {/* High-Performance Pagination Bar */}
@@ -2489,170 +2704,176 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs text-slate-300">
-                  <thead className="bg-slate-950 text-slate-400 text-[10px] uppercase font-bold tracking-wider border-b border-slate-800">
-                    <tr>
-                      <th className="p-4">Company Name & Specialty</th>
-                      <th className="p-4">Contact Agent & Phone</th>
-                      <th className="p-4">Terms & Banking</th>
-                      <th className="p-4 text-right">Total Goods Supplied</th>
-                      <th className="p-4 text-right">Payable Balance (Owed)</th>
-                      <th className="p-4 text-center">Status</th>
-                      <th className="p-4 text-center">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {filteredSuppliers.map((s) => {
-                      const debt = s.currentBalanceDue || 0;
-                      return (
-                        <tr key={s.id} className="hover:bg-slate-800/40 transition">
-                          {/* Company Name */}
-                          <td className="p-4">
-                            <div className="flex items-center gap-3">
-                              <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center text-white font-extrabold text-xs shadow-md shadow-indigo-600/20">
-                                <Building2 className="w-5 h-5" />
-                              </div>
-                              <div>
-                                <span className="font-bold text-slate-100 text-sm block">
-                                  {s.name}
-                                </span>
-                                {s.categorySpecialty && (
-                                  <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[9px] font-bold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-                                    {s.categorySpecialty}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </td>
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl p-3 sm:p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {filteredSuppliers.map((s) => {
+                const debt = s.currentBalanceDue || 0;
+                const dialPhone = sanitizePhoneForDial(s.phone);
+                const smsBody = encodeURIComponent(
+                  `Hello ${s.contactPerson || s.name}, this is ${storeName || 'Rofani POS'} regarding product supply and catalog restock.`
+                );
+                const smsHref = dialPhone ? `sms:${dialPhone}?body=${smsBody}` : '';
 
-                          {/* Contact Person & Phone */}
-                          <td className="p-4">
-                            <div className="space-y-1">
-                              <span className="font-semibold text-slate-200 block">
-                                {s.contactPerson}
-                              </span>
-                              <div className="flex items-center gap-2 font-mono text-[11px]">
-                                <span className="text-slate-300">{s.phone}</span>
-                                <button
-                                  onClick={() => handleQuickWhatsAppSupplier(s)}
-                                  title="WhatsApp Supplier"
-                                  className="p-1 bg-emerald-950 hover:bg-emerald-900 text-emerald-400 border border-emerald-800/80 rounded-lg transition"
-                                >
-                                  <MessageCircle className="w-3 h-3" />
-                                </button>
-                              </div>
+                return (
+                  <div
+                    key={s.id}
+                    className="bg-slate-950/90 border border-slate-800 hover:border-slate-700 rounded-2xl p-4 flex flex-col justify-between gap-3 transition"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center text-white font-extrabold text-xs shadow-md shadow-indigo-600/20 shrink-0">
+                            <Building2 className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="font-bold text-slate-100 text-sm truncate">{s.name}</h4>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {s.contactPerson || 'Primary Contact'}
+                              {s.categorySpecialty ? ` • ${s.categorySpecialty}` : ''}
                             </div>
-                          </td>
+                          </div>
+                        </div>
+                        {debt > 0 ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 shrink-0">
+                            Payable Due
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                            Settled
+                          </span>
+                        )}
+                      </div>
 
-                          {/* Payment Terms & Bank info */}
-                          <td className="p-4">
-                            <div className="space-y-1 text-slate-300">
-                              <div className="font-semibold text-[11px] text-slate-200">
-                                {s.paymentTerms || 'Net 30 Days'}
-                              </div>
-                              {s.bankDetails && (
-                                <div className="text-[10px] font-mono text-slate-400 truncate max-w-[200px]">
-                                  {s.bankDetails}
-                                </div>
-                              )}
-                            </div>
-                          </td>
+                      <div className="bg-slate-900 border border-slate-800/90 rounded-xl p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-mono font-semibold text-slate-200 truncate">
+                            {s.phone && s.phone !== 'N/A' ? s.phone : 'No phone number'}
+                          </span>
+                          <span className="text-[10px] text-slate-400 shrink-0">
+                            {s.paymentTerms || 'Net 30 Days'}
+                          </span>
+                        </div>
+                        {dialPhone && (
+                          <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
+                            <a
+                              href={`tel:${dialPhone}`}
+                              className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 flex items-center justify-center gap-1 transition"
+                            >
+                              <Phone className="w-3 h-3" />
+                              <span>Call</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickWhatsAppSupplier(s)}
+                              className="py-1.5 px-2 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/60 text-emerald-300 flex items-center justify-center gap-1 transition cursor-pointer"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              <span>WhatsApp</span>
+                            </button>
+                            <a
+                              href={smsHref}
+                              className="py-1.5 px-2 rounded-lg bg-sky-950/70 hover:bg-sky-900 border border-sky-700/60 text-sky-300 flex items-center justify-center gap-1 transition"
+                            >
+                              <MessageSquare className="w-3 h-3" />
+                              <span>SMS</span>
+                            </a>
+                          </div>
+                        )}
+                      </div>
 
-                          {/* Total Supplied Value */}
-                          <td className="p-4 text-right font-mono font-bold text-slate-100 text-sm">
+                      <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-800/90 text-xs">
+                        <div>
+                          <span className="text-[10px] text-slate-400 block">Total Supplied</span>
+                          <span className="font-mono font-bold text-slate-100">
                             {formatMoney(s.totalSuppliedValue || 0, { showDecimals: true })}
-                          </td>
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] text-slate-400 block">Payable Owed</span>
+                          <span className={`font-mono font-black ${debt > 0 ? 'text-rose-400' : 'text-slate-400'}`}>
+                            {formatMoney(debt, { showDecimals: true })}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
 
-                          {/* Accounts Payable Owed */}
-                          <td className="p-4 text-right font-mono font-black text-sm">
-                            {debt > 0 ? (
-                              <span className="text-rose-400">
-                                {formatMoney(debt, { showDecimals: true })}
-                              </span>
-                            ) : (
-                              <span className="text-slate-500 font-normal">{formatMoney(0, { showDecimals: true })}</span>
-                            )}
-                          </td>
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewingSupplier(s);
+                            setIsSupplierDetailsOpen(true);
+                          }}
+                          className="flex-1 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-indigo-400" />
+                          <span>View Ledger / Edit</span>
+                        </button>
+                        {debt > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayingSupplier(s);
+                              setIsSupplierPayOpen(true);
+                            }}
+                            className="flex-1 py-2 px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-sm cursor-pointer transition"
+                          >
+                            <DollarSign className="w-3.5 h-3.5" />
+                            <span>Pay Balance</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewingSupplierHistory(s);
+                              setIsSupplierHistoryOpen(true);
+                            }}
+                            className="flex-1 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition"
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>History</span>
+                          </button>
+                        )}
+                      </div>
 
-                          {/* Status */}
-                          <td className="p-4 text-center">
-                            {debt > 0 ? (
-                              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1">
-                                <AlertTriangle className="w-3 h-3" /> Due: {formatMoney(debt)}
-                              </span>
-                            ) : (
-                              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
-                                <CheckCircle2 className="w-3 h-3" /> Settled
-                              </span>
-                            )}
-                          </td>
-
-                          {/* Actions */}
-                          <td className="p-4 text-center">
-                            <div className="flex items-center justify-center gap-1.5">
-                              {debt > 0 && (
-                                <button
-                                  onClick={() => {
-                                    setPayingSupplier(s);
-                                    setIsSupplierPayOpen(true);
-                                  }}
-                                  title="Pay Supplier Balance"
-                                  className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-[11px] font-bold transition flex items-center gap-1 shadow-sm"
-                                >
-                                  <DollarSign className="w-3.5 h-3.5" /> Pay
-                                </button>
-                              )}
-
-                              <button
-                                onClick={() => {
-                                  setViewingSupplierHistory(s);
-                                  setIsSupplierHistoryOpen(true);
-                                }}
-                                title="View Supplier Payment History"
-                                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-sky-400 rounded-xl text-[11px] font-bold transition flex items-center gap-1 shadow-sm cursor-pointer"
-                              >
-                                <Clock className="w-3.5 h-3.5" /> History
-                              </button>
-
-                              <button
-                                onClick={() => {
-                                  setViewingSupplier(s);
-                                  setIsSupplierDetailsOpen(true);
-                                }}
-                                title="View Supplier Profile & Catalog"
-                                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-indigo-400 rounded-xl transition"
-                              >
-                                <Eye className="w-4 h-4" />
-                              </button>
-
-                              <button
-                                onClick={() => {
-                                  setEditingSupplier(s);
-                                  setIsSupplierEditOpen(true);
-                                }}
-                                title="Edit Supplier Profile"
-                                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition"
-                              >
-                                <Edit2 className="w-4 h-4" />
-                              </button>
-
-                              <button
-                                onClick={() => handleDeleteSupplierPrompt(s)}
-                                title="Delete Supplier"
-                                className="p-1.5 bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-300 rounded-xl transition"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                      <div className="flex items-center justify-end gap-1 pt-0.5">
+                        {debt > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewingSupplierHistory(s);
+                              setIsSupplierHistoryOpen(true);
+                            }}
+                            title="View Supplier Payment History"
+                            className="p-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-sky-400 rounded-lg transition cursor-pointer"
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSupplier(s);
+                            setIsSupplierEditOpen(true);
+                          }}
+                          title="Edit Supplier Profile"
+                          className="p-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSupplierPrompt(s)}
+                          title="Delete Supplier"
+                          className="p-1.5 bg-slate-900 hover:bg-rose-900/60 border border-slate-800 text-slate-400 hover:text-rose-300 rounded-lg transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -2930,7 +3151,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
       {/* MODAL: DELETE CUSTOMER CONFIRMATION */}
       {customerToDelete && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto"
           onClick={() => setCustomerToDelete(null)}
         >
           <div
@@ -3008,7 +3229,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
       {/* MODAL: DELETE SUPPLIER CONFIRMATION */}
       {supplierToDelete && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto"
           onClick={() => setSupplierToDelete(null)}
         >
           <div
@@ -3096,7 +3317,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
       {/* MODAL: PROTECTED RECORD NOTICE */}
       {deleteNoticeMessage && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[125] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto"
           onClick={() => setDeleteNoticeMessage(null)}
         >
           <div

@@ -666,8 +666,8 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
       {/* MODAL 1: ADD NEW LOAN / CHAMA FACILITY */}
       {/* ========================================================= */}
       {showAddFacilityModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden text-slate-100 p-6 pb-28 sm:pb-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-2xl shadow-2xl overflow-y-auto text-slate-100 p-4 sm:p-6 pb-32 sm:pb-6 space-y-5 h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-sky-950 text-sky-400 border border-sky-800 rounded-2xl">
@@ -941,8 +941,8 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
       {/* MODAL 2: RECORD REPAYMENT / CHAMA SHARE (CASH OUT) */}
       {/* ========================================================= */}
       {selectedFacilityForPay && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 p-6 pb-28 sm:pb-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg shadow-2xl overflow-y-auto text-slate-100 p-4 sm:p-6 pb-32 sm:pb-6 space-y-5 h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-rose-950 text-rose-400 border border-rose-800 rounded-2xl">
@@ -1075,8 +1075,8 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
       {/* MODAL 3: TOP UP / DISBURSE ADDITIONAL FUNDS (CASH IN) */}
       {/* ========================================================= */}
       {selectedFacilityForDisburse && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-100 p-6 pb-28 sm:pb-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg shadow-2xl overflow-y-auto text-slate-100 p-4 sm:p-6 pb-32 sm:pb-6 space-y-5 h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-emerald-950 text-emerald-400 border border-emerald-800 rounded-2xl">
@@ -1155,8 +1155,8 @@ export const LoansAndChamaView: React.FC<LoansAndChamaViewProps> = ({
       {/* MODAL 4: FACILITY STATEMENT & REPAYMENT HISTORY */}
       {/* ========================================================= */}
       {selectedFacilityForStatement && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden text-slate-100 p-6 pb-28 sm:pb-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-2xl shadow-2xl overflow-y-auto text-slate-100 p-4 sm:p-6 pb-32 sm:pb-6 space-y-5 h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-sky-950 text-sky-400 border border-sky-800 rounded-2xl">

@@ -90,15 +90,15 @@ export const SmsDeliveryLogsModal: React.FC<SmsDeliveryLogsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-md flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
       onClick={onClose}
     >
       <div
-        className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-3xl shadow-2xl overflow-hidden relative text-slate-100 flex flex-col max-h-[90vh] animate-in fade-in zoom-in-95 duration-200"
+        className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-3xl shadow-2xl overflow-hidden relative text-slate-100 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] animate-in fade-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="bg-gradient-to-r from-indigo-700 via-sky-700 to-indigo-800 p-4 text-white flex items-center justify-between shadow-md">
+        <div className="sticky top-0 z-20 shrink-0 bg-gradient-to-r from-indigo-700 via-sky-700 to-indigo-800 p-4 text-white flex items-center justify-between shadow-md">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-sm border border-white/30 flex items-center justify-center text-white shadow-sm">
               <MessageSquare className="w-5 h-5" />
@@ -239,7 +239,7 @@ export const SmsDeliveryLogsModal: React.FC<SmsDeliveryLogsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-slate-950 border-t border-slate-800 flex justify-end">
+        <div className="sticky bottom-0 z-20 shrink-0 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 flex justify-end">
           <button
             onClick={onClose}
             className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-xl text-xs transition"

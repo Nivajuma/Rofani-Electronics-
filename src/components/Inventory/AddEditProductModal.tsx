@@ -1285,7 +1285,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   return (
     <>
       <div
-        className="fixed inset-0 z-[2000] bg-slate-950/90 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+        className="fixed inset-0 z-[2000] bg-slate-950/90 flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             handleExplicitClose();
@@ -1294,10 +1294,10 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       >
         <div
           dir={dir}
-          className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-slate-100 my-auto relative z-[2010]"
+          className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-2xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden text-slate-100 my-auto relative z-[2010]"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/50 shrink-0">
+          <div className="sticky top-0 z-20 flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/95 backdrop-blur-md shrink-0">
             <div>
               <h3 className="font-bold text-slate-200 text-base">
                 {isNewItem ? t('inventory.addNewInventoryItem') : t('inventory.editItemDetails')}
@@ -1325,7 +1325,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
           </div>
 
           <form onSubmit={handleSubmitProduct} className="flex flex-col flex-1 overflow-hidden min-h-0">
-            <div ref={formScrollRef} className="flex-1 overflow-y-auto p-5 pb-28 sm:pb-5 space-y-4 text-xs">
+            <div ref={formScrollRef} className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 pb-32 sm:pb-6 space-y-4 text-xs">
               {productFormError && (
                 <div className="bg-rose-950/90 border border-rose-500/70 rounded-xl px-3.5 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -2992,7 +2992,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
               </div>
             </div>
 
-            <div className="p-4 border-t border-slate-800 bg-slate-950/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+            <div className="sticky bottom-0 z-20 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 border-t border-slate-800 bg-slate-950/95 backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
               {showAddToCartOption ? (
                 <label className="flex items-center gap-2 text-xs font-bold text-emerald-300 cursor-pointer select-none bg-emerald-950/60 hover:bg-emerald-950/80 border border-emerald-500/40 px-3 py-2 rounded-xl transition">
                   <input
@@ -3053,7 +3053,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       {/* MODAL: ADD NEW SUPPLIER ON THE FLY */}
       {showAddSupplierModal && (
         <div
-          className="fixed inset-0 z-[3000] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
+          className="fixed inset-0 z-[3000] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pb-24 sm:pb-4 overflow-y-auto animate-in fade-in"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setShowAddSupplierModal(false);
@@ -3061,7 +3061,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
           }}
         >
           <div
-            className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md max-h-[92vh] overflow-y-auto shadow-2xl text-slate-100 p-5 pb-28 sm:pb-5 space-y-4"
+            className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md max-h-[92dvh] overflow-y-auto shadow-2xl text-slate-100 p-5 pb-32 sm:pb-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">

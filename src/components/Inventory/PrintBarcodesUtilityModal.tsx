@@ -772,11 +772,11 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-0 sm:p-3 md:p-5 overflow-hidden"
+      className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-3 md:p-5 overflow-hidden"
       role="dialog"
       aria-modal="true"
     >
-      <div className="bg-slate-900 border-0 sm:border sm:border-slate-700 rounded-none sm:rounded-2xl shadow-2xl w-full max-w-6xl h-full sm:h-auto sm:max-h-[96vh] flex flex-col overflow-hidden text-slate-100 animate-in fade-in zoom-in-95 duration-200">
+      <div className="bg-slate-900 border-0 sm:border sm:border-slate-700 rounded-none sm:rounded-2xl shadow-2xl w-full max-w-6xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[96dvh] flex flex-col overflow-hidden text-slate-100 animate-in fade-in zoom-in-95 duration-200">
         {/* MODAL HEADER */}
         <div className="px-3 py-2 sm:p-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/95 shrink-0">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -2377,7 +2377,7 @@ export const PrintBarcodesUtilityModal: React.FC<PrintBarcodesUtilityModalProps>
       )}
 
       {/* MODAL FOOTER & ACTION BAR (Streamlined & Mobile-Responsive) */}
-      <div className="px-3 py-2.5 sm:p-4 border-t border-slate-800 bg-slate-900/95 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+      <div className="sticky bottom-0 z-20 px-3 py-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-4 border-t border-slate-800 bg-slate-900/95 backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         {/* Mobile Summary: Clean & Compact */}
         <div className="flex sm:hidden flex-col min-w-0">
           <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">Total to Print</span>

@@ -64,6 +64,7 @@ import {
   Sparkles,
   HardDrive,
   Smartphone,
+  ArrowLeft,
 } from 'lucide-react';
 import {
   TabKey,
@@ -122,6 +123,7 @@ import { StorageAnalyzerTab } from '../Settings/StorageAnalyzerTab';
 
 export interface AppMenuViewProps {
   onSelectTab: (tab: TabKey) => void;
+  onBack?: () => void;
   onOpenCloudSync?: () => void;
   onOpenStoreManager?: () => void;
   onOpenInstallModal?: () => void;
@@ -208,6 +210,7 @@ type InfoModalType =
 
 export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onSelectTab,
+  onBack,
   onOpenCloudSync,
   onOpenStoreManager,
   onOpenEmailBackup,
@@ -562,7 +565,17 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       {/* 1. Single Compact Top Mobile Header (skipped when PhoneDeviceFrame renders it above) */}
       {!inPhoneFrame && (
         <header className="sticky top-0 z-20 bg-[#0f172a]/95 backdrop-blur-md border-b border-slate-800 py-2 px-3 mb-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => (onBack ? onBack() : onSelectTab('pos'))}
+              className="h-8 px-2.5 rounded-xl bg-[#1e293b] hover:bg-slate-800 border border-slate-700/80 text-slate-100 hover:text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer transition active:scale-95"
+              aria-label="Back to previous screen"
+              title="Go Back"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>Back</span>
+            </button>
             <div className="w-8 h-8 rounded-full bg-[#1e293b] border border-slate-700/80 flex items-center justify-center text-sky-400 shrink-0">
               <Store className="w-4 h-4" />
             </div>
@@ -1178,7 +1191,10 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 <button
                   type="button"
                   id="btn-menu-contacts-crm"
-                  onClick={() => onSelectTab('contacts')}
+                  onClick={() => {
+                    if (onNavigateContacts) onNavigateContacts('directory');
+                    else onSelectTab('contacts');
+                  }}
                   className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between hover:bg-slate-800/70 transition text-left cursor-pointer"
                 >
                   <div className="flex items-center gap-3.5">
@@ -2009,7 +2025,10 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSelectTab('contacts')}
+                  onClick={() => {
+                    if (onNavigateContacts) onNavigateContacts('directory');
+                    else onSelectTab('contacts');
+                  }}
                   className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
                 >
                   <span className="font-medium">Customer Loyalty</span>

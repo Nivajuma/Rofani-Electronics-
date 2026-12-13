@@ -2966,7 +2966,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'inventory' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
+        <div className="fixed inset-0 z-[110] bg-slate-950 overflow-y-auto pb-32">
           <ItemSettingsView
             onBack={() => setActiveSubPanel(null)}
             onOpenCategoryManager={onOpenCategoryManager}
@@ -2978,7 +2978,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'general' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
+        <div className="fixed inset-0 z-[110] bg-slate-950 overflow-y-auto pb-32">
           <GeneralSettingsView
             onBack={() => setActiveSubPanel(null)}
             onOpenStoreManager={onOpenStoreManager}
@@ -3009,7 +3009,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'print_tax' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
+        <div className="fixed inset-0 z-[110] bg-slate-950 overflow-y-auto pb-32">
           <PrintAndTaxSettingsView
             onBack={() => setActiveSubPanel(null)}
             storeKraPin={storeKraPin}
@@ -3021,7 +3021,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'transaction' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
+        <div className="fixed inset-0 z-[110] bg-slate-950 overflow-y-auto pb-32">
           <TransactionSettingsView
             onBack={() => setActiveSubPanel(null)}
             activeStoreId={resolvedSettingsStoreId}
@@ -3034,7 +3034,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       )}
 
       {canEditStoreSettings && activeSubPanel === 'shop_controls' && (
-        <div className="fixed inset-0 z-50 bg-slate-950 overflow-y-auto pb-28">
+        <div className="fixed inset-0 z-[110] bg-slate-950 overflow-y-auto pb-32">
           <ShopControlsSettingsView
             onBack={() => setActiveSubPanel(null)}
             activeStoreId={resolvedSettingsStoreId}
@@ -3052,10 +3052,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
       {/* Sub-Panel Modal Overlay */}
       {canEditStoreSettings && activeSubPanel && activeSubPanel !== 'inventory' && activeSubPanel !== 'general' && activeSubPanel !== 'print_tax' && activeSubPanel !== 'transaction' && activeSubPanel !== 'shop_controls' && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="fixed inset-0 z-[110] bg-black/75 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
             {/* Modal Header */}
-            <div className="p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+            <div className="sticky top-0 z-20 shrink-0 p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/95 backdrop-blur-md">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-blue-600/20 text-blue-400 border border-blue-500/30 flex items-center justify-center">
                   <Sliders className="w-5 h-5" />
@@ -3388,9 +3388,9 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
       {/* Add / Edit Worker Modal with Categorized Granular Permission Chips */}
       {workerModalOpen && (
-        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col text-slate-100 max-h-[92vh] animate-scale-up">
-            <div className="p-5 bg-slate-950 text-white flex items-center justify-between border-b border-slate-800 shrink-0">
+        <div className="fixed inset-0 z-[115] bg-black/80 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col text-slate-100 h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] animate-scale-up">
+            <div className="sticky top-0 z-20 p-4 sm:p-5 bg-slate-950/95 backdrop-blur-md text-white flex items-center justify-between border-b border-slate-800 shrink-0">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-blue-600/20 text-blue-400 border border-blue-500/30 flex items-center justify-center">
                   <Users className="w-5 h-5" />
@@ -3409,7 +3409,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveWorker} className="p-6 pb-28 sm:pb-6 space-y-4 text-xs overflow-y-auto flex-1">
+            <form onSubmit={handleSaveWorker} className="p-4 sm:p-6 pb-32 sm:pb-6 space-y-4 text-xs overflow-y-auto flex-1 min-h-0">
               {duplicateWorkerMatch && (
                 <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
                   <div className="flex items-start gap-2 text-amber-200">
@@ -3595,8 +3595,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
       {/* In-app Worker Delete Confirmation Modal */}
       {workerPendingDelete && (
-        <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-[125] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 pb-24 sm:pb-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl my-auto">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-400 flex items-center justify-center shrink-0">
                 <Trash2 className="w-5 h-5" />
@@ -3631,14 +3631,14 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       {/* Storage Analyzer Modal */}
       {showStorageAnalyzerModal && (
         <div
-          className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          className="fixed inset-0 z-[115] bg-black/80 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
           onClick={() => setShowStorageAnalyzerModal(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Store Storage Analyzer"
         >
           <div
-            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl"
+            className="w-full max-w-2xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto rounded-none sm:rounded-2xl pb-28 sm:pb-0"
             onClick={(e) => e.stopPropagation()}
           >
             <StorageAnalyzerTab

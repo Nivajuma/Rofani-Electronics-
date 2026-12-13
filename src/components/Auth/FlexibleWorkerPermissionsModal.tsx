@@ -41,27 +41,27 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
   onUpdateWorker,
   currentLoggedInUser,
 }) => {
-  if (!isOpen || !worker) return null;
-
-  // Local state for the worker's permissions
+  // Local state for the worker's permissions (unconditional top-level hooks)
   const [permissions, setPermissions] = useState<WorkerPermissions>(() =>
-    getWorkerPermissions(worker)
+    worker ? getWorkerPermissions(worker) : { ...DEFAULT_EMPTY_PERMISSIONS }
   );
-  const [selectedRole, setSelectedRole] = useState<Role>(worker.role);
+  const [selectedRole, setSelectedRole] = useState<Role>(worker?.role || 'Cashier');
   const [customRoleTitle, setCustomRoleTitle] = useState<string>(
-    worker.customRoleTitle || ''
+    worker?.customRoleTitle || ''
   );
   const [savedSuccess, setSavedSuccess] = useState(false);
 
-  // Sync state when worker prop changes
+  // Sync state when worker prop or open state changes
   useEffect(() => {
-    if (worker) {
+    if (isOpen && worker) {
       setPermissions(getWorkerPermissions(worker));
       setSelectedRole(worker.role);
       setCustomRoleTitle(worker.customRoleTitle || '');
       setSavedSuccess(false);
     }
-  }, [worker]);
+  }, [worker, isOpen]);
+
+  if (!isOpen || !worker) return null;
 
   const togglePermission = (key: keyof WorkerPermissions) => {
     setPermissions((prev) => ({
@@ -286,11 +286,11 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden my-4 flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+      <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden sm:my-4 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] animate-in fade-in zoom-in-95 duration-200">
         
         {/* MODAL HEADER */}
-        <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950 shrink-0">
+        <div className="sticky top-0 z-20 p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/95 backdrop-blur-md shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2.5 bg-emerald-950 border border-emerald-800 text-emerald-400 rounded-2xl shadow-inner">
               <ShieldCheck className="w-6 h-6" />
@@ -532,7 +532,7 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
         </div>
 
         {/* MODAL FOOTER */}
-        <div className="p-4 sm:px-6 bg-slate-950 border-t border-slate-800 flex items-center justify-between shrink-0">
+        <div className="sticky bottom-0 z-20 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 sm:px-6 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 flex items-center justify-between shrink-0">
           <div className="text-xs text-slate-400">
             Active permissions: <strong className="text-emerald-400">{activeCount}</strong> of {totalCount}
           </div>

@@ -1,6 +1,6 @@
 import { Role, User } from '../types';
 import { safeSetRawItem } from './safeStorage';
-import { applyRoleToWorker, getWorkerPermissions, hasRole } from './permissions';
+import { applyRoleToWorker, getWorkerPermissions } from './permissions';
 
 export interface PendingStaffInvite {
   storeId: string;
@@ -225,11 +225,11 @@ export function clearStaffInviteLockStoreId(): void {
 }
 
 /**
- * Strips Owner / Admin / Manager privileges from a worker session entered via
- * Staff Invite mode so cashiers & attendants strictly run with Cashier/Attendant
- * operational capabilities (no profit margins, no stock reset, no owner billing).
+ * Preserves the worker's exact assigned role(s) (`Manager`, `Cashier`, `Storekeeper`, etc.)
+ * and their role permissions when signing in via Staff Invite mode, while stripping only
+ * root Owner/Admin privileges so owner billing, stock reset, and root admin tools remain locked.
  */
-export function sanitizeWorkerAsCashierSessionUser(
+export function sanitizeStaffSessionUser(
   rawUser: User | null | undefined,
   fallback?: { id?: string; name?: string; email?: string }
 ): User {
@@ -238,7 +238,7 @@ export function sanitizeWorkerAsCashierSessionUser(
       ? { ...rawUser }
       : {
           id: fallback?.id || `staff-${Date.now()}`,
-          name: fallback?.name || fallback?.email?.split('@')[0] || 'Cashier Staff',
+          name: fallback?.name || fallback?.email?.split('@')[0] || 'Staff Member',
           role: 'Cashier',
           roles: ['Cashier'],
           email: fallback?.email || '',
@@ -246,55 +246,117 @@ export function sanitizeWorkerAsCashierSessionUser(
           status: 'active',
         };
 
-  const privilegedRoleNames = new Set([
+  const ownerOnlyRoleNames = new Set([
     'admin',
     'administrator',
     'owner',
     'shop owner',
     'super admin',
-    'manager',
-    'branch manager',
+    'root',
   ]);
 
-  const rawRoles = Array.isArray(baseUser.roles)
-    ? baseUser.roles
-    : Array.isArray(baseUser.assignedRoles)
-    ? (baseUser.assignedRoles as Role[])
-    : [baseUser.role];
+  const rawRolesList: Role[] = [];
+  if (Array.isArray(baseUser.roles)) {
+    rawRolesList.push(...baseUser.roles);
+  }
+  if (Array.isArray(baseUser.assignedRoles)) {
+    rawRolesList.push(...(baseUser.assignedRoles as Role[]));
+  }
+  if (baseUser.role && typeof baseUser.role === 'string') {
+    rawRolesList.push(baseUser.role);
+  }
 
-  const nonAdminRoles = rawRoles.filter(
-    (r) => typeof r === 'string' && r.trim() && !privilegedRoleNames.has(r.trim().toLowerCase())
-  );
+  const nonOwnerRoles = Array.from(
+    new Set(
+      rawRolesList
+        .map((r) => (typeof r === 'string' ? r.trim() : ''))
+        .filter((r) => r && r !== 'Custom' && !ownerOnlyRoleNames.has(r.toLowerCase()))
+    )
+  ) as Role[];
 
-  const primaryRole: Role = nonAdminRoles[0] || 'Cashier';
-  const normalizedRoles: Role[] = nonAdminRoles.length > 0 ? nonAdminRoles : ['Cashier'];
+  const primaryRole: Role =
+    nonOwnerRoles.find((r) => {
+      const low = r.toLowerCase();
+      return low === 'manager' || low === 'branch manager';
+    }) ||
+    nonOwnerRoles[0] ||
+    'Cashier';
+  const normalizedRoles: Role[] = nonOwnerRoles.length > 0 ? nonOwnerRoles : ['Cashier'];
 
-  const isPrivilegedSource =
-    hasRole(baseUser, 'Admin') ||
-    privilegedRoleNames.has(String(baseUser.role || '').trim().toLowerCase());
+  const isPrivilegedOwnerSource =
+    ownerOnlyRoleNames.has(String(baseUser.role || '').trim().toLowerCase()) ||
+    rawRolesList.some((r) => typeof r === 'string' && ownerOnlyRoleNames.has(r.trim().toLowerCase()));
 
-  const resolvedBase = isPrivilegedSource
-    ? applyRoleToWorker({ ...baseUser, role: primaryRole, roles: normalizedRoles }, primaryRole)
-    : { ...baseUser, role: primaryRole, roles: normalizedRoles };
+  const resolvedBase: User = isPrivilegedOwnerSource
+    ? applyRoleToWorker(
+        {
+          ...baseUser,
+          role: primaryRole,
+          roles: normalizedRoles,
+          assignedRoles: normalizedRoles,
+          permissions:
+            nonOwnerRoles.length > 0 && baseUser.permissions && !ownerOnlyRoleNames.has(String(baseUser.role || '').trim().toLowerCase())
+              ? baseUser.permissions
+              : undefined,
+        },
+        primaryRole
+      )
+    : {
+        ...baseUser,
+        role: primaryRole,
+        roles: normalizedRoles,
+        assignedRoles: normalizedRoles,
+      };
 
   const currentPerms = getWorkerPermissions(resolvedBase);
+  const isCashierLike = primaryRole.trim().toLowerCase() === 'cashier' || primaryRole.trim().toLowerCase() === 'staff' || primaryRole.trim().toLowerCase() === 'attendant';
 
   return {
     ...resolvedBase,
     role: primaryRole,
     roles: normalizedRoles,
     assignedRoles: normalizedRoles,
-    permissions: {
-      ...currentPerms,
-      canMakeSales: currentPerms.canMakeSales || primaryRole === 'Cashier',
-      canManageCustomerOrders: currentPerms.canManageCustomerOrders || primaryRole === 'Cashier',
-      canUpdateSalesOrderStatus: currentPerms.canUpdateSalesOrderStatus || primaryRole === 'Cashier',
-      canViewManageCustomers: currentPerms.canViewManageCustomers || primaryRole === 'Cashier',
-      canDeleteDailyEntries: false,
-      canGiveUnlimitedDiscounts: false,
-      canBackdateEntries: false,
-    },
+    permissions: isCashierLike
+      ? {
+          ...currentPerms,
+          canMakeSales: currentPerms.canMakeSales || primaryRole.trim().toLowerCase() === 'cashier',
+          canManageCustomerOrders:
+            currentPerms.canManageCustomerOrders || primaryRole.trim().toLowerCase() === 'cashier',
+          canUpdateSalesOrderStatus:
+            currentPerms.canUpdateSalesOrderStatus || primaryRole.trim().toLowerCase() === 'cashier',
+          canViewManageCustomers:
+            currentPerms.canViewManageCustomers || primaryRole.trim().toLowerCase() === 'cashier',
+        }
+      : { ...currentPerms },
   };
+}
+
+export const sanitizeWorkerAsCashierSessionUser = sanitizeStaffSessionUser;
+
+function normalizeSpaceLower(value?: string | null): string {
+  return String(value || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function buildPhoneMatchVariants(value?: string | null): Set<string> {
+  const variants = new Set<string>();
+  const digits = String(value || '').replace(/\D/g, '');
+  if (digits.length < 7) return variants;
+
+  variants.add(digits);
+  if (digits.startsWith('254') && digits.length === 12) {
+    variants.add(`0${digits.slice(3)}`);
+    variants.add(digits.slice(3));
+  } else if (digits.startsWith('0') && digits.length === 10) {
+    variants.add(`254${digits.slice(1)}`);
+    variants.add(digits.slice(1));
+  } else if (digits.length === 9 && /^[17]/.test(digits)) {
+    variants.add(`0${digits}`);
+    variants.add(`254${digits}`);
+  }
+  return variants;
 }
 
 export function verifyWorkerPinInRoster(params: {
@@ -303,11 +365,15 @@ export function verifyWorkerPinInRoster(params: {
   pin: string;
   preferredWorkerId?: string;
 }): { ok: boolean; user?: User; error?: string } {
-  const cleanName = params.workerName.trim().toLowerCase();
-  const cleanPin = params.pin.trim();
+  const rawInput = String(params.workerName || '').trim();
+  const cleanInput = normalizeSpaceLower(rawInput);
+  const cleanPin = String(params.pin || '').trim();
 
-  if (!cleanName) {
-    return { ok: false, error: 'Please enter your Worker Name as registered by the shop owner.' };
+  if (!cleanInput) {
+    return {
+      ok: false,
+      error: 'Please enter your Worker Name, Phone Number, or Email as registered by the shop owner.',
+    };
   }
   if (!/^\d{4}$/.test(cleanPin)) {
     return { ok: false, error: 'Please enter your 4-digit numeric Staff PIN.' };
@@ -322,34 +388,101 @@ export function verifyWorkerPinInRoster(params: {
     };
   }
 
-  const nameMatches = activeUsers.filter((u) => {
-    const uName = (u.name || '').trim().toLowerCase();
-    const uUsername = (u.username || '').trim().toLowerCase();
-    const uEmailPrefix = (u.email || '').split('@')[0]?.trim().toLowerCase() || '';
-    return uName === cleanName || (uUsername && uUsername === cleanName) || (uEmailPrefix && uEmailPrefix === cleanName);
+  const inputPhoneVariants =
+    !/[a-z@]/i.test(rawInput) ? buildPhoneMatchVariants(rawInput) : new Set<string>();
+
+  const exactMatches = activeUsers.filter((u) => {
+    const uName = normalizeSpaceLower(u.name);
+    const uUsername = normalizeSpaceLower(u.username);
+    const uEmail = String(u.email || '').trim().toLowerCase();
+    const uEmailPrefix = uEmail.includes('@') ? uEmail.split('@')[0].trim() : '';
+
+    if (
+      uName === cleanInput ||
+      (uUsername && uUsername === cleanInput) ||
+      (uEmail && uEmail === cleanInput) ||
+      (uEmailPrefix && uEmailPrefix === cleanInput)
+    ) {
+      return true;
+    }
+
+    if (inputPhoneVariants.size > 0 && u.phone) {
+      const workerPhoneVariants = buildPhoneMatchVariants(u.phone);
+      for (const variant of inputPhoneVariants) {
+        if (workerPhoneVariants.has(variant)) {
+          return true;
+        }
+      }
+    }
+
+    return false;
   });
 
-  const orderedCandidates = params.preferredWorkerId
-    ? [
-        ...nameMatches.filter((u) => u.id === params.preferredWorkerId),
-        ...nameMatches.filter((u) => u.id !== params.preferredWorkerId),
-      ]
-    : nameMatches;
+  if (exactMatches.length > 0) {
+    const orderedCandidates = params.preferredWorkerId
+      ? [
+          ...exactMatches.filter((u) => u.id === params.preferredWorkerId),
+          ...exactMatches.filter((u) => u.id !== params.preferredWorkerId),
+        ]
+      : exactMatches;
 
-  if (orderedCandidates.length === 0) {
+    const matched = orderedCandidates.find((u) => String(u.pin || '').trim() === cleanPin);
+    if (!matched) {
+      return {
+        ok: false,
+        error: 'Incorrect 4-digit Staff PIN for that worker. Please verify with the shop owner.',
+      };
+    }
+    return { ok: true, user: matched };
+  }
+
+  // First-name / starting-name match (e.g. "Grace" -> "Grace Mawia")
+  const prefixMatches = activeUsers.filter((u) => {
+    const uName = normalizeSpaceLower(u.name);
+    if (!uName) return false;
+    if (uName.startsWith(`${cleanInput} `)) return true;
+    const firstWord = uName.split(/[\s-]+/)[0] || '';
+    if (firstWord && firstWord === cleanInput) return true;
+    if (cleanInput.includes(' ') && uName.startsWith(cleanInput)) return true;
+    return false;
+  });
+
+  if (prefixMatches.length === 1) {
+    const soleMatch = prefixMatches[0];
+    if (String(soleMatch.pin || '').trim() !== cleanPin) {
+      return {
+        ok: false,
+        error: `Incorrect 4-digit Staff PIN for ${soleMatch.name}. Please verify with the shop owner.`,
+      };
+    }
+    return { ok: true, user: soleMatch };
+  }
+
+  if (prefixMatches.length > 1) {
+    const pinMatches = prefixMatches.filter((u) => String(u.pin || '').trim() === cleanPin);
+    if (params.preferredWorkerId) {
+      const preferredPinMatch = pinMatches.find((u) => u.id === params.preferredWorkerId);
+      if (preferredPinMatch) {
+        return { ok: true, user: preferredPinMatch };
+      }
+    }
+    if (pinMatches.length === 1) {
+      return { ok: true, user: pinMatches[0] };
+    }
+    if (pinMatches.length > 1) {
+      return {
+        ok: false,
+        error: `Multiple staff members match "${rawInput}". Please enter your full name, phone number, or email.`,
+      };
+    }
     return {
       ok: false,
-      error: `Worker "${params.workerName.trim()}" was not found in this shop's active staff roster.`,
+      error: `Multiple staff members match "${rawInput}" or your 4-digit PIN is incorrect. Enter your full name, phone, or email and verify your PIN.`,
     };
   }
 
-  const matched = orderedCandidates.find((u) => String(u.pin || '').trim() === cleanPin);
-  if (!matched) {
-    return {
-      ok: false,
-      error: 'Incorrect 4-digit Staff PIN for that worker name. Please verify with the shop owner.',
-    };
-  }
-
-  return { ok: true, user: matched };
+  return {
+    ok: false,
+    error: `Worker "${rawInput}" was not found in this shop's active staff roster. Check your Name, Phone, or Email.`,
+  };
 }

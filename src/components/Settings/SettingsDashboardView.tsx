@@ -805,7 +805,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     }
 
     try {
-      await saveUserToCloud(updatedUser);
+      await saveUserToCloud(updatedUser, activeStoreId || undefined);
     } catch (err) {
       console.warn('Direct cloud save notification:', err);
     }
@@ -892,7 +892,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
       // 3. Direct Cloud Firestore save guarantee
       try {
-        await saveUserToCloud(updatedUser);
+        await saveUserToCloud(updatedUser, activeStoreId || undefined);
       } catch (err) {
         console.warn('Direct cloud save notification:', err);
       }
@@ -933,7 +933,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
       // 3. Direct Cloud Firestore save guarantee
       try {
-        await saveUserToCloud(newUser);
+        await saveUserToCloud(newUser, activeStoreId || undefined);
       } catch (err) {
         console.warn('Direct cloud save notification:', err);
       }
@@ -965,7 +965,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     }
 
     try {
-      await deleteUserFromCloud(id);
+      await deleteUserFromCloud(id, activeStoreId || undefined);
     } catch (err) {
       console.warn('Direct cloud delete notification:', err);
     }

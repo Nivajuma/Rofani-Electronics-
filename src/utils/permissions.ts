@@ -269,6 +269,33 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canGenerateBarcode: true,
     canPreviewReceipt: true,
   },
+  'Branch Manager': {
+    canMakeSales: true,
+    canManageCustomerOrders: true,
+    canUpdateSalesOrderStatus: true,
+    canViewTotalSalesAmount: true,
+    canViewManageCustomers: true,
+    canReprintReceipt: true,
+    canEnableSalesCommission: true,
+    canAddStockIn: true,
+    canManageSupplierOrders: true,
+    canViewManageSupplies: true,
+    canAddBadStock: true,
+    canAddNewProducts: true,
+    canCreateOffers: true,
+    canViewStockBalance: true,
+    canViewOutOfStock: true,
+    canCountUpdateStockBalance: true,
+    canAddExpenses: true,
+    canGiveDiscounts: true,
+    canGiveUnlimitedDiscounts: true,
+    canEditDailyEntries: true,
+    canDeleteDailyEntries: true,
+    canBackdateEntries: true,
+    canReturnStocks: true,
+    canGenerateBarcode: true,
+    canPreviewReceipt: true,
+  },
   Owner: {
     canMakeSales: true,
     canManageCustomerOrders: true,
@@ -378,6 +405,33 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canPreviewReceipt: true,
   },
   'Inventory Staff': {
+    canMakeSales: false,
+    canManageCustomerOrders: false,
+    canUpdateSalesOrderStatus: false,
+    canViewTotalSalesAmount: false,
+    canViewManageCustomers: false,
+    canReprintReceipt: false,
+    canEnableSalesCommission: false,
+    canAddStockIn: true,
+    canManageSupplierOrders: true,
+    canViewManageSupplies: true,
+    canAddBadStock: true,
+    canAddNewProducts: true,
+    canCreateOffers: false,
+    canViewStockBalance: true,
+    canViewOutOfStock: true,
+    canCountUpdateStockBalance: true,
+    canAddExpenses: false,
+    canGiveDiscounts: false,
+    canGiveUnlimitedDiscounts: false,
+    canEditDailyEntries: false,
+    canDeleteDailyEntries: false,
+    canBackdateEntries: false,
+    canReturnStocks: true,
+    canGenerateBarcode: true,
+    canPreviewReceipt: false,
+  },
+  Storekeeper: {
     canMakeSales: false,
     canManageCustomerOrders: false,
     canUpdateSalesOrderStatus: false,
@@ -611,6 +665,32 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
     canEditCostPrices: true,
     canAuthorizeDiscounts: true,
   },
+  'Branch Manager': {
+    label: 'Branch Manager',
+    description: 'Oversees daily sales operations, inventory restocking, expenses, and staff attendance without root configuration access.',
+    allowedTabs: [
+      'pos',
+      'inventory',
+      'purchasing',
+      'stocktake',
+      'contacts',
+      'cashmanagement',
+      'cashinhand',
+      'expenses',
+      'attendance',
+      'reports',
+      'onlinestore',
+      'onlineorders',
+      'auditlogs',
+    ],
+    canManageStaff: false,
+    canViewStaffPins: false,
+    canViewGrossProfit: true,
+    canManageSettings: false,
+    canDeleteInventory: true,
+    canEditCostPrices: true,
+    canAuthorizeDiscounts: true,
+  },
   Cashier: {
     label: 'Sales Cashier',
     description: 'Operates POS checkout, checks inventory availability, receives payments, and manages customer orders.',
@@ -648,6 +728,18 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
     canAuthorizeDiscounts: false,
   },
   'Inventory Staff': {
+    label: 'Storekeeper / Inventory Staff',
+    description: 'Manages physical warehouse stock, counts, supplier restocking, and item catalog additions.',
+    allowedTabs: ['inventory', 'purchasing', 'stocktake', 'contacts'],
+    canManageStaff: false,
+    canViewStaffPins: false,
+    canViewGrossProfit: false,
+    canManageSettings: false,
+    canDeleteInventory: false,
+    canEditCostPrices: true,
+    canAuthorizeDiscounts: false,
+  },
+  Storekeeper: {
     label: 'Storekeeper / Inventory Staff',
     description: 'Manages physical warehouse stock, counts, supplier restocking, and item catalog additions.',
     allowedTabs: ['inventory', 'purchasing', 'stocktake', 'contacts'],
@@ -1159,8 +1251,8 @@ export function hasRole(userOrRole?: User | Role | null, roleToCheck?: Role | st
 
   // 3. Composite or bundle role checks:
   // 'Inventory Staff' can be held directly OR granted by 'Stock Ins Role' / 'Stock Setup Role' / inventory permissions
-  if (targetStr === 'inventory staff' || targetStr === 'inventory') {
-    if (normalizedUserRoles.some((r) => r.includes('inventory staff'))) return true;
+  if (targetStr === 'inventory staff' || targetStr === 'inventory' || targetStr === 'storekeeper') {
+    if (normalizedUserRoles.some((r) => r.includes('inventory staff') || r.includes('storekeeper'))) return true;
     if (normalizedUserRoles.some((r) => r.includes('stock ins') || r.includes('stock setup'))) return true;
     const perms = getWorkerPermissions(user);
     if (perms.canAddStockIn || perms.canAddNewProducts || perms.canCountUpdateStockBalance) return true;
@@ -1508,6 +1600,7 @@ export function getRoleBadgeStyle(role: Role): {
         pillColor: 'bg-rose-500 text-white',
       };
     case 'Manager':
+    case 'Branch Manager':
       return {
         badgeBg: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
         badgeText: 'text-amber-400',
@@ -1524,6 +1617,7 @@ export function getRoleBadgeStyle(role: Role): {
         pillColor: 'bg-emerald-500 text-white',
       };
     case 'Inventory Staff':
+    case 'Storekeeper':
       return {
         badgeBg: 'bg-sky-500/10 text-sky-400 border-sky-500/30',
         badgeText: 'text-sky-400',

@@ -1680,7 +1680,7 @@ export default function App() {
         : loadedUsers[0];
     const nextActiveUser = isStaffScopeMode
       ? sanitizeWorkerAsCashierSessionUser(rawNextActiveUser || null, {
-          name: staffPinSession?.workerName || firebaseUser?.displayName || 'Cashier Staff',
+          name: staffPinSession?.workerName || firebaseUser?.displayName || 'Staff Member',
           email: firebaseUser?.email || '',
         })
       : rawNextActiveUser;
@@ -2283,7 +2283,22 @@ export default function App() {
           setCurrentUser(sanitizedStaff);
           safeSetJSON('retail_pos_active_user', sanitizedStaff);
           setIsTerminalLocked(false);
-          setActiveTab('pos');
+          if (!hasTabPermission(sanitizedStaff, 'pos')) {
+            if (
+              hasRole(sanitizedStaff, 'Inventory Staff') ||
+              hasRole(sanitizedStaff, 'Storekeeper') ||
+              hasRole(sanitizedStaff, 'Stock Ins Role') ||
+              hasRole(sanitizedStaff, 'Stock Setup Role')
+            ) {
+              setActiveTab('inventory');
+            } else if (hasRole(sanitizedStaff, 'Expenses Role')) {
+              setActiveTab('expenses');
+            } else {
+              setActiveTab('pos');
+            }
+          } else {
+            setActiveTab('pos');
+          }
 
           try {
             const prof = await fetchStoreProfile(targetInviteStoreId);
@@ -5535,7 +5550,7 @@ export default function App() {
             } else if (item.type === 'restock') {
               await saveRestockRecordToCloud(item.data);
             } else if (item.type === 'user') {
-              await saveUserToCloud(item.data);
+              await saveUserToCloud(item.data, effectiveCloudStoreId || primaryCloudStoreId || undefined);
             } else if (item.type === 'customer_deposit') {
               await saveCustomerDepositToCloud(item.data);
             } else if (item.type === 'customer_complaint') {
@@ -7280,7 +7295,7 @@ export default function App() {
 
   // Worker & PIN Auth Handlers
   const handleAddUser = (newUser: User) => {
-    if (findDuplicateWorker(newUser, allUsers)) {
+    if (findDuplicateWorker(newUser, allUsersRef.current)) {
       return;
     }
     const roles = getUserRoles(newUser);
@@ -7291,16 +7306,24 @@ export default function App() {
       assignedRoles: newUser.roles && newUser.roles.length > 0 ? newUser.roles : roles,
       updatedAt: newUser.updatedAt || nowIso,
     };
+    const targetStoreId = effectiveCloudStoreId || primaryCloudStoreId || undefined;
     setAllUsers((prev) => {
       if (findDuplicateWorker(sanitizedUser, prev)) return prev;
       const updated = [...prev, sanitizedUser];
       safeSetJSON('retail_pos_users', updated);
+      if (targetStoreId) {
+        cacheTenantArrayLocally('retail_pos_users', targetStoreId, updated, 'users');
+      }
       return updated;
     });
     if (canAutoSyncCloud()) {
-      saveUserToCloud(sanitizedUser).catch(() => {
-        addPendingSyncItem({ type: 'user', description: `Add Staff: ${sanitizedUser.name}`, data: sanitizedUser });
-      });
+      saveUserToCloud(sanitizedUser, targetStoreId)
+        .then(() => {
+          clearPendingSyncItemsForRecord('user', sanitizedUser.id);
+        })
+        .catch(() => {
+          addPendingSyncItem({ type: 'user', description: `Add Staff: ${sanitizedUser.name}`, data: sanitizedUser });
+        });
     } else {
       addPendingSyncItem({ type: 'user', description: `Add Staff: ${sanitizedUser.name}`, data: sanitizedUser });
     }
@@ -7311,11 +7334,16 @@ export default function App() {
     const sanitizedUser: User = {
       ...updatedUser,
       roles: updatedUser.roles && updatedUser.roles.length > 0 ? updatedUser.roles : roles,
+      assignedRoles: updatedUser.roles && updatedUser.roles.length > 0 ? updatedUser.roles : roles,
       updatedAt: new Date().toISOString(),
     };
+    const targetStoreId = effectiveCloudStoreId || primaryCloudStoreId || undefined;
     setAllUsers((prev) => {
       const updated = prev.map((u) => (u.id === sanitizedUser.id ? sanitizedUser : u));
       safeSetJSON('retail_pos_users', updated);
+      if (targetStoreId) {
+        cacheTenantArrayLocally('retail_pos_users', targetStoreId, updated, 'users');
+      }
       return updated;
     });
     if (currentUser.id === sanitizedUser.id) {
@@ -7323,18 +7351,26 @@ export default function App() {
       safeSetJSON('retail_pos_active_user', sanitizedUser);
     }
     if (canAutoSyncCloud()) {
-      saveUserToCloud(sanitizedUser).catch(() => {
-        addPendingSyncItem({ type: 'user', description: `Update Staff: ${sanitizedUser.name}`, data: sanitizedUser });
-      });
+      saveUserToCloud(sanitizedUser, targetStoreId)
+        .then(() => {
+          clearPendingSyncItemsForRecord('user', sanitizedUser.id);
+        })
+        .catch(() => {
+          addPendingSyncItem({ type: 'user', description: `Update Staff: ${sanitizedUser.name}`, data: sanitizedUser });
+        });
     } else {
       addPendingSyncItem({ type: 'user', description: `Update Staff: ${sanitizedUser.name}`, data: sanitizedUser });
     }
   };
 
   const handleDeleteUser = (userId: string) => {
+    const targetStoreId = effectiveCloudStoreId || primaryCloudStoreId || undefined;
     setAllUsers((prev) => {
       const remaining = prev.filter((u) => u.id !== userId);
       safeSetJSON('retail_pos_users', remaining);
+      if (targetStoreId) {
+        cacheTenantArrayLocally('retail_pos_users', targetStoreId, remaining, 'users');
+      }
       return remaining;
     });
     // If the active user was deleted, switch to the first remaining user safely
@@ -7346,7 +7382,7 @@ export default function App() {
       }
     }
     if (canAutoSyncCloud()) {
-      deleteUserFromCloud(userId).catch((err) =>
+      deleteUserFromCloud(userId, targetStoreId).catch((err) =>
         console.warn('Could not delete user from cloud:', err)
       );
     }
@@ -7388,7 +7424,7 @@ export default function App() {
     const cleanNameCheck = workerName.trim();
     const cleanPinCheck = pin.trim();
     if (!cleanNameCheck) {
-      return { ok: false, error: 'Please enter your Worker Name as registered by the shop owner.' };
+      return { ok: false, error: 'Please enter your Worker Name, Phone Number, or Email as registered by the shop owner.' };
     }
     if (!/^\d{4}$/.test(cleanPinCheck)) {
       return { ok: false, error: 'Please enter your 4-digit numeric Staff PIN.' };
@@ -7453,13 +7489,13 @@ export default function App() {
       cacheTenantArrayLocally('retail_pos_users', targetStoreId, resolvedRoster, 'users');
     }
 
-    const sanitizedCashier = sanitizeWorkerAsCashierSessionUser(verifiedUser);
+    const resolvedStaffUser = sanitizeWorkerAsCashierSessionUser(verifiedUser);
     const nextPinSession: StaffPinSession = {
       storeId: targetStoreId,
       storeName: targetStoreName,
-      workerId: sanitizedCashier.id,
-      workerName: sanitizedCashier.name,
-      role: sanitizedCashier.role,
+      workerId: resolvedStaffUser.id,
+      workerName: resolvedStaffUser.name,
+      role: resolvedStaffUser.role,
       signedInAt: new Date().toISOString(),
     };
     saveStaffPinSession(nextPinSession);
@@ -7479,10 +7515,25 @@ export default function App() {
       setAllUsersState(resolvedRoster);
       safeSetJSON('retail_pos_users', resolvedRoster);
     }
-    setCurrentUser(sanitizedCashier);
-    safeSetJSON('retail_pos_active_user', sanitizedCashier);
+    setCurrentUser(resolvedStaffUser);
+    safeSetJSON('retail_pos_active_user', resolvedStaffUser);
     setIsTerminalLocked(false);
-    setActiveTab('pos');
+    if (!hasTabPermission(resolvedStaffUser, 'pos')) {
+      if (
+        hasRole(resolvedStaffUser, 'Inventory Staff') ||
+        hasRole(resolvedStaffUser, 'Storekeeper') ||
+        hasRole(resolvedStaffUser, 'Stock Ins Role') ||
+        hasRole(resolvedStaffUser, 'Stock Setup Role')
+      ) {
+        setActiveTab('inventory');
+      } else if (hasRole(resolvedStaffUser, 'Expenses Role')) {
+        setActiveTab('expenses');
+      } else {
+        setActiveTab('pos');
+      }
+    } else {
+      setActiveTab('pos');
+    }
 
     // Immediately hydrate store catalog, store profile & settings locally for offline use (bounded 2.5s await, then continues in background)
     const hydrationPromise = hydrateStoreCatalogForPinSession(targetStoreId)
@@ -8085,18 +8136,58 @@ export default function App() {
 
   const handleUpdateUserCommissionRate = (userId: string, newRate: number) => {
     const nowIso = new Date().toISOString();
-    setAllUsers((prev) =>
-      prev.map((u) => (u.id === userId ? { ...u, commissionRate: newRate, updatedAt: nowIso } : u))
-    );
+    const targetStoreId = effectiveCloudStoreId || primaryCloudStoreId || undefined;
+    const existingTarget = allUsersRef.current.find((u) => u.id === userId) || allUsers.find((u) => u.id === userId);
+    const updatedTarget = existingTarget
+      ? { ...existingTarget, commissionRate: newRate, updatedAt: nowIso }
+      : null;
+    setAllUsers((prev) => {
+      const next = prev.map((u) => (u.id === userId ? { ...u, commissionRate: newRate, updatedAt: nowIso } : u));
+      safeSetJSON('retail_pos_users', next);
+      return next;
+    });
+    if (updatedTarget) {
+      if (canAutoSyncCloud()) {
+        saveUserToCloud(updatedTarget, targetStoreId)
+          .then(() => clearPendingSyncItemsForRecord('user', updatedTarget.id))
+          .catch(() => {
+            addPendingSyncItem({ type: 'user', description: `Staff Commission Rate: ${updatedTarget.name}`, data: updatedTarget });
+          });
+      } else {
+        addPendingSyncItem({ type: 'user', description: `Staff Commission Rate: ${updatedTarget.name}`, data: updatedTarget });
+      }
+    }
   };
 
   const handleUpdateUserCommissionSettings = (userId: string, settings: Partial<User>) => {
     const nowIso = new Date().toISOString();
-    setAllUsers((prev) =>
-      prev.map((u) => (u.id === userId ? { ...u, ...settings, updatedAt: nowIso } : u))
-    );
+    const targetStoreId = effectiveCloudStoreId || primaryCloudStoreId || undefined;
+    const existingTarget = allUsersRef.current.find((u) => u.id === userId) || allUsers.find((u) => u.id === userId);
+    const updatedTarget = existingTarget
+      ? { ...existingTarget, ...settings, updatedAt: nowIso }
+      : null;
+    setAllUsers((prev) => {
+      const next = prev.map((u) => (u.id === userId ? { ...u, ...settings, updatedAt: nowIso } : u));
+      safeSetJSON('retail_pos_users', next);
+      return next;
+    });
     if (currentUser.id === userId) {
-      setCurrentUser((prev) => ({ ...prev, ...settings, updatedAt: nowIso }));
+      setCurrentUser((prev) => {
+        const nextUser = { ...prev, ...settings, updatedAt: nowIso };
+        safeSetJSON('retail_pos_active_user', nextUser);
+        return nextUser;
+      });
+    }
+    if (updatedTarget) {
+      if (canAutoSyncCloud()) {
+        saveUserToCloud(updatedTarget, targetStoreId)
+          .then(() => clearPendingSyncItemsForRecord('user', updatedTarget.id))
+          .catch(() => {
+            addPendingSyncItem({ type: 'user', description: `Staff Commission Settings: ${updatedTarget.name}`, data: updatedTarget });
+          });
+      } else {
+        addPendingSyncItem({ type: 'user', description: `Staff Commission Settings: ${updatedTarget.name}`, data: updatedTarget });
+      }
     }
   };
 
@@ -8139,15 +8230,13 @@ export default function App() {
 
   const handleUpdateUserSalarySettings = (userId: string, settings: Partial<User>) => {
     const nowIso = new Date().toISOString();
-    let updatedTarget: User | null = null;
+    const targetStoreId = effectiveCloudStoreId || primaryCloudStoreId || undefined;
+    const existingTarget = allUsersRef.current.find((u) => u.id === userId) || allUsers.find((u) => u.id === userId);
+    const updatedTarget = existingTarget
+      ? { ...existingTarget, ...settings, updatedAt: nowIso }
+      : null;
     setAllUsers((prev) => {
-      const next = prev.map((u) => {
-        if (u.id === userId) {
-          updatedTarget = { ...u, ...settings, updatedAt: nowIso };
-          return updatedTarget;
-        }
-        return u;
-      });
+      const next = prev.map((u) => (u.id === userId ? { ...u, ...settings, updatedAt: nowIso } : u));
       safeSetJSON('retail_pos_users', next);
       return next;
     });
@@ -8160,9 +8249,11 @@ export default function App() {
     }
     if (updatedTarget) {
       if (canAutoSyncCloud()) {
-        saveUserToCloud(updatedTarget).catch(() => {
-          addPendingSyncItem({ type: 'user', description: `Staff Salary Settings: ${updatedTarget!.name}`, data: updatedTarget! });
-        });
+        saveUserToCloud(updatedTarget, targetStoreId)
+          .then(() => clearPendingSyncItemsForRecord('user', updatedTarget.id))
+          .catch(() => {
+            addPendingSyncItem({ type: 'user', description: `Staff Salary Settings: ${updatedTarget.name}`, data: updatedTarget });
+          });
       } else {
         addPendingSyncItem({ type: 'user', description: `Staff Salary Settings: ${updatedTarget.name}`, data: updatedTarget });
       }

@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   setDoc,
+  updateDoc,
   deleteDoc,
   writeBatch,
   getDocs,
@@ -29,6 +30,7 @@ import {
   OWNER_PRIMARY_STORE_ID,
   OWNER_CLOUD_EMAIL,
   isOwnerCloudUser,
+  isAuthorizedCloudUser,
   isSuperAdminEmail,
   markFirestoreConnectionVerified,
 } from './firebase';
@@ -1566,6 +1568,109 @@ async function deleteDocIdsViaRest(
   }
 }
 
+interface RestWriteOperation {
+  type: 'set' | 'delete';
+  collectionPath: string;
+  docId: string;
+  data?: Record<string, any>;
+  requireExists?: boolean;
+}
+
+async function commitDocOperationsViaRest(
+  operations: RestWriteOperation[],
+  operationLabel: string
+): Promise<number> {
+  if (!operations || operations.length === 0) return 0;
+  if (!firebaseConfig.projectId || !firebaseConfig.apiKey) {
+    throw new Error('Firebase project configuration is missing for cloud sync.');
+  }
+  if (!auth.currentUser) {
+    throw new Error('Firebase Auth session not active for Cloud REST write.');
+  }
+
+  const dbId = firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID;
+  const endpointDbId = encodeURIComponent(dbId);
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${endpointDbId}/documents:commit?key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+
+  const writes = operations
+    .filter((op) => Boolean(op.collectionPath && op.docId))
+    .map((op) => {
+      const safeDocId = String(op.docId).replace(/\//g, '_');
+      const fullName = `projects/${firebaseConfig.projectId}/databases/${dbId}/documents/${op.collectionPath}/${safeDocId}`;
+      if (op.type === 'delete') {
+        return { delete: fullName };
+      }
+      const fields: Record<string, any> = {};
+      for (const [k, v] of Object.entries(op.data || {})) {
+        if (v !== undefined) {
+          fields[k] = encodeFirestoreRestValue(v);
+        }
+      }
+      const fieldPaths = Object.keys(fields).map(escapeFirestoreFieldPath);
+      return {
+        update: {
+          name: fullName,
+          fields,
+        },
+        ...(fieldPaths.length > 0 ? { updateMask: { fieldPaths } } : {}),
+        ...(op.requireExists ? { currentDocument: { exists: true } } : {}),
+      };
+    });
+
+  if (writes.length === 0) return 0;
+
+  let token = '';
+  try {
+    token = await auth.currentUser.getIdToken();
+  } catch {
+    try {
+      token = await auth.currentUser.getIdToken(true);
+    } catch {
+      token = '';
+    }
+  }
+  if (!token) {
+    throw new Error('Firebase Auth ID token unavailable for Cloud REST write.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DEFAULT_FIRESTORE_WRITE_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ writes }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let errMsg = `Cloud REST sync failed (${response.status})`;
+      try {
+        const errJson = await response.json();
+        if (errJson?.error?.message) errMsg = errJson.error.message;
+      } catch {}
+      throw new Error(errMsg);
+    }
+
+    return writes.length;
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`Cloud sync timed out while ${operationLabel}.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function isTransportStallError(error: unknown): boolean {
   const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
   return (
@@ -3056,18 +3161,187 @@ function buildWorkerEmailAccessEntry(
   ) {
     return null;
   }
+  const normalizedRoles =
+    Array.isArray(user.roles) && user.roles.length > 0
+      ? user.roles
+      : [user.role || 'Cashier'];
   return {
     emailKey,
     payload: {
       email: emailKey,
       workerId: user.id,
       name: (user.name || '').trim() || emailKey.split('@')[0] || 'Staff',
-      role: user.role || 'Cashier',
+      role: user.role || normalizedRoles[0] || 'Cashier',
+      roles: normalizedRoles,
       status: user.status === 'inactive' ? 'inactive' : 'active',
       storeId,
       updatedAt: user.updatedAt || new Date().toISOString(),
     },
   };
+}
+
+function mergeWorkerRecordLists(...lists: User[][]): User[] {
+  const byId = new Map<string, User>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
+      const fallbackId = String(
+        raw.id ||
+          (raw.email ? `email-${normalizeWorkerEmailKey(raw.email)}` : '') ||
+          (raw.name ? `name-${String(raw.name).trim().toLowerCase()}` : '')
+      ).trim();
+      if (!fallbackId) continue;
+      const item: User = raw.id ? raw : { ...raw, id: fallbackId };
+      const prev = byId.get(fallbackId);
+      if (!prev) {
+        byId.set(fallbackId, item);
+        continue;
+      }
+      const prevTs = prev.updatedAt ? Date.parse(prev.updatedAt) : 0;
+      const nextTs = item.updatedAt ? Date.parse(item.updatedAt) : 0;
+      if (!Number.isNaN(nextTs) && (Number.isNaN(prevTs) || nextTs >= prevTs)) {
+        byId.set(fallbackId, item);
+      }
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function buildCompactStoreWorkersArray(users: User[]): Array<Record<string, any>> {
+  const nowIso = new Date().toISOString();
+  const compact: Array<Record<string, any>> = [];
+  for (const u of users) {
+    if (!u || !u.id) continue;
+    const roles =
+      Array.isArray(u.roles) && u.roles.length > 0
+        ? u.roles
+        : Array.isArray(u.assignedRoles) && u.assignedRoles.length > 0
+        ? u.assignedRoles
+        : [u.role || 'Cashier'];
+    const entry = cleanForFirestore({
+      id: u.id,
+      name: u.name || '',
+      ...(u.username ? { username: u.username } : {}),
+      ...(u.phone ? { phone: u.phone } : {}),
+      ...(u.email ? { email: u.email } : {}),
+      pin: u.pin || '',
+      role: u.role || roles[0] || 'Cashier',
+      roles,
+      assignedRoles: roles,
+      status: u.status === 'inactive' ? 'inactive' : 'active',
+      ...(u.permissions ? { permissions: u.permissions } : {}),
+      ...(u.commissionRate !== undefined ? { commissionRate: u.commissionRate } : {}),
+      ...(u.commissionType ? { commissionType: u.commissionType } : {}),
+      ...(u.payType ? { payType: u.payType } : {}),
+      ...(u.basePayRate !== undefined ? { basePayRate: u.basePayRate } : {}),
+      updatedAt: u.updatedAt || nowIso,
+    });
+    compact.push(entry);
+  }
+  return compact;
+}
+
+async function fetchStoreWorkersArrayDirect(
+  storeId: string,
+  timeoutMs: number = 5000
+): Promise<User[]> {
+  const sid = (storeId || '').trim();
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) return [];
+  if (!canAttemptUnauthenticatedCloudRead()) return [];
+
+  const extractWorkers = (raw: any): User[] => {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.workers)) return [];
+    return raw.workers.filter((w: any) => w && typeof w === 'object');
+  };
+
+  try {
+    const snap = await withFirestoreTimeout(
+      getDoc(doc(db, 'stores', sid)),
+      `reading workers roster on store ${sid}`,
+      timeoutMs
+    );
+    if (!snap.exists()) return [];
+    return extractWorkers(snap.data());
+  } catch (err) {
+    if (
+      !isQuotaExceededError(err) &&
+      isTransportStallError(err) &&
+      firebaseConfig.projectId &&
+      firebaseConfig.apiKey
+    ) {
+      try {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID);
+        const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          firebaseConfig.projectId
+        )}/databases/${dbId}/documents/stores/${encodeURIComponent(sid)}?key=${encodeURIComponent(
+          firebaseConfig.apiKey
+        )}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const res = await fetch(endpoint, { method: 'GET', signal: controller.signal });
+          if (res.ok) {
+            const d = await res.json();
+            const decoded: Record<string, any> = {};
+            if (d?.fields && typeof d.fields === 'object') {
+              for (const [k, v] of Object.entries(d.fields)) {
+                decoded[k] = decodeFirestoreRestValue(v);
+              }
+            }
+            return extractWorkers(decoded);
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {}
+    }
+    return [];
+  }
+}
+
+async function syncWorkersArrayOnStoreDoc(
+  sid: string,
+  usersList: User[]
+): Promise<void> {
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) return;
+  if (!auth.currentUser || !isAuthorizedCloudUser(auth.currentUser)) return;
+  const payload = cleanForFirestore({
+    workers: buildCompactStoreWorkersArray(usersList),
+    workersUpdatedAt: new Date().toISOString(),
+  });
+  try {
+    await withFirestoreTimeout(
+      updateDoc(doc(db, 'stores', sid), payload),
+      `syncing workers roster on store ${sid}`,
+      6000
+    );
+  } catch (err: any) {
+    const msg = String(err?.message || err || '').toLowerCase();
+    if (msg.includes('not-found') || msg.includes('no document to update')) {
+      return;
+    }
+    if (
+      !isQuotaExceededError(err) &&
+      isTransportStallError(err) &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      try {
+        await commitDocOperationsViaRest(
+          [
+            {
+              type: 'set',
+              collectionPath: 'stores',
+              docId: sid,
+              data: payload,
+              requireExists: true,
+            },
+          ],
+          `syncing workers roster on store ${sid}`
+        );
+      } catch {}
+    }
+  }
 }
 
 export async function saveUserToCloud(user: User, storeId?: string): Promise<void> {
@@ -3077,11 +3351,24 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
     ...user,
     updatedAt: user.updatedAt || new Date().toISOString(),
   };
-  const previousUser = readCachedLocalArray<User>('retail_pos_users', sid).find(
-    (u) => u.id === user.id
-  );
+  const cachedRoster = readCachedLocalArray<User>('retail_pos_users', sid);
+  const previousUser = cachedRoster.find((u) => u.id === user.id);
   const previousEmailKey = previousUser ? normalizeWorkerEmailKey(previousUser.email) : '';
   const nextEmailEntry = buildWorkerEmailAccessEntry(stampedUser, sid);
+
+  const shouldDeletePreviousEmail =
+    Boolean(previousEmailKey) &&
+    previousEmailKey.includes('@') &&
+    previousEmailKey.length <= 128 &&
+    !/[\\/]/.test(previousEmailKey) &&
+    previousEmailKey !== (nextEmailEntry?.emailKey || '');
+
+  const buildNextStoreWorkersRoster = async (): Promise<User[]> => {
+    const localWithSaved = mergeWorkerRecordLists(cachedRoster, [stampedUser]);
+    if (localWithSaved.length > 1) return localWithSaved;
+    const remoteStoreWorkers = await fetchStoreWorkersArrayDirect(sid, 3000).catch(() => []);
+    return mergeWorkerRecordLists(remoteStoreWorkers, localWithSaved);
+  };
 
   try {
     const batch = writeBatch(db);
@@ -3096,22 +3383,55 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
         { merge: true }
       );
     }
-    if (
-      previousEmailKey &&
-      previousEmailKey.includes('@') &&
-      previousEmailKey.length <= 128 &&
-      !/[\\/]/.test(previousEmailKey) &&
-      previousEmailKey !== (nextEmailEntry?.emailKey || '')
-    ) {
+    if (shouldDeletePreviousEmail) {
       batch.delete(getScopedDocRef('worker_emails', previousEmailKey, sid));
     }
 
     await withFirestoreTimeout(
       batch.commit(),
-      `saving staff user ${user.name || user.id}`
+      `saving staff user ${user.name || user.id}`,
+      7000
     );
     upsertCachedCollectionItem(sid, 'users', stampedUser);
+    const nextRoster = await buildNextStoreWorkersRoster();
+    await syncWorkersArrayOnStoreDoc(sid, nextRoster);
   } catch (error) {
+    if (
+      !isQuotaExceededError(error) &&
+      isTransportStallError(error) &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      try {
+        const cleaned = cleanForFirestore(stampedUser);
+        const restOps: RestWriteOperation[] = [
+          { type: 'set', collectionPath: `stores/${sid}/users`, docId: user.id, data: cleaned },
+          { type: 'set', collectionPath: `stores/${sid}/workers`, docId: user.id, data: cleaned },
+        ];
+        if (nextEmailEntry) {
+          restOps.push({
+            type: 'set',
+            collectionPath: `stores/${sid}/worker_emails`,
+            docId: nextEmailEntry.emailKey,
+            data: cleanForFirestore(nextEmailEntry.payload),
+          });
+        }
+        if (shouldDeletePreviousEmail) {
+          restOps.push({
+            type: 'delete',
+            collectionPath: `stores/${sid}/worker_emails`,
+            docId: previousEmailKey,
+          });
+        }
+        await commitDocOperationsViaRest(restOps, `saving staff user ${user.name || user.id}`);
+        upsertCachedCollectionItem(sid, 'users', stampedUser);
+        const nextRoster = await buildNextStoreWorkersRoster();
+        await syncWorkersArrayOnStoreDoc(sid, nextRoster);
+        return;
+      } catch (restErr) {
+        handleFirestoreError(restErr, OperationType.WRITE, path);
+        throw restErr;
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
   }
@@ -3120,25 +3440,65 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
 export async function deleteUserFromCloud(userId: string, storeId?: string): Promise<void> {
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('users', sid)}/${userId}`;
-  const previousUser = readCachedLocalArray<User>('retail_pos_users', sid).find(
-    (u) => u.id === userId
-  );
+  const cachedRoster = readCachedLocalArray<User>('retail_pos_users', sid);
+  const previousUser = cachedRoster.find((u) => u.id === userId);
   const previousEmailKey = previousUser ? normalizeWorkerEmailKey(previousUser.email) : '';
+  const shouldDeleteEmail =
+    Boolean(previousEmailKey) &&
+    previousEmailKey.includes('@') &&
+    previousEmailKey.length <= 128 &&
+    !/[\\/]/.test(previousEmailKey);
+  const syncStoreWorkersAfterDelete = async () => {
+    const remaining = cachedRoster.filter((u) => u.id !== userId);
+    if (remaining.length > 0) {
+      await syncWorkersArrayOnStoreDoc(sid, remaining);
+      return;
+    }
+    const remoteStoreWorkers = await fetchStoreWorkersArrayDirect(sid, 3000).catch(() => []);
+    if (remoteStoreWorkers.length > 0) {
+      await syncWorkersArrayOnStoreDoc(
+        sid,
+        remoteStoreWorkers.filter((u) => u.id !== userId)
+      );
+    }
+  };
   try {
     const batch = writeBatch(db);
     batch.delete(getScopedDocRef('users', userId, sid));
     batch.delete(getScopedDocRef('workers', userId, sid));
-    if (
-      previousEmailKey &&
-      previousEmailKey.includes('@') &&
-      previousEmailKey.length <= 128 &&
-      !/[\\/]/.test(previousEmailKey)
-    ) {
+    if (shouldDeleteEmail) {
       batch.delete(getScopedDocRef('worker_emails', previousEmailKey, sid));
     }
-    await withFirestoreTimeout(batch.commit(), `deleting staff user ${userId}`);
+    await withFirestoreTimeout(batch.commit(), `deleting staff user ${userId}`, 7000);
     removeCachedCollectionItem(sid, 'users', userId);
+    await syncStoreWorkersAfterDelete();
   } catch (error) {
+    if (
+      !isQuotaExceededError(error) &&
+      isTransportStallError(error) &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      try {
+        const restOps: RestWriteOperation[] = [
+          { type: 'delete', collectionPath: `stores/${sid}/users`, docId: userId },
+          { type: 'delete', collectionPath: `stores/${sid}/workers`, docId: userId },
+        ];
+        if (shouldDeleteEmail) {
+          restOps.push({
+            type: 'delete',
+            collectionPath: `stores/${sid}/worker_emails`,
+            docId: previousEmailKey,
+          });
+        }
+        await commitDocOperationsViaRest(restOps, `deleting staff user ${userId}`);
+        removeCachedCollectionItem(sid, 'users', userId);
+        await syncStoreWorkersAfterDelete();
+        return;
+      } catch (restErr) {
+        handleFirestoreError(restErr, OperationType.DELETE, path);
+        throw restErr;
+      }
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
     throw error;
   }
@@ -3158,35 +3518,74 @@ export async function syncAllWorkersToCloudAccess(
   }
   const nowIso = new Date().toISOString();
   let synced = 0;
-  const CHUNK_SIZE = 150;
+  let useRestFallback = false;
+  const CHUNK_SIZE = 100;
   for (let i = 0; i < users.length; i += CHUNK_SIZE) {
     const chunk = users.slice(i, i + CHUNK_SIZE);
+    const restOps: RestWriteOperation[] = [];
     const batch = writeBatch(db);
+    let chunkCount = 0;
     for (const rawUser of chunk) {
       if (!rawUser?.id) continue;
       const stamped: User = { ...rawUser, updatedAt: rawUser.updatedAt || nowIso };
-      batch.set(
-        getScopedDocRef('workers', stamped.id, sid),
-        cleanForFirestore(stamped),
-        { merge: true }
-      );
+      const cleanedUser = cleanForFirestore(stamped);
+      batch.set(getScopedDocRef('workers', stamped.id, sid), cleanedUser, { merge: true });
+      restOps.push({
+        type: 'set',
+        collectionPath: `stores/${sid}/workers`,
+        docId: stamped.id,
+        data: cleanedUser,
+      });
       const emailEntry = buildWorkerEmailAccessEntry(stamped, sid);
       if (emailEntry) {
+        const cleanedEmail = cleanForFirestore(emailEntry.payload);
         batch.set(
           getScopedDocRef('worker_emails', emailEntry.emailKey, sid),
-          cleanForFirestore(emailEntry.payload),
+          cleanedEmail,
           { merge: true }
         );
+        restOps.push({
+          type: 'set',
+          collectionPath: `stores/${sid}/worker_emails`,
+          docId: emailEntry.emailKey,
+          data: cleanedEmail,
+        });
       }
-      synced += 1;
+      chunkCount += 1;
     }
+    if (chunkCount === 0) continue;
+
+    if (useRestFallback) {
+      try {
+        await commitDocOperationsViaRest(restOps, 'syncing worker access directory');
+        synced += chunkCount;
+      } catch (restErr) {
+        console.warn('[syncAllWorkersToCloudAccess] REST sync skipped:', restErr);
+        break;
+      }
+      continue;
+    }
+
     try {
-      await withFirestoreTimeout(batch.commit(), 'syncing worker access directory', 12000);
+      await withFirestoreTimeout(batch.commit(), 'syncing worker access directory', 7000);
+      synced += chunkCount;
     } catch (err) {
+      if (!isQuotaExceededError(err) && isTransportStallError(err) && (typeof navigator === 'undefined' || navigator.onLine)) {
+        try {
+          await commitDocOperationsViaRest(restOps, 'syncing worker access directory');
+          useRestFallback = true;
+          synced += chunkCount;
+          continue;
+        } catch (restErr) {
+          console.warn('[syncAllWorkersToCloudAccess] REST fallback failed:', restErr);
+          break;
+        }
+      }
       console.warn('[syncAllWorkersToCloudAccess] Batch sync skipped:', err);
       break;
     }
   }
+  await syncWorkersArrayOnStoreDoc(sid, users);
   return synced;
 }
 
@@ -3408,29 +3807,51 @@ export async function verifyWorkerPinDirectlyFromCloud(params: {
   let workersFetchFailed = false;
   let usersFetchFailed = false;
 
-  const workersList = await fetchCollectionWithFallback<User>(
-    `stores/${sid}/workers`,
-    'verifying staff PIN against store worker roster',
+  const [workersList, storeDocWorkers] = await Promise.all([
+    fetchCollectionWithFallback<User>(
+      `stores/${sid}/workers`,
+      'verifying staff PIN against store worker roster',
+      { limitCount: 100, allowUnauthenticated: true, timeoutMs: readTimeout }
+    ).catch(() => {
+      workersFetchFailed = true;
+      return [] as User[];
+    }),
+    fetchStoreWorkersArrayDirect(sid, readTimeout).catch(() => [] as User[]),
+  ]);
+
+  const initialRoster = normalizeUsersList(
+    mergeWorkerRecordLists(storeDocWorkers, workersList)
+  );
+  if (initialRoster.length > 0) {
+    const initialCheck = verifyWorkerPinInRoster({
+      users: initialRoster,
+      workerName: params.workerName,
+      pin: params.pin,
+      preferredWorkerId: params.preferredWorkerId,
+    });
+    if (initialCheck.ok && initialCheck.user) {
+      cacheTenantArrayLocally('retail_pos_users', sid, initialRoster, 'users');
+      return {
+        ok: true,
+        user: initialCheck.user,
+        roster: initialRoster,
+      };
+    }
+  }
+
+  // Fallback / merge with stores/{storeId}/users if workers subcollection + store doc array were empty or missed a newer worker
+  const usersFallback = await fetchCollectionWithFallback<User>(
+    `stores/${sid}/users`,
+    'verifying staff PIN against store user directory',
     { limitCount: 100, allowUnauthenticated: true, timeoutMs: readTimeout }
   ).catch(() => {
-    workersFetchFailed = true;
+    usersFetchFailed = true;
     return [] as User[];
   });
 
-  let mergedRaw = workersList;
-  if (mergedRaw.length === 0) {
-    const usersFallback = await fetchCollectionWithFallback<User>(
-      `stores/${sid}/users`,
-      'verifying staff PIN against store user directory',
-      { limitCount: 100, allowUnauthenticated: true, timeoutMs: readTimeout }
-    ).catch(() => {
-      usersFetchFailed = true;
-      return [] as User[];
-    });
-    mergedRaw = usersFallback;
-  }
-
-  const roster = normalizeUsersList(mergedRaw);
+  const roster = normalizeUsersList(
+    mergeWorkerRecordLists(usersFallback, storeDocWorkers, workersList)
+  );
   if (roster.length === 0) {
     if (workersFetchFailed && usersFetchFailed) {
       return {
@@ -3589,29 +4010,40 @@ export async function verifyWorkerEmailAccessInStore(
             reason: `Staff access for ${emailKey} has been deactivated by the shop owner.`,
           };
         }
-        const workersList = await fetchWorkersFromCloud(cleanStoreId).catch(() => []);
+        const [workersList, storeSnap] = await Promise.all([
+          fetchWorkersFromCloud(cleanStoreId).catch(() => [] as User[]),
+          withFirestoreTimeout(
+            getDoc(doc(db, 'stores', cleanStoreId)),
+            'loading invited store details'
+          ).catch(() => null),
+        ]);
+
+        const storeDocData = storeSnap && storeSnap.exists() ? (storeSnap.data() as any) : null;
+        const resolvedStoreName = String(storeDocData?.storeName || '').trim() || undefined;
+        const storeDocWorkers: User[] = Array.isArray(storeDocData?.workers)
+          ? storeDocData.workers.filter((w: any) => w && typeof w === 'object')
+          : [];
+        const combinedWorkers = normalizeUsersList(
+          mergeWorkerRecordLists(storeDocWorkers, workersList)
+        );
+        const emailDocRoles =
+          Array.isArray(data?.roles) && data.roles.length > 0
+            ? data.roles
+            : [data?.role || 'Cashier'];
+
         const matched =
-          workersList.find((w) => w.id === data?.workerId) ||
-          workersList.find((w) => normalizeWorkerEmailKey(w.email) === emailKey) ||
+          combinedWorkers.find((w) => w.id === data?.workerId) ||
+          combinedWorkers.find((w) => normalizeWorkerEmailKey(w.email) === emailKey) ||
           ({
             id: String(data?.workerId || `staff-${emailKey}`),
-            name: String(data?.name || emailKey.split('@')[0] || 'Cashier'),
+            name: String(data?.name || emailKey.split('@')[0] || 'Staff Member'),
             email: emailKey,
-            role: (data?.role as any) || 'Cashier',
+            role: (data?.role as any) || emailDocRoles[0] || 'Cashier',
+            roles: emailDocRoles,
+            assignedRoles: emailDocRoles,
             pin: '',
             status: 'active',
           } as User);
-
-        let resolvedStoreName: string | undefined;
-        try {
-          const storeSnap = await withFirestoreTimeout(
-            getDoc(doc(db, 'stores', cleanStoreId)),
-            'loading invited store details'
-          );
-          if (storeSnap.exists()) {
-            resolvedStoreName = String((storeSnap.data() as any)?.storeName || '').trim() || undefined;
-          }
-        } catch {}
 
         return {
           authorized: true,
@@ -3636,10 +4068,16 @@ export async function verifyWorkerEmailAccessInStore(
       const isOwner =
         storeData?.ownerUid === auth.currentUser.uid || isOwnerCloudUser(auth.currentUser);
       if (isOwner) {
-        const workersList = await fetchWorkersFromCloud(cleanStoreId).catch(() => []);
+        const workersList = await fetchWorkersFromCloud(cleanStoreId).catch(() => [] as User[]);
+        const storeDocWorkers: User[] = Array.isArray(storeData?.workers)
+          ? storeData.workers.filter((w: any) => w && typeof w === 'object')
+          : [];
+        const combinedWorkers = normalizeUsersList(
+          mergeWorkerRecordLists(storeDocWorkers, workersList)
+        );
         const matched =
-          workersList.find((w) => normalizeWorkerEmailKey(w.email) === emailKey) ||
-          workersList.find((w) => w.status !== 'inactive') ||
+          combinedWorkers.find((w) => normalizeWorkerEmailKey(w.email) === emailKey) ||
+          combinedWorkers.find((w) => w.status !== 'inactive') ||
           null;
         return {
           authorized: true,

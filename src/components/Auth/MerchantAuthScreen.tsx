@@ -249,7 +249,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
                 <div className="min-w-0">
                   <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
                     <Users className="w-3 h-3" />
-                    Staff &amp; Cashier Sign-In
+                    Staff &amp; Manager Sign-In
                   </span>
                   <h1 className="text-xl sm:text-2xl font-extrabold text-white truncate">
                     Join {cleanStoreName} as Staff
@@ -257,12 +257,12 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
                 </div>
               </div>
               <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold shrink-0">
-                Cashier Mode
+                Staff &amp; Manager Terminal
               </span>
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              You are connecting directly to <strong className="text-white">{cleanStoreName}</strong>. No new shop or trial account will be created. Sign in with your authorized Google email or your Worker Name &amp; 4-digit Staff PIN.
+              You are connecting directly to <strong className="text-white">{cleanStoreName}</strong>. No new shop or trial account will be created. Sign in with your authorized Google email or your Worker Name (or Phone / Email) &amp; 4-digit Staff PIN.
             </p>
           </div>
 
@@ -295,7 +295,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
               </div>
             )}
 
-            {/* Option 1: Worker Name + 4-digit Staff PIN */}
+            {/* Option 1: Worker Name / Phone / Email + 4-digit Staff PIN */}
             {onVerifyStaffPinLogin && (
               <form
                 onSubmit={handlePinSubmit}
@@ -305,16 +305,16 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
                   <div className="flex items-center gap-2">
                     <KeyRound className="w-4 h-4 text-sky-400 shrink-0" />
                     <h2 className="text-xs font-extrabold text-white">
-                      Sign In with Worker Name + 4-Digit PIN
+                      Sign In with Name, Phone, or Email + 4-Digit PIN
                     </h2>
                   </div>
-                  <span className="text-[10px] font-semibold text-slate-400">Cashier Terminal</span>
+                  <span className="text-[10px] font-semibold text-slate-400">Staff &amp; Manager Terminal</span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                      Worker Name
+                      Worker Name, Phone, or Email
                     </label>
                     <input
                       type="text"
@@ -323,7 +323,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
                         setStaffWorkerName(e.target.value);
                         if (pinErrorMsg) setPinErrorMsg(null);
                       }}
-                      placeholder="e.g. Jane Cashier"
+                      placeholder="e.g. Grace, 0712..., or email"
                       autoComplete="username"
                       className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />

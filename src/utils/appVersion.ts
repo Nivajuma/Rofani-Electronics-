@@ -10,7 +10,7 @@ export interface VersionManifest {
 export const APP_VERSION: string =
   typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim()
     ? __APP_VERSION__.trim()
-    : '1.4.2';
+    : '1.4.3';
 
 export const APP_VERSION_TAG: string = `v${APP_VERSION}`;
 

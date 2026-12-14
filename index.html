@@ -9,6 +9,8 @@
     <meta name="apple-mobile-web-app-title" content="Rofani POS" />
     <meta name="mobile-web-app-capable" content="yes" />
     <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <title>Rofani POS</title>
     <meta name="description" content="Rofani POS — Multi-store point of sale, inventory tracking, M-Pesa STK push, worker sales commission, expenses, and KRA tax reports." />
     <meta property="og:title" content="Rofani POS" />
@@ -120,9 +122,25 @@
               }).catch(() => {});
             }
           } else {
-            navigator.serviceWorker.register('/sw.js').catch((err) => {
-              console.log('SW registration skipped or failed:', err);
-            });
+            navigator.serviceWorker
+              .register('/sw.js', { updateViaCache: 'none' })
+              .then((reg) => {
+                reg.update().catch(() => {});
+                if (reg.waiting) {
+                  try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
+                }
+                window.addEventListener('pageshow', () => {
+                  reg.update().catch(() => {});
+                });
+                document.addEventListener('visibilitychange', () => {
+                  if (document.visibilityState === 'visible') {
+                    reg.update().catch(() => {});
+                  }
+                });
+              })
+              .catch((err) => {
+                console.log('SW registration skipped or failed:', err);
+              });
           }
         });
       }

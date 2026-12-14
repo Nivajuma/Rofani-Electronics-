@@ -14,33 +14,79 @@ const readPackageVersion = (): string => {
   } catch {
     // fallback below
   }
-  return '1.4.2';
+  return '1.4.3';
 };
 
 const resolveBuildId = (): string => {
-  const sha =
+  const sha = (
     process.env.VERCEL_GIT_COMMIT_SHA ||
     process.env.VITE_APP_BUILD_ID ||
     process.env.COMMIT_REF ||
-    '';
-  if (sha.trim().length > 0) {
-    return sha.trim().slice(0, 8);
+    ''
+  )
+    .trim()
+    .slice(0, 8);
+  const deploySuffix = (process.env.VERCEL_DEPLOYMENT_ID || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(-6);
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+  if (sha.length > 0) {
+    return `${sha}-${deploySuffix || stamp.slice(-6)}`;
   }
-  return new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+  return deploySuffix ? `${stamp}-${deploySuffix}` : stamp;
+};
+
+const resolveDisplayVersion = (baseVersion: string, command: 'build' | 'serve'): string => {
+  if (command !== 'build') {
+    return baseVersion;
+  }
+  // Monotonically increasing build counter (10s resolution since 2026-12-01 UTC)
+  // so every Vercel deployment automatically increments the displayed App Version.
+  const buildCounter = Math.max(
+    1,
+    Math.floor((Date.now() - Date.UTC(2026, 11, 1)) / 10000)
+  );
+  return `${baseVersion}.${buildCounter}`;
 };
 
 function rofaniVersionManifestPlugin(version: string, buildId: string): Plugin {
   const releasedAt = new Date().toISOString();
   const payload = JSON.stringify({version, buildId, releasedAt}, null, 2);
+  let resolvedOutDir = path.resolve(__dirname, 'dist');
+
+  const stampServiceWorker = (source: string) =>
+    source
+      .replace(/__ROFANI_APP_VERSION__/g, version)
+      .replace(/__ROFANI_BUILD_ID__/g, buildId);
 
   return {
     name: 'rofani-version-manifest',
+    configResolved(config) {
+      resolvedOutDir = path.resolve(config.root, config.build.outDir || 'dist');
+    },
     configureServer(server) {
       server.middlewares.use('/version.json', (_req, res) => {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.end(payload);
+      });
+      server.middlewares.use('/sw.js', (_req, res, next) => {
+        try {
+          const swPath = path.resolve(__dirname, 'public/sw.js');
+          if (!fs.existsSync(swPath)) {
+            next();
+            return;
+          }
+          const raw = fs.readFileSync(swPath, 'utf-8');
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.end(stampServiceWorker(raw));
+        } catch {
+          next();
+        }
       });
     },
     generateBundle() {
@@ -50,11 +96,23 @@ function rofaniVersionManifestPlugin(version: string, buildId: string): Plugin {
         source: payload,
       });
     },
+    closeBundle() {
+      try {
+        const distSwPath = path.join(resolvedOutDir, 'sw.js');
+        if (fs.existsSync(distSwPath)) {
+          const raw = fs.readFileSync(distSwPath, 'utf-8');
+          fs.writeFileSync(distSwPath, stampServiceWorker(raw), 'utf-8');
+        }
+      } catch {
+        // Ignore if outDir/sw.js is not present
+      }
+    },
   };
 }
 
-export default defineConfig(() => {
-  const appVersion = readPackageVersion();
+export default defineConfig(({command}) => {
+  const baseVersion = readPackageVersion();
+  const appVersion = resolveDisplayVersion(baseVersion, command);
   const buildId = resolveBuildId();
 
   return {

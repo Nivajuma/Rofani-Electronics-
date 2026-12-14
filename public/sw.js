@@ -1,4 +1,6 @@
-const CACHE_NAME = 'rofani-pos-offline-v3';
+const SW_APP_VERSION = '__ROFANI_APP_VERSION__';
+const SW_BUILD_ID = '__ROFANI_BUILD_ID__';
+const CACHE_NAME = `rofani-pos-offline-${SW_APP_VERSION}-${SW_BUILD_ID}`;
 const ASSETS_TO_CACHE = ['/', '/index.html', '/manifest.json'];
 
 const isDevHost = () => {
@@ -16,6 +18,7 @@ const shouldBypassRequest = (url) => {
   const p = url.pathname;
   if (
     p === '/version.json' ||
+    p === '/sw.js' ||
     p.startsWith('/api/') ||
     p.startsWith('/src/') ||
     p.startsWith('/node_modules/') ||
@@ -33,12 +36,19 @@ const shouldBypassRequest = (url) => {
 };
 
 self.addEventListener('install', (event) => {
+  // Always activate the latest Vercel deployment immediately
+  self.skipWaiting();
   if (!isDevHost()) {
     event.waitUntil(
-      caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS_TO_CACHE)).catch(() => {})
+      caches
+        .open(CACHE_NAME)
+        .then((cache) =>
+          cache.addAll(
+            ASSETS_TO_CACHE.map((assetUrl) => new Request(assetUrl, { cache: 'reload' }))
+          )
+        )
+        .catch(() => {})
     );
-  } else {
-    self.skipWaiting();
   }
 });
 
@@ -50,18 +60,23 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) =>
-      Promise.all(
-        cacheNames.map((cache) => {
-          if (isDevHost() || cache !== CACHE_NAME) {
-            return caches.delete(cache);
-          }
-          return Promise.resolve(false);
-        })
-      )
-    )
+    (async () => {
+      try {
+        const cacheNames = await caches.keys();
+        await Promise.all(
+          cacheNames.map((cache) => {
+            if (isDevHost() || cache !== CACHE_NAME) {
+              return caches.delete(cache);
+            }
+            return Promise.resolve(false);
+          })
+        );
+      } catch {
+        // Ignore cache cleanup errors
+      }
+      await self.clients.claim();
+    })()
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
@@ -78,8 +93,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  const isNavigation = event.request.mode === 'navigate';
+  const networkRequest = isNavigation
+    ? new Request(event.request, { cache: 'no-cache' })
+    : event.request;
+
   event.respondWith(
-    fetch(event.request)
+    fetch(networkRequest)
       .then((networkResponse) => {
         if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
           const responseClone = networkResponse.clone();
@@ -94,7 +114,7 @@ self.addEventListener('fetch', (event) => {
         if (cachedResponse) {
           return cachedResponse;
         }
-        if (event.request.mode === 'navigate') {
+        if (isNavigation) {
           const indexFallback = await caches.match('/index.html');
           if (indexFallback) {
             return indexFallback;

@@ -89,7 +89,12 @@ import {
   Transaction,
   User,
 } from '../../types';
-import { generateStoreReferralCode } from '../../lib/cloudSync';
+import { generateStoreReferralCode, syncAllWorkersToCloudAccess } from '../../lib/cloudSync';
+import {
+  buildWorkerInviteUrl,
+  buildWorkerInviteWhatsAppHref,
+} from '../../utils/staffInvite';
+import { isClientDemoScope, isUnauthenticatedScope } from '../../utils/tenantScope';
 import { CustomerCareSupportCard } from './CustomerCareSupportCard';
 import { PromoFlyerGeneratorCard } from './PromoFlyerGeneratorCard';
 import {
@@ -347,6 +352,26 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const referralInviteUrl = hasAvailableReferralCode
     ? `${publicAppUrl}?ref=${encodeURIComponent(merchantReferralCode)}`
     : publicAppUrl;
+
+  const resolvedWorkerStoreId = (storeProfile?.id || activeStoreId || '').trim();
+  const resolvedWorkerStoreName = (storeProfile?.storeName || storeName || 'Rofani Shop').trim() || 'Rofani Shop';
+  const canShareWorkerInvite =
+    Boolean(resolvedWorkerStoreId) &&
+    !isClientDemoMode &&
+    !isClientDemoScope(resolvedWorkerStoreId) &&
+    !isUnauthenticatedScope(resolvedWorkerStoreId);
+  const workerAccessInviteUrl = canShareWorkerInvite
+    ? buildWorkerInviteUrl({
+        storeId: resolvedWorkerStoreId,
+        storeName: resolvedWorkerStoreName,
+      })
+    : '';
+  const workerAccessWhatsAppHref = canShareWorkerInvite
+    ? buildWorkerInviteWhatsAppHref({
+        storeName: resolvedWorkerStoreName,
+        inviteUrl: workerAccessInviteUrl,
+      })
+    : '';
 
   const buildStandardPromoCaption = () => {
     const referralLine = hasAvailableReferralCode
@@ -2045,6 +2070,20 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
+                {canShareWorkerInvite && isShopOwner && (
+                  <button
+                    type="button"
+                    id="btn-menu-share-worker-access-link"
+                    onClick={openShareAppModal}
+                    className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-emerald-300 hover:text-emerald-200 transition cursor-pointer"
+                  >
+                    <span className="font-semibold flex items-center gap-2">
+                      <Users className="w-3.5 h-3.5 text-emerald-400" />
+                      Share Worker / Cashier Access Link
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-slate-500" />
+                  </button>
+                )}
                 {onOpenDigitalBusinessCard && (
                   <button
                     type="button"
@@ -2425,6 +2464,53 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                       <p className="text-[11px] text-slate-300 leading-relaxed">
                         Invite fellow shop owners: they get <strong className="text-emerald-300">22 Days Free</strong> and you automatically get <strong className="text-amber-300">+30 Days Free (+1 Month)</strong>!
                       </p>
+                    </div>
+                  )}
+
+                  {/* Worker / Cashier Direct Store Access Link Card */}
+                  {canShareWorkerInvite && isShopOwner && (
+                    <div className="bg-gradient-to-br from-[#0f172a] to-[#122638] border border-sky-500/40 rounded-xl p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-sky-300">
+                          <Users className="w-4 h-4 text-sky-400" />
+                          Share Worker / Cashier Access Link
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-200 text-[10px] font-bold">
+                          Staff Join Link
+                        </span>
+                      </div>
+                      <div className="bg-[#1e293b] border border-slate-700 rounded-lg px-3 py-2 font-mono text-[11px] text-sky-300 break-all">
+                        {workerAccessInviteUrl}
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        Workers open this link to sign in directly to <strong className="text-white">{resolvedWorkerStoreName}</strong> using their authorized Gmail or 4-digit Staff PIN (hides trial plans &amp; owner billing).
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void syncAllWorkersToCloudAccess(allUsers, resolvedWorkerStoreId);
+                            copyTextSafe(workerAccessInviteUrl);
+                            showSocialHelperNotice('Worker / Cashier access link copied! Share it with your staff.');
+                          }}
+                          className="w-full py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+                        >
+                          <Copy className="w-3.5 h-3.5 text-sky-400" />
+                          <span>Copy Worker Link</span>
+                        </button>
+                        <a
+                          href={workerAccessWhatsAppHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            void syncAllWorkersToCloudAccess(allUsers, resolvedWorkerStoreId);
+                          }}
+                          className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] inline-flex items-center justify-center gap-1.5 transition"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Share via WhatsApp</span>
+                        </a>
+                      </div>
                     </div>
                   )}
 

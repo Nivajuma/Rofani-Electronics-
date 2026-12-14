@@ -330,7 +330,28 @@ import {
   finalizeRemoteConflictSyncState,
   isNonRetryableCloudError,
   StoreSettingsBundle,
+  readCachedLocalArray,
+  syncAllWorkersToCloudAccess,
+  verifyWorkerEmailAccessInStore,
+  fetchWorkersFromCloud,
 } from './lib/cloudSync';
+import {
+  PendingStaffInvite,
+  StaffPinSession,
+  parseStaffInviteFromUrl,
+  savePendingStaffInvite,
+  getPendingStaffInvite,
+  clearPendingStaffInvite,
+  clearStaffInviteUrlParams,
+  saveStaffPinSession,
+  getStaffPinSession,
+  clearStaffPinSession,
+  setStaffInviteLockStoreId,
+  getStaffInviteLockStoreId,
+  clearStaffInviteLockStoreId,
+  sanitizeWorkerAsCashierSessionUser,
+  verifyWorkerPinInRoster,
+} from './utils/staffInvite';
 import { registerNativeBiometricCredential } from './utils/biometricAuth';
 import { getLocalDateString, getTransactionLocalDateKey } from './utils/dateHelpers';
 import {
@@ -490,6 +511,7 @@ import {
   findDuplicateCustomer,
   findDuplicateSupplier,
   findDuplicateWorker,
+  normalizeCodeForMatch,
   normalizeMatchText,
 } from './utils/deduplicate';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -1064,11 +1086,14 @@ export default function App() {
     const isDemoScope =
       activeScope === CLIENT_DEMO_STORE_ID ||
       activeScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+    const hasStaffSessionInit = Boolean(
+      getStaffPinSession() || getStaffInviteLockStoreId() || parseStaffInviteFromUrl()
+    );
     const fallbackGuestUser: User = {
       id: 'usr-guest',
       name: 'Store Account',
-      role: 'Admin',
-      roles: ['Admin'],
+      role: hasStaffSessionInit ? 'Cashier' : 'Admin',
+      roles: [hasStaffSessionInit ? 'Cashier' : 'Admin'],
       email: '',
       pin: '1234',
       status: 'active',
@@ -1077,7 +1102,10 @@ export default function App() {
       'retail_pos_active_user',
       isDemoScope ? INITIAL_USERS[0] : fallbackGuestUser
     );
-    return normalizeUserRecord(rawCurrent) || fallbackGuestUser;
+    const normalized = normalizeUserRecord(rawCurrent) || fallbackGuestUser;
+    return hasStaffSessionInit
+      ? sanitizeWorkerAsCashierSessionUser(normalized)
+      : normalized;
   });
 
   // Security Configuration (PIN / Password / Biometric Protection)
@@ -1164,9 +1192,34 @@ export default function App() {
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState<boolean>(() => Boolean(auth.currentUser));
   const [hasAuthSettledFromFirebase, setHasAuthSettledFromFirebase] = useState<boolean>(() => Boolean(auth.currentUser));
   const [allowOfflineOwnerMode, setAllowOfflineOwnerMode] = useState<boolean>(false);
+  const [pendingStaffInvite, setPendingStaffInvite] = useState<PendingStaffInvite | null>(() => {
+    const fromUrl = parseStaffInviteFromUrl();
+    if (fromUrl) {
+      savePendingStaffInvite(fromUrl);
+      return fromUrl;
+    }
+    return getPendingStaffInvite();
+  });
+  const [staffPinSession, setStaffPinSession] = useState<StaffPinSession | null>(() =>
+    getStaffPinSession()
+  );
+  const [staffInviteLockStoreId, setStaffInviteLockStoreIdState] = useState<string | null>(() =>
+    getStaffInviteLockStoreId()
+  );
+  const [staffAuthError, setStaffAuthError] = useState<string | null>(null);
+  const [isVerifyingStaffAccess, setIsVerifyingStaffAccess] = useState<boolean>(false);
+  const [verifiedStaffStoreId, setVerifiedStaffStoreId] = useState<string | null>(() =>
+    getStaffInviteLockStoreId()
+  );
+  const hasSyncedWorkerAccessRef = useRef<Set<string>>(new Set());
+
   const [isClientDemoMode, setIsClientDemoMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
+      if (parseStaffInviteFromUrl()) {
+        localStorage.removeItem(CLIENT_DEMO_MODE_KEY);
+        return false;
+      }
       const params = new URLSearchParams(window.location.search);
       const demoParam = (params.get('demo') || '').toLowerCase();
       if (demoParam === '1' || demoParam === 'true') {
@@ -1285,17 +1338,24 @@ export default function App() {
     };
   }, []);
 
+  const isStaffInviteModeActive = Boolean(
+    !isClientDemoMode &&
+      (pendingStaffInvite || staffPinSession || staffInviteLockStoreId)
+  );
   const isOwnerAccount =
     !isClientDemoMode &&
+    !isStaffInviteModeActive &&
     (isOwnerCloudUser(firebaseUser) ||
       (!hasAuthSettledFromFirebase && Boolean(cachedCloudSession?.isOwner)) ||
       (allowOfflineOwnerMode && typeof window !== 'undefined' && localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1'));
-  const isShopOwner = isShopOwnerRole(currentUser);
+  const isShopOwner = !isStaffInviteModeActive && isShopOwnerRole(currentUser);
   const isSuperAdmin = Boolean(isOwnerAccount && isShopOwner);
-  const canManageBranches = isShopOwner || hasRole(currentUser, 'Manager');
+  const canManageBranches = !isStaffInviteModeActive && (isShopOwner || hasRole(currentUser, 'Manager'));
   const primaryCloudStoreId = isClientDemoMode
     ? CLIENT_DEMO_STORE_ID
-    : getStoreIdForUser(firebaseUser) ||
+    : (staffPinSession?.storeId && !firebaseUser ? staffPinSession.storeId : null) ||
+      staffInviteLockStoreId ||
+      getStoreIdForUser(firebaseUser) ||
       (firebaseUser &&
       storeProfile?.id &&
       storeProfile.ownerUid === firebaseUser.uid &&
@@ -1590,11 +1650,22 @@ export default function App() {
     allUsersRef.current = loadedUsers;
     setAllUsersState(loadedUsers);
 
+    const isStaffScopeMode = Boolean(
+      !isDemoScope &&
+        !isUnauthScope &&
+        (staffPinSession || staffInviteLockStoreId || pendingStaffInvite)
+    );
     const savedActiveUser = normalizeUserRecord(safeGetJSON<User | null>('retail_pos_active_user', null));
-    const nextActiveUser =
+    const rawNextActiveUser =
       savedActiveUser && (loadedUsers.length === 0 || loadedUsers.some((u) => u.id === savedActiveUser.id))
         ? savedActiveUser
         : loadedUsers[0];
+    const nextActiveUser = isStaffScopeMode
+      ? sanitizeWorkerAsCashierSessionUser(rawNextActiveUser || null, {
+          name: staffPinSession?.workerName || firebaseUser?.displayName || 'Cashier Staff',
+          email: firebaseUser?.email || '',
+        })
+      : rawNextActiveUser;
     if (nextActiveUser) {
       setCurrentUser(nextActiveUser);
     }
@@ -1607,13 +1678,17 @@ export default function App() {
       hydrateAllCollectionsFromIDB(targetScope, true);
     }
 
-    const defaultPinReq = isOwnerScope && !isDemoScope ? true : false;
-    const savedPinReq = isDemoScope
+    const defaultPinReq = isOwnerScope && !isDemoScope && !isStaffScopeMode ? true : false;
+    const savedPinReq = isDemoScope || isStaffScopeMode
       ? false
       : safeGetJSON<boolean>('retail_pos_require_pin_startup', defaultPinReq);
     setRequirePinOnStartup(savedPinReq);
     setMasterPin(safeGetJSON<string>('retail_pos_master_pin', '1234'));
-    setIsTerminalLocked(isDemoScope ? false : safeGetJSON<boolean>('retail_pos_terminal_locked', savedPinReq));
+    setIsTerminalLocked(
+      isDemoScope || isStaffScopeMode
+        ? false
+        : safeGetJSON<boolean>('retail_pos_terminal_locked', savedPinReq)
+    );
 
     const savedSettings = loadUnifiedStoreSettings(targetScope, profileOverride);
     const savedStores = safeGetJSON<StoreLocation[] | null>('retail_pos_stores', null);
@@ -1706,13 +1781,15 @@ export default function App() {
       return;
     }
 
-    if (!isFirebaseAuthReady) return;
+    if (!isFirebaseAuthReady && !staffPinSession) return;
 
     const isAuthorized = Boolean(firebaseUser && isAuthorizedCloudUser(firebaseUser));
-    const isOwnerFirebaseUser = Boolean(isAuthorized && isOwnerCloudUser(firebaseUser));
+    const isStaffInviteSession = Boolean(pendingStaffInvite || staffPinSession || staffInviteLockStoreId);
+    const isOwnerFirebaseUser = Boolean(isAuthorized && !isStaffInviteSession && isOwnerCloudUser(firebaseUser));
     if (
       isAuthorized &&
       firebaseUser &&
+      !isStaffInviteSession &&
       storeProfile?.ownerUid &&
       storeProfile.ownerUid !== firebaseUser.uid
     ) {
@@ -1720,8 +1797,13 @@ export default function App() {
       safeSetJSON('rofani_pos_store_profile', undefined);
     }
 
+    const activeStaffBoundStoreId =
+      pendingStaffInvite?.storeId || staffPinSession?.storeId || staffInviteLockStoreId || null;
+
     const mappedClientStoreId =
-      isAuthorized && !isOwnerFirebaseUser
+      isStaffInviteSession && activeStaffBoundStoreId
+        ? activeStaffBoundStoreId
+        : isAuthorized && !isOwnerFirebaseUser
         ? getStoreIdForUser(firebaseUser) ||
           (storeProfile?.id &&
           storeProfile.ownerUid === firebaseUser?.uid &&
@@ -1749,6 +1831,8 @@ export default function App() {
       try {
         localStorage.setItem(VERIFIED_OWNER_CACHE_KEY, '1');
       } catch {}
+    } else if (staffPinSession?.storeId && !isAuthorized) {
+      nextLocalScope = staffPinSession.storeId;
     } else if (isAuthorized) {
       if (nextCloudStoreId) {
         const validBranchScope =
@@ -1819,7 +1903,8 @@ export default function App() {
     if (!isAuthorized) {
       setIsCheckingStoreProfile(false);
       // Only wipe cached store profile once Firebase Auth has genuinely confirmed user === null
-      if (hasAuthSettledFromFirebase && !allowOfflineOwnerMode) {
+      // and no active Staff PIN session is bound to the store.
+      if (hasAuthSettledFromFirebase && !allowOfflineOwnerMode && !staffPinSession) {
         setStoreProfile(null);
         safeSetJSON('rofani_pos_store_profile', undefined);
       }
@@ -2128,8 +2213,93 @@ export default function App() {
       if (!cancelled) setIsCheckingStoreProfile(false);
     }, 3000);
 
+    // Verify Staff Invite Google Sign-In strictly against stores/{staffStoreId} (never create a trial store)
+    if (
+      pendingStaffInvite &&
+      firebaseUser &&
+      verifiedStaffStoreId !== pendingStaffInvite.storeId &&
+      staffPinSession?.storeId !== pendingStaffInvite.storeId
+    ) {
+      const targetInviteStoreId = pendingStaffInvite.storeId;
+      if (!canAttemptCloudRead()) {
+        setStaffAuthError('You appear offline. Please connect to the internet to verify your staff email.');
+        setIsVerifyingStaffAccess(false);
+        setIsCheckingStoreProfile(false);
+        return () => {
+          cancelled = true;
+          clearTimeout(profileTimeoutId);
+        };
+      }
+      setIsVerifyingStaffAccess(true);
+      setIsCheckingStoreProfile(true);
+      setStaffAuthError(null);
+      verifyWorkerEmailAccessInStore(targetInviteStoreId, firebaseUser.email)
+        .then(async (res) => {
+          if (cancelled) return;
+          if (!res.authorized) {
+            setStaffAuthError(
+              res.reason ||
+                `Email ${firebaseUser.email || ''} is not registered as active staff for ${pendingStaffInvite.storeName}.`
+            );
+            setIsVerifyingStaffAccess(false);
+            setIsCheckingStoreProfile(false);
+            return;
+          }
+
+          setMappedStoreIdForUid(firebaseUser.uid, targetInviteStoreId);
+          setStaffInviteLockStoreId(targetInviteStoreId);
+          setStaffInviteLockStoreIdState(targetInviteStoreId);
+          setVerifiedStaffStoreId(targetInviteStoreId);
+          setStaffAuthError(null);
+          clearPendingStaffInvite();
+          setPendingStaffInvite(null);
+          clearStaffInviteUrlParams();
+
+          prevTenantScopeRef.current = targetInviteStoreId;
+          reloadAppStateForTenantScope(targetInviteStoreId, false);
+
+          const sanitizedStaff = sanitizeWorkerAsCashierSessionUser(res.matchedUser || null, {
+            name: firebaseUser.displayName || undefined,
+            email: firebaseUser.email || undefined,
+          });
+          setCurrentUser(sanitizedStaff);
+          safeSetJSON('retail_pos_active_user', sanitizedStaff);
+          setIsTerminalLocked(false);
+          setActiveTab('pos');
+
+          try {
+            const prof = await fetchStoreProfile(targetInviteStoreId);
+            if (!cancelled && prof) {
+              applyStoreProfileToWorkspace(prof);
+              markFetchedThisSession(targetInviteStoreId, 'store_profile');
+              markLocalCachePresent(targetInviteStoreId, 'store_profile');
+            }
+          } catch {}
+
+          if (!cancelled) {
+            setIsVerifyingStaffAccess(false);
+            setIsCheckingStoreProfile(false);
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setStaffAuthError(
+            err instanceof Error
+              ? err.message
+              : 'Could not verify staff access for this store. Please try again.'
+          );
+          setIsVerifyingStaffAccess(false);
+          setIsCheckingStoreProfile(false);
+        });
+
+      return () => {
+        cancelled = true;
+        clearTimeout(profileTimeoutId);
+      };
+    }
+
     // Client user with no locally mapped storeId yet: query Firestore strictly by ownerUid (or legacy uid) before deciding onboarding
-    if (!isOwnerFirebaseUser && !nextCloudStoreId && firebaseUser) {
+    if (!isOwnerFirebaseUser && !nextCloudStoreId && firebaseUser && !isStaffInviteSession) {
       if (!canAttemptCloudRead()) {
         setIsCheckingStoreProfile(false);
         return () => {
@@ -2183,9 +2353,9 @@ export default function App() {
     const hasMatchingCachedProfile = Boolean(
       cachedProfile &&
         cachedProfile.id === nextCloudStoreId &&
-        (!cachedProfile.ownerUid || !firebaseUser?.uid || cachedProfile.ownerUid === firebaseUser.uid)
+        (isStaffInviteSession || !cachedProfile.ownerUid || !firebaseUser?.uid || cachedProfile.ownerUid === firebaseUser.uid)
     );
-    if (!isOwnerFirebaseUser && !hasMatchingCachedProfile) {
+    if (!isOwnerFirebaseUser && !hasMatchingCachedProfile && !isStaffInviteSession) {
       setIsCheckingStoreProfile(true);
     }
 
@@ -2292,7 +2462,18 @@ export default function App() {
       cancelled = true;
       clearTimeout(profileTimeoutId);
     };
-  }, [isClientDemoMode, isFirebaseAuthReady, hasAuthSettledFromFirebase, firebaseUser?.uid, allowOfflineOwnerMode, isCloudQuotaExceeded]);
+  }, [
+    isClientDemoMode,
+    isFirebaseAuthReady,
+    hasAuthSettledFromFirebase,
+    firebaseUser?.uid,
+    allowOfflineOwnerMode,
+    isCloudQuotaExceeded,
+    pendingStaffInvite?.storeId,
+    staffPinSession?.storeId,
+    staffInviteLockStoreId,
+    verifiedStaffStoreId,
+  ]);
 
   // Hydrate Multi-Branch Business Group branches whenever primary store or multi-branch status updates
   useEffect(() => {
@@ -4815,6 +4996,15 @@ export default function App() {
         const maxIso = computeMaxUpdatedAtIso(allUsersRef.current);
         if (maxIso) recordDeltaCursor(activeUid, 'users', maxIso);
       }
+      if (
+        !isStaffInviteModeActive &&
+        (isOwnerAccount || isShopOwner) &&
+        allUsersRef.current.length > 0 &&
+        !hasSyncedWorkerAccessRef.current.has(activeUid)
+      ) {
+        hasSyncedWorkerAccessRef.current.add(activeUid);
+        void syncAllWorkersToCloudAccess(allUsersRef.current, activeUid);
+      }
       return;
     }
 
@@ -7001,20 +7191,116 @@ export default function App() {
   };
 
   const handleLoginSuccess = (user: User) => {
-    setCurrentUser(user);
-    safeSetJSON('retail_pos_active_user', user);
+    const resolvedUser = isStaffInviteModeActive
+      ? sanitizeWorkerAsCashierSessionUser(user)
+      : user;
+    setCurrentUser(resolvedUser);
+    safeSetJSON('retail_pos_active_user', resolvedUser);
     setPinModalTargetUser(null);
     setIsTerminalLocked(false);
     setTemporarilyUnlockedTabs(new Set());
-    if (!hasTabPermission(user, activeTab as TabKey)) {
-      if (hasRole(user, 'Inventory Staff') || hasRole(user, 'Stock Ins Role') || hasRole(user, 'Stock Setup Role')) {
+    if (!hasTabPermission(resolvedUser, activeTab as TabKey)) {
+      if (hasRole(resolvedUser, 'Inventory Staff') || hasRole(resolvedUser, 'Stock Ins Role') || hasRole(resolvedUser, 'Stock Setup Role')) {
         setActiveTab('inventory');
-      } else if (hasRole(user, 'Expenses Role')) {
+      } else if (hasRole(resolvedUser, 'Expenses Role')) {
         setActiveTab('expenses');
       } else {
         setActiveTab('pos');
       }
     }
+  };
+
+  const handleVerifyStaffPinLogin = async ({
+    workerName,
+    pin,
+  }: {
+    workerName: string;
+    pin: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const targetStoreId = pendingStaffInvite?.storeId || staffInviteLockStoreId || '';
+    const targetStoreName = pendingStaffInvite?.storeName || displayedStoreName || 'Store Workspace';
+    if (!targetStoreId) {
+      return { ok: false, error: 'Missing store invite ID. Please open the invite link shared by the shop owner.' };
+    }
+
+    let candidateUsers = readCachedLocalArray<User>('retail_pos_users', targetStoreId);
+    if (candidateUsers.length === 0 && activeCloudStoreId === targetStoreId && allUsersRef.current.length > 0) {
+      candidateUsers = allUsersRef.current;
+    }
+    if (candidateUsers.length === 0 && isAuthorizedCloudUser(firebaseUser) && canAttemptCloudRead()) {
+      try {
+        candidateUsers = await fetchWorkersFromCloud(targetStoreId);
+      } catch {}
+    }
+
+    const result = verifyWorkerPinInRoster({
+      users: candidateUsers,
+      workerName,
+      pin,
+      preferredWorkerId: pendingStaffInvite?.workerId,
+    });
+    if (!result.ok || !result.user) {
+      return { ok: false, error: result.error };
+    }
+
+    const sanitizedCashier = sanitizeWorkerAsCashierSessionUser(result.user);
+    const nextPinSession: StaffPinSession = {
+      storeId: targetStoreId,
+      storeName: targetStoreName,
+      workerId: sanitizedCashier.id,
+      workerName: sanitizedCashier.name,
+      role: sanitizedCashier.role,
+      signedInAt: new Date().toISOString(),
+    };
+    saveStaffPinSession(nextPinSession);
+    setStaffPinSession(nextPinSession);
+    setStaffInviteLockStoreId(targetStoreId);
+    setStaffInviteLockStoreIdState(targetStoreId);
+    setVerifiedStaffStoreId(targetStoreId);
+    setStaffAuthError(null);
+    clearPendingStaffInvite();
+    setPendingStaffInvite(null);
+    clearStaffInviteUrlParams();
+
+    prevTenantScopeRef.current = targetStoreId;
+    reloadAppStateForTenantScope(targetStoreId, false);
+    setCurrentUser(sanitizedCashier);
+    safeSetJSON('retail_pos_active_user', sanitizedCashier);
+    setIsTerminalLocked(false);
+    setActiveTab('pos');
+    return { ok: true };
+  };
+
+  const handleClearStaffInviteMode = () => {
+    clearPendingStaffInvite();
+    setPendingStaffInvite(null);
+    clearStaffPinSession();
+    setStaffPinSession(null);
+    clearStaffInviteLockStoreId();
+    setStaffInviteLockStoreIdState(null);
+    setVerifiedStaffStoreId(null);
+    setStaffAuthError(null);
+    clearStaffInviteUrlParams();
+  };
+
+  const performFullSignOut = async () => {
+    setAllowOfflineOwnerMode(false);
+    setActiveBranchCloudStoreId(null);
+    setActiveBranchStoreIdState(null);
+    setCachedCloudSession(null);
+    safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
+    clearStaffPinSession();
+    setStaffPinSession(null);
+    clearStaffInviteLockStoreId();
+    setStaffInviteLockStoreIdState(null);
+    clearPendingStaffInvite();
+    setPendingStaffInvite(null);
+    setVerifiedStaffStoreId(null);
+    setStaffAuthError(null);
+    clearStaffInviteUrlParams();
+    prevTenantScopeRef.current = UNAUTHENTICATED_SCOPE_ID;
+    reloadAppStateForTenantScope(UNAUTHENTICATED_SCOPE_ID, false);
+    await signOutFromCloud();
   };
 
   const handleUpdateMasterPin = async (newPin: string) => {
@@ -8928,14 +9214,28 @@ export default function App() {
       updatedAt: nowIso,
     };
 
-    const identityChanged =
+    const nameChanged = !existing || normalizeMatchText(stampedProd.name) !== normalizeMatchText(existing.name);
+    const skuChanged = !existing || normalizeCodeForMatch(stampedProd.sku) !== normalizeCodeForMatch(existing.sku);
+    const barcodeChanged =
+      !existing || normalizeCodeForMatch(stampedProd.barcode) !== normalizeCodeForMatch(existing.barcode);
+    const qrChanged =
       !existing ||
-      normalizeMatchText(stampedProd.name) !== normalizeMatchText(existing.name) ||
-      (stampedProd.sku || '').trim().toLowerCase() !== (existing.sku || '').trim().toLowerCase() ||
-      (stampedProd.barcode || '').trim().toLowerCase() !== (existing.barcode || '').trim().toLowerCase();
+      normalizeCodeForMatch((stampedProd as any).qrCode) !== normalizeCodeForMatch((existing as any).qrCode);
 
-    if (identityChanged) {
-      const dupMatch = findDuplicateProduct(stampedProd, currentCatalog, existing ? stampedProd.id : undefined);
+    if (nameChanged || skuChanged || barcodeChanged || qrChanged) {
+      const dupMatch = findDuplicateProduct(
+        existing
+          ? {
+              id: stampedProd.id,
+              name: nameChanged ? stampedProd.name : '',
+              sku: skuChanged ? stampedProd.sku : '',
+              barcode: barcodeChanged ? stampedProd.barcode : '',
+              qrCode: qrChanged ? (stampedProd as any).qrCode : '',
+            }
+          : stampedProd,
+        currentCatalog,
+        existing ? [existing.id, stampedProd.id] : stampedProd.id
+      );
       if (dupMatch) {
         console.warn(
           `Blocked duplicate product save for "${stampedProd.name}" (matched "${dupMatch.existingProduct.name}" via ${dupMatch.matchReason}).`
@@ -13941,16 +14241,7 @@ export default function App() {
           onOpenShopQrShare={() => setShowShopQrModal(true)}
           onOpenDigitalBusinessCard={() => setShowBusinessCardModal(true)}
           onOpenSuggestFeature={() => setShowSuggestFeatureModal(true)}
-          onSignOutCloud={async () => {
-            setAllowOfflineOwnerMode(false);
-            setActiveBranchCloudStoreId(null);
-            setActiveBranchStoreIdState(null);
-            setCachedCloudSession(null);
-            safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
-            prevTenantScopeRef.current = UNAUTHENTICATED_SCOPE_ID;
-            reloadAppStateForTenantScope(UNAUTHENTICATED_SCOPE_ID, false);
-            await signOutFromCloud();
-          }}
+          onSignOutCloud={performFullSignOut}
           cloudUserEmail={firebaseUser?.email}
           isClientDemoMode={isClientDemoMode}
           onStartClientDemo={handleStartClientDemo}
@@ -14049,10 +14340,53 @@ export default function App() {
   }
 
   // Never log out an active cached session just because the 3s Firebase Auth hydration timer fired early.
-  // Only show MerchantAuthScreen when Firebase Auth has genuinely settled as signed-out (or for unauthenticated cold starts).
+  // Only show MerchantAuthScreen when Firebase Auth has genuinely settled as signed-out (or for unauthenticated cold starts),
+  // OR when a ?staffStore= invite link requires verifying staff authorization for that store.
   const isWaitingForCachedAuthHydration = !hasAuthSettledFromFirebase && hasCachedVerifiedSession;
+  const needsStaffInviteAuthScreen = Boolean(
+    !isClientDemoMode &&
+      pendingStaffInvite &&
+      verifiedStaffStoreId !== pendingStaffInvite.storeId &&
+      staffPinSession?.storeId !== pendingStaffInvite.storeId
+  );
+
+  if (needsStaffInviteAuthScreen && pendingStaffInvite) {
+    if (isVerifyingStaffAccess) {
+      return (
+        <div className="min-h-screen bg-slate-900 text-slate-100 flex items-center justify-center p-6 font-sans">
+          <div className="bg-slate-800 border border-slate-700 rounded-2xl p-6 flex flex-col items-center gap-3 shadow-xl">
+            <RefreshCw className="w-6 h-6 text-sky-400 animate-spin" />
+            <p className="text-sm font-bold text-white">
+              Connecting to {pendingStaffInvite.storeName}...
+            </p>
+            <p className="text-xs text-slate-400">Verifying your staff authorization</p>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <MerchantAuthScreen
+        staffInvite={pendingStaffInvite}
+        staffAuthError={staffAuthError}
+        signedInUserEmail={
+          isAuthorizedCloudUser(firebaseUser) ? firebaseUser?.email || null : null
+        }
+        isVerifyingStaffAccess={isVerifyingStaffAccess}
+        onSignOutCloud={async () => {
+          setStaffAuthError(null);
+          setVerifiedStaffStoreId(null);
+          await signOutFromCloud();
+        }}
+        onVerifyStaffPinLogin={handleVerifyStaffPinLogin}
+        onClearStaffInvite={handleClearStaffInviteMode}
+      />
+    );
+  }
+
   if (
     !isClientDemoMode &&
+    !staffPinSession &&
     isFirebaseAuthReady &&
     !isWaitingForCachedAuthHydration &&
     !isAuthorizedCloudUser(firebaseUser) &&
@@ -14072,7 +14406,13 @@ export default function App() {
     );
   }
 
-  if (isAuthorizedCloudUser(firebaseUser) && !isOwnerAccount && isCheckingStoreProfile && !storeProfile) {
+  if (
+    isAuthorizedCloudUser(firebaseUser) &&
+    !isOwnerAccount &&
+    !isStaffInviteModeActive &&
+    isCheckingStoreProfile &&
+    !storeProfile
+  ) {
     return (
       <div className="min-h-screen bg-[#0f172a] text-slate-100 flex items-center justify-center p-6 font-sans">
         <div className="bg-[#1e293b] border border-slate-700/80 rounded-2xl p-6 flex flex-col items-center gap-3 shadow-xl">
@@ -14084,7 +14424,13 @@ export default function App() {
     );
   }
 
-  if (isAuthorizedCloudUser(firebaseUser) && !isOwnerAccount && !isCheckingStoreProfile && !storeProfile) {
+  if (
+    isAuthorizedCloudUser(firebaseUser) &&
+    !isOwnerAccount &&
+    !isStaffInviteModeActive &&
+    !isCheckingStoreProfile &&
+    !storeProfile
+  ) {
     const onboardingScopeId = firebaseUser?.uid ? `onboarding_${firebaseUser.uid}` : 'onboarding';
     return (
       <LanguageProvider
@@ -14221,10 +14567,33 @@ export default function App() {
 
   if (
     !isClientDemoMode &&
-    isAuthorizedCloudUser(firebaseUser) &&
+    (isAuthorizedCloudUser(firebaseUser) || Boolean(staffPinSession)) &&
     isSubscriptionExpired &&
     lockedBranchTarget
   ) {
+    if (isStaffInviteModeActive) {
+      return (
+        <div className="min-h-screen bg-slate-900 text-slate-100 flex items-center justify-center p-6 font-sans">
+          <div className="w-full max-w-md bg-slate-800 border border-slate-700 rounded-3xl p-6 space-y-4 text-center shadow-2xl">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+              <Lock className="w-6 h-6" />
+            </div>
+            <h2 className="text-lg font-extrabold text-white">Store Plan Renewal Needed</h2>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              The subscription for <strong className="text-white">{displayedStoreName}</strong> needs renewal. Please ask the Shop Owner to renew the store plan from their owner device.
+            </p>
+            <button
+              type="button"
+              onClick={performFullSignOut}
+              className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-950 border border-slate-700 text-slate-200 font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition"
+            >
+              <LogOut className="w-4 h-4 text-rose-400" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
     return (
       <LanguageProvider
         storeId={resolvedSettingsStoreId}
@@ -15688,20 +16057,11 @@ export default function App() {
                 </span>
               </button>
 
-              {firebaseUser && (
+              {(firebaseUser || staffPinSession) && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    setAllowOfflineOwnerMode(false);
-                    setActiveBranchCloudStoreId(null);
-                    setActiveBranchStoreIdState(null);
-                    setCachedCloudSession(null);
-                    safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
-                    prevTenantScopeRef.current = UNAUTHENTICATED_SCOPE_ID;
-                    reloadAppStateForTenantScope(UNAUTHENTICATED_SCOPE_ID, false);
-                    await signOutFromCloud();
-                  }}
-                  title={firebaseUser.email ? `Sign Out (${firebaseUser.email})` : 'Sign Out'}
+                  onClick={performFullSignOut}
+                  title={firebaseUser?.email ? `Sign Out (${firebaseUser.email})` : 'Sign Out'}
                   className={`w-full flex items-center ${
                     showSidebarLabels ? 'justify-between px-2.5' : 'justify-center px-2'
                   } py-2 rounded-lg text-[13px] font-medium transition-colors duration-150 text-slate-300 hover:bg-rose-950/60 hover:text-rose-200 cursor-pointer`}

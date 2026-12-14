@@ -268,6 +268,21 @@
       },
       "required": ["id", "name"]
     },
+    "WorkerEmailAccess": {
+      "title": "WorkerEmailAccess",
+      "description": "Email-keyed active worker membership record under stores/{storeId}/worker_emails/{emailKey} for Google staff sign-in verification",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "workerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["email", "workerId", "status", "storeId"]
+    },
     "RestockRecord": {
       "title": "RestockRecord",
       "description": "Inventory restock batch record",
@@ -631,6 +646,14 @@
     "/stores/{storeId}/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
       "description": "Tenant-isolated staff user profiles"
+    },
+    "/stores/{storeId}/workers/{workerId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Tenant-isolated worker roster mirrored for staff invite & PIN login"
+    },
+    "/stores/{storeId}/worker_emails/{emailKey}": {
+      "schema": { "$ref": "#/entities/WorkerEmailAccess" },
+      "description": "O(1) active Google email membership index authorizing invited store staff"
     },
     "/stores/{storeId}/restock_records/{recordId}": {
       "schema": { "$ref": "#/entities/RestockRecord" },

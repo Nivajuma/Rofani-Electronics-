@@ -646,7 +646,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   };
 
   // Bulk Edit Selection State & Handlers
-  const canBulkEditInventory = canEditInventory(currentUser.role);
+  const canBulkEditInventory = canEditInventory(currentUser);
   const [isBulkSelectMode, setIsBulkSelectMode] = useState<boolean>(false);
   const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(() => new Set());
   const [showBulkEditModal, setShowBulkEditModal] = useState<boolean>(false);
@@ -898,6 +898,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   });
   const [aiIdentifyResult, setAiIdentifyResult] = useState<string | null>(null);
   const [aiIdentifyError, setAiIdentifyError] = useState<string | null>(null);
+  const [aiDuplicateProduct, setAiDuplicateProduct] = useState<Product | null>(null);
   const [aiCooldownSeconds, setAiCooldownSeconds] = useState<number>(0);
   const aiScanInFlightRef = useRef<boolean>(false);
   const lastAiScanTapRef = useRef<number>(0);
@@ -2605,7 +2606,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   // Open modal for NEW item
   const handleOpenNewModal = (prefillCategory?: string, prefillSubcategory?: string) => {
-    if (!canEditInventory(currentUser.role)) {
+    if (!canEditInventory(currentUser)) {
       alert(`Access Denied: ${currentUser.role} accounts cannot add new inventory items. Manager, Admin, or Inventory Staff authorization required.`);
       return;
     }
@@ -2656,7 +2657,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   // Open modal for EDITing item
   const handleOpenEditModal = (p: Product) => {
-    if (!canEditInventory(currentUser.role)) {
+    if (!canEditInventory(currentUser)) {
       alert(`Access Denied: ${currentUser.role} accounts cannot modify inventory items. Manager, Admin, or Inventory Staff authorization required.`);
       return;
     }
@@ -6161,8 +6162,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           setSelectedScanSupplierId(sup.id);
         }}
         onOpenCategoryManager={onOpenCategoryManager}
+        closeOnSelectExisting={false}
         onSelectExistingProduct={(existingProd) => {
-          setSearchTerm(existingProd.name);
+          setShowAiScanModal(false);
+          setScannedReviewItem(null);
+          setAiDuplicateProduct(null);
           handleOpenEditModal(existingProd);
           setAutoAddSuccessToast(
             `Opened existing item "${existingProd.name}" (Stock: ${existingProd.stockQuantity} ${existingProd.unit || 'pcs'}, Price: ${formatMoney(existingProd.sellingPrice)}).`
@@ -7006,6 +7010,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   setIsAiIdentifying(false);
                   setIsBatchScanning(false);
                   setAiIdentifyError(null);
+                  setAiDuplicateProduct(null);
                 }}
                 className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition cursor-pointer"
               >
@@ -7061,21 +7066,42 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     <div className="space-y-1.5 min-w-0">
                       <p className="font-bold text-rose-100">AI Photo Scan Notice</p>
                       <p className="text-[11px] text-rose-200/90 leading-relaxed">{aiIdentifyError}</p>
-                      {lastFailedScanRef.current && (
-                        <button
-                          type="button"
-                          onClick={handleRetryFailedAiScan}
-                          disabled={aiCooldownSeconds > 0 || isAiIdentifying}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-100 font-bold text-[11px] disabled:opacity-50 transition cursor-pointer"
-                        >
-                          {aiCooldownSeconds > 0 ? `Retry in ${aiCooldownSeconds}s` : 'Retry'}
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {aiDuplicateProduct && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const target = aiDuplicateProduct;
+                              setShowAiScanModal(false);
+                              setScannedReviewItem(null);
+                              setAiIdentifyError(null);
+                              setAiDuplicateProduct(null);
+                              handleOpenEditModal(target);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px] transition cursor-pointer"
+                          >
+                            Select / View Existing Item
+                          </button>
+                        )}
+                        {lastFailedScanRef.current && (
+                          <button
+                            type="button"
+                            onClick={handleRetryFailedAiScan}
+                            disabled={aiCooldownSeconds > 0 || isAiIdentifying}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-100 font-bold text-[11px] disabled:opacity-50 transition cursor-pointer"
+                          >
+                            {aiCooldownSeconds > 0 ? `Retry in ${aiCooldownSeconds}s` : 'Retry'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setAiIdentifyError(null)}
+                    onClick={() => {
+                      setAiIdentifyError(null);
+                      setAiDuplicateProduct(null);
+                    }}
                     className="text-rose-300 hover:text-white p-0.5 shrink-0 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -7300,14 +7326,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               description: finalDesc,
                               imageUrl: scannedReviewItem.imageUrl || '',
                             };
-                            const dupMatch = findDuplicateProduct(productToSave, products);
+                            const dupMatch = findDuplicateProduct(productToSave, products, productToSave.id);
                             if (dupMatch) {
                               const existing = dupMatch.existingProduct;
+                              setAiDuplicateProduct(existing);
                               setAiIdentifyError(
                                 `Duplicate Item Blocked (${dupMatch.matchReason}): "${existing.name}" already exists in inventory (Stock: ${existing.stockQuantity} ${existing.unit || 'pcs'}, Price: ${formatMoney(existing.sellingPrice)}).`
                               );
                               return;
                             }
+                            setAiDuplicateProduct(null);
                             onSaveProduct(productToSave);
                             setDraftItems((prev) => prev.filter((d) => d.id !== scannedReviewItem.id));
                             setScannedReviewItem(null);

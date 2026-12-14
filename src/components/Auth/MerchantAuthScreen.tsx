@@ -12,12 +12,19 @@ import {
   Lock,
   Gift,
   Play,
+  Users,
+  KeyRound,
+  Eye,
+  EyeOff,
+  LogOut,
+  UserCheck,
 } from 'lucide-react';
 import {
   signInWithGoogleForCloud,
   signInWithGoogleRedirectForCloud,
   getFirebaseAuthConsoleUrl,
 } from '../../lib/firebase';
+import { PendingStaffInvite } from '../../utils/staffInvite';
 
 interface MerchantAuthScreenProps {
   hasOfflineOwnerCache?: boolean;
@@ -25,6 +32,16 @@ interface MerchantAuthScreenProps {
   onStartClientDemo?: () => void;
   initialReferralCode?: string;
   onReferralCodeChange?: (code: string) => void;
+  staffInvite?: PendingStaffInvite | null;
+  staffAuthError?: string | null;
+  signedInUserEmail?: string | null;
+  isVerifyingStaffAccess?: boolean;
+  onSignOutCloud?: () => Promise<void> | void;
+  onVerifyStaffPinLogin?: (params: {
+    workerName: string;
+    pin: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onClearStaffInvite?: () => void;
 }
 
 export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
@@ -33,6 +50,13 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
   onStartClientDemo,
   initialReferralCode = '',
   onReferralCodeChange,
+  staffInvite = null,
+  staffAuthError = null,
+  signedInUserEmail = null,
+  isVerifyingStaffAccess = false,
+  onSignOutCloud,
+  onVerifyStaffPinLogin,
+  onClearStaffInvite,
 }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -42,6 +66,13 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
     hostname: string;
     consoleUrl: string;
   } | null>(null);
+
+  // Staff PIN Sign-In state (unconditional hooks at top level)
+  const [staffWorkerName, setStaffWorkerName] = useState('');
+  const [staffPinInput, setStaffPinInput] = useState('');
+  const [showStaffPin, setShowStaffPin] = useState(false);
+  const [isPinSubmitting, setIsPinSubmitting] = useState(false);
+  const [pinErrorMsg, setPinErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialReferralCode && !referralInput) {
@@ -62,7 +93,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
     setIsLoading(true);
     setErrorMsg(null);
     setUnauthorizedDomainInfo(null);
-    if (onReferralCodeChange) {
+    if (!staffInvite && onReferralCodeChange) {
       onReferralCodeChange(referralInput.trim());
     }
     try {
@@ -99,7 +130,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
     if (isLoading) return;
     setIsLoading(true);
     setErrorMsg(null);
-    if (onReferralCodeChange) {
+    if (!staffInvite && onReferralCodeChange) {
       onReferralCodeChange(referralInput.trim());
     }
     try {
@@ -109,6 +140,266 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
       setErrorMsg(err?.message || 'Could not start Google redirect sign-in.');
     }
   };
+
+  const handleSwitchGoogleAccount = async () => {
+    setErrorMsg(null);
+    setIsLoading(true);
+    try {
+      if (onSignOutCloud) {
+        await onSignOutCloud();
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handlePinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onVerifyStaffPinLogin || isPinSubmitting) return;
+    setPinErrorMsg(null);
+    setIsPinSubmitting(true);
+    try {
+      const result = await onVerifyStaffPinLogin({
+        workerName: staffWorkerName,
+        pin: staffPinInput,
+      });
+      if (!result.ok) {
+        setPinErrorMsg(result.error || 'Could not verify Staff Name and 4-digit PIN.');
+      }
+    } catch (err: any) {
+      setPinErrorMsg(err?.message || 'Could not verify Staff PIN right now.');
+    } finally {
+      setIsPinSubmitting(false);
+    }
+  };
+
+  if (staffInvite) {
+    const cleanStoreName = staffInvite.storeName || 'Store Workspace';
+    const combinedStaffError = staffAuthError || errorMsg;
+
+    return (
+      <div className="min-h-screen bg-slate-900 text-slate-100 flex items-center justify-center p-4 sm:p-6 font-sans">
+        <div className="w-full max-w-xl bg-slate-800 border border-slate-700 rounded-3xl overflow-hidden shadow-2xl">
+          {/* Staff Invite Header */}
+          <div className="p-6 sm:p-7 bg-gradient-to-br from-slate-900 via-slate-900 to-slate-800 border-b border-slate-700 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-2.5 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-sky-500/15 border border-sky-500/35 flex items-center justify-center text-sky-400 shrink-0">
+                  <Store className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                    <Users className="w-3 h-3" />
+                    Staff &amp; Cashier Sign-In
+                  </span>
+                  <h1 className="text-xl sm:text-2xl font-extrabold text-white truncate">
+                    Join {cleanStoreName} as Staff
+                  </h1>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold shrink-0">
+                Cashier Mode
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              You are connecting directly to <strong className="text-white">{cleanStoreName}</strong>. No new shop or trial account will be created. Sign in with your authorized Google email or your Worker Name &amp; 4-digit Staff PIN.
+            </p>
+          </div>
+
+          {/* Staff Auth Body */}
+          <div className="p-6 sm:p-7 space-y-5">
+            {isVerifyingStaffAccess && (
+              <div className="bg-sky-950/60 border border-sky-500/40 rounded-2xl p-3.5 text-xs text-sky-200 flex items-center gap-2.5 font-semibold">
+                <RefreshCw className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
+                <span>Verifying your staff authorization for {cleanStoreName}...</span>
+              </div>
+            )}
+
+            {combinedStaffError && (
+              <div className="bg-rose-950/60 border border-rose-500/40 rounded-2xl p-3.5 text-xs text-rose-200 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{combinedStaffError}</span>
+                </div>
+                {unauthorizedDomainInfo && (
+                  <a
+                    href={unauthorizedDomainInfo.consoleUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-300 hover:underline"
+                  >
+                    Open Firebase Authorized Domains ({unauthorizedDomainInfo.hostname})
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            )}
+
+            {/* Option 1: Worker Name + 4-digit Staff PIN */}
+            {onVerifyStaffPinLogin && (
+              <form
+                onSubmit={handlePinSubmit}
+                className="bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-sky-400 shrink-0" />
+                    <h2 className="text-xs font-extrabold text-white">
+                      Sign In with Worker Name + 4-Digit PIN
+                    </h2>
+                  </div>
+                  <span className="text-[10px] font-semibold text-slate-400">Cashier Terminal</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Worker Name
+                    </label>
+                    <input
+                      type="text"
+                      value={staffWorkerName}
+                      onChange={(e) => {
+                        setStaffWorkerName(e.target.value);
+                        if (pinErrorMsg) setPinErrorMsg(null);
+                      }}
+                      placeholder="e.g. Jane Cashier"
+                      autoComplete="username"
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      4-Digit Staff PIN
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showStaffPin ? 'text' : 'password'}
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={staffPinInput}
+                        onChange={(e) => {
+                          setStaffPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                          if (pinErrorMsg) setPinErrorMsg(null);
+                        }}
+                        placeholder="••••"
+                        autoComplete="one-time-code"
+                        className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 pr-9 text-xs font-mono tracking-widest text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowStaffPin((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                        aria-label={showStaffPin ? 'Hide PIN' : 'Show PIN'}
+                      >
+                        {showStaffPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {pinErrorMsg && (
+                  <div className="bg-amber-950/60 border border-amber-500/40 rounded-xl px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{pinErrorMsg}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isPinSubmitting}
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <UserCheck className="w-4 h-4" />
+                  <span>{isPinSubmitting ? 'Verifying Staff PIN...' : `Enter ${cleanStoreName} POS`}</span>
+                </button>
+              </form>
+            )}
+
+            {/* Divider */}
+            <div className="flex items-center gap-3 text-[11px] text-slate-400">
+              <div className="h-px flex-1 bg-slate-700" />
+              <span className="font-semibold uppercase tracking-wider">Or Google Staff Email</span>
+              <div className="h-px flex-1 bg-slate-700" />
+            </div>
+
+            {/* Option 2: Authorized Google Email */}
+            <div className="space-y-2.5">
+              {signedInUserEmail ? (
+                <div className="bg-slate-900 border border-slate-700 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="text-xs min-w-0">
+                    <div className="text-slate-400 text-[11px]">Signed in Google account</div>
+                    <div className="font-bold text-white truncate">{signedInUserEmail}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSwitchGoogleAccount}
+                    disabled={isLoading || isVerifyingStaffAccess}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Switch Google Account</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleGoogleSignIn}
+                  disabled={isLoading || isVerifyingStaffAccess}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-lg shadow-sky-500/20 transition cursor-pointer"
+                >
+                  {isLoading ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <LogIn className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isLoading ? 'Connecting Google Account...' : 'Sign In with Authorized Google Email'}
+                  </span>
+                </button>
+              )}
+
+              {(showRedirectFallback || combinedStaffError) && !signedInUserEmail && (
+                <button
+                  type="button"
+                  onClick={handleRedirectSignIn}
+                  disabled={isLoading || isVerifyingStaffAccess}
+                  className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-950 border border-slate-700 text-slate-200 font-semibold text-xs transition cursor-pointer"
+                >
+                  Popup blocked? Sign in via Redirect
+                </button>
+              )}
+            </div>
+
+            {/* Staff Permissions Summary & Owner Switch */}
+            <div className="bg-slate-900/70 border border-slate-700/70 rounded-2xl p-3.5 space-y-1.5 text-[11px] text-slate-400">
+              <div className="flex items-center gap-2 text-slate-200 font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>Staff Access Policy</span>
+              </div>
+              <p className="leading-relaxed">
+                Cashiers connect straight to <strong className="text-white">{cleanStoreName}</strong> for POS checkout, customer orders, and stock lookup. Owner billing, profit margins, and stock reset stay restricted to the shop owner.
+              </p>
+            </div>
+
+            {onClearStaffInvite && (
+              <div className="pt-1 text-center">
+                <button
+                  type="button"
+                  onClick={onClearStaffInvite}
+                  className="text-[11px] font-semibold text-slate-400 hover:text-sky-300 underline underline-offset-4 transition cursor-pointer"
+                >
+                  Shop owner? Switch to Owner Sign-In / Registration
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#0f172a] text-slate-100 flex items-center justify-center p-4 sm:p-6 font-sans">

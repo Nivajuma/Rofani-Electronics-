@@ -50,6 +50,7 @@ import { DownProgressLabel } from '../Common/ExportShareBar';
 import {
   findDuplicateProduct,
   findDuplicateSupplier,
+  normalizeCodeForMatch,
   normalizeMatchText,
 } from '../../utils/deduplicate';
 
@@ -78,6 +79,7 @@ interface AddEditProductModalProps {
   onAddSupplier?: (supplier: Supplier) => void;
   onOpenCategoryManager?: () => void;
   onSelectExistingProduct?: (existingProduct: Product) => void;
+  closeOnSelectExisting?: boolean;
   draftStorageKey?: string;
 }
 
@@ -118,6 +120,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   onAddSupplier,
   onOpenCategoryManager,
   onSelectExistingProduct,
+  closeOnSelectExisting = true,
   draftStorageKey,
 }) => {
   const { dir, t } = useI18n();
@@ -958,25 +961,80 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     }
   };
 
-  const isNewItem = React.useMemo(() => {
-    if (!editingProduct) return true;
-    if (!editingProduct.id) return true;
-    return !products.some((p) => p.id === editingProduct.id);
-  }, [editingProduct, products]);
+  const matchedExistingCatalogProduct = React.useMemo(() => {
+    const editId = String(editingProduct?.id || '').trim();
+    const initId = String(initialProduct?.id || '').trim();
+    if (!editId && !initId) return null;
+    return (
+      products.find((p) => {
+        const pid = String(p.id || '').trim();
+        return pid && (pid === editId || (initId && pid === initId));
+      }) || null
+    );
+  }, [editingProduct?.id, initialProduct?.id, products]);
+
+  const isNewItem = !matchedExistingCatalogProduct;
+
+  const excludedProductIds = React.useMemo(() => {
+    return Array.from(
+      new Set(
+        [editingProduct?.id, initialProduct?.id, matchedExistingCatalogProduct?.id]
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    );
+  }, [editingProduct?.id, initialProduct?.id, matchedExistingCatalogProduct?.id]);
+
+  const checkProductDuplicate = React.useCallback(
+    (target: Partial<Product> | null) => {
+      if (!target) return null;
+
+      if (!matchedExistingCatalogProduct) {
+        return findDuplicateProduct(
+          {
+            id: target.id,
+            name: target.name,
+            sku: target.sku,
+            barcode: target.barcode,
+            qrCode: (target as any).qrCode,
+          },
+          products,
+          excludedProductIds
+        );
+      }
+
+      const nameChanged =
+        normalizeMatchText(target.name) !== normalizeMatchText(matchedExistingCatalogProduct.name);
+      const skuChanged =
+        normalizeCodeForMatch(target.sku) !== normalizeCodeForMatch(matchedExistingCatalogProduct.sku);
+      const barcodeChanged =
+        normalizeCodeForMatch(target.barcode) !== normalizeCodeForMatch(matchedExistingCatalogProduct.barcode);
+      const qrChanged =
+        normalizeCodeForMatch((target as any).qrCode) !==
+        normalizeCodeForMatch((matchedExistingCatalogProduct as any).qrCode);
+
+      if (!nameChanged && !skuChanged && !barcodeChanged && !qrChanged) {
+        return null;
+      }
+
+      return findDuplicateProduct(
+        {
+          id: matchedExistingCatalogProduct.id,
+          name: nameChanged ? target.name : '',
+          sku: skuChanged ? target.sku : '',
+          barcode: barcodeChanged ? target.barcode : '',
+          qrCode: qrChanged ? (target as any).qrCode : '',
+        },
+        products,
+        excludedProductIds
+      );
+    },
+    [matchedExistingCatalogProduct, products, excludedProductIds]
+  );
 
   const duplicateProductMatch = React.useMemo(() => {
-    if (!editingProduct) return null;
-    return findDuplicateProduct(
-      {
-        id: editingProduct.id,
-        name: editingProduct.name,
-        sku: editingProduct.sku,
-        barcode: editingProduct.barcode,
-      },
-      products,
-      isNewItem ? undefined : editingProduct.id
-    );
-  }, [editingProduct?.id, editingProduct?.name, editingProduct?.sku, editingProduct?.barcode, products, isNewItem]);
+    return checkProductDuplicate(editingProduct);
+  }, [checkProductDuplicate, editingProduct]);
 
   const duplicateSupplierModalMatch = React.useMemo(() => {
     if (!showAddSupplierModal) return null;
@@ -1010,8 +1068,19 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         safeRemove(draftStorageKey);
       }
       latestQuickAddDraftRef.current = null;
+      setProductFormError(null);
+      setCategoryDupNotice(null);
+      setSubcategoryDupNotice(null);
+      setIsCustomCategoryInput(false);
+      setCustomCategoryName('');
+      setIsCustomSubcategoryInput(false);
+      setCustomSubcategoryName('');
       onSelectExistingProduct(existingProd);
-      onClose();
+      if (closeOnSelectExisting) {
+        onClose();
+      } else {
+        formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      }
       return;
     }
     setProductFormError(null);
@@ -1130,17 +1199,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       }
     }
 
-    // Strict duplicate item guard (checks normalized Item Name, SKU, and Barcode per store)
-    const dupCheck = findDuplicateProduct(
-      {
-        id: editingProduct.id,
-        name: editingProduct.name,
-        sku: editingProduct.sku,
-        barcode: editingProduct.barcode,
-      },
-      products,
-      isNewItem ? undefined : editingProduct.id
-    );
+    // Strict duplicate item guard (checks normalized Item Name, SKU, and QR/Barcode against OTHER items)
+    const dupCheck = checkProductDuplicate(editingProduct);
     if (dupCheck) {
       const existing = dupCheck.existingProduct;
       setProductFormError(

@@ -37,14 +37,30 @@ service cloud.firestore {
         && storeId.split('_')[1] == request.auth.uid;
     }
 
-    function canListStoreSubcollection(storeId) {
+    function isValidDocId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128;
+    }
+
+    function callerNormalizedEmail() {
+      return 'email' in request.auth.token && request.auth.token.email is string
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isAuthorizedStoreWorker(storeId) {
       return isSignedIn()
-        && (
-          request.auth.uid == storeId
-          || isSuperAdmin()
-          || isOwnBranchStorePath(storeId)
-          || isOwnedGeneratedStorePath(storeId)
-        );
+        && isValidDocId(storeId)
+        && callerNormalizedEmail().size() > 0
+        && exists(/databases/$(database)/documents/stores/$(storeId)/worker_emails/$(callerNormalizedEmail()))
+        && get(/databases/$(database)/documents/stores/$(storeId)/worker_emails/$(callerNormalizedEmail())).data.status == 'active';
+    }
+
+    function hasStoreOperationalAccess(storeId) {
+      return isStoreOwnerOrAdmin(storeId) || isAuthorizedStoreWorker(storeId);
+    }
+
+    function canListStoreSubcollection(storeId) {
+      return hasStoreOperationalAccess(storeId);
     }
 
     function isBranchStoreOwner(storeId) {
@@ -62,10 +78,6 @@ service cloud.firestore {
           || isOwnedGeneratedStorePath(storeId)
           || isBranchStoreOwner(storeId)
         );
-    }
-
-    function isValidDocId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128;
     }
 
     function isValidId(id) {
@@ -271,7 +283,7 @@ service cloud.firestore {
 
     // Multi-tenant store isolation under /stores/{storeId}
     match /stores/{storeId} {
-      allow get: if isStoreOwnerOrAdmin(storeId) && isValidDocId(storeId);
+      allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(storeId);
       allow list: if isSuperAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
       allow create: if isSignedIn()
         && isValidId(storeId)
@@ -313,7 +325,7 @@ service cloud.firestore {
 
       match /referral_rewards/{claimId} {
         allow get: if isStoreOwnerOrAdmin(storeId) && isValidDocId(claimId);
-        allow list: if canListStoreSubcollection(storeId);
+        allow list: if isStoreOwnerOrAdmin(storeId);
         allow create: if isSignedIn()
           && isValidDocId(claimId)
           && (claimId == request.auth.uid || isOwnedGeneratedStorePath(claimId))
@@ -336,108 +348,169 @@ service cloud.firestore {
       }
 
       match /products/{productId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(productId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(productId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(productId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(productId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /transactions/{transactionId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(transactionId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(transactionId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(transactionId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(transactionId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /customers/{customerId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(customerId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(customerId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(customerId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(customerId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /suppliers/{supplierId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(supplierId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(supplierId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(supplierId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(supplierId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /expenses/{expenseId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(expenseId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(expenseId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(expenseId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(expenseId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /users/{userId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(userId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(userId);
         allow list: if canListStoreSubcollection(storeId);
+        allow create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(userId);
+      }
+
+      match /workers/{workerId} {
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(workerId);
+        allow list: if canListStoreSubcollection(storeId);
+        allow create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(workerId);
+      }
+
+      match /worker_emails/{emailKey} {
+        allow get: if isSignedIn()
+          && isValidDocId(emailKey)
+          && (
+            isStoreOwnerOrAdmin(storeId)
+            || (callerNormalizedEmail().size() > 0 && emailKey == callerNormalizedEmail())
+          );
+        allow list: if isStoreOwnerOrAdmin(storeId);
+        allow create, update: if isStoreOwnerOrAdmin(storeId)
+          && isValidDocId(emailKey)
+          && incoming().keys().hasAll(['email', 'workerId', 'status', 'storeId'])
+          && incoming().email is string
+          && incoming().email.lower() == emailKey
+          && incoming().workerId is string
+          && incoming().workerId.size() > 0
+          && incoming().status in ['active', 'inactive']
+          && incoming().storeId == storeId;
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(emailKey);
       }
 
       match /restock_records/{recordId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(recordId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(recordId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(recordId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(recordId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /sensitive_action_logs/{logId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(logId);
-        allow list: if canListStoreSubcollection(storeId);
+        allow get: if isStoreOwnerOrAdmin(storeId) && isValidDocId(logId);
+        allow create: if hasStoreOperationalAccess(storeId) && isValidDocId(logId);
+        allow update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(logId);
+        allow list: if isStoreOwnerOrAdmin(storeId);
       }
 
       match /store_settings/{settingId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(settingId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(settingId);
         allow list: if canListStoreSubcollection(storeId);
+        allow create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(settingId);
       }
 
       match /settings/{settingId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(settingId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(settingId);
         allow list: if canListStoreSubcollection(storeId);
+        allow create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(settingId);
       }
 
       match /subscription_payments/{paymentId} {
         allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(paymentId);
-        allow list: if canListStoreSubcollection(storeId);
+        allow list: if isStoreOwnerOrAdmin(storeId);
       }
 
       match /customer_deposits/{depositId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(depositId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(depositId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(depositId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(depositId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /customer_complaints/{complaintId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(complaintId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(complaintId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(complaintId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(complaintId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /customer_returns/{returnId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(returnId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(returnId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(returnId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(returnId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /offers/{offerId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(offerId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(offerId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(offerId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(offerId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /stock_count_audits/{auditId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(auditId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(auditId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(auditId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(auditId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /bad_stock/{recordId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(recordId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(recordId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(recordId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(recordId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /purchase_orders/{orderId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(orderId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(orderId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(orderId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(orderId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /purchase_returns/{returnId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(returnId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(returnId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(returnId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(returnId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /cash_transactions/{cashTxId} {
-        allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(cashTxId);
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(cashTxId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(cashTxId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(cashTxId);
         allow list: if canListStoreSubcollection(storeId);
       }
 
       match /bankAccounts/{accountId} {
         allow get, create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(accountId);
-        allow list: if canListStoreSubcollection(storeId);
+        allow list: if isStoreOwnerOrAdmin(storeId);
       }
 
       match /recycleBin/{entryId} {
@@ -451,7 +524,7 @@ service cloud.firestore {
           && incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 300
           && incoming().deletedAt is string && incoming().deletedAt.size() <= 64
           && incoming().expiresAt is string && incoming().expiresAt.size() <= 64;
-        allow list: if canListStoreSubcollection(storeId);
+        allow list: if isStoreOwnerOrAdmin(storeId);
       }
 
       match /closedFinancialYears/{closureId} {
@@ -465,7 +538,7 @@ service cloud.firestore {
           && incoming().periodEnd is string && incoming().periodEnd.size() <= 32
           && incoming().closedAt is string && incoming().closedAt.size() <= 64
           && incoming().closedBy is string && incoming().closedBy.size() <= 160;
-        allow list: if canListStoreSubcollection(storeId);
+        allow list: if isStoreOwnerOrAdmin(storeId);
       }
     }
   }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { UserCheck, Clock, CheckCircle2, AlertCircle, Calendar, Plus, User, FileSpreadsheet, Award, Percent, CreditCard, Users, BarChart3, ArrowUpRight, Wallet } from 'lucide-react';
+import { UserCheck, Clock, CheckCircle2, AlertCircle, Calendar, Plus, User, FileSpreadsheet, Award, Percent, CreditCard, Users, BarChart3, ArrowUpRight, Wallet, Share2, Copy, Check, MessageCircle } from 'lucide-react';
 import { AttendanceRecord, User as Employee, Transaction, StaffCommissionPayout, WorkerLoan, WorkerLoanRepayment, WorkerSalaryPayout, Expense } from '../../types';
 import { StaffCommissionView } from './StaffCommissionView';
 import { WorkerLoansView } from './WorkerLoansView';
@@ -16,6 +16,12 @@ import {
   triggerNativeOrWhatsAppShare,
 } from '../../utils/useExportShareLock';
 import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
+import {
+  buildWorkerInviteUrl,
+  buildWorkerInviteWhatsAppHref,
+} from '../../utils/staffInvite';
+import { syncAllWorkersToCloudAccess } from '../../lib/cloudSync';
+import { isClientDemoScope, isUnauthenticatedScope } from '../../utils/tenantScope';
 
 interface AttendanceViewProps {
   attendanceRecords: AttendanceRecord[];
@@ -75,6 +81,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   activeStoreId,
 }) => {
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+  const [copiedWorkerInvite, setCopiedWorkerInvite] = useState(false);
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const VALID_ATTENDANCE_TABS = ['attendance', 'performance', 'workers', 'commission', 'payroll', 'wages_commissions', 'loans'] as const;
   type AttendanceTab = (typeof VALID_ATTENDANCE_TABS)[number];
@@ -265,6 +272,84 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </button>
       </div>
 
+      {(() => {
+        const cleanStoreId = (activeStoreId || '').trim();
+        const canShareStoreWorkerLink =
+          Boolean(cleanStoreId) &&
+          !isClientDemoScope(cleanStoreId) &&
+          !isUnauthenticatedScope(cleanStoreId);
+        if (!canShareStoreWorkerLink) return null;
+        const resolvedShopName = (storeName || 'Rofani Shop').trim() || 'Rofani Shop';
+        const workerInviteUrl = buildWorkerInviteUrl({
+          storeId: cleanStoreId,
+          storeName: resolvedShopName,
+        });
+        const whatsAppHref = buildWorkerInviteWhatsAppHref({
+          storeName: resolvedShopName,
+          inviteUrl: workerInviteUrl,
+        });
+        const handleSyncWorkersBeforeShare = () => {
+          void syncAllWorkersToCloudAccess(allUsers, cleanStoreId);
+        };
+        const handleCopyWorkerLink = () => {
+          handleSyncWorkersBeforeShare();
+          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+            navigator.clipboard.writeText(workerInviteUrl).catch(() => {});
+          }
+          setCopiedWorkerInvite(true);
+          setTimeout(() => setCopiedWorkerInvite(false), 2600);
+        };
+        return (
+          <div className="print:hidden bg-slate-900 border border-sky-500/35 rounded-2xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-md">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
+                <Share2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-xs sm:text-sm font-extrabold text-white">
+                  Share Worker / Cashier Access Link
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Workers open this link to join <strong className="text-slate-200">{resolvedShopName}</strong> directly with their Gmail or 4-digit Staff PIN (no trial store created).
+                </p>
+                <div className="text-[11px] font-mono text-sky-300 truncate max-w-xl">
+                  {workerInviteUrl}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyWorkerLink}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
+              >
+                {copiedWorkerInvite ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-emerald-300">Copied Worker Link</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Copy Worker Link</span>
+                  </>
+                )}
+              </button>
+              <a
+                href={whatsAppHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleSyncWorkersBeforeShare}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm transition"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Share via WhatsApp</span>
+              </a>
+            </div>
+          </div>
+        );
+      })()}
+
       {activeTab === 'performance' ? (
         <StaffPerformanceDashboard
           allUsers={allUsers}
@@ -285,6 +370,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           transactions={transactions}
           attendanceRecords={attendanceRecords}
           workerLoans={workerLoans}
+          storeName={storeName}
+          activeStoreId={activeStoreId}
         />
       ) : activeTab === 'loans' ? (
         <WorkerLoansView

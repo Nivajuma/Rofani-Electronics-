@@ -537,35 +537,46 @@ export interface ProductDuplicateMatch {
 }
 
 export function findDuplicateProduct(
-  candidate: { id?: string; name?: string; sku?: string; barcode?: string },
+  candidate: { id?: string; name?: string; sku?: string; barcode?: string; qrCode?: string },
   existingProducts: Product[],
-  excludeId?: string
+  excludeId?: string | string[]
 ): ProductDuplicateMatch | null {
   if (!existingProducts || existingProducts.length === 0) return null;
 
   const candName = normalizeMatchText(candidate.name);
   const candSku = normalizeCodeForMatch(candidate.sku);
   const candBarcode = normalizeCodeForMatch(candidate.barcode);
-  const skipId = excludeId || candidate.id;
+  const candQrCode = normalizeCodeForMatch(candidate.qrCode);
 
-  if (!candName && !candSku && !candBarcode) return null;
+  const excludeList = Array.isArray(excludeId) ? excludeId : excludeId ? [excludeId] : [];
+  if (candidate.id) excludeList.push(candidate.id);
+  const skipIds = new Set(excludeList.map((id) => String(id || '').trim()).filter(Boolean));
+
+  if (!candName && !candSku && !candBarcode && !candQrCode) return null;
 
   for (const existing of existingProducts) {
-    if (!existing || (skipId && existing.id === skipId)) continue;
+    if (!existing) continue;
+    const existingId = String(existing.id || '').trim();
+    if (existingId && skipIds.has(existingId)) continue;
+
+    const existingSku = normalizeCodeForMatch(existing.sku);
+    const existingBarcode = normalizeCodeForMatch(existing.barcode);
+    const existingQrCode = normalizeCodeForMatch((existing as any).qrCode);
+    const existingCodes = new Set([existingSku, existingBarcode, existingQrCode].filter(Boolean));
 
     const matchedFields: ('name' | 'sku' | 'barcode')[] = [];
     if (candName && normalizeMatchText(existing.name) === candName) {
       matchedFields.push('name');
     }
-    if (candSku && normalizeCodeForMatch(existing.sku) === candSku) {
+    if (candSku && existingCodes.has(candSku)) {
       matchedFields.push('sku');
     }
-    if (candBarcode && normalizeCodeForMatch(existing.barcode) === candBarcode) {
+    if ((candBarcode && existingCodes.has(candBarcode)) || (candQrCode && existingCodes.has(candQrCode))) {
       matchedFields.push('barcode');
     }
 
     if (matchedFields.length > 0) {
-      const labels = matchedFields.map((f) => (f === 'name' ? 'Item Name' : f === 'sku' ? 'SKU' : 'Barcode'));
+      const labels = matchedFields.map((f) => (f === 'name' ? 'Item Name' : f === 'sku' ? 'SKU' : 'QR / Barcode'));
       return {
         existingProduct: existing,
         matchedFields,

@@ -18,6 +18,11 @@ import {
 } from '../../utils/supportConfig';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from './ExportShareBar';
+import {
+  buildWorkerInviteUrl,
+  buildWorkerInviteCaption,
+} from '../../utils/staffInvite';
+import { isClientDemoScope, isUnauthenticatedScope } from '../../utils/tenantScope';
 
 interface ShopQrShareModalProps {
   isOpen: boolean;
@@ -37,9 +42,16 @@ export const ShopQrShareModal: React.FC<ShopQrShareModalProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [shareMode, setShareMode] = useState<'shop' | 'staff'>('shop');
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
 
   const cleanStoreName = (storeName || 'Rofani POS').trim() || 'Rofani POS';
+  const cleanStoreId = (storeId || '').trim();
+  const canShareStaffLink =
+    Boolean(cleanStoreId) &&
+    !isClientDemoScope(cleanStoreId) &&
+    !isUnauthenticatedScope(cleanStoreId);
+
   const baseUrl =
     typeof window !== 'undefined' &&
     window.location?.origin &&
@@ -47,10 +59,10 @@ export const ShopQrShareModal: React.FC<ShopQrShareModalProps> = ({
       ? window.location.origin
       : 'https://rofani-electronics.vercel.app';
 
-  const shareUrl = (() => {
+  const ownerShareUrl = (() => {
     const params = new URLSearchParams();
-    if (storeId && storeId.trim()) {
-      params.set('store', storeId.trim());
+    if (cleanStoreId) {
+      params.set('store', cleanStoreId);
     }
     if (referralCode && referralCode.trim()) {
       params.set('ref', referralCode.trim());
@@ -58,6 +70,12 @@ export const ShopQrShareModal: React.FC<ShopQrShareModalProps> = ({
     const qs = params.toString();
     return qs ? `${baseUrl}/?${qs}` : `${baseUrl}/`;
   })();
+
+  const staffShareUrl = canShareStaffLink
+    ? buildWorkerInviteUrl({ storeId: cleanStoreId, storeName: cleanStoreName })
+    : ownerShareUrl;
+
+  const shareUrl = shareMode === 'staff' && canShareStaffLink ? staffShareUrl : ownerShareUrl;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -85,10 +103,12 @@ export const ShopQrShareModal: React.FC<ShopQrShareModalProps> = ({
   if (!isOpen) return null;
 
   const shareCaption =
-    `Visit ${cleanStoreName} on Rofani POS!\n` +
-    `🔗 Shop Link: ${shareUrl}\n` +
-    (referralCode?.trim() ? `🎁 Referral Code: ${referralCode.trim()}\n` : '') +
-    `💬 WhatsApp: ${SUPPORT_WHATSAPP_NUMBER} | Support: ${SUPPORT_PHONE_PRIMARY} | ${SUPPORT_EMAIL}`;
+    shareMode === 'staff' && canShareStaffLink
+      ? buildWorkerInviteCaption({ storeName: cleanStoreName, inviteUrl: shareUrl })
+      : `Visit ${cleanStoreName} on Rofani POS!\n` +
+        `🔗 Shop Link: ${shareUrl}\n` +
+        (referralCode?.trim() ? `🎁 Referral Code: ${referralCode.trim()}\n` : '') +
+        `💬 WhatsApp: ${SUPPORT_WHATSAPP_NUMBER} | Support: ${SUPPORT_PHONE_PRIMARY} | ${SUPPORT_EMAIL}`;
 
   const showToast = (msg: string) => {
     setShareFeedback(msg);
@@ -189,6 +209,33 @@ export const ShopQrShareModal: React.FC<ShopQrShareModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto">
+          {canShareStaffLink && (
+            <div className="grid grid-cols-2 gap-1.5 bg-slate-950 border border-slate-800 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setShareMode('shop')}
+                className={`py-2 px-2.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                  shareMode === 'shop'
+                    ? 'bg-sky-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Shop &amp; Referral Link
+              </button>
+              <button
+                type="button"
+                onClick={() => setShareMode('staff')}
+                className={`py-2 px-2.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                  shareMode === 'staff'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Worker / Cashier Access
+              </button>
+            </div>
+          )}
+
           {shareFeedback && (
             <div className="bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 text-xs px-3 py-2 rounded-xl flex items-center gap-2 font-semibold">
               <Check className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -218,14 +265,18 @@ export const ShopQrShareModal: React.FC<ShopQrShareModalProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-400 max-w-xs leading-relaxed">
-              Customers or staff can scan this QR code or open the link below to access your shop link and invite.
+              {shareMode === 'staff' && canShareStaffLink
+                ? 'Workers & cashiers scan this QR or open the link below to join this shop directly (no trial store created).'
+                : 'Customers or staff can scan this QR code or open the link below to access your shop link and invite.'}
             </p>
           </div>
 
           {/* Share URL Copy Box */}
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-slate-400 block">
-              Direct Shareable Shop Link
+              {shareMode === 'staff' && canShareStaffLink
+                ? 'Direct Worker / Cashier Access Link'
+                : 'Direct Shareable Shop Link'}
             </label>
             <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl p-2">
               <input

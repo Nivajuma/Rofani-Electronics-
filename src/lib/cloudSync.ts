@@ -63,6 +63,7 @@ import {
   normalizeUsersList,
   normalizeStoreProfileRecord,
 } from '../utils/recordNormalizers';
+import { normalizeWorkerEmailKey } from '../utils/staffInvite';
 import {
   Product,
   Transaction,
@@ -3014,6 +3015,33 @@ export function subscribeToUsers(
   });
 }
 
+function buildWorkerEmailAccessEntry(
+  user: User,
+  storeId: string
+): { emailKey: string; payload: Record<string, any> } | null {
+  const emailKey = normalizeWorkerEmailKey(user.email);
+  if (
+    !emailKey ||
+    !emailKey.includes('@') ||
+    emailKey.length > 128 ||
+    /[\\/]/.test(emailKey)
+  ) {
+    return null;
+  }
+  return {
+    emailKey,
+    payload: {
+      email: emailKey,
+      workerId: user.id,
+      name: (user.name || '').trim() || emailKey.split('@')[0] || 'Staff',
+      role: user.role || 'Cashier',
+      status: user.status === 'inactive' ? 'inactive' : 'active',
+      storeId,
+      updatedAt: user.updatedAt || new Date().toISOString(),
+    },
+  };
+}
+
 export async function saveUserToCloud(user: User, storeId?: string): Promise<void> {
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('users', sid)}/${user.id}`;
@@ -3021,11 +3049,37 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
     ...user,
     updatedAt: user.updatedAt || new Date().toISOString(),
   };
+  const previousUser = readCachedLocalArray<User>('retail_pos_users', sid).find(
+    (u) => u.id === user.id
+  );
+  const previousEmailKey = previousUser ? normalizeWorkerEmailKey(previousUser.email) : '';
+  const nextEmailEntry = buildWorkerEmailAccessEntry(stampedUser, sid);
+
   try {
-    const docRef = getScopedDocRef('users', user.id, sid);
+    const batch = writeBatch(db);
     const cleaned = cleanForFirestore(stampedUser);
+    batch.set(getScopedDocRef('users', user.id, sid), cleaned, { merge: true });
+    batch.set(getScopedDocRef('workers', user.id, sid), cleaned, { merge: true });
+
+    if (nextEmailEntry) {
+      batch.set(
+        getScopedDocRef('worker_emails', nextEmailEntry.emailKey, sid),
+        cleanForFirestore(nextEmailEntry.payload),
+        { merge: true }
+      );
+    }
+    if (
+      previousEmailKey &&
+      previousEmailKey.includes('@') &&
+      previousEmailKey.length <= 128 &&
+      !/[\\/]/.test(previousEmailKey) &&
+      previousEmailKey !== (nextEmailEntry?.emailKey || '')
+    ) {
+      batch.delete(getScopedDocRef('worker_emails', previousEmailKey, sid));
+    }
+
     await withFirestoreTimeout(
-      setDoc(docRef, cleaned, { merge: true }),
+      batch.commit(),
       `saving staff user ${user.name || user.id}`
     );
     upsertCachedCollectionItem(sid, 'users', stampedUser);
@@ -3038,9 +3092,23 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
 export async function deleteUserFromCloud(userId: string, storeId?: string): Promise<void> {
   const sid = resolveCloudStoreId(storeId);
   const path = `${getScopedCollectionPath('users', sid)}/${userId}`;
+  const previousUser = readCachedLocalArray<User>('retail_pos_users', sid).find(
+    (u) => u.id === userId
+  );
+  const previousEmailKey = previousUser ? normalizeWorkerEmailKey(previousUser.email) : '';
   try {
-    const docRef = getScopedDocRef('users', userId, sid);
-    await withFirestoreTimeout(deleteDoc(docRef), `deleting staff user ${userId}`);
+    const batch = writeBatch(db);
+    batch.delete(getScopedDocRef('users', userId, sid));
+    batch.delete(getScopedDocRef('workers', userId, sid));
+    if (
+      previousEmailKey &&
+      previousEmailKey.includes('@') &&
+      previousEmailKey.length <= 128 &&
+      !/[\\/]/.test(previousEmailKey)
+    ) {
+      batch.delete(getScopedDocRef('worker_emails', previousEmailKey, sid));
+    }
+    await withFirestoreTimeout(batch.commit(), `deleting staff user ${userId}`);
     removeCachedCollectionItem(sid, 'users', userId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -3048,17 +3116,65 @@ export async function deleteUserFromCloud(userId: string, storeId?: string): Pro
   }
 }
 
+export async function syncAllWorkersToCloudAccess(
+  users: User[],
+  storeId?: string
+): Promise<number> {
+  if (!users || users.length === 0) return 0;
+  if (!canAttemptCloudRead()) return 0;
+  let sid: string;
+  try {
+    sid = resolveCloudStoreId(storeId);
+  } catch {
+    return 0;
+  }
+  const nowIso = new Date().toISOString();
+  let synced = 0;
+  const CHUNK_SIZE = 150;
+  for (let i = 0; i < users.length; i += CHUNK_SIZE) {
+    const chunk = users.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const rawUser of chunk) {
+      if (!rawUser?.id) continue;
+      const stamped: User = { ...rawUser, updatedAt: rawUser.updatedAt || nowIso };
+      batch.set(
+        getScopedDocRef('workers', stamped.id, sid),
+        cleanForFirestore(stamped),
+        { merge: true }
+      );
+      const emailEntry = buildWorkerEmailAccessEntry(stamped, sid);
+      if (emailEntry) {
+        batch.set(
+          getScopedDocRef('worker_emails', emailEntry.emailKey, sid),
+          cleanForFirestore(emailEntry.payload),
+          { merge: true }
+        );
+      }
+      synced += 1;
+    }
+    try {
+      await withFirestoreTimeout(batch.commit(), 'syncing worker access directory', 12000);
+    } catch (err) {
+      console.warn('[syncAllWorkersToCloudAccess] Batch sync skipped:', err);
+      break;
+    }
+  }
+  return synced;
+}
+
 export async function bulkUploadUsersToCloud(users: User[], storeId?: string): Promise<number> {
   if (!users || users.length === 0) return 0;
   const nowIso = new Date().toISOString();
   try {
-    return await batchSaveCollectionToCloud(
+    const count = await batchSaveCollectionToCloud(
       'users',
       users,
       (u) => cleanForFirestore({ ...u, updatedAt: u.updatedAt || nowIso }),
       undefined,
       storeId
     );
+    await syncAllWorkersToCloudAccess(users, storeId);
+    return count;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `${getScopedCollectionPath('users', storeId)}/batch`);
     throw error;
@@ -3077,6 +3193,132 @@ export async function fetchUsersFromCloud(
     options
   );
   return normalizeUsersList(loaded);
+}
+
+export async function fetchWorkersFromCloud(storeId: string): Promise<User[]> {
+  const sid = resolveCloudStoreId(storeId);
+  if (!canAttemptCloudRead()) {
+    return normalizeUsersList(readCachedLocalArray<User>('retail_pos_users', sid));
+  }
+  try {
+    const snap = await withFirestoreTimeout(
+      getDocs(getScopedCollectionRef('workers', sid)),
+      'fetching store worker roster'
+    );
+    const items = snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as User));
+    return normalizeUsersList(items);
+  } catch {
+    return fetchUsersFromCloud(sid, { forceRefresh: true }).catch(() => []);
+  }
+}
+
+export interface WorkerEmailVerificationResult {
+  authorized: boolean;
+  isOwnerFallback?: boolean;
+  matchedUser?: User | null;
+  storeName?: string;
+  reason?: string;
+}
+
+export async function verifyWorkerEmailAccessInStore(
+  storeId: string,
+  email?: string | null
+): Promise<WorkerEmailVerificationResult> {
+  const cleanStoreId = (storeId || '').trim();
+  const emailKey = normalizeWorkerEmailKey(email);
+  if (!cleanStoreId) {
+    return { authorized: false, reason: 'Invalid store invite link (missing store ID).' };
+  }
+  if (!auth.currentUser) {
+    return { authorized: false, reason: 'Please sign in with Google first.' };
+  }
+  if (!emailKey || !emailKey.includes('@')) {
+    return { authorized: false, reason: 'Your Google account email could not be verified.' };
+  }
+
+  // 1. Check dedicated worker_emails/{emailKey} O(1) lookup doc
+  try {
+    if (emailKey.length <= 128 && !/[\\/]/.test(emailKey)) {
+      const emailSnap = await withFirestoreTimeout(
+        getDoc(doc(db, 'stores', cleanStoreId, 'worker_emails', emailKey)),
+        'verifying staff email access'
+      );
+      if (emailSnap.exists()) {
+        const data = emailSnap.data() as any;
+        if (data?.status === 'inactive') {
+          return {
+            authorized: false,
+            reason: `Staff access for ${emailKey} has been deactivated by the shop owner.`,
+          };
+        }
+        const workersList = await fetchWorkersFromCloud(cleanStoreId).catch(() => []);
+        const matched =
+          workersList.find((w) => w.id === data?.workerId) ||
+          workersList.find((w) => normalizeWorkerEmailKey(w.email) === emailKey) ||
+          ({
+            id: String(data?.workerId || `staff-${emailKey}`),
+            name: String(data?.name || emailKey.split('@')[0] || 'Cashier'),
+            email: emailKey,
+            role: (data?.role as any) || 'Cashier',
+            pin: '',
+            status: 'active',
+          } as User);
+
+        let resolvedStoreName: string | undefined;
+        try {
+          const storeSnap = await withFirestoreTimeout(
+            getDoc(doc(db, 'stores', cleanStoreId)),
+            'loading invited store details'
+          );
+          if (storeSnap.exists()) {
+            resolvedStoreName = String((storeSnap.data() as any)?.storeName || '').trim() || undefined;
+          }
+        } catch {}
+
+        return {
+          authorized: true,
+          matchedUser: matched,
+          storeName: resolvedStoreName,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[verifyWorkerEmailAccessInStore] worker_emails lookup issue:', err);
+  }
+
+  // 2. Fallback: check if the signed-in Google account is the shop owner (e.g. testing their own invite link)
+  // or already has operational access via ownerUid/superAdmin.
+  try {
+    const storeSnap = await withFirestoreTimeout(
+      getDoc(doc(db, 'stores', cleanStoreId)),
+      'checking invited store ownership'
+    );
+    if (storeSnap.exists()) {
+      const storeData = storeSnap.data() as any;
+      const isOwner =
+        storeData?.ownerUid === auth.currentUser.uid || isOwnerCloudUser(auth.currentUser);
+      if (isOwner) {
+        const workersList = await fetchWorkersFromCloud(cleanStoreId).catch(() => []);
+        const matched =
+          workersList.find((w) => normalizeWorkerEmailKey(w.email) === emailKey) ||
+          workersList.find((w) => w.status !== 'inactive') ||
+          null;
+        return {
+          authorized: true,
+          isOwnerFallback: true,
+          matchedUser: matched,
+          storeName: String(storeData?.storeName || '').trim() || undefined,
+        };
+      }
+    }
+  } catch {
+    // Expected permission-denied when caller is neither authorized worker nor store owner
+  }
+
+  return {
+    authorized: false,
+    reason: `Email ${emailKey} is not registered as active staff for this shop. Ask the shop owner to add your Gmail under Workers & Loans, or sign in with your Worker Name + 4-digit PIN.`,
+  };
 }
 
 // ---------------- SENSITIVE ACTION & AUDIT LOGS SESSION-GATED SYNC ----------------

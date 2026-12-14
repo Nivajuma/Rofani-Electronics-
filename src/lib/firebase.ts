@@ -181,10 +181,32 @@ export async function signInWithGoogleForCloud(): Promise<FirebaseUser> {
   }
 }
 
+function normalizeFirebaseAuthError(err: any): any {
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'vercel.app';
+  if (
+    err?.code === 'auth/unauthorized-domain' ||
+    err?.message?.includes('unauthorized-domain')
+  ) {
+    const customErr: any = new Error(
+      `Domain '${host}' is not authorized in Firebase Authentication. Add '${host}' (and 'vercel.app') in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+    );
+    customErr.code = 'auth/unauthorized-domain';
+    customErr.isUnauthorizedDomain = true;
+    customErr.hostname = host;
+    customErr.consoleUrl = getFirebaseAuthConsoleUrl();
+    return customErr;
+  }
+  return err;
+}
+
 export async function signInWithGoogleRedirectForCloud(): Promise<void> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  await signInWithRedirect(auth, provider);
+  try {
+    await signInWithRedirect(auth, provider);
+  } catch (err: any) {
+    throw normalizeFirebaseAuthError(err);
+  }
 }
 
 export async function completeGoogleRedirectSignIn(): Promise<FirebaseUser | null> {
@@ -192,8 +214,9 @@ export async function completeGoogleRedirectSignIn(): Promise<FirebaseUser | nul
     const result = await getRedirectResult(auth);
     return result?.user || null;
   } catch (err: any) {
-    console.warn('Google redirect sign-in check notice:', err?.message || err);
-    return null;
+    const normalized = normalizeFirebaseAuthError(err);
+    console.warn('Google redirect sign-in check notice:', normalized?.message || normalized);
+    throw normalized;
   }
 }
 

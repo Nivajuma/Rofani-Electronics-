@@ -283,7 +283,8 @@ service cloud.firestore {
 
     // Multi-tenant store isolation under /stores/{storeId}
     match /stores/{storeId} {
-      allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(storeId);
+      allow get: if isValidDocId(storeId)
+        && (hasStoreOperationalAccess(storeId) || (resource != null && resource.data.storeName is string));
       allow list: if isSuperAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
       allow create: if isSignedIn()
         && isValidId(storeId)
@@ -348,10 +349,16 @@ service cloud.firestore {
       }
 
       match /products/{productId} {
-        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(productId);
+        allow get: if isValidDocId(storeId)
+          && isValidDocId(productId)
+          && (hasStoreOperationalAccess(storeId) || exists(/databases/$(database)/documents/stores/$(storeId)));
         allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(productId);
         allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(productId);
-        allow list: if canListStoreSubcollection(storeId);
+        allow list: if canListStoreSubcollection(storeId)
+          || (isValidDocId(storeId)
+            && exists(/databases/$(database)/documents/stores/$(storeId))
+            && request.query.limit != null
+            && request.query.limit <= 2000);
       }
 
       match /transactions/{transactionId} {
@@ -383,14 +390,26 @@ service cloud.firestore {
       }
 
       match /users/{userId} {
-        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(userId);
-        allow list: if canListStoreSubcollection(storeId);
+        allow get: if isValidDocId(storeId)
+          && isValidDocId(userId)
+          && (hasStoreOperationalAccess(storeId) || exists(/databases/$(database)/documents/stores/$(storeId)));
+        allow list: if canListStoreSubcollection(storeId)
+          || (isValidDocId(storeId)
+            && exists(/databases/$(database)/documents/stores/$(storeId))
+            && request.query.limit != null
+            && request.query.limit <= 100);
         allow create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(userId);
       }
 
       match /workers/{workerId} {
-        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(workerId);
-        allow list: if canListStoreSubcollection(storeId);
+        allow get: if isValidDocId(storeId)
+          && isValidDocId(workerId)
+          && (hasStoreOperationalAccess(storeId) || exists(/databases/$(database)/documents/stores/$(storeId)));
+        allow list: if canListStoreSubcollection(storeId)
+          || (isValidDocId(storeId)
+            && exists(/databases/$(database)/documents/stores/$(storeId))
+            && request.query.limit != null
+            && request.query.limit <= 100);
         allow create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(workerId);
       }
 
@@ -435,8 +454,18 @@ service cloud.firestore {
       }
 
       match /settings/{settingId} {
-        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(settingId);
-        allow list: if canListStoreSubcollection(storeId);
+        allow get: if isValidDocId(storeId)
+          && isValidDocId(settingId)
+          && (
+            hasStoreOperationalAccess(storeId)
+            || (settingId in ['general', 'transaction', 'shop_controls', 'item']
+              && exists(/databases/$(database)/documents/stores/$(storeId)))
+          );
+        allow list: if canListStoreSubcollection(storeId)
+          || (isValidDocId(storeId)
+            && exists(/databases/$(database)/documents/stores/$(storeId))
+            && request.query.limit != null
+            && request.query.limit <= 20);
         allow create, update, delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(settingId);
       }
 
@@ -467,10 +496,16 @@ service cloud.firestore {
       }
 
       match /offers/{offerId} {
-        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(offerId);
+        allow get: if isValidDocId(storeId)
+          && isValidDocId(offerId)
+          && (hasStoreOperationalAccess(storeId) || exists(/databases/$(database)/documents/stores/$(storeId)));
         allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(offerId);
         allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(offerId);
-        allow list: if canListStoreSubcollection(storeId);
+        allow list: if canListStoreSubcollection(storeId)
+          || (isValidDocId(storeId)
+            && exists(/databases/$(database)/documents/stores/$(storeId))
+            && request.query.limit != null
+            && request.query.limit <= 200);
       }
 
       match /stock_count_audits/{auditId} {

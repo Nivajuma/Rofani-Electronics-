@@ -333,7 +333,9 @@ import {
   readCachedLocalArray,
   syncAllWorkersToCloudAccess,
   verifyWorkerEmailAccessInStore,
-  fetchWorkersFromCloud,
+  verifyWorkerPinDirectlyFromCloud,
+  hydrateStoreCatalogForPinSession,
+  cacheTenantArrayLocally,
 } from './lib/cloudSync';
 import {
   PendingStaffInvite,
@@ -1207,6 +1209,7 @@ export default function App() {
     getStaffInviteLockStoreId()
   );
   const [staffAuthError, setStaffAuthError] = useState<string | null>(null);
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
   const [isVerifyingStaffAccess, setIsVerifyingStaffAccess] = useState<boolean>(false);
   const [verifiedStaffStoreId, setVerifiedStaffStoreId] = useState<string | null>(() =>
     getStaffInviteLockStoreId()
@@ -1306,7 +1309,22 @@ export default function App() {
   const [welcomeBannerDismissedForStore, setWelcomeBannerDismissedForStore] = useState<string | null>(null);
 
   useEffect(() => {
-    completeGoogleRedirectSignIn().catch(() => null);
+    completeGoogleRedirectSignIn()
+      .then((redirectUser) => {
+        if (redirectUser) {
+          setFirebaseUser(redirectUser);
+          setHasAuthSettledFromFirebase(true);
+          setIsFirebaseAuthReady(true);
+          setAuthRedirectError(null);
+        }
+      })
+      .catch((err: any) => {
+        const msg = err?.message || 'Google sign-in redirect did not complete. Please try again.';
+        setAuthRedirectError(msg);
+        if (getPendingStaffInvite() || parseStaffInviteFromUrl()) {
+          setStaffAuthError(msg);
+        }
+      });
     // Failsafe so new/unauthenticated visitors aren't stuck on loading screen;
     // never marks auth settled as null so cached sessions are not prematurely kicked out.
     const authTimeoutId = setTimeout(() => {
@@ -4909,6 +4927,150 @@ export default function App() {
     };
   }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, isIdbProductsHydrated]);
 
+  const applyPinHydratedData = useCallback(
+    (
+      targetStoreId: string,
+      hydrated: Awaited<ReturnType<typeof hydrateStoreCatalogForPinSession>>
+    ) => {
+      if (getActiveTenantStoreId() !== targetStoreId) return;
+      if (hydrated.bundle) {
+        const b = hydrated.bundle;
+        if (b.transaction && typeof b.transaction === 'object') {
+          saveTransactionSettingsLocal(normalizeTransactionSettings(b.transaction), targetStoreId);
+        }
+        if (b.shop_controls && typeof b.shop_controls === 'object') {
+          saveShopProtectionSettingsLocal(normalizeShopProtectionSettings(b.shop_controls), targetStoreId);
+        }
+        if (b.item && typeof b.item === 'object') {
+          saveItemSettingsLocal(normalizeItemSettings(b.item), targetStoreId);
+        }
+        if (typeof b.general?.language === 'string' && b.general.language.trim()) {
+          const normLang = normalizeLanguageCode(b.general.language);
+          saveStoreLanguageLocal(normLang, targetStoreId);
+          setActiveLanguage(normLang);
+        }
+        if (typeof b.general?.currency === 'string' && b.general.currency.trim()) {
+          const normCurr = normalizeCurrencyCode(b.general.currency);
+          saveStoreCurrencyLocal(normCurr, targetStoreId);
+          setActiveCurrency(normCurr);
+        }
+        if (Array.isArray(b.general?.expenseCategories) && b.general.expenseCategories.length > 0) {
+          const normExpCats = normalizeExpenseCategories(b.general.expenseCategories);
+          saveExpenseCategoriesLocal(normExpCats, targetStoreId);
+          setStoreExpenseCategories(normExpCats);
+        }
+      }
+      if (hydrated.storeProfile) {
+        const prof = hydrated.storeProfile;
+        const hydratedSettings = loadUnifiedStoreSettings(prof.id, prof);
+        const resolvedFeatures = hydratedSettings.features || prof.features || loadShopFeatures(prof.id);
+        const cleanName = hydratedSettings.storeName || prof.storeName || 'Rofani POS';
+        const mergedProfile: StoreSubscriptionProfile = {
+          ...prof,
+          storeName: cleanName,
+          phone: hydratedSettings.phone || prof.phone || '',
+          ...(resolvedFeatures ? { features: resolvedFeatures } : {}),
+          storeSettings: { ...hydratedSettings, storeName: cleanName },
+        };
+        setStoreProfile(mergedProfile);
+        safeSetJSON('rofani_pos_store_profile', mergedProfile);
+        saveUnifiedStoreSettingsLocal(prof.id, { ...hydratedSettings, storeName: cleanName });
+        if (resolvedFeatures) {
+          syncShopFeaturesToModuleSettings(resolvedFeatures, prof.id);
+        }
+        if (prof.settings?.language) {
+          const normLang = normalizeLanguageCode(prof.settings.language);
+          saveStoreLanguageLocal(normLang, prof.id);
+          setActiveLanguage(normLang);
+        }
+        if (prof.settings?.currency) {
+          const normCurr = normalizeCurrencyCode(prof.settings.currency);
+          saveStoreCurrencyLocal(normCurr, prof.id);
+          setActiveCurrency(normCurr);
+        }
+        setStores((prev) =>
+          prev.length === 0
+            ? [
+                {
+                  id: 'store-main',
+                  name: cleanName,
+                  code: 'MAIN-01',
+                  city: prof.locationPin?.city || prof.branchCity || '',
+                  address: prof.locationPin?.address || prof.branchAddress || '',
+                  country: prof.locationPin?.country || 'Kenya',
+                  phone: mergedProfile.phone || '',
+                  isMainBranch: true,
+                  active: true,
+                },
+              ]
+            : prev.map((s, idx) =>
+                idx === 0 || s.id === 'store-main'
+                  ? { ...s, name: cleanName, phone: mergedProfile.phone || s.phone }
+                  : s
+              )
+        );
+      }
+      if (hydrated.products.length > 0) {
+        const deletedIds = getDeletedProductIds();
+        const pendingMap = getPendingProductMap();
+        const merged = mergeProductListsByTimestamp(
+          productsRef.current,
+          hydrated.products,
+          deletedIds,
+          pendingMap
+        );
+        if (haveProductListsChanged(productsRef.current, merged)) {
+          productsRef.current = merged;
+          setProducts(merged);
+          safeSetJSON('retail_pos_products', merged);
+        }
+      }
+      if (hydrated.offers.length > 0) {
+        setOffers(hydrated.offers);
+        safeSetJSON('retail_pos_offers', hydrated.offers);
+      }
+    },
+    []
+  );
+
+  // One-shot catalog & store profile hydration for PIN-signed-in staff phones without Google auth
+  useEffect(() => {
+    const pinStoreId = staffPinSession?.storeId;
+    if (!pinStoreId || isClientDemoMode || isCloudAuthReady || isCloudQuotaExceeded || !isIdbProductsHydrated) {
+      return;
+    }
+    const needsProfile = !storeProfile || storeProfile.id !== pinStoreId;
+    const needsCatalog =
+      productsRef.current.length === 0 && !hasLocalCacheMarker(pinStoreId, 'products');
+    if (!needsProfile && !needsCatalog) {
+      return;
+    }
+    if (hasFetchedThisSession(pinStoreId, 'products') && !needsProfile) {
+      return;
+    }
+
+    let cancelled = false;
+    hydrateStoreCatalogForPinSession(pinStoreId)
+      .then((hydrated) => {
+        if (!cancelled) {
+          applyPinHydratedData(pinStoreId, hydrated);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    staffPinSession?.storeId,
+    isClientDemoMode,
+    isCloudAuthReady,
+    isCloudQuotaExceeded,
+    isIdbProductsHydrated,
+    storeProfile?.id,
+    applyPinHydratedData,
+  ]);
+
   const t = (key: string): string => translate(activeLanguage || DEFAULT_APP_LANGUAGE, key);
   const appDir = getLanguageConfig(activeLanguage || DEFAULT_APP_LANGUAGE).dir;
 
@@ -7223,27 +7385,75 @@ export default function App() {
       return { ok: false, error: 'Missing store invite ID. Please open the invite link shared by the shop owner.' };
     }
 
+    const cleanNameCheck = workerName.trim();
+    const cleanPinCheck = pin.trim();
+    if (!cleanNameCheck) {
+      return { ok: false, error: 'Please enter your Worker Name as registered by the shop owner.' };
+    }
+    if (!/^\d{4}$/.test(cleanPinCheck)) {
+      return { ok: false, error: 'Please enter your 4-digit numeric Staff PIN.' };
+    }
+
     let candidateUsers = readCachedLocalArray<User>('retail_pos_users', targetStoreId);
     if (candidateUsers.length === 0 && activeCloudStoreId === targetStoreId && allUsersRef.current.length > 0) {
       candidateUsers = allUsersRef.current;
     }
-    if (candidateUsers.length === 0 && isAuthorizedCloudUser(firebaseUser) && canAttemptCloudRead()) {
-      try {
-        candidateUsers = await fetchWorkersFromCloud(targetStoreId);
-      } catch {}
+
+    let verifiedUser: User | undefined;
+    let resolvedRoster: User[] = candidateUsers;
+
+    if (candidateUsers.length > 0) {
+      const localCheck = verifyWorkerPinInRoster({
+        users: candidateUsers,
+        workerName: cleanNameCheck,
+        pin: cleanPinCheck,
+        preferredWorkerId: pendingStaffInvite?.workerId,
+      });
+      if (localCheck.ok && localCheck.user) {
+        verifiedUser = localCheck.user;
+      } else if (typeof navigator === 'undefined' || navigator.onLine) {
+        // Local cache may be stale (e.g. newly added worker or updated PIN); refresh from Firestore
+        const cloudCheck = await verifyWorkerPinDirectlyFromCloud({
+          storeId: targetStoreId,
+          workerName: cleanNameCheck,
+          pin: cleanPinCheck,
+          preferredWorkerId: pendingStaffInvite?.workerId,
+        });
+        if (cloudCheck.ok && cloudCheck.user) {
+          verifiedUser = cloudCheck.user;
+          resolvedRoster = cloudCheck.roster;
+        } else if (cloudCheck.roster.length > 0) {
+          return { ok: false, error: cloudCheck.error || localCheck.error };
+        } else {
+          return { ok: false, error: localCheck.error || cloudCheck.error };
+        }
+      } else {
+        return { ok: false, error: localCheck.error };
+      }
+    } else {
+      const cloudCheck = await verifyWorkerPinDirectlyFromCloud({
+        storeId: targetStoreId,
+        workerName: cleanNameCheck,
+        pin: cleanPinCheck,
+        preferredWorkerId: pendingStaffInvite?.workerId,
+      });
+      if (!cloudCheck.ok || !cloudCheck.user) {
+        return { ok: false, error: cloudCheck.error };
+      }
+      verifiedUser = cloudCheck.user;
+      resolvedRoster = cloudCheck.roster;
     }
 
-    const result = verifyWorkerPinInRoster({
-      users: candidateUsers,
-      workerName,
-      pin,
-      preferredWorkerId: pendingStaffInvite?.workerId,
-    });
-    if (!result.ok || !result.user) {
-      return { ok: false, error: result.error };
+    if (!verifiedUser) {
+      return { ok: false, error: 'Could not verify Worker Name and 4-digit PIN.' };
     }
 
-    const sanitizedCashier = sanitizeWorkerAsCashierSessionUser(result.user);
+    // Persist the verified staff roster locally under targetStoreId BEFORE switching scope
+    if (resolvedRoster.length > 0) {
+      cacheTenantArrayLocally('retail_pos_users', targetStoreId, resolvedRoster, 'users');
+    }
+
+    const sanitizedCashier = sanitizeWorkerAsCashierSessionUser(verifiedUser);
     const nextPinSession: StaffPinSession = {
       storeId: targetStoreId,
       storeName: targetStoreName,
@@ -7264,10 +7474,28 @@ export default function App() {
 
     prevTenantScopeRef.current = targetStoreId;
     reloadAppStateForTenantScope(targetStoreId, false);
+    if (resolvedRoster.length > 0) {
+      allUsersRef.current = resolvedRoster;
+      setAllUsersState(resolvedRoster);
+      safeSetJSON('retail_pos_users', resolvedRoster);
+    }
     setCurrentUser(sanitizedCashier);
     safeSetJSON('retail_pos_active_user', sanitizedCashier);
     setIsTerminalLocked(false);
     setActiveTab('pos');
+
+    // Immediately hydrate store catalog, store profile & settings locally for offline use (bounded 2.5s await, then continues in background)
+    const hydrationPromise = hydrateStoreCatalogForPinSession(targetStoreId)
+      .then((hydrated) => {
+        applyPinHydratedData(targetStoreId, hydrated);
+        return true;
+      })
+      .catch(() => false);
+    await Promise.race([
+      hydrationPromise,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500)),
+    ]);
+
     return { ok: true };
   };
 
@@ -14322,11 +14550,14 @@ export default function App() {
     typeof window !== 'undefined' &&
     localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1';
   const hasCachedVerifiedSession =
-    hasCachedOwnerAccess || Boolean(cachedCloudSession?.uid) || Boolean(storeProfile);
+    hasCachedOwnerAccess ||
+    Boolean(cachedCloudSession?.uid) ||
+    Boolean(storeProfile) ||
+    Boolean(staffPinSession?.storeId);
 
-  // Instant Local-First Startup: if a cached verified session exists, open the POS immediately (<100ms)
-  // while Firebase Auth & Firestore connect quietly in the background (max 3s check for new users).
-  if (!isClientDemoMode && !isFirebaseAuthReady && !hasCachedVerifiedSession) {
+  // Instant Local-First Startup: if a cached verified session OR a staff invite link exists,
+  // render immediately (<100ms) while Firebase Auth & Firestore connect quietly in the background.
+  if (!isClientDemoMode && !isFirebaseAuthReady && !hasCachedVerifiedSession && !pendingStaffInvite) {
     return (
       <div className="min-h-screen bg-[#0f172a] text-slate-100 flex items-center justify-center p-6 font-sans">
         <div className="flex flex-col items-center gap-3">
@@ -14369,12 +14600,14 @@ export default function App() {
       <MerchantAuthScreen
         staffInvite={pendingStaffInvite}
         staffAuthError={staffAuthError}
+        externalError={authRedirectError}
         signedInUserEmail={
           isAuthorizedCloudUser(firebaseUser) ? firebaseUser?.email || null : null
         }
         isVerifyingStaffAccess={isVerifyingStaffAccess}
         onSignOutCloud={async () => {
           setStaffAuthError(null);
+          setAuthRedirectError(null);
           setVerifiedStaffStoreId(null);
           await signOutFromCloud();
         }}
@@ -14396,6 +14629,7 @@ export default function App() {
       <MerchantAuthScreen
         hasOfflineOwnerCache={hasCachedOwnerAccess}
         initialReferralCode={pendingReferralCode}
+        externalError={authRedirectError}
         onReferralCodeChange={updatePendingReferralCode}
         onStartClientDemo={handleStartClientDemo}
         onContinueOfflineOwner={() => {

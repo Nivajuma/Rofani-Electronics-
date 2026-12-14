@@ -24,7 +24,35 @@ import {
   signInWithGoogleRedirectForCloud,
   getFirebaseAuthConsoleUrl,
 } from '../../lib/firebase';
-import { PendingStaffInvite } from '../../utils/staffInvite';
+import { PendingStaffInvite, savePendingStaffInvite } from '../../utils/staffInvite';
+
+function detectMobileBrowser(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isMobileUa = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua);
+  const isIpadOs = navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1;
+  const isStandalonePwa =
+    Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches) ||
+    (navigator as any).standalone === true;
+  return isMobileUa || isIpadOs || isStandalonePwa;
+}
+
+function shouldPreferRedirectSignIn(): boolean {
+  if (typeof window === 'undefined') return false;
+  const isTopLevelWindow = (() => {
+    try {
+      return window.self === window.top;
+    } catch {
+      return false;
+    }
+  })();
+  return isTopLevelWindow && detectMobileBrowser();
+}
+
+function formatEnterStorePosLabel(storeName: string): string {
+  const trimmed = (storeName || '').trim() || 'Store Workspace';
+  return /\bpos$/i.test(trimmed) ? `Enter ${trimmed}` : `Enter ${trimmed} POS`;
+}
 
 interface MerchantAuthScreenProps {
   hasOfflineOwnerCache?: boolean;
@@ -34,6 +62,7 @@ interface MerchantAuthScreenProps {
   onReferralCodeChange?: (code: string) => void;
   staffInvite?: PendingStaffInvite | null;
   staffAuthError?: string | null;
+  externalError?: string | null;
   signedInUserEmail?: string | null;
   isVerifyingStaffAccess?: boolean;
   onSignOutCloud?: () => Promise<void> | void;
@@ -52,6 +81,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
   onReferralCodeChange,
   staffInvite = null,
   staffAuthError = null,
+  externalError = null,
   signedInUserEmail = null,
   isVerifyingStaffAccess = false,
   onSignOutCloud,
@@ -61,6 +91,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showRedirectFallback, setShowRedirectFallback] = useState(false);
+  const [preferRedirectOnMobile] = useState<boolean>(() => shouldPreferRedirectSignIn());
   const [referralInput, setReferralInput] = useState<string>(initialReferralCode);
   const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{
     hostname: string;
@@ -80,6 +111,16 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
     }
   }, [initialReferralCode]);
 
+  useEffect(() => {
+    const handlePageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) {
+        setIsLoading(false);
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
+
   const handleReferralChange = (val: string) => {
     const cleaned = val.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 32);
     setReferralInput(cleaned);
@@ -88,57 +129,74 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    if (isLoading) return;
-    setIsLoading(true);
-    setErrorMsg(null);
-    setUnauthorizedDomainInfo(null);
-    if (!staffInvite && onReferralCodeChange) {
-      onReferralCodeChange(referralInput.trim());
+  const applyAuthErrorState = (err: any, fallbackMessage: string) => {
+    if (
+      err?.isUnauthorizedDomain ||
+      err?.code === 'auth/unauthorized-domain' ||
+      err?.message?.includes('unauthorized-domain')
+    ) {
+      setUnauthorizedDomainInfo({
+        hostname:
+          err?.hostname ||
+          (typeof window !== 'undefined' ? window.location.hostname : 'vercel.app'),
+        consoleUrl: err?.consoleUrl || getFirebaseAuthConsoleUrl(),
+      });
     }
-    try {
-      await signInWithGoogleForCloud();
-    } catch (err: any) {
-      if (
-        err?.isUnauthorizedDomain ||
-        err?.code === 'auth/unauthorized-domain' ||
-        err?.message?.includes('unauthorized-domain')
-      ) {
-        setUnauthorizedDomainInfo({
-          hostname:
-            err?.hostname ||
-            (typeof window !== 'undefined' ? window.location.hostname : 'vercel.app'),
-          consoleUrl: err?.consoleUrl || getFirebaseAuthConsoleUrl(),
-        });
-      }
-      if (
-        err?.isPopupBlocked ||
-        err?.code === 'auth/popup-blocked' ||
-        err?.code === 'auth/cancelled-popup-request' ||
-        err?.code === 'auth/popup-closed-by-user'
-      ) {
-        setShowRedirectFallback(true);
-      }
-      setErrorMsg(
-        err?.message || 'Sign-in did not complete. Please allow popups or try Redirect Sign-In.'
-      );
-      setIsLoading(false);
+    if (
+      err?.isPopupBlocked ||
+      err?.code === 'auth/popup-blocked' ||
+      err?.code === 'auth/cancelled-popup-request' ||
+      err?.code === 'auth/popup-closed-by-user'
+    ) {
+      setShowRedirectFallback(true);
     }
+    setErrorMsg(err?.message || fallbackMessage);
+    setIsLoading(false);
   };
 
   const handleRedirectSignIn = async () => {
     if (isLoading) return;
     setIsLoading(true);
     setErrorMsg(null);
-    if (!staffInvite && onReferralCodeChange) {
+    setUnauthorizedDomainInfo(null);
+    if (staffInvite) {
+      savePendingStaffInvite(staffInvite);
+    } else if (onReferralCodeChange) {
       onReferralCodeChange(referralInput.trim());
     }
     try {
       await signInWithGoogleRedirectForCloud();
     } catch (err: any) {
-      setIsLoading(false);
-      setErrorMsg(err?.message || 'Could not start Google redirect sign-in.');
+      applyAuthErrorState(err, 'Could not start Google redirect sign-in.');
     }
+  };
+
+  const handlePopupSignIn = async () => {
+    if (isLoading) return;
+    setIsLoading(true);
+    setErrorMsg(null);
+    setUnauthorizedDomainInfo(null);
+    if (staffInvite) {
+      savePendingStaffInvite(staffInvite);
+    } else if (onReferralCodeChange) {
+      onReferralCodeChange(referralInput.trim());
+    }
+    try {
+      await signInWithGoogleForCloud();
+    } catch (err: any) {
+      applyAuthErrorState(
+        err,
+        'Sign-in did not complete. Please allow popups or try Redirect Sign-In.'
+      );
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (preferRedirectOnMobile) {
+      await handleRedirectSignIn();
+      return;
+    }
+    await handlePopupSignIn();
   };
 
   const handleSwitchGoogleAccount = async () => {
@@ -175,7 +233,8 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
 
   if (staffInvite) {
     const cleanStoreName = staffInvite.storeName || 'Store Workspace';
-    const combinedStaffError = staffAuthError || errorMsg;
+    const combinedStaffError = staffAuthError || errorMsg || externalError;
+    const enterStoreButtonLabel = formatEnterStorePosLabel(cleanStoreName);
 
     return (
       <div className="min-h-screen bg-slate-900 text-slate-100 flex items-center justify-center p-4 sm:p-6 font-sans">
@@ -313,7 +372,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
                   className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>{isPinSubmitting ? 'Verifying Staff PIN...' : `Enter ${cleanStoreName} POS`}</span>
+                  <span>{isPinSubmitting ? 'Verifying Staff PIN...' : enterStoreButtonLabel}</span>
                 </button>
               </form>
             )}
@@ -364,11 +423,13 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
               {(showRedirectFallback || combinedStaffError) && !signedInUserEmail && (
                 <button
                   type="button"
-                  onClick={handleRedirectSignIn}
+                  onClick={preferRedirectOnMobile ? handlePopupSignIn : handleRedirectSignIn}
                   disabled={isLoading || isVerifyingStaffAccess}
                   className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-950 border border-slate-700 text-slate-200 font-semibold text-xs transition cursor-pointer"
                 >
-                  Popup blocked? Sign in via Redirect
+                  {preferRedirectOnMobile
+                    ? 'Redirect issue? Try Popup Sign-In'
+                    : 'Popup blocked? Sign in via Redirect'}
                 </button>
               )}
             </div>
@@ -505,11 +566,11 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
             />
           </div>
 
-          {errorMsg && (
+          {(errorMsg || externalError) && (
             <div className="bg-rose-950/60 border border-rose-500/40 rounded-xl p-3 text-xs text-rose-200 space-y-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                <span className="leading-relaxed">{errorMsg}</span>
+                <span className="leading-relaxed">{errorMsg || externalError}</span>
               </div>
               {unauthorizedDomainInfo && (
                 <a
@@ -540,14 +601,16 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
               <span>{isLoading ? 'Connecting Account...' : 'Continue with Google'}</span>
             </button>
 
-            {(showRedirectFallback || errorMsg) && (
+            {(showRedirectFallback || errorMsg || externalError) && (
               <button
                 type="button"
-                onClick={handleRedirectSignIn}
+                onClick={preferRedirectOnMobile ? handlePopupSignIn : handleRedirectSignIn}
                 disabled={isLoading}
                 className="w-full py-2.5 px-4 rounded-xl bg-[#0f172a] hover:bg-slate-900 border border-slate-700 text-slate-200 font-semibold text-xs transition cursor-pointer"
               >
-                Popup blocked? Sign in via Redirect
+                {preferRedirectOnMobile
+                  ? 'Redirect issue? Try Popup Sign-In'
+                  : 'Popup blocked? Sign in via Redirect'}
               </button>
             )}
 

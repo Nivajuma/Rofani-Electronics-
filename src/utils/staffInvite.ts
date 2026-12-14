@@ -318,7 +318,7 @@ export function verifyWorkerPinInRoster(params: {
     return {
       ok: false,
       error:
-        'No synced staff roster was found on this device yet. Sign in once with your authorized Google email above to connect to this shop.',
+        'No active staff roster was found for this shop yet. Ask the shop owner to add your Worker Name and 4-digit PIN under Workers & Loans, or sign in with your authorized Google email above.',
     };
   }
 

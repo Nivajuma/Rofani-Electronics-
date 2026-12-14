@@ -43,8 +43,10 @@ import {
   getMappedStoreIdForUid,
   setMappedStoreIdForUid,
   setActiveTenantStoreId,
+  markScopedStorageReady,
 } from '../utils/tenantScope';
 import { safeSetRawItem } from '../utils/safeStorage';
+import { saveToIDB } from '../utils/idbStorage';
 import { getIsOnline } from '../utils/offlineSync';
 import { TRANSACTION_SETTINGS_DEFAULT } from '../utils/transactionSettings';
 import {
@@ -63,7 +65,7 @@ import {
   normalizeUsersList,
   normalizeStoreProfileRecord,
 } from '../utils/recordNormalizers';
-import { normalizeWorkerEmailKey } from '../utils/staffInvite';
+import { normalizeWorkerEmailKey, verifyWorkerPinInRoster } from '../utils/staffInvite';
 import {
   Product,
   Transaction,
@@ -592,6 +594,13 @@ export function canAttemptCloudRead(options?: { bypassQuotaLock?: boolean }): bo
   return true;
 }
 
+export function canAttemptUnauthenticatedCloudRead(options?: { bypassQuotaLock?: boolean }): boolean {
+  if (!getIsOnline()) return false;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+  if (!options?.bypassQuotaLock && getIsQuotaExceeded()) return false;
+  return true;
+}
+
 // ---------------- SESSION-GATED ONE-SHOT READ HUB (ZERO CONTINUOUS ONSNAPSHOT LISTENERS) ----------------
 interface SharedListenerEntry<T = any> {
   unsubscribeFirestore: () => void;
@@ -1072,7 +1081,7 @@ function decodeFirestoreRestValue(val: any): any {
 async function fetchCollectionViaRest<T extends { id: string }>(
   collectionPath: string,
   operationLabel: string,
-  options?: { limitCount?: number; orderByField?: string }
+  options?: { limitCount?: number; orderByField?: string; allowUnauthenticated?: boolean; timeoutMs?: number }
 ): Promise<T[]> {
   if (!firebaseConfig.projectId || !firebaseConfig.apiKey) {
     throw new Error('Firebase project configuration is missing.');
@@ -1081,23 +1090,25 @@ async function fetchCollectionViaRest<T extends { id: string }>(
   const dbId = firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID;
   const endpointDbId = encodeURIComponent(dbId);
   const headers: Record<string, string> = {};
-  if (!auth.currentUser) {
+  if (auth.currentUser) {
+    let token = '';
+    try {
+      token = await auth.currentUser.getIdToken();
+    } catch {
+      try {
+        token = await auth.currentUser.getIdToken(true);
+      } catch {
+        token = '';
+      }
+    }
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    } else if (!options?.allowUnauthenticated) {
+      throw new Error('Firebase Auth ID token unavailable for Cloud REST read.');
+    }
+  } else if (!options?.allowUnauthenticated) {
     throw new Error('Firebase Auth session not active for Cloud REST read.');
   }
-  let token = '';
-  try {
-    token = await auth.currentUser.getIdToken();
-  } catch {
-    try {
-      token = await auth.currentUser.getIdToken(true);
-    } catch {
-      token = '';
-    }
-  }
-  if (!token) {
-    throw new Error('Firebase Auth ID token unavailable for Cloud REST read.');
-  }
-  headers['Authorization'] = `Bearer ${token}`;
 
   const loaded: T[] = [];
   let pageToken: string | undefined = undefined;
@@ -1119,7 +1130,8 @@ async function fetchCollectionViaRest<T extends { id: string }>(
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), DEFAULT_FIRESTORE_READ_TIMEOUT_MS);
+    const timeoutDuration = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_FIRESTORE_READ_TIMEOUT_MS;
+    const timer = setTimeout(() => controller.abort(), timeoutDuration);
 
     try {
       const res = await fetch(url.toString(), {
@@ -1178,9 +1190,18 @@ async function fetchCollectionViaRest<T extends { id: string }>(
 async function fetchCollectionWithFallback<T extends { id: string }>(
   collectionPath: string,
   operationLabel: string,
-  queryOptions?: { limitCount?: number; orderByField?: string; bypassQuotaLock?: boolean }
+  queryOptions?: {
+    limitCount?: number;
+    orderByField?: string;
+    bypassQuotaLock?: boolean;
+    allowUnauthenticated?: boolean;
+    timeoutMs?: number;
+  }
 ): Promise<T[]> {
-  if (!canAttemptCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock })) {
+  const canRead = queryOptions?.allowUnauthenticated
+    ? canAttemptUnauthenticatedCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock })
+    : canAttemptCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock });
+  if (!canRead) {
     throw new Error(
       getIsQuotaExceeded()
         ? 'Cloud Firestore quota reached; serving from local cache.'
@@ -1206,7 +1227,8 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
       targetQuery = query(colRef, limit(queryOptions.limitCount));
     }
 
-    const snap = await withFirestoreTimeout(getDocs(targetQuery), operationLabel, 10000);
+    const sdkTimeout = queryOptions?.timeoutMs && queryOptions.timeoutMs > 0 ? queryOptions.timeoutMs : 10000;
+    const snap = await withFirestoreTimeout(getDocs(targetQuery), operationLabel, sdkTimeout);
     const loaded: T[] = [];
     snap.forEach((d) => {
       loaded.push({ id: d.id, ...d.data() } as T);
@@ -1225,15 +1247,21 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
         const restLoaded = await fetchCollectionViaRest<T>(collectionPath, operationLabel, {
           limitCount: queryOptions?.limitCount,
           orderByField: queryOptions?.orderByField,
+          allowUnauthenticated: queryOptions?.allowUnauthenticated,
+          timeoutMs: queryOptions?.timeoutMs,
         });
         markFirestoreConnectionVerified();
         return restLoaded;
       } catch (restError) {
-        handleFirestoreError(restError, OperationType.LIST, collectionPath);
+        if (!queryOptions?.allowUnauthenticated) {
+          handleFirestoreError(restError, OperationType.LIST, collectionPath);
+        }
         throw restError;
       }
     }
-    handleFirestoreError(error, OperationType.LIST, collectionPath);
+    if (!queryOptions?.allowUnauthenticated) {
+      handleFirestoreError(error, OperationType.LIST, collectionPath);
+    }
     throw error;
   }
 }
@@ -3202,14 +3230,324 @@ export async function fetchWorkersFromCloud(storeId: string): Promise<User[]> {
   }
   try {
     const snap = await withFirestoreTimeout(
-      getDocs(getScopedCollectionRef('workers', sid)),
-      'fetching store worker roster'
+      getDocs(query(getScopedCollectionRef('workers', sid), limit(100))),
+      'fetching store worker roster',
+      6000
     );
     const items = snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as User));
     return normalizeUsersList(items);
   } catch {
-    return fetchUsersFromCloud(sid, { forceRefresh: true }).catch(() => []);
+    return fetchUsersFromCloud(sid, { forceRefresh: true, limitCount: 100 }).catch(() => []);
   }
+}
+
+export function cacheTenantArrayLocally<T extends { id?: string }>(
+  baseKey: string,
+  storeId: string,
+  items: T[],
+  channelName?: string
+): void {
+  const sid = (storeId || '').trim();
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) return;
+  const resolvedKey = resolveTenantStorageKey(baseKey, sid);
+  const cleanItems = Array.isArray(items) ? items : [];
+  try {
+    saveToIDB(resolvedKey, cleanItems);
+  } catch {}
+  try {
+    let forLocalStorage: any[] = cleanItems;
+    if (baseKey === 'retail_pos_products') {
+      forLocalStorage = cleanItems.map((p: any) =>
+        p && typeof p === 'object' && typeof p.imageUrl === 'string' && (p.imageUrl.startsWith('data:') || p.imageUrl.length > 200)
+          ? { ...p, imageUrl: '' }
+          : p
+      );
+    }
+    const serialized = JSON.stringify(forLocalStorage);
+    if (serialized.length <= 50000 || baseKey === 'retail_pos_users') {
+      safeSetRawItem(resolvedKey, serialized);
+    }
+    markScopedStorageReady(sid);
+  } catch {}
+  if (channelName) {
+    setMemoryCachedCollection(sid, channelName, cleanItems);
+    markFetchedThisSession(sid, channelName);
+    markLocalCachePresent(sid, channelName);
+    markCollectionSynced(sid, channelName);
+  }
+}
+
+async function fetchStoreProfileDocumentDirect(
+  storeId: string,
+  timeoutMs: number = 5000
+): Promise<StoreSubscriptionProfile | null> {
+  const sid = (storeId || '').trim();
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) return null;
+  if (!canAttemptUnauthenticatedCloudRead()) {
+    return readLocalCachedStoreProfile(sid);
+  }
+
+  const normalizeRawStore = (docId: string, raw: any): StoreSubscriptionProfile => {
+    const resolvedBusinessType = raw?.businessType || raw?.profile?.businessType;
+    const resolvedBusinessTypes = Array.isArray(raw?.businessTypes)
+      ? raw.businessTypes
+      : Array.isArray(raw?.storeSettings?.businessTypes)
+      ? raw.storeSettings.businessTypes
+      : undefined;
+    const resolvedCustomBusinessLines = Array.isArray(raw?.customBusinessLines)
+      ? raw.customBusinessLines
+      : Array.isArray(raw?.storeSettings?.customBusinessLines)
+      ? raw.storeSettings.customBusinessLines
+      : undefined;
+    return normalizeStoreProfileRecord({
+      id: docId,
+      ...raw,
+      ...(resolvedBusinessType ? { businessType: resolvedBusinessType } : {}),
+      ...(resolvedBusinessTypes ? { businessTypes: resolvedBusinessTypes } : {}),
+      ...(resolvedCustomBusinessLines
+        ? { customBusinessLines: resolvedCustomBusinessLines }
+        : {}),
+    });
+  };
+
+  try {
+    const snap = await withFirestoreTimeout(
+      getDoc(doc(db, 'stores', sid)),
+      `fetching invited store profile ${sid}`,
+      timeoutMs
+    );
+    if (!snap.exists()) return null;
+    const profile = normalizeRawStore(snap.id, snap.data() as any);
+    writeLocalCachedStoreProfile(sid, profile);
+    storeProfileMemoryCache.set(sid, { profile, fetchedAt: Date.now() });
+    markFetchedThisSession(sid, 'store_profile');
+    markLocalCachePresent(sid, 'store_profile');
+    markCollectionSynced(sid, 'store_profile');
+    return profile;
+  } catch (err) {
+    if (!isQuotaExceededError(err) && isTransportStallError(err) && firebaseConfig.projectId && firebaseConfig.apiKey) {
+      try {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || MANAGED_FIRESTORE_DATABASE_ID);
+        const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          firebaseConfig.projectId
+        )}/databases/${dbId}/documents/stores/${encodeURIComponent(sid)}?key=${encodeURIComponent(
+          firebaseConfig.apiKey
+        )}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const res = await fetch(endpoint, { method: 'GET', signal: controller.signal });
+          if (res.ok) {
+            const d = await res.json();
+            const decoded: Record<string, any> = {};
+            if (d?.fields && typeof d.fields === 'object') {
+              for (const [k, v] of Object.entries(d.fields)) {
+                decoded[k] = decodeFirestoreRestValue(v);
+              }
+            }
+            const profile = normalizeRawStore(sid, decoded);
+            writeLocalCachedStoreProfile(sid, profile);
+            storeProfileMemoryCache.set(sid, { profile, fetchedAt: Date.now() });
+            markFetchedThisSession(sid, 'store_profile');
+            markLocalCachePresent(sid, 'store_profile');
+            markCollectionSynced(sid, 'store_profile');
+            return profile;
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {}
+    }
+    return readLocalCachedStoreProfile(sid);
+  }
+}
+
+export interface DirectCloudPinVerificationResult {
+  ok: boolean;
+  user?: User;
+  roster: User[];
+  error?: string;
+  errorCode?: 'offline' | 'quota' | 'empty_roster' | 'not_found' | 'wrong_pin' | 'network';
+}
+
+export async function verifyWorkerPinDirectlyFromCloud(params: {
+  storeId: string;
+  workerName: string;
+  pin: string;
+  preferredWorkerId?: string;
+  timeoutMs?: number;
+}): Promise<DirectCloudPinVerificationResult> {
+  const sid = (params.storeId || '').trim();
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) {
+    return {
+      ok: false,
+      roster: [],
+      errorCode: 'empty_roster',
+      error: 'Missing valid store invite ID. Please open the invite link shared by the shop owner.',
+    };
+  }
+  if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return {
+      ok: false,
+      roster: [],
+      errorCode: 'offline',
+      error:
+        'You appear offline and no staff roster is cached on this device yet. Connect to mobile data or Wi-Fi and try again.',
+    };
+  }
+  if (getIsQuotaExceeded()) {
+    return {
+      ok: false,
+      roster: [],
+      errorCode: 'quota',
+      error: 'Cloud read limit reached temporarily. Please sign in with your authorized Google email or try again later.',
+    };
+  }
+
+  const readTimeout = params.timeoutMs && params.timeoutMs > 0 ? params.timeoutMs : 6000;
+  let workersFetchFailed = false;
+  let usersFetchFailed = false;
+
+  const workersList = await fetchCollectionWithFallback<User>(
+    `stores/${sid}/workers`,
+    'verifying staff PIN against store worker roster',
+    { limitCount: 100, allowUnauthenticated: true, timeoutMs: readTimeout }
+  ).catch(() => {
+    workersFetchFailed = true;
+    return [] as User[];
+  });
+
+  let mergedRaw = workersList;
+  if (mergedRaw.length === 0) {
+    const usersFallback = await fetchCollectionWithFallback<User>(
+      `stores/${sid}/users`,
+      'verifying staff PIN against store user directory',
+      { limitCount: 100, allowUnauthenticated: true, timeoutMs: readTimeout }
+    ).catch(() => {
+      usersFetchFailed = true;
+      return [] as User[];
+    });
+    mergedRaw = usersFallback;
+  }
+
+  const roster = normalizeUsersList(mergedRaw);
+  if (roster.length === 0) {
+    if (workersFetchFailed && usersFetchFailed) {
+      return {
+        ok: false,
+        roster: [],
+        errorCode: 'network',
+        error:
+          'Could not reach the shop staff directory right now. Please check your internet connection or try again in a moment.',
+      };
+    }
+    return {
+      ok: false,
+      roster: [],
+      errorCode: 'empty_roster',
+      error:
+        'No active staff members with a PIN were found for this shop yet. Ask the shop owner to add your Worker Name and 4-digit PIN under Workers & Loans.',
+    };
+  }
+
+  const pinCheck = verifyWorkerPinInRoster({
+    users: roster,
+    workerName: params.workerName,
+    pin: params.pin,
+    preferredWorkerId: params.preferredWorkerId,
+  });
+
+  if (!pinCheck.ok || !pinCheck.user) {
+    return {
+      ok: false,
+      roster,
+      error: pinCheck.error,
+      errorCode: pinCheck.error?.toLowerCase().includes('not found') ? 'not_found' : 'wrong_pin',
+    };
+  }
+
+  cacheTenantArrayLocally('retail_pos_users', sid, roster, 'users');
+  return {
+    ok: true,
+    user: pinCheck.user,
+    roster,
+  };
+}
+
+export async function hydrateStoreCatalogForPinSession(
+  storeId: string,
+  options?: { timeoutMs?: number }
+): Promise<{
+  storeProfile: StoreSubscriptionProfile | null;
+  products: Product[];
+  offers: OfferDeal[];
+  bundle: StoreSettingsBundle | null;
+}> {
+  const sid = (storeId || '').trim();
+  const timeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 6000;
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) {
+    return { storeProfile: null, products: [], offers: [], bundle: null };
+  }
+  if (!canAttemptUnauthenticatedCloudRead()) {
+    return {
+      storeProfile: readLocalCachedStoreProfile(sid),
+      products: normalizeProductsList(readCachedLocalArray<Product>('retail_pos_products', sid)),
+      offers: readCachedLocalArray<OfferDeal>('retail_pos_offers', sid),
+      bundle: readCachedSettingsBundle(sid),
+    };
+  }
+
+  const [storeProfile, rawProducts, rawSettingsDocs, rawOffers] = await Promise.all([
+    fetchStoreProfileDocumentDirect(sid, timeoutMs).catch(() => readLocalCachedStoreProfile(sid)),
+    fetchCollectionWithFallback<Product>(
+      `stores/${sid}/products`,
+      'caching store product catalog for staff terminal',
+      { limitCount: 2000, allowUnauthenticated: true, timeoutMs }
+    ).catch(() => [] as Product[]),
+    fetchCollectionWithFallback<any>(
+      `stores/${sid}/settings`,
+      'caching store settings for staff terminal',
+      { limitCount: 20, allowUnauthenticated: true, timeoutMs }
+    ).catch(() => [] as any[]),
+    fetchCollectionWithFallback<OfferDeal>(
+      `stores/${sid}/offers`,
+      'caching store offers for staff terminal',
+      { limitCount: 200, allowUnauthenticated: true, timeoutMs }
+    ).catch(() => [] as OfferDeal[]),
+  ]);
+
+  const products = normalizeProductsList(rawProducts);
+  if (products.length > 0) {
+    cacheTenantArrayLocally('retail_pos_products', sid, products, 'products');
+  }
+
+  const offers = Array.isArray(rawOffers) ? rawOffers : [];
+  if (offers.length > 0) {
+    cacheTenantArrayLocally('retail_pos_offers', sid, offers, 'offers');
+  }
+
+  let bundle: StoreSettingsBundle | null = readCachedSettingsBundle(sid);
+  if (Array.isArray(rawSettingsDocs) && rawSettingsDocs.length > 0) {
+    const nextBundle: StoreSettingsBundle = { ...(bundle || {}) };
+    rawSettingsDocs.forEach((d: any) => {
+      if (d?.id === 'transaction') nextBundle.transaction = d;
+      if (d?.id === 'shop_controls') nextBundle.shop_controls = d;
+      if (d?.id === 'item') nextBundle.item = d;
+      if (d?.id === 'general') nextBundle.general = d;
+    });
+    saveCachedSettingsBundle(sid, nextBundle);
+    markFetchedThisSession(sid, 'settings_bundle');
+    markLocalCachePresent(sid, 'settings_bundle');
+    markCollectionSynced(sid, 'settings_bundle');
+    bundle = nextBundle;
+  }
+
+  return {
+    storeProfile,
+    products,
+    offers,
+    bundle,
+  };
 }
 
 export interface WorkerEmailVerificationResult {

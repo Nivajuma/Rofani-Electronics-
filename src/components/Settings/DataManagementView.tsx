@@ -266,7 +266,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onChangeDeviceFormat,
   requirePinOnStartup = true,
   onToggleRequirePinOnStartup,
-  masterPin = '1234',
+  masterPin = '',
   onUpdateMasterPin,
   onLockNow,
   onOpenAuditLogs,
@@ -863,7 +863,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   const verifyOwnerOrSuperAdminPin = (enteredPin: string): boolean => {
     const clean = enteredPin.trim();
     if (!clean) return false;
-    if (clean === (masterPin || '1234').trim()) return true;
+    const activeMaster = (masterPin || '').trim();
+    if (activeMaster && clean === activeMaster) return true;
     return (allUsers || []).some(
       (u) =>
         u.status !== 'inactive' &&
@@ -1158,7 +1159,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       return;
     }
 
-    const isMasterValid = enteredPin === (masterPin || '1234');
+    const activeMaster = (masterPin || '').trim();
+    const isMasterValid = Boolean(activeMaster) && enteredPin === activeMaster;
     const isAdminWorkerPinValid = (allUsers || []).some(
       (u) =>
         u.status !== 'inactive' &&

@@ -50,6 +50,7 @@ interface PinLoginModalProps {
   onResetAdminPin?: (newPin: string, targetUserId: string) => Promise<void> | void;
   onResetMasterPin?: (newMasterPin: string) => Promise<void> | void;
   biometricUnlockEnabled?: boolean;
+  authenticatedOwnerEmail?: string;
 }
 
 export const PinLoginModal: React.FC<PinLoginModalProps> = ({
@@ -60,13 +61,14 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
   isOpen,
   onClose,
   isMandatory = false,
-  masterPin = '1234',
+  masterPin = '',
   storeName = 'Rofani POS',
   recoveryEmail = 'NivaJuma@gmail.com',
   emergencyKey = 'ROFANI-RESET-2026',
   onResetAdminPin,
   onResetMasterPin,
   biometricUnlockEnabled = true,
+  authenticatedOwnerEmail = '',
 }) => {
   // Always require the employee to select their own account on mandatory startup/terminal lock
   const [selectedUser, setSelectedUser] = useState<User | null>(
@@ -183,17 +185,21 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
       const nextPin = pinInput + num;
       setPinInput(nextPin);
       setErrorMsg('');
+      const cleanMaster = (masterPin || '').trim();
 
       if (loginMode === 'master') {
-        if (nextPin.length === masterPin.length || nextPin === masterPin) {
+        if (!cleanMaster) {
+          setErrorMsg('No Store Master PIN is configured yet. Sign in with the owner Google account or set a Master PIN in Store Settings.');
+          return;
+        }
+        if (nextPin.length === cleanMaster.length || nextPin === cleanMaster) {
           verifyMasterPin(nextPin);
         }
       } else {
-        const targetPin = selectedUser ? selectedUser.pin : '';
+        const targetPin = (selectedUser?.pin || '').trim();
         const isMatch =
-          nextPin === targetPin ||
-          nextPin === masterPin ||
-          (hasRole(selectedUser, 'Admin') && nextPin === masterPin);
+          (Boolean(targetPin) && nextPin === targetPin) ||
+          (Boolean(cleanMaster) && nextPin === cleanMaster);
 
         if (isMatch || (targetPin && nextPin.length === targetPin.length)) {
           verifyPin(nextPin, selectedUser);
@@ -212,26 +218,44 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
     setErrorMsg('');
   };
 
+  const resolveAdminLoginUser = (): User => {
+    let adminUser =
+      users.find((u) => hasRole(u, 'Admin')) ||
+      users.find((u) => u.id === 'usr-1') ||
+      users.find((u) => u.email?.toLowerCase().includes('admin')) ||
+      users[0] || {
+        id: 'usr-owner',
+        name: authenticatedOwnerEmail || 'Store Owner',
+        role: 'Admin' as Role,
+        roles: ['Admin' as Role],
+        email: authenticatedOwnerEmail || '',
+        pin: '',
+        status: 'active' as const,
+      };
+
+    if (!hasRole(adminUser, 'Admin')) {
+      adminUser = {
+        ...adminUser,
+        role: 'Admin',
+        roles: Array.from(new Set([...(adminUser.roles || []), 'Admin' as Role])),
+        permissions: { ...DEFAULT_ROLE_WORKER_PERMISSIONS['Admin'] },
+      };
+    }
+    return adminUser;
+  };
+
   const verifyMasterPin = (pinToTest: string) => {
-    if (pinToTest === masterPin) {
+    const cleanPin = pinToTest.trim();
+    const cleanMaster = (masterPin || '').trim();
+    if (!cleanMaster) {
+      setErrorMsg('No Store Master PIN is set yet. Use the verified owner Google unlock or set a Master PIN in Store Settings.');
+      setPinInput('');
+      return;
+    }
+    if (cleanPin === cleanMaster) {
       setErrorMsg('');
       setPinInput('');
-      let adminUser =
-        users.find((u) => hasRole(u, 'Admin')) ||
-        users.find((u) => u.id === 'usr-1') ||
-        users.find((u) => u.email?.toLowerCase().includes('admin')) ||
-        users[0];
-
-      // Ensure admin privileges are guaranteed
-      if (!hasRole(adminUser, 'Admin')) {
-        adminUser = {
-          ...adminUser,
-          role: 'Admin',
-          roles: Array.from(new Set([...(adminUser.roles || []), 'Admin' as Role])),
-          permissions: { ...DEFAULT_ROLE_WORKER_PERMISSIONS['Admin'] },
-        };
-      }
-      onLoginSuccess(adminUser);
+      onLoginSuccess(resolveAdminLoginUser());
     } else {
       setErrorMsg('Incorrect Store Master PIN / Password. Please try again or tap "Forgot PIN?"');
       setPinInput('');
@@ -244,10 +268,17 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
       return;
     }
 
+    const cleanPin = pinToTest.trim();
+    const targetPin = (userToTest.pin || '').trim();
+    const cleanMaster = (masterPin || '').trim();
+    const isStaleDefaultAdminPin =
+      targetPin === '1234' &&
+      (hasRole(userToTest, 'Admin') || userToTest.id === 'usr-owner' || userToTest.id === 'usr-1') &&
+      cleanMaster !== '1234';
+
     const isMatch =
-      pinToTest === userToTest.pin ||
-      pinToTest === masterPin ||
-      (hasRole(userToTest, 'Admin') && pinToTest === masterPin);
+      (Boolean(targetPin) && !isStaleDefaultAdminPin && cleanPin === targetPin) ||
+      (Boolean(cleanMaster) && cleanPin === cleanMaster);
 
     if (isMatch) {
       setErrorMsg('');
@@ -746,14 +777,27 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                   </div>
 
                   {loginMode === 'master' ? (
-                    <div className="bg-purple-950/30 border border-purple-800/40 rounded-2xl p-3.5 space-y-2 text-xs text-purple-200">
+                    <div className="bg-purple-950/30 border border-purple-800/40 rounded-2xl p-3.5 space-y-2.5 text-xs text-purple-200">
                       <div className="font-bold flex items-center gap-1.5 text-purple-300">
                         <Lock className="w-4 h-4 text-purple-400" />
                         Store Master Passcode
                       </div>
                       <p className="text-[11px] text-slate-400 leading-relaxed">
-                        For store managers and owners only. Enter the secure store master passcode on the numeric keypad to unlock this terminal.
+                        For store managers and owners only. Enter the active store master passcode from Store Settings on the numeric keypad to unlock this terminal.
                       </p>
+                      {Boolean(authenticatedOwnerEmail) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErrorMsg('');
+                            setPinInput('');
+                            onLoginSuccess(resolveAdminLoginUser());
+                          }}
+                          className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition cursor-pointer"
+                        >
+                          Unlock as Verified Owner ({authenticatedOwnerEmail})
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setActiveMobileTab('keypad')}
@@ -1151,7 +1195,7 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                               Math.min(
                                 8,
                                 loginMode === 'master'
-                                  ? masterPin.length
+                                  ? ((masterPin || '').trim().length || 4)
                                   : (selectedUser?.pin?.length || 4)
                               )
                             ),

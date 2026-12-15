@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   AlertCircle,
   Sparkles,
-  Wand2,
   X,
   Layers,
   Download,
@@ -204,12 +203,15 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
   // Image / AI Scan / Camera States
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const photoCameraInputRef = useRef<HTMLInputElement>(null);
   const modalAiCameraInputRef = useRef<HTMLInputElement>(null);
   const modalAiGalleryInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
 
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [photoNotice, setPhotoNotice] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const [isAiIdentifying, setIsAiIdentifying] = useState(false);
   const [aiIdentifyResult, setAiIdentifyResult] = useState<string | null>(null);
   const [aiIdentifyError, setAiIdentifyError] = useState<string | null>(null);
@@ -244,6 +246,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
   // Live Camera Modal
   const [showLiveCameraModal, setShowLiveCameraModal] = useState(false);
+  const [liveCameraMode, setLiveCameraMode] = useState<'photo' | 'ai'>('photo');
   const [cameraFacingMode, setCameraFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraStreamError, setCameraStreamError] = useState<string | null>(null);
 
@@ -280,7 +283,10 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
     setShowAddSupplierModal(false);
     setShowLiveCameraModal(false);
+    setLiveCameraMode('photo');
     setShowImageStudioModal(false);
+    setPhotoNotice(null);
+    setPhotoError(null);
     setAiModalReview(null);
     setAiIdentifyError(null);
     setAiIdentifyResult(null);
@@ -486,8 +492,16 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     }
   }, [showLiveCameraModal]);
 
-  const startLiveCamera = async (facing: 'environment' | 'user' = 'environment') => {
+  const startLiveCamera = async (
+    facing: 'environment' | 'user' = 'environment',
+    mode: 'photo' | 'ai' = 'photo'
+  ) => {
     setCameraStreamError(null);
+    setLiveCameraMode(mode);
+    if (mode === 'photo') {
+      setPhotoError(null);
+      setPhotoNotice(null);
+    }
     setShowLiveCameraModal(true);
 
     try {
@@ -534,7 +548,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         await videoRef.current.play().catch(() => {});
       }
     } catch (err: any) {
-      let friendlyMessage = 'Unable to access camera. Please check camera permissions or choose a photo from the gallery.';
+      let friendlyMessage =
+        'Unable to access live camera stream. Please allow Camera in your browser site settings or use Phone Gallery / Browse below.';
       const errorName = err?.name || '';
       const errorMessage = String(err?.message || '');
 
@@ -544,21 +559,26 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         errorMessage.toLowerCase().includes('denied') ||
         errorMessage.toLowerCase().includes('permission')
       ) {
-        friendlyMessage = 'Camera permission was denied. Please allow camera access in your browser site settings or use Phone Gallery / Browse instead.';
+        friendlyMessage =
+          'Camera permission was denied or blocked in your browser. Open your browser Site Settings (tap the lock/tune icon beside the URL), set Camera to "Allow", then tap Retry Camera — or use Phone Gallery / Browse below.';
       } else if (
         errorName === 'NotFoundError' ||
         errorName === 'DevicesNotFoundError' ||
         errorMessage.toLowerCase().includes('not found')
       ) {
-        friendlyMessage = 'No camera or video capture hardware detected on this device. You can upload photos using Phone Gallery or Browse.';
+        friendlyMessage =
+          'No camera hardware was detected on this device. You can attach a photo right away using Phone Gallery or Browse.';
       } else if (errorName === 'NotReadableError' || errorName === 'TrackStartError') {
-        friendlyMessage = 'Camera is currently in use by another app or browser tab. Please close other camera apps and retry.';
+        friendlyMessage =
+          'Camera is currently in use by another app or browser tab. Close other camera apps and tap Retry Camera, or use Phone Gallery / Browse.';
       } else if (errorMessage === 'DEVICE_UNSUPPORTED' || errorName === 'TypeError') {
-        friendlyMessage = 'Live camera stream is not supported on this browser or connection. Please use the Phone Gallery button to upload photos.';
+        friendlyMessage =
+          'Live browser camera stream is not supported on this connection or browser. Use Phone Gallery / Browse or Device Camera below to attach a photo.';
       } else if (errorName === 'SecurityError') {
-        friendlyMessage = 'Camera access is blocked by security or iframe permissions. Please use the Phone Gallery button.';
+        friendlyMessage =
+          'Camera access is blocked by browser or embedded frame permissions. Allow Camera in browser Site Settings or use Phone Gallery / Browse below.';
       } else if (err?.message) {
-        friendlyMessage = `Camera error: ${err.message}. Please switch to Phone Gallery or Browse instead.`;
+        friendlyMessage = `Camera error: ${err.message}. Allow Camera in browser site settings or use Phone Gallery / Browse below.`;
       }
 
       setCameraStreamError(friendlyMessage);
@@ -568,7 +588,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   const toggleCameraFacing = () => {
     const nextFacing = cameraFacingMode === 'environment' ? 'user' : 'environment';
     setCameraFacingMode(nextFacing);
-    startLiveCamera(nextFacing);
+    startLiveCamera(nextFacing, liveCameraMode);
   };
 
   const normalizeAiUnit = (rawUnit?: string): string => {
@@ -724,36 +744,58 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     runModalAiScanFromDataUrl(last.visionImageDataUrl, last.thumbnailDataUrl, last.sourceFileName);
   };
 
+  const readFileAsDataUrlFallback = (file: File): Promise<string> =>
+    new Promise((resolve) => {
+      try {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = typeof reader.result === 'string' ? reader.result : '';
+          resolve(res);
+        };
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      } catch {
+        resolve('');
+      }
+    });
+
+  // Pure local photo processing for Product Photo (Live Camera, Phone Gallery, Browse, Drop, Paste)
+  // Never invokes AI analysis or requires internet connectivity.
   const processImageFile = async (file: File) => {
     if (!file) return;
     if (!file.type.startsWith('image/') && !file.name.match(/\.(jpg|jpeg|png|webp|gif|heic|heif|bmp|svg|avif)$/i)) {
-      setAiIdentifyError('Please select a valid image file (JPG, PNG, WEBP, GIF, HEIC).');
+      setPhotoError('Please select a valid image file (JPG, PNG, WEBP, GIF, HEIC).');
+      setPhotoNotice(null);
       return;
     }
 
     setIsUploadingPhoto(true);
-    setAiIdentifyError(null);
+    setPhotoError(null);
+    setPhotoNotice(null);
 
     try {
-      const compressedDataUrl = await optimizeImageFile(file, 1024, 0.75);
-      const thumbnailDataUrl = await optimizeImageFile(file, 320, 0.62);
-
-      if (!compressedDataUrl || compressedDataUrl.length < 50) {
-        throw new Error('Image could not be compressed');
+      let localDataUrl = await optimizeImageFile(file, 960, 0.78);
+      if ((!localDataUrl || localDataUrl.length < 50) && file.size <= 900 * 1024) {
+        localDataUrl = await readFileAsDataUrlFallback(file);
       }
 
+      if (!localDataUrl || localDataUrl.length < 50) {
+        throw new Error('Image could not be processed');
+      }
+
+      setEditingProduct((prev) => (prev ? { ...prev, imageUrl: localDataUrl } : prev));
       setIsUploadingPhoto(false);
-      await runModalAiScanFromDataUrl(compressedDataUrl, thumbnailDataUrl || compressedDataUrl, file.name);
-    } catch (err) {
+      setPhotoNotice('Photo attached locally — tap Save Item to keep it (works offline).');
+    } catch {
       setIsUploadingPhoto(false);
-      setAiIdentifyError('Could not process this image file. Please try taking a fresh photo.');
+      setPhotoError('Could not read this image file. Please choose a JPG, PNG, or WEBP photo.');
     }
   };
 
   const handlePhotoSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      processImageFile(file);
+      void processImageFile(file);
     }
     e.target.value = '';
   };
@@ -815,21 +857,31 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
   const captureLiveCameraSnap = () => {
     if (!videoRef.current) return;
-    const dataUrl = captureResizedVideoFrame(videoRef.current, 1024, 0.75);
+    const dataUrl = captureResizedVideoFrame(videoRef.current, 1024, 0.78);
     if (!dataUrl) {
-      setCameraStreamError('Camera is still focusing/loading. Please wait a second and tap snap again.');
+      setCameraStreamError('Camera is still focusing/loading. Please wait a second and tap capture again.');
       return;
     }
 
+    const activeMode = liveCameraMode;
     stopLiveCamera();
     if (dataUrl.length > 100) {
-      runModalAiScanFromDataUrl(dataUrl, dataUrl, `Camera_Product_${Date.now()}`);
+      if (activeMode === 'ai') {
+        runModalAiScanFromDataUrl(dataUrl, dataUrl, `Camera_Product_${Date.now()}`);
+      } else {
+        setEditingProduct((prev) => (prev ? { ...prev, imageUrl: dataUrl } : prev));
+        setPhotoError(null);
+        setPhotoNotice('Live camera photo attached locally — tap Save Item to keep it (works offline).');
+      }
     }
   };
 
   const handleClearPhotoAndMemory = () => {
     if (galleryInputRef.current) galleryInputRef.current.value = '';
+    if (photoCameraInputRef.current) photoCameraInputRef.current.value = '';
     setEditingProduct((prev) => (prev ? { ...prev, imageUrl: '' } : null));
+    setPhotoNotice(null);
+    setPhotoError(null);
     setAiIdentifyResult(null);
     setAiIdentifyError(null);
     setIsAiIdentifying(false);
@@ -1476,9 +1528,9 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                     <button
                       type="button"
                       disabled={isAiIdentifying || aiCooldownSeconds > 0}
-                      onClick={() => startLiveCamera('environment')}
+                      onClick={() => startLiveCamera('environment', 'ai')}
                       className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 disabled:opacity-50 rounded-xl px-2.5 py-2 flex items-center gap-1 text-xs font-semibold whitespace-nowrap cursor-pointer transition"
-                      title="Open live camera viewfinder"
+                      title="Open live camera viewfinder with AI extraction"
                     >
                       <Video className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
                       <span>Webcam</span>
@@ -2822,8 +2874,9 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                               onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                startLiveCamera('environment');
+                                startLiveCamera('environment', 'photo');
                               }}
+                              title="Capture a direct product photo using Live Camera (no AI scan, works offline)"
                               className="bg-emerald-950/90 hover:bg-emerald-900 border border-emerald-700/80 text-emerald-300 font-extrabold px-2.5 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
                             >
                               <Camera className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -2887,41 +2940,58 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                             )}
                           </div>
 
+                          {photoError && (
+                            <div className="bg-rose-950/80 border border-rose-500/50 rounded-xl px-3 py-2 text-[11px] text-rose-200 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                <span>{photoError}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setPhotoError(null)}
+                                className="text-rose-300 hover:text-white p-0.5 shrink-0 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
+
+                          {photoNotice && !photoError && (
+                            <div className="bg-emerald-950/70 border border-emerald-500/40 rounded-xl px-3 py-2 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                <span>{photoNotice}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setPhotoNotice(null)}
+                                className="text-emerald-300 hover:text-white p-0.5 shrink-0 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
+
                           <div className="space-y-1">
                             <div className="flex items-center justify-between text-[11px] text-slate-400">
                               <span>Image URL or drop / paste photo here:</span>
-                              {editingProduct.imageUrl && !isAiIdentifying && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    runModalAiScanFromDataUrl(
-                                      editingProduct.imageUrl!,
-                                      editingProduct.imageUrl!,
-                                      editingProduct.name || 'product-photo'
-                                    );
-                                  }}
-                                  className="text-[10px] text-emerald-400 hover:text-emerald-300 font-extrabold flex items-center gap-1 bg-emerald-950 border border-emerald-800 px-2.5 py-0.5 rounded-lg transition hover:bg-emerald-900 cursor-pointer"
-                                >
-                                  <Wand2 className="w-3 h-3" /> Auto-Fill Details with AI
-                                </button>
-                              )}
                             </div>
                             <div className="relative">
                               <input
                                 type="text"
                                 placeholder="https://images.unsplash.com/photo-..."
                                 value={editingProduct.imageUrl || ''}
-                                onChange={(e) =>
-                                  setEditingProduct((prev) => (prev ? { ...prev, imageUrl: e.target.value } : prev))
-                                }
+                                onChange={(e) => {
+                                  setPhotoNotice(null);
+                                  setPhotoError(null);
+                                  setEditingProduct((prev) => (prev ? { ...prev, imageUrl: e.target.value } : prev));
+                                }}
                                 className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 text-xs focus:outline-none focus:border-sky-500 font-mono"
                               />
                               {editingProduct.imageUrl && (
                                 <button
                                   type="button"
-                                  onClick={() => setEditingProduct({ ...editingProduct, imageUrl: '' })}
+                                  onClick={handleClearPhotoAndMemory}
                                   className="absolute right-2 top-2 text-slate-400 hover:text-white"
                                 >
                                   <X className="w-3.5 h-3.5" />
@@ -3261,7 +3331,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         </div>
       )}
 
-      {/* MODAL: LIVE WEBCAM SCANNER */}
+      {/* MODAL: LIVE CAMERA (Direct Photo Capture OR AI Vision Scanner) */}
       {showLiveCameraModal &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -3273,17 +3343,23 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
               <div className="p-4 border-b border-slate-800/80 flex items-center justify-between bg-slate-950/50">
                 <div className="flex items-center gap-2">
                   <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
-                    <Camera className="w-4 h-4 animate-pulse" />
+                    <Camera className="w-4 h-4" />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2">Live WebCam AI Vision</h3>
-                    <p className="text-[11px] text-slate-400">Instant scan frame — zero device RAM pressure</p>
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      {liveCameraMode === 'photo' ? 'Live Camera — Product Photo' : 'Live WebCam AI Vision'}
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      {liveCameraMode === 'photo'
+                        ? 'Direct photo capture — no AI analysis, works offline'
+                        : 'Instant scan frame — zero device RAM pressure'}
+                    </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={stopLiveCamera}
-                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition"
+                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -3291,11 +3367,17 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
               <div className="relative bg-black flex items-center justify-center aspect-video sm:aspect-[4/3] w-full overflow-hidden">
                 {cameraStreamError ? (
-                  <div className="p-6 text-center text-rose-300 space-y-3.5 max-w-md mx-auto">
-                    <VideoOff className="w-12 h-12 text-rose-400 mx-auto opacity-90 animate-pulse" />
+                  <div className="p-5 sm:p-6 text-center text-rose-300 space-y-3 max-w-md mx-auto">
+                    <VideoOff className="w-10 h-10 text-rose-400 mx-auto opacity-90" />
                     <div className="space-y-1">
-                      <h4 className="text-sm font-bold text-white">Camera Access Notice</h4>
+                      <h4 className="text-sm font-bold text-white">Camera Permission or Access Blocked</h4>
                       <p className="text-xs text-slate-300 leading-relaxed">{cameraStreamError}</p>
+                    </div>
+                    <div className="bg-slate-950/90 border border-slate-700 rounded-xl p-2.5 text-left text-[11px] text-slate-300 space-y-1">
+                      <div className="font-bold text-amber-300">How to enable Camera in Browser Site Settings:</div>
+                      <div>1. Tap the Lock / Tune icon next to the address bar.</div>
+                      <div>2. Open Permissions or Site Settings → Camera → Allow.</div>
+                      <div>3. Tap Retry Camera below, or pick a photo directly from Phone Gallery / Browse.</div>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                       <button
@@ -3303,7 +3385,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
-                          startLiveCamera(cameraFacingMode);
+                          startLiveCamera(cameraFacingMode, liveCameraMode);
                         }}
                         className="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-extrabold text-xs px-3.5 py-2 rounded-xl transition shadow flex items-center gap-1.5 cursor-pointer"
                       >
@@ -3315,13 +3397,36 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
+                          const mode = liveCameraMode;
                           stopLiveCamera();
-                          galleryInputRef.current?.click();
+                          if (mode === 'ai') {
+                            modalAiGalleryInputRef.current?.click();
+                          } else {
+                            galleryInputRef.current?.click();
+                          }
                         }}
                         className="bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs px-3.5 py-2 rounded-xl transition shadow flex items-center gap-1.5 cursor-pointer"
                       >
                         <Smartphone className="w-3.5 h-3.5" />
-                        Phone Gallery
+                        Phone Gallery / Browse
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const mode = liveCameraMode;
+                          stopLiveCamera();
+                          if (mode === 'ai') {
+                            modalAiCameraInputRef.current?.click();
+                          } else {
+                            photoCameraInputRef.current?.click();
+                          }
+                        }}
+                        className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs px-3 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-emerald-400" />
+                        Device Camera
                       </button>
                     </div>
                   </div>
@@ -3330,7 +3435,11 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                     <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
                     <div className="absolute inset-0 pointer-events-none border-2 border-emerald-500/40 rounded-2xl m-6 flex items-center justify-center">
                       <div className="w-full max-w-[200px] aspect-square border-2 border-dashed border-emerald-400/70 rounded-xl flex items-center justify-center">
-                        <Sparkles className="w-6 h-6 text-emerald-400/60 animate-ping" />
+                        {liveCameraMode === 'ai' ? (
+                          <Sparkles className="w-6 h-6 text-emerald-400/60 animate-ping" />
+                        ) : (
+                          <Camera className="w-6 h-6 text-emerald-400/50" />
+                        )}
                       </div>
                     </div>
                   </>
@@ -3362,9 +3471,35 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   disabled={!!cameraStreamError}
                   className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold py-3.5 px-3 rounded-2xl transition flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/30 text-xs sm:text-sm cursor-pointer"
                 >
-                  <Sparkles className="w-4 h-4 text-emerald-200 animate-bounce" />
-                  Snap &amp; AI Auto-Scan Product
+                  {liveCameraMode === 'photo' ? (
+                    <>
+                      <Camera className="w-4 h-4 text-emerald-100" />
+                      <span>Capture Photo</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4 text-emerald-200 animate-bounce" />
+                      <span>Snap &amp; AI Auto-Scan Product</span>
+                    </>
+                  )}
                 </button>
+
+                {liveCameraMode === 'photo' && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      stopLiveCamera();
+                      photoCameraInputRef.current?.click();
+                    }}
+                    title="Open phone camera app directly"
+                    className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 p-3 rounded-2xl transition text-xs font-bold cursor-pointer hidden sm:flex items-center gap-1.5"
+                  >
+                    <Smartphone className="w-4 h-4 text-sky-400" />
+                    <span>Phone Cam</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -3422,6 +3557,14 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         type="file"
         ref={galleryInputRef}
         accept="image/*"
+        className="hidden"
+        onChange={handlePhotoSelected}
+      />
+      <input
+        type="file"
+        ref={photoCameraInputRef}
+        accept="image/*"
+        capture="environment"
         className="hidden"
         onChange={handlePhotoSelected}
       />

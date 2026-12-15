@@ -840,7 +840,8 @@ export const CloseFinancialYearModal: React.FC<CloseFinancialYearModalProps> = (
     }
 
     const enteredPin = pinInput.trim();
-    const isMasterValid = enteredPin === (masterPin || '1234');
+    const activeMaster = (masterPin || '').trim();
+    const isMasterValid = Boolean(activeMaster) && enteredPin === activeMaster;
     const isAdminWorkerValid = allUsers.some(
       (u) =>
         u.status !== 'inactive' &&
@@ -1213,7 +1214,8 @@ export const MenuRestoreBackupModal: React.FC<MenuRestoreBackupModalProps> = ({
     if (!preview) return;
     setErrorMsg(null);
     const enteredPin = pinInput.trim();
-    const isMasterValid = enteredPin === (masterPin || '1234');
+    const activeMaster = (masterPin || '').trim();
+    const isMasterValid = Boolean(activeMaster) && enteredPin === activeMaster;
     const isAdminValid = allUsers.some(
       (u) =>
         u.status !== 'inactive' &&

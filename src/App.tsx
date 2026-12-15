@@ -213,6 +213,7 @@ import {
   canViewGrossProfit,
   canManageSettings,
   isShopOwnerRole,
+  isProtectedOwnerAccount,
   getRoleBadgeStyle,
   ROLE_CONFIGURATIONS,
   DEFAULT_ROLE_WORKER_PERMISSIONS,
@@ -252,6 +253,8 @@ import {
   batchSaveExpensesToCloud,
   saveRestockRecordToCloud,
   saveStoreSecurityToCloud,
+  saveStoreMasterPinToCloud,
+  subscribeToStoreMasterPin,
   StoreSecurityConfig,
   saveUserToCloud,
   deleteUserFromCloud,
@@ -418,6 +421,7 @@ import {
   auth,
   isAuthorizedCloudUser,
   isOwnerCloudUser,
+  isSuperAdminEmail,
   getStoreIdForUser,
   OWNER_PRIMARY_STORE_ID,
   completeGoogleRedirectSignIn,
@@ -1059,7 +1063,7 @@ export default function App() {
           ...migrated[targetIdx],
           role: 'Admin',
           roles: Array.from(new Set([...(migrated[targetIdx].roles || []), 'Admin' as Role])),
-          pin: migrated[targetIdx].pin || '1234',
+          pin: migrated[targetIdx].pin || (isDemoScope ? '1234' : ''),
           permissions: { ...DEFAULT_ROLE_WORKER_PERMISSIONS['Admin'] },
         };
       }
@@ -1097,7 +1101,7 @@ export default function App() {
       role: hasStaffSessionInit ? 'Cashier' : 'Admin',
       roles: [hasStaffSessionInit ? 'Cashier' : 'Admin'],
       email: '',
-      pin: '1234',
+      pin: '',
       status: 'active',
     };
     const rawCurrent = safeGetJSON<User>(
@@ -1117,9 +1121,16 @@ export default function App() {
   const [biometricUnlockEnabled, setBiometricUnlockEnabled] = useState<boolean>(() =>
     safeGetJSON('retail_pos_biometric_unlock', false, (v) => typeof v === 'boolean')
   );
-  const [masterPin, setMasterPin] = useState<string>(() =>
-    safeGetJSON('retail_pos_master_pin', '1234')
-  );
+  const [masterPin, setMasterPin] = useState<string>(() => {
+    const activeScope = getActiveTenantStoreId();
+    const isDemoScope =
+      activeScope === CLIENT_DEMO_STORE_ID ||
+      activeScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
+    const cachedProf = safeGetJSON<StoreSubscriptionProfile | null>('rofani_pos_store_profile', null);
+    const profPin = cachedProf?.id === activeScope ? (cachedProf?.masterPin || '').trim() : '';
+    const storedPin = safeGetJSON<string>('retail_pos_master_pin', '').trim();
+    return profPin || storedPin || (isDemoScope ? '1234' : '');
+  });
   const [ownerRecoveryEmail, setOwnerRecoveryEmail] = useState<string>(() =>
     safeGetJSON(
       'retail_pos_recovery_email',
@@ -1514,7 +1525,7 @@ export default function App() {
         role: 'Admin',
         roles: ['Admin'],
         email: '',
-        pin: '1234',
+        pin: '',
         status: 'active',
       });
       setCategories([]);
@@ -1701,7 +1712,10 @@ export default function App() {
       ? false
       : safeGetJSON<boolean>('retail_pos_require_pin_startup', defaultPinReq);
     setRequirePinOnStartup(savedPinReq);
-    setMasterPin(safeGetJSON<string>('retail_pos_master_pin', '1234'));
+    const savedMasterPin =
+      (profileOverride?.masterPin || '').trim() ||
+      safeGetJSON<string>('retail_pos_master_pin', '').trim();
+    setMasterPin(isDemoScope && !savedMasterPin ? '1234' : savedMasterPin);
     setIsTerminalLocked(
       isDemoScope || isStaffScopeMode
         ? false
@@ -2002,6 +2016,12 @@ export default function App() {
 
       setStoreProfile(hydratedProfile);
       safeSetJSON('rofani_pos_store_profile', hydratedProfile);
+      if (typeof hydratedProfile.masterPin === 'string' && hydratedProfile.masterPin.trim().length >= 4) {
+        const cloudMaster = hydratedProfile.masterPin.trim();
+        setMasterPin(cloudMaster);
+        safeSetJSON('retail_pos_master_pin', cloudMaster);
+        safeSetJSON('rofani_app_pin', cloudMaster);
+      }
       saveUnifiedStoreSettingsLocal(prof.id, {
         ...hydratedSettings,
         storeName: cleanProfileStoreName,
@@ -4950,6 +4970,12 @@ export default function App() {
       if (getActiveTenantStoreId() !== targetStoreId) return;
       if (hydrated.bundle) {
         const b = hydrated.bundle;
+        if (b.security_config?.masterPin && b.security_config.masterPin.trim().length >= 4) {
+          const cloudPin = b.security_config.masterPin.trim();
+          setMasterPin(cloudPin);
+          safeSetJSON('retail_pos_master_pin', cloudPin);
+          safeSetJSON('rofani_app_pin', cloudPin);
+        }
         if (b.transaction && typeof b.transaction === 'object') {
           saveTransactionSettingsLocal(normalizeTransactionSettings(b.transaction), targetStoreId);
         }
@@ -4989,6 +5015,12 @@ export default function App() {
         };
         setStoreProfile(mergedProfile);
         safeSetJSON('rofani_pos_store_profile', mergedProfile);
+        if (typeof prof.masterPin === 'string' && prof.masterPin.trim().length >= 4) {
+          const cloudPin = prof.masterPin.trim();
+          setMasterPin(cloudPin);
+          safeSetJSON('retail_pos_master_pin', cloudPin);
+          safeSetJSON('rofani_app_pin', cloudPin);
+        }
         saveUnifiedStoreSettingsLocal(prof.id, { ...hydratedSettings, storeName: cleanName });
         if (resolvedFeatures) {
           syncShopFeaturesToModuleSettings(resolvedFeatures, prof.id);
@@ -5085,6 +5117,85 @@ export default function App() {
     storeProfile?.id,
     applyPinHydratedData,
   ]);
+
+  const activeMasterPinSyncStoreId = useMemo(() => {
+    if (isClientDemoMode) return '';
+    const candidate = (
+      effectiveCloudStoreId ||
+      staffPinSession?.storeId ||
+      verifiedStaffStoreId ||
+      pendingStaffInvite?.storeId ||
+      staffInviteLockStoreId ||
+      ''
+    ).trim();
+    if (!candidate || candidate === UNAUTHENTICATED_SCOPE_ID || isClientDemoScope(candidate)) {
+      return '';
+    }
+    return candidate;
+  }, [
+    isClientDemoMode,
+    effectiveCloudStoreId,
+    staffPinSession?.storeId,
+    verifiedStaffStoreId,
+    pendingStaffInvite?.storeId,
+    staffInviteLockStoreId,
+  ]);
+
+  // Real-time onSnapshot listener on stores/{storeId}.masterPin so connected owner & worker devices refresh immediately
+  useEffect(() => {
+    if (!activeMasterPinSyncStoreId || isCloudQuotaExceeded) return;
+    const stopListener = subscribeToStoreMasterPin(
+      activeMasterPinSyncStoreId,
+      (incomingMasterPin, updatedAt) => {
+        const cleanIncoming = (incomingMasterPin || '').trim();
+        if (!cleanIncoming) return;
+        const prevClean = (securitySettingsRef.current.masterPin || '').trim();
+        setMasterPin(cleanIncoming);
+        safeSetJSON('retail_pos_master_pin', cleanIncoming);
+        safeSetJSON('rofani_app_pin', cleanIncoming);
+
+        if (prevClean !== cleanIncoming) {
+          setAllUsers((prevUsers) => {
+            let changed = false;
+            const nextUsers = prevUsers.map((u) => {
+              const uPin = (u.pin || '').trim();
+              if (
+                (isProtectedOwnerAccount(u) || u.id === 'usr-owner' || u.id === 'usr-1') &&
+                (uPin === '1234' || (prevClean && uPin === prevClean)) &&
+                uPin !== cleanIncoming
+              ) {
+                changed = true;
+                return {
+                  ...u,
+                  pin: cleanIncoming,
+                  updatedAt: updatedAt || new Date().toISOString(),
+                };
+              }
+              return u;
+            });
+            return changed ? nextUsers : prevUsers;
+          });
+        }
+
+        setStoreProfile((prev) => {
+          if (!prev || prev.id !== activeMasterPinSyncStoreId || prev.masterPin === cleanIncoming) {
+            return prev;
+          }
+          const updated: StoreSubscriptionProfile = {
+            ...prev,
+            masterPin: cleanIncoming,
+            ...(updatedAt ? { masterPinUpdatedAt: updatedAt } : {}),
+          };
+          safeSetJSON('rofani_pos_store_profile', updated);
+          return updated;
+        });
+      }
+    );
+
+    return () => {
+      stopListener();
+    };
+  }, [activeMasterPinSyncStoreId, isCloudQuotaExceeded]);
 
   const t = (key: string): string => translate(activeLanguage || DEFAULT_APP_LANGUAGE, key);
   const appDir = getLanguageConfig(activeLanguage || DEFAULT_APP_LANGUAGE).dir;
@@ -7583,24 +7694,81 @@ export default function App() {
   };
 
   const handleUpdateMasterPin = async (newPin: string) => {
-    setMasterPin(newPin);
-    safeSetJSON('retail_pos_master_pin', newPin);
-    safeSetJSON('rofani_app_pin', newPin);
+    const cleanPin = (newPin || '').trim();
+    if (cleanPin.length < 4) {
+      throw new Error('Master PIN must be at least 4 characters.');
+    }
+
+    const prevPin = (masterPin || '').trim();
+    const nowIso = new Date().toISOString();
+
+    setMasterPin(cleanPin);
+    safeSetJSON('retail_pos_master_pin', cleanPin);
+    safeSetJSON('rofani_app_pin', cleanPin);
+
+    setStoreProfile((prev) => {
+      if (!prev) return prev;
+      const updated: StoreSubscriptionProfile = {
+        ...prev,
+        masterPin: cleanPin,
+        masterPinUpdatedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      safeSetJSON('rofani_pos_store_profile', updated);
+      return updated;
+    });
+
+    // Invalidate any stale/default PIN ('1234' or previous Master PIN) on owner/admin shell user records
+    const updatedOwnerUsersToSync: User[] = [];
+    setAllUsers((prevUsers) => {
+      let changed = false;
+      const nextUsers = prevUsers.map((u) => {
+        const uPin = (u.pin || '').trim();
+        if (
+          (isProtectedOwnerAccount(u) || u.id === 'usr-owner' || u.id === 'usr-1') &&
+          (uPin === '1234' || (prevPin && uPin === prevPin) || !uPin)
+        ) {
+          changed = true;
+          const nextUser: User = { ...u, pin: cleanPin, updatedAt: nowIso };
+          updatedOwnerUsersToSync.push(nextUser);
+          return nextUser;
+        }
+        return u;
+      });
+      return changed ? nextUsers : prevUsers;
+    });
+
+    if (currentUser && (isProtectedOwnerAccount(currentUser) || currentUser.id === 'usr-owner' || currentUser.id === 'usr-1')) {
+      const curPin = (currentUser.pin || '').trim();
+      if (curPin === '1234' || (prevPin && curPin === prevPin) || !curPin) {
+        const nextCur: User = { ...currentUser, pin: cleanPin, updatedAt: nowIso };
+        setCurrentUser(nextCur);
+        safeSetJSON('retail_pos_active_user', nextCur);
+      }
+    }
+
     if (!canAutoSyncCloud()) return;
     try {
-      const payload: StoreSecurityConfig = {
+      const extraCfg: Partial<StoreSecurityConfig> = {
         requirePinOnStartup,
         biometricUnlockEnabled,
-        masterPin: newPin,
         recoveryEmail: ownerRecoveryEmail,
         emergencyKey: emergencyRecoveryKey,
       };
-      await saveStoreSecurityToCloud(payload, effectiveCloudStoreId || undefined);
+      await saveStoreMasterPinToCloud(cleanPin, effectiveCloudStoreId || undefined, extraCfg);
       if (primaryCloudStoreId && primaryCloudStoreId !== effectiveCloudStoreId) {
-        await saveStoreSecurityToCloud(payload, primaryCloudStoreId).catch(() => {});
+        await saveStoreMasterPinToCloud(cleanPin, primaryCloudStoreId, extraCfg).catch(() => {});
+      }
+      if (updatedOwnerUsersToSync.length > 0) {
+        await Promise.all(
+          updatedOwnerUsersToSync.map((u) =>
+            saveUserToCloud(u, effectiveCloudStoreId || undefined).catch(() => {})
+          )
+        );
       }
     } catch (err) {
       console.warn('Could not sync master PIN to cloud:', err);
+      throw err;
     }
   };
 
@@ -7680,19 +7848,36 @@ export default function App() {
     const cleanNew = (newPin || '').trim();
     const adminUser =
       allUsers.find((u) => hasRole(u, 'Admin')) || allUsers[0];
-    const validMaster = (masterPin || '1234').trim();
-    const validAdminPin = (adminUser?.pin || '').trim();
+    const validMaster = (masterPin || '').trim();
+    const rawAdminPin = (adminUser?.pin || '').trim();
+    const validAdminPin =
+      rawAdminPin && (rawAdminPin !== '1234' || validMaster === '1234') ? rawAdminPin : '';
+    const isVerifiedOwnerGoogleSession = Boolean(
+      firebaseUser?.emailVerified && (isOwnerAccount || isSuperAdminEmail(firebaseUser.email))
+    );
 
-    if (!cleanCurrent || (cleanCurrent !== validMaster && cleanCurrent !== validAdminPin)) {
+    if (
+      !isVerifiedOwnerGoogleSession &&
+      (!cleanCurrent ||
+        ((!validMaster || cleanCurrent !== validMaster) &&
+          (!validAdminPin || cleanCurrent !== validAdminPin)))
+    ) {
+      throw new Error('Current Password / Admin PIN does not match.');
+    }
+    if (
+      isVerifiedOwnerGoogleSession &&
+      (validMaster || validAdminPin) &&
+      (!cleanCurrent ||
+        ((!validMaster || cleanCurrent !== validMaster) &&
+          (!validAdminPin || cleanCurrent !== validAdminPin)))
+    ) {
       throw new Error('Current Password / Admin PIN does not match.');
     }
     if (cleanNew.length < 4) {
       throw new Error('New Password / PIN must be at least 4 characters.');
     }
 
-    setMasterPin(cleanNew);
-    safeSetJSON('retail_pos_master_pin', cleanNew);
-    safeSetJSON('rofani_app_pin', cleanNew);
+    await handleUpdateMasterPin(cleanNew);
 
     if (adminUser) {
       const updatedAdmin: User = {
@@ -7707,20 +7892,6 @@ export default function App() {
       }
       if (canAutoSyncCloud()) {
         await saveUserToCloud(updatedAdmin, effectiveCloudStoreId || undefined).catch(() => {});
-      }
-    }
-
-    if (canAutoSyncCloud()) {
-      const payload: StoreSecurityConfig = {
-        requirePinOnStartup,
-        biometricUnlockEnabled,
-        masterPin: cleanNew,
-        recoveryEmail: ownerRecoveryEmail,
-        emergencyKey: emergencyRecoveryKey,
-      };
-      await saveStoreSecurityToCloud(payload, effectiveCloudStoreId || undefined).catch(() => {});
-      if (primaryCloudStoreId && primaryCloudStoreId !== effectiveCloudStoreId) {
-        await saveStoreSecurityToCloud(payload, primaryCloudStoreId).catch(() => {});
       }
     }
   };
@@ -9567,6 +9738,8 @@ export default function App() {
       unmarkProductDeletedLocally(stampedProd.id);
       if (stampedProd.imageUrl && stampedProd.imageUrl.trim() !== '') {
         saveProductImageToIndexedDB(stampedProd.id, stampedProd.imageUrl);
+      } else {
+        deleteProductImageFromIndexedDB(stampedProd.id);
       }
       setProducts((prev) => {
         const idx = prev.findIndex((p) => p.id === stampedProd.id);
@@ -9581,19 +9754,26 @@ export default function App() {
         return [stampedProd, ...prev];
       });
 
+      const queuedSyncProd: Product =
+        typeof stampedProd.imageUrl === 'string' &&
+        stampedProd.imageUrl.startsWith('data:image/') &&
+        stampedProd.imageUrl.length > 12000
+          ? { ...stampedProd, imageUrl: '' }
+          : stampedProd;
+
       // Real-Time Cloud Sync to Firestore (with pending queue safety so snapshots never revert unsynced edits)
       if (!canAutoSyncCloud()) {
         addPendingSyncItem({
           type: 'product',
           description: `Product: ${stampedProd.name} (${stampedProd.stockQuantity} ${stampedProd.unit})`,
-          data: stampedProd,
+          data: queuedSyncProd,
         });
       } else {
         saveProductToCloud(stampedProd).catch(() => {
           addPendingSyncItem({
             type: 'product',
             description: `Product: ${stampedProd.name} (${stampedProd.stockQuantity} ${stampedProd.unit})`,
-            data: stampedProd,
+            data: queuedSyncProd,
           });
         });
       }
@@ -15198,6 +15378,12 @@ export default function App() {
           emergencyKey={emergencyRecoveryKey}
           onResetAdminPin={handleResetAdminPin}
           onResetMasterPin={handleUpdateMasterPin}
+          authenticatedOwnerEmail={
+            firebaseUser?.emailVerified &&
+            (isSuperAdminEmail(firebaseUser.email) || isOwnerAccount)
+              ? firebaseUser.email || ''
+              : ''
+          }
         />
 
         <StaffManagementModal
@@ -17606,6 +17792,12 @@ export default function App() {
         emergencyKey={emergencyRecoveryKey}
         onResetAdminPin={handleResetAdminPin}
         onResetMasterPin={handleUpdateMasterPin}
+        authenticatedOwnerEmail={
+          firebaseUser?.emailVerified &&
+          (isSuperAdminEmail(firebaseUser.email) || isOwnerAccount)
+            ? firebaseUser.email || ''
+            : ''
+        }
       />
 
       {/* Staff Worker Credentials & PIN Generator Modal */}

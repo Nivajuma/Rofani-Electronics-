@@ -81,7 +81,12 @@ import {
   loadUnifiedStoreSettings,
   saveUnifiedStoreSettingsLocal,
 } from '../../utils/storeSettings';
-import { saveUserToCloud, deleteUserFromCloud, isLegacyRofaniStoreBrand } from '../../lib/cloudSync';
+import {
+  saveUserToCloud,
+  deleteUserFromCloud,
+  syncAllWorkersToCloudAccess,
+  isLegacyRofaniStoreBrand,
+} from '../../lib/cloudSync';
 import { isSuperAdminEmail } from '../../lib/firebase';
 import { optimizeImageFile } from '../../utils/imageOptimizer';
 import { findDuplicateWorker } from '../../utils/deduplicate';
@@ -145,7 +150,7 @@ interface SettingsDashboardViewProps {
   requirePinOnStartup?: boolean;
   onToggleRequirePinOnStartup?: (require: boolean) => void;
   masterPin?: string;
-  onUpdateMasterPin?: (newPin: string) => void;
+  onUpdateMasterPin?: (newPin: string) => Promise<void> | void;
   onLockNow?: () => void;
   onOpenAuditLogs?: () => void;
   onOpenCategoryManager?: () => void;
@@ -451,7 +456,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   onChangeDeviceFormat,
   requirePinOnStartup = true,
   onToggleRequirePinOnStartup,
-  masterPin = '1234',
+  masterPin = '',
   onUpdateMasterPin,
   onLockNow,
   onOpenAuditLogs,
@@ -501,6 +506,9 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   openStorageAnalyzerSignal = 0,
 }) => {
   const canEditStoreSettings = isShopOwner ?? (currentUser ? isShopOwnerRole(currentUser) : false);
+  const isOwnerOrSuperAdmin = Boolean(
+    canEditStoreSettings || isSuperAdmin || isSuperAdminEmail(accountEmail)
+  );
   const resolvedSettingsStoreId = (activeStoreId || storeProfile?.id || 'default').trim() || 'default';
   const scopedKey = (base: string) => getScopedSettingKey(base, resolvedSettingsStoreId);
 
@@ -694,22 +702,194 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
   const [isUpdatingBiometric, setIsUpdatingBiometric] = useState(false);
 
+  // Change Master / Owner PIN card state (4 to 6 numeric digits, owner/super-admin only)
+  const [masterPinDraft, setMasterPinDraft] = useState('');
+  const [confirmMasterPinDraft, setConfirmMasterPinDraft] = useState('');
+  const [showMasterPinDraft, setShowMasterPinDraft] = useState(false);
+  const [showConfirmMasterPinDraft, setShowConfirmMasterPinDraft] = useState(false);
+  const [masterPinFormError, setMasterPinFormError] = useState<string | null>(null);
+  const [isSavingMasterPin, setIsSavingMasterPin] = useState(false);
+
   const triggerNotify = (msg: string) => {
     setSuccessToast(msg);
     setTimeout(() => setSuccessToast(null), 3500);
   };
 
+  const handleSaveMasterPinForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwnerOrSuperAdmin) return;
+    setMasterPinFormError(null);
+    const cleanNew = masterPinDraft.replace(/\s+/g, '').trim();
+    const cleanConfirm = confirmMasterPinDraft.replace(/\s+/g, '').trim();
+
+    if (!/^\d{4,6}$/.test(cleanNew)) {
+      setMasterPinFormError('New Master PIN must be 4 to 6 numeric digits (0-9).');
+      return;
+    }
+    if (cleanNew !== cleanConfirm) {
+      setMasterPinFormError('New Master PIN and Confirm New Master PIN do not match.');
+      return;
+    }
+
+    setIsSavingMasterPin(true);
+    try {
+      safeSetJSON('retail_pos_master_pin', cleanNew);
+      safeSetJSON('rofani_app_pin', cleanNew);
+      if (onUpdateMasterPin) {
+        await onUpdateMasterPin(cleanNew);
+      }
+      setMasterPinDraft('');
+      setConfirmMasterPinDraft('');
+      setShowMasterPinDraft(false);
+      setShowConfirmMasterPinDraft(false);
+      triggerNotify('Master PIN saved & synced across your store devices!');
+    } catch (err: any) {
+      setMasterPinFormError(
+        err?.message || 'Failed to save Master PIN to Cloud Firestore. Please check your internet connection.'
+      );
+    } finally {
+      setIsSavingMasterPin(false);
+    }
+  };
+
+  const renderChangeMasterPinCard = (context: 'settings' | 'users') => {
+    if (!isOwnerOrSuperAdmin) return null;
+    const hasActiveMasterPin = Boolean((masterPin || '').trim().length >= 4);
+    const idPrefix = context === 'users' ? 'users-modal' : 'store-settings';
+
+    return (
+      <div
+        id={`card-change-master-pin-${idPrefix}`}
+        className="bg-slate-900 border border-amber-500/35 rounded-2xl p-4 sm:p-5 shadow-lg space-y-3"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center shrink-0">
+              <KeyRound className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="font-extrabold text-sm text-white">Change Master / Owner PIN</h4>
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                    hasActiveMasterPin
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                  }`}
+                >
+                  {hasActiveMasterPin ? 'Active Master PIN Set (••••)' : 'No Custom Master PIN Set'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                Set a 4 to 6 digit Master PIN for store owner overrides and lock-screen access. Saving immediately replaces and invalidates any previous or default PIN across connected worker devices.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveMasterPinForm} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor={`input-new-master-pin-${idPrefix}`}
+                className="block text-[11px] font-bold text-slate-300 mb-1"
+              >
+                New Master PIN (4 to 6 digits)
+              </label>
+              <div className="relative">
+                <input
+                  id={`input-new-master-pin-${idPrefix}`}
+                  type={showMasterPinDraft ? 'text' : 'password'}
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoComplete="new-password"
+                  value={masterPinDraft}
+                  onChange={(e) => {
+                    setMasterPinFormError(null);
+                    setMasterPinDraft(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  }}
+                  placeholder="Enter 4–6 digits"
+                  className="w-full bg-slate-950 border border-slate-700 focus:border-amber-500 rounded-xl pl-3 pr-9 py-2.5 text-xs font-mono tracking-widest text-white placeholder:text-slate-500 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowMasterPinDraft((v) => !v)}
+                  aria-label={showMasterPinDraft ? 'Hide new Master PIN' : 'Show new Master PIN'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  {showMasterPinDraft ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor={`input-confirm-master-pin-${idPrefix}`}
+                className="block text-[11px] font-bold text-slate-300 mb-1"
+              >
+                Confirm New Master PIN
+              </label>
+              <div className="relative">
+                <input
+                  id={`input-confirm-master-pin-${idPrefix}`}
+                  type={showConfirmMasterPinDraft ? 'text' : 'password'}
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoComplete="new-password"
+                  value={confirmMasterPinDraft}
+                  onChange={(e) => {
+                    setMasterPinFormError(null);
+                    setConfirmMasterPinDraft(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  }}
+                  placeholder="Re-enter 4–6 digits"
+                  className="w-full bg-slate-950 border border-slate-700 focus:border-amber-500 rounded-xl pl-3 pr-9 py-2.5 text-xs font-mono tracking-widest text-white placeholder:text-slate-500 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmMasterPinDraft((v) => !v)}
+                  aria-label={showConfirmMasterPinDraft ? 'Hide confirm Master PIN' : 'Show confirm Master PIN'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  {showConfirmMasterPinDraft ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {masterPinFormError && (
+            <div className="bg-rose-950/80 border border-rose-500/50 text-rose-200 text-[11px] px-3 py-2 rounded-xl flex items-center gap-2 font-semibold">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{masterPinFormError}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Syncs immediately to Cloud Firestore &amp; worker terminals</span>
+            </span>
+            <button
+              type="submit"
+              id={`btn-save-master-pin-${idPrefix}`}
+              disabled={isSavingMasterPin || !masterPinDraft || !confirmMasterPinDraft}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shadow-md shadow-amber-500/20 transition cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{isSavingMasterPin ? 'Saving Master PIN...' : 'Save Master PIN'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  };
+
   // Staff Users State synchronized with App allUsers and pos_store_staff_users
   const [localStaffUsers, setLocalStaffUsers] = useState<User[]>(() => {
-    if (allUsers && allUsers.length > 0) return allUsers;
-    const fromStorage = safeGetJSON<User[]>('pos_store_staff_users', null) || safeGetJSON<User[]>('retail_pos_users', null);
-    if (fromStorage && fromStorage.length > 0) return fromStorage;
-    return [
-      { id: 'usr-1', name: 'John Doe (Admin)', role: 'Admin', roles: ['Admin'], email: 'admin@rofani.co.ke', pin: '1234', commissionRate: 5, status: 'active' },
-      { id: 'usr-2', name: 'Sarah Miller (Manager)', role: 'Manager', roles: ['Manager'], email: 'sarah@rofani.co.ke', pin: '2222', commissionRate: 7.5, status: 'active' },
-      { id: 'usr-3', name: 'Alex Johnson (Cashier)', role: 'Cashier', roles: ['Cashier'], email: 'alex@rofani.co.ke', pin: '1111', commissionRate: 5, status: 'active' },
-      { id: 'usr-4', name: 'David Smith (Stock Staff)', role: 'Inventory Staff', roles: ['Inventory Staff'], email: 'david@rofani.co.ke', pin: '3333', commissionRate: 4, status: 'active' }
-    ];
+    if (Array.isArray(allUsers)) return allUsers;
+    const fromStorage =
+      safeGetJSON<User[]>('pos_store_staff_users', null) ||
+      safeGetJSON<User[]>('retail_pos_users', null);
+    return Array.isArray(fromStorage) ? fromStorage : [];
   });
 
   useEffect(() => {
@@ -718,6 +898,9 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     }
   }, [allUsers]);
 
+  const effectiveWorkerCloudStoreId =
+    (activeStoreId || (resolvedSettingsStoreId !== 'default' ? resolvedSettingsStoreId : '') || '').trim() || undefined;
+
   // Worker Modal state for Add/Edit
   const [workerModalOpen, setWorkerModalOpen] = useState(false);
   const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
@@ -725,20 +908,41 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [workerUsername, setWorkerUsername] = useState('');
   const [workerAccountType, setWorkerAccountType] = useState('Cashier');
   const [workerPhone, setWorkerPhone] = useState('');
+  const [workerEmail, setWorkerEmail] = useState('');
+  const [workerStatus, setWorkerStatus] = useState<'active' | 'inactive'>('active');
   const [workerRole, setWorkerRole] = useState<Role>('Cashier');
   const [workerRoles, setWorkerRoles] = useState<Role[]>(['Cashier']);
   const [workerCommission, setWorkerCommission] = useState<number>(3);
-  const [workerPin, setWorkerPin] = useState('1234');
+  const [workerPin, setWorkerPin] = useState('');
+  const [workerPinError, setWorkerPinError] = useState<string | null>(null);
+  const [isSavingWorker, setIsSavingWorker] = useState(false);
+  const [dirtyInlineWorkerIds, setDirtyInlineWorkerIds] = useState<Record<string, boolean>>({});
+  const [isSavingDirectory, setIsSavingDirectory] = useState(false);
   const [workerPermsObj, setWorkerPermsObj] = useState<WorkerPermissions>({
     ...DEFAULT_ROLE_WORKER_PERMISSIONS.Cashier,
   });
   const [workerSearchQuery, setWorkerSearchQuery] = useState('');
   const [workerPendingDelete, setWorkerPendingDelete] = useState<{ id: string; name: string } | null>(null);
 
+  const createUniquePin = (excludeWorkerId?: string | null): string => {
+    const usedPins = new Set(
+      localStaffUsers
+        .filter((u) => !excludeWorkerId || u.id !== excludeWorkerId)
+        .map((u) => String(u.pin || '').trim())
+        .filter(Boolean)
+    );
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const candidate = Math.floor(1000 + Math.random() * 9000).toString();
+      if (!usedPins.has(candidate)) return candidate;
+    }
+    return Math.floor(1000 + Math.random() * 9000).toString();
+  };
+
   const generateRandomPin = () => {
-    const randomPin = Math.floor(1000 + Math.random() * 9000).toString();
+    const randomPin = createUniquePin(editingWorkerId);
     setWorkerPin(randomPin);
-    triggerNotify(`Generated new 4-digit PIN: ${randomPin}`);
+    setWorkerPinError(null);
+    triggerNotify(`Generated unique 4-digit PIN: ${randomPin}`);
   };
 
   const handleOpenAddWorker = () => {
@@ -747,29 +951,101 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     setWorkerUsername('');
     setWorkerAccountType('Cashier');
     setWorkerPhone('');
+    setWorkerEmail('');
+    setWorkerStatus('active');
     setWorkerRole('Cashier');
     setWorkerRoles(['Cashier']);
     setWorkerCommission(3);
-    setWorkerPin(Math.floor(1000 + Math.random() * 9000).toString());
+    setWorkerPin(createUniquePin(null));
+    setWorkerPinError(null);
     setWorkerPermsObj({ ...DEFAULT_ROLE_WORKER_PERMISSIONS.Cashier });
     setWorkerModalOpen(true);
   };
 
   const handleOpenEditWorker = (u: User) => {
+    const resolvedStatus: 'active' | 'inactive' =
+      u.status === 'inactive' || u.isActive === false ? 'inactive' : 'active';
     setEditingWorkerId(u.id);
-    setWorkerName(u.name);
+    setWorkerName(u.name || '');
     setWorkerUsername(u.username || '');
     setWorkerAccountType(u.accountType || u.role || 'Cashier');
     setWorkerPhone(u.phone || '');
+    setWorkerEmail(u.email || '');
+    setWorkerStatus(resolvedStatus);
     setWorkerRole(u.role || 'Cashier');
     setWorkerRoles(getUserRoles(u));
     setWorkerCommission(u.commissionRate ?? 3);
-    setWorkerPin(u.pin || '1234');
+    setWorkerPin((u.pin || '').trim());
+    setWorkerPinError(null);
     setWorkerPermsObj(getWorkerPermissions(u));
     setWorkerModalOpen(true);
   };
 
-  const handleInlineUserRolesChange = async (
+  const persistWorkerListLocally = (nextList: User[]) => {
+    safeSetJSON('pos_store_staff_users', nextList);
+    safeSetJSON('retail_pos_users', nextList);
+  };
+
+  const commitWorkerUpdates = async (targets: User[], notifyLabel?: string) => {
+    if (targets.length === 0) {
+      await syncAllWorkersToCloudAccess(localStaffUsers, effectiveWorkerCloudStoreId);
+      triggerNotify(notifyLabel || 'Worker saved — Staff directory synced!');
+      return;
+    }
+    const stampedTargets = targets.map((target) => {
+      const nextStatus: 'active' | 'inactive' =
+        target.status === 'inactive' || target.isActive === false ? 'inactive' : 'active';
+      return {
+        ...target,
+        status: nextStatus,
+        isActive: nextStatus === 'active',
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    let nextSnapshot: User[] = localStaffUsers;
+    setLocalStaffUsers((prev) => {
+      const targetMap = new Map(stampedTargets.map((item) => [item.id, item]));
+      const nextList = prev.map((u) => targetMap.get(u.id) || u);
+      persistWorkerListLocally(nextList);
+      nextSnapshot = nextList;
+      return nextList;
+    });
+
+    for (const workerRecord of stampedTargets) {
+      if (onUpdateUser) {
+        onUpdateUser(workerRecord);
+      }
+      try {
+        await saveUserToCloud(workerRecord, effectiveWorkerCloudStoreId);
+      } catch (err) {
+        console.warn('Direct cloud save notification:', err);
+      }
+    }
+
+    try {
+      await syncAllWorkersToCloudAccess(nextSnapshot, effectiveWorkerCloudStoreId);
+    } catch (err) {
+      console.warn('Store roster sync notification:', err);
+    }
+
+    setDirtyInlineWorkerIds((prev) => {
+      const copy = { ...prev };
+      stampedTargets.forEach((t) => {
+        delete copy[t.id];
+      });
+      return copy;
+    });
+
+    triggerNotify(
+      notifyLabel ||
+        (stampedTargets.length === 1
+          ? `Worker saved — "${stampedTargets[0].name}" updated!`
+          : `Worker saved — ${stampedTargets.length} staff profiles updated!`)
+    );
+  };
+
+  const handleInlineUserRolesChange = (
     targetUser: User,
     next: { roles: Role[]; permissions: WorkerPermissions; primaryRole: Role }
   ) => {
@@ -783,32 +1059,32 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       ? 'Admin'
       : next.primaryRole || (finalRoles.length > 0 ? finalRoles[0] : 'Custom');
 
+    const resolvedStatus: 'active' | 'inactive' =
+      targetUser.status === 'inactive' || targetUser.isActive === false ? 'inactive' : 'active';
+
     const updatedUser: User = {
       ...targetUser,
       role: finalPrimary,
       roles: finalRoles,
       assignedRoles: finalRoles,
+      status: resolvedStatus,
+      isActive: resolvedStatus === 'active',
       permissions: isOwner
         ? { ...DEFAULT_ROLE_WORKER_PERMISSIONS.Admin }
         : { ...DEFAULT_EMPTY_PERMISSIONS, ...next.permissions },
+      updatedAt: new Date().toISOString(),
     };
 
     setLocalStaffUsers((prev) => {
       const nextList = prev.map((u) => (u.id === updatedUser.id ? updatedUser : u));
-      safeSetJSON('pos_store_staff_users', nextList);
-      safeSetJSON('retail_pos_users', nextList);
+      persistWorkerListLocally(nextList);
       return nextList;
     });
 
-    if (onUpdateUser) {
-      onUpdateUser(updatedUser);
-    }
-
-    try {
-      await saveUserToCloud(updatedUser, activeStoreId || undefined);
-    } catch (err) {
-      console.warn('Direct cloud save notification:', err);
-    }
+    setDirtyInlineWorkerIds((prev) => ({
+      ...prev,
+      [updatedUser.id]: true,
+    }));
   };
 
   const duplicateWorkerMatch = useMemo(() => {
@@ -821,10 +1097,37 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     );
   }, [workerModalOpen, editingWorkerId, workerName, workerPhone, localStaffUsers]);
 
+  const duplicatePinWorker = useMemo(() => {
+    if (!workerModalOpen) return null;
+    const cleanPin = workerPin.trim();
+    if (cleanPin.length < 4) return null;
+    return (
+      localStaffUsers.find(
+        (u) => u.id !== editingWorkerId && String(u.pin || '').trim() === cleanPin
+      ) || null
+    );
+  }, [workerModalOpen, editingWorkerId, workerPin, localStaffUsers]);
+
+  const duplicateEmailWorker = useMemo(() => {
+    if (!workerModalOpen) return null;
+    const cleanEmail = workerEmail.trim().toLowerCase();
+    if (!cleanEmail) return null;
+    return (
+      localStaffUsers.find(
+        (u) =>
+          u.id !== editingWorkerId &&
+          String(u.email || '').trim().toLowerCase() === cleanEmail
+      ) || null
+    );
+  }, [workerModalOpen, editingWorkerId, workerEmail, localStaffUsers]);
+
   const handleSaveWorker = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = workerName.trim();
-    if (!trimmedName) return;
+    if (!trimmedName) {
+      triggerNotify('Please enter the worker full name.');
+      return;
+    }
 
     if (duplicateWorkerMatch) {
       triggerNotify(
@@ -833,10 +1136,35 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       return;
     }
 
+    const trimmedPin = workerPin.trim();
+    if (!/^\d{4,6}$/.test(trimmedPin)) {
+      const errMsg = 'Please enter a valid 4 to 6 digit numeric PIN for this worker.';
+      setWorkerPinError(errMsg);
+      triggerNotify(errMsg);
+      return;
+    }
+
+    if (duplicatePinWorker) {
+      const errMsg = `PIN "${trimmedPin}" is already used by "${duplicatePinWorker.name}". Choose a unique PIN for this worker.`;
+      setWorkerPinError(errMsg);
+      triggerNotify(errMsg);
+      return;
+    }
+
+    if (duplicateEmailWorker) {
+      triggerNotify(
+        `Email "${workerEmail.trim()}" is already assigned to "${duplicateEmailWorker.name}". Use a unique email for each worker.`
+      );
+      return;
+    }
+
+    setWorkerPinError(null);
+    setIsSavingWorker(true);
+
     const trimmedPhone = workerPhone.trim();
+    const trimmedEmail = workerEmail.trim();
     const trimmedUsername = workerUsername.trim().replace(/^@+/, '');
     const trimmedAccountType = workerAccountType.trim();
-    const trimmedPin = workerPin.trim() || '1234';
     const existing = editingWorkerId
       ? localStaffUsers.find((u) => u.id === editingWorkerId)
       : undefined;
@@ -857,91 +1185,102 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       ? { ...DEFAULT_ROLE_WORKER_PERMISSIONS.Admin }
       : { ...DEFAULT_EMPTY_PERMISSIONS, ...combinedPerms, ...workerPermsObj };
 
-    if (editingWorkerId) {
-      const updatedUser: User = {
-        ...(existing || {}),
-        id: editingWorkerId,
-        name: trimmedName,
-        username: trimmedUsername || undefined,
-        accountType: trimmedAccountType || chosenRole,
-        phone: trimmedPhone || undefined,
-        role: chosenRole,
-        roles: finalRoles,
-        assignedRoles: finalRoles as string[],
-        commissionRate: workerCommission,
-        pin: trimmedPin,
-        permissions: finalPermissions,
-        status: existing?.status || 'active',
-        email: existing?.email || `${trimmedName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@rofani.co.ke`,
-        hireDate: existing?.hireDate || new Date().toISOString().slice(0, 10),
-        updatedAt: new Date().toISOString(),
-      };
+    try {
+      if (editingWorkerId) {
+        const updatedUser: User = {
+          ...(existing || {}),
+          id: editingWorkerId,
+          name: trimmedName,
+          username: trimmedUsername || undefined,
+          accountType: trimmedAccountType || chosenRole,
+          phone: trimmedPhone || undefined,
+          email: trimmedEmail,
+          role: chosenRole,
+          roles: finalRoles,
+          assignedRoles: finalRoles as string[],
+          commissionRate: Number(workerCommission) || 0,
+          pin: trimmedPin,
+          permissions: finalPermissions,
+          status: workerStatus,
+          isActive: workerStatus === 'active',
+          hireDate: existing?.hireDate || new Date().toISOString().slice(0, 10),
+          updatedAt: new Date().toISOString(),
+        };
 
-      // 1. Update local component state immediately so UI updates right away
-      setLocalStaffUsers((prev) => {
-        const next = prev.map((u) => (u.id === updatedUser.id ? updatedUser : u));
-        safeSetJSON('pos_store_staff_users', next);
-        safeSetJSON('retail_pos_users', next);
-        return next;
-      });
+        let nextSnapshot: User[] = [];
+        setLocalStaffUsers((prev) => {
+          const next = prev.map((u) => (u.id === updatedUser.id ? updatedUser : u));
+          persistWorkerListLocally(next);
+          nextSnapshot = next;
+          return next;
+        });
 
-      // 2. Propagate to App parent state
-      if (onUpdateUser) {
-        onUpdateUser(updatedUser);
+        setDirtyInlineWorkerIds((prev) => {
+          if (!prev[updatedUser.id]) return prev;
+          const copy = { ...prev };
+          delete copy[updatedUser.id];
+          return copy;
+        });
+
+        if (onUpdateUser) {
+          onUpdateUser(updatedUser);
+        }
+
+        try {
+          await saveUserToCloud(updatedUser, effectiveWorkerCloudStoreId);
+          await syncAllWorkersToCloudAccess(nextSnapshot, effectiveWorkerCloudStoreId);
+        } catch (err) {
+          console.warn('Direct cloud save notification:', err);
+        }
+
+        triggerNotify(`Worker saved — "${trimmedName}" updated!`);
+      } else {
+        const newId = `staff-${Date.now()}`;
+        const newUser: User = {
+          id: newId,
+          name: trimmedName,
+          username: trimmedUsername || undefined,
+          accountType: trimmedAccountType || chosenRole,
+          phone: trimmedPhone || undefined,
+          email: trimmedEmail,
+          role: chosenRole,
+          roles: finalRoles,
+          assignedRoles: finalRoles as string[],
+          commissionRate: Number(workerCommission) || 0,
+          pin: trimmedPin,
+          status: workerStatus,
+          isActive: workerStatus === 'active',
+          permissions: finalPermissions,
+          hireDate: new Date().toISOString().slice(0, 10),
+          updatedAt: new Date().toISOString(),
+        };
+
+        let nextSnapshot: User[] = [];
+        setLocalStaffUsers((prev) => {
+          const next = [...prev, newUser];
+          persistWorkerListLocally(next);
+          nextSnapshot = next;
+          return next;
+        });
+
+        if (onAddUser) {
+          onAddUser(newUser);
+        }
+
+        try {
+          await saveUserToCloud(newUser, effectiveWorkerCloudStoreId);
+          await syncAllWorkersToCloudAccess(nextSnapshot, effectiveWorkerCloudStoreId);
+        } catch (err) {
+          console.warn('Direct cloud save notification:', err);
+        }
+
+        triggerNotify(`Worker saved — "${trimmedName}" added!`);
       }
 
-      // 3. Direct Cloud Firestore save guarantee
-      try {
-        await saveUserToCloud(updatedUser, activeStoreId || undefined);
-      } catch (err) {
-        console.warn('Direct cloud save notification:', err);
-      }
-
-      triggerNotify(`Staff member "${trimmedName}" updated successfully!`);
-    } else {
-      const newId = `staff-${Date.now()}`;
-      const newUser: User = {
-        id: newId,
-        name: trimmedName,
-        username: trimmedUsername || undefined,
-        accountType: trimmedAccountType || chosenRole,
-        phone: trimmedPhone || undefined,
-        role: chosenRole,
-        roles: finalRoles,
-        assignedRoles: finalRoles as string[],
-        commissionRate: workerCommission,
-        pin: trimmedPin,
-        status: 'active',
-        permissions: finalPermissions,
-        email: `${trimmedName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@rofani.co.ke`,
-        hireDate: new Date().toISOString().slice(0, 10),
-        updatedAt: new Date().toISOString(),
-      };
-
-      // 1. Update local component state immediately
-      setLocalStaffUsers((prev) => {
-        const next = [...prev, newUser];
-        safeSetJSON('pos_store_staff_users', next);
-        safeSetJSON('retail_pos_users', next);
-        return next;
-      });
-
-      // 2. Propagate to App parent state
-      if (onAddUser) {
-        onAddUser(newUser);
-      }
-
-      // 3. Direct Cloud Firestore save guarantee
-      try {
-        await saveUserToCloud(newUser, activeStoreId || undefined);
-      } catch (err) {
-        console.warn('Direct cloud save notification:', err);
-      }
-
-      triggerNotify(`New staff member "${trimmedName}" added successfully!`);
+      setWorkerModalOpen(false);
+    } finally {
+      setIsSavingWorker(false);
     }
-
-    setWorkerModalOpen(false);
   };
 
   const handleDeleteWorker = (id: string, name: string) => {
@@ -953,11 +1292,19 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     const { id, name } = workerPendingDelete;
     setWorkerPendingDelete(null);
 
+    let nextSnapshot: User[] = [];
     setLocalStaffUsers((prev) => {
       const next = prev.filter((u) => u.id !== id);
-      safeSetJSON('pos_store_staff_users', next);
-      safeSetJSON('retail_pos_users', next);
+      persistWorkerListLocally(next);
+      nextSnapshot = next;
       return next;
+    });
+
+    setDirtyInlineWorkerIds((prev) => {
+      if (!prev[id]) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
     });
 
     if (onDeleteUser) {
@@ -965,7 +1312,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     }
 
     try {
-      await deleteUserFromCloud(id, activeStoreId || undefined);
+      await deleteUserFromCloud(id, effectiveWorkerCloudStoreId);
+      await syncAllWorkersToCloudAccess(nextSnapshot, effectiveWorkerCloudStoreId);
     } catch (err) {
       console.warn('Direct cloud delete notification:', err);
     }
@@ -1626,11 +1974,23 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         </div>
       )}
 
-      {/* Success Toast Notification */}
+      {/* Floating High-Visibility Toast Notification (renders cleanly above all modals) */}
       {successToast && (
-        <div className="bg-emerald-900/80 border border-emerald-500/50 text-emerald-200 text-xs p-3.5 rounded-xl flex items-center gap-2 font-medium shadow-lg">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 sm:bottom-6 right-4 sm:right-6 z-[220] max-w-sm bg-emerald-950/95 border border-emerald-500/70 text-emerald-100 text-xs px-4 py-3 rounded-2xl flex items-center gap-2.5 font-bold shadow-2xl backdrop-blur-md"
+        >
           <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{successToast}</span>
+          <span className="flex-1">{successToast}</span>
+          <button
+            type="button"
+            onClick={() => setSuccessToast(null)}
+            className="p-1 rounded-lg hover:bg-emerald-900/80 text-emerald-300 hover:text-white transition cursor-pointer"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -2263,7 +2623,12 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                         const adminUser =
                           localStaffUsers.find((u) => u.role === 'Admin' || (u.roles || []).includes('Admin')) ||
                           localStaffUsers[0];
-                        const expectedCurrent = masterPin || adminUser?.pin || '1234';
+                        const expectedMaster = (masterPin || '').trim();
+                        const rawAdminPin = (adminUser?.pin || '').trim();
+                        const expectedAdminPin =
+                          rawAdminPin && (rawAdminPin !== '1234' || expectedMaster === '1234')
+                            ? rawAdminPin
+                            : '';
                         const trimmedCurrent = currentPinInput.trim();
                         const trimmedNew = newPinInput.trim();
                         const trimmedConfirm = confirmPinInput.trim();
@@ -2272,7 +2637,11 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                           setPasswordError('Enter your current Password or Admin PIN.');
                           return;
                         }
-                        if (trimmedCurrent !== expectedCurrent && trimmedCurrent !== adminUser?.pin) {
+                        if (
+                          (expectedMaster || expectedAdminPin) &&
+                          (!expectedMaster || trimmedCurrent !== expectedMaster) &&
+                          (!expectedAdminPin || trimmedCurrent !== expectedAdminPin)
+                        ) {
                           setPasswordError('Current Password / Admin PIN does not match.');
                           return;
                         }
@@ -2482,6 +2851,16 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 )}
               </div>
             </div>
+
+            {isOwnerOrSuperAdmin &&
+              (!searchQuery.trim() ||
+                'master pin owner pin passcode password security admin'.includes(
+                  searchQuery.trim().toLowerCase()
+                )) && (
+                <div className="px-4 sm:px-5 pb-4 sm:pb-5">
+                  {renderChangeMasterPinCard('settings')}
+                </div>
+              )}
           </div>
         )}
       </section>
@@ -3080,16 +3459,15 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
             </div>
 
             {/* Modal Body with Inputs */}
-            <div className="p-6 pb-28 sm:pb-6 space-y-4 overflow-y-auto flex-1 text-xs text-slate-300">
-
-
-
+            <div className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0 text-xs text-slate-300">
               {activeSubPanel === 'users' && (
                 <div className="space-y-4">
+                  {renderChangeMasterPinCard('users')}
+
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 p-3.5 rounded-2xl">
                     <div>
-                      <div className="font-bold text-slate-100 text-sm">Staff & Cashier Directory ({localStaffUsers.length})</div>
-                      <p className="text-[11px] text-slate-400">Manage worker profiles, usernames, account types, login PINs &amp; permissions.</p>
+                      <div className="font-bold text-slate-100 text-sm">Staff &amp; Cashier Directory ({localStaffUsers.length})</div>
+                      <p className="text-[11px] text-slate-400">Manage worker profiles, emails, login PINs &amp; permissions.</p>
                     </div>
                     <button
                       type="button"
@@ -3100,18 +3478,43 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     </button>
                   </div>
 
+                  {Object.keys(dirtyInlineWorkerIds).length > 0 && (
+                    <div className="bg-amber-950/75 border border-amber-500/50 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-amber-200 font-semibold">
+                        Unsaved permission changes on {Object.keys(dirtyInlineWorkerIds).length} worker(s). Tap Save Changes to sync to cloud.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isSavingDirectory}
+                        onClick={async () => {
+                          setIsSavingDirectory(true);
+                          try {
+                            const dirtyTargets = localStaffUsers.filter((usr) => dirtyInlineWorkerIds[usr.id]);
+                            await commitWorkerUpdates(dirtyTargets);
+                          } finally {
+                            setIsSavingDirectory(false);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold flex items-center gap-1.5 shadow transition cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{isSavingDirectory ? 'Saving...' : 'Save Changes'}</span>
+                      </button>
+                    </div>
+                  )}
+
                   <div className="relative">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={workerSearchQuery}
                       onChange={(e) => setWorkerSearchQuery(e.target.value)}
-                      placeholder="Search workers by name, @username, account type, role, or phone..."
+                      placeholder="Search workers by name, @username, email, role, or phone..."
                       className="w-full bg-slate-950 border border-slate-700/80 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
                     />
                   </div>
 
-                  <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
+                  <div className="space-y-3">
                     {(() => {
                       const q = workerSearchQuery.trim().toLowerCase();
                       const filteredWorkers = q
@@ -3121,6 +3524,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                               (u.username || '').toLowerCase().includes(q) ||
                               (u.accountType || '').toLowerCase().includes(q) ||
                               (u.role || '').toLowerCase().includes(q) ||
+                              (u.email || '').toLowerCase().includes(q) ||
                               (u.phone || '').toLowerCase().includes(q)
                           )
                         : localStaffUsers;
@@ -3138,9 +3542,18 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                         const isOnlineActive = currentActiveUser && (currentActiveUser.id === u.id || currentActiveUser.name?.toLowerCase() === u.name?.toLowerCase());
                         const userRoles = getUserRoles(u);
                         const userPermissions = getWorkerPermissions(u);
+                        const isInactive = u.status === 'inactive' || u.isActive === false;
+                        const isDirty = Boolean(dirtyInlineWorkerIds[u.id]);
 
                         return (
-                        <div key={u.id} className="p-3.5 bg-slate-950 border border-slate-800 rounded-2xl space-y-3 hover:border-slate-700 transition">
+                        <div
+                          key={u.id}
+                          className={`p-3.5 bg-slate-950 border rounded-2xl space-y-3 transition ${
+                            isDirty
+                              ? 'border-amber-500/65 shadow-lg shadow-amber-950/30'
+                              : 'border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div>
                               <div className="flex items-center gap-2 flex-wrap">
@@ -3163,8 +3576,11 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                                   {formatRoleDisplayLabel(u.role || 'Cashier')}
                                 </span>
 
-                                {/* Live Presence Badge */}
-                                {isOnlineActive ? (
+                                {isInactive ? (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-950/70 text-rose-300 border border-rose-700/50">
+                                    Inactive
+                                  </span>
+                                ) : isOnlineActive ? (
                                   <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2.5 py-0.5 rounded-full font-bold">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                                     Online / Logged In ({currentActiveUser?.shiftStatus || 'Clocked In'})
@@ -3172,7 +3588,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                                 ) : (
                                   <span className="inline-flex items-center gap-1 text-[10px] bg-slate-800 text-slate-400 border border-slate-700 px-2.5 py-0.5 rounded-full font-medium">
                                     <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
-                                    Offline / Not Clocked In
+                                    Active
                                   </span>
                                 )}
                               </div>
@@ -3180,13 +3596,33 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                                 <span>📞 {u.phone || 'No phone'}</span>
                                 <span>💰 Comm: {u.commissionRate ?? 3}%</span>
                                 <span className="text-amber-400 font-bold bg-amber-950/40 border border-amber-800/40 px-2 py-0.5 rounded-md">
-                                  🔑 PIN: {u.pin || '1234'}
+                                  🔑 PIN: {u.pin || 'Not set'}
                                 </span>
-                                <span className="text-slate-500">✉️ {u.email}</span>
+                                <span className="text-slate-400">
+                                  ✉️ {u.email ? u.email : 'No email set'}
+                                </span>
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                              {isDirty && (
+                                <button
+                                  type="button"
+                                  disabled={isSavingDirectory}
+                                  onClick={async () => {
+                                    setIsSavingDirectory(true);
+                                    try {
+                                      await commitWorkerUpdates([u]);
+                                    } finally {
+                                      setIsSavingDirectory(false);
+                                    }
+                                  }}
+                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold rounded-xl text-xs flex items-center gap-1 shadow-md shadow-emerald-600/25 transition cursor-pointer"
+                                >
+                                  <Save className="w-3.5 h-3.5" />
+                                  <span>Save Changes</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => handleOpenEditWorker(u)}
@@ -3284,8 +3720,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               )}
             </div>
 
-            {/* Modal Footer with Save Changes Button */}
-            <div className="p-5 border-t border-slate-800 bg-slate-950/60 flex items-center justify-end gap-3">
+            {/* Sticky Modal Footer with Always-Visible Save Changes Button */}
+            <div className="shrink-0 sticky bottom-0 z-20 p-4 sm:p-5 border-t border-slate-800 bg-slate-950/95 backdrop-blur-md flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setActiveSubPanel(null)}
@@ -3294,7 +3730,35 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 Close
               </button>
 
-              {activeSubPanel !== 'users' && (
+              {activeSubPanel === 'users' ? (
+                <button
+                  type="button"
+                  disabled={isSavingDirectory}
+                  onClick={async () => {
+                    setIsSavingDirectory(true);
+                    try {
+                      const dirtyIds = Object.keys(dirtyInlineWorkerIds);
+                      const targets =
+                        dirtyIds.length > 0
+                          ? localStaffUsers.filter((u) => dirtyInlineWorkerIds[u.id])
+                          : [];
+                      await commitWorkerUpdates(targets);
+                    } finally {
+                      setIsSavingDirectory(false);
+                    }
+                  }}
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 active:scale-95 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-blue-600/30 transition cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>
+                    {isSavingDirectory
+                      ? 'Saving...'
+                      : Object.keys(dirtyInlineWorkerIds).length > 0
+                      ? `Save Changes (${Object.keys(dirtyInlineWorkerIds).length})`
+                      : 'Save Changes'}
+                  </span>
+                </button>
+              ) : (
                 <button
                   type="button"
                   onClick={async () => {
@@ -3397,196 +3861,258 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                 </div>
                 <div>
                   <h3 className="font-bold text-base text-slate-100">{editingWorkerId ? 'Edit Worker Profile & Permissions' : 'Add New Worker & Permissions'}</h3>
-                  <p className="text-[11px] text-slate-400">Configure role permissions, commission, PIN & categorized capability chips</p>
+                  <p className="text-[11px] text-slate-400">Edit independent PIN, email, role permissions &amp; status</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setWorkerModalOpen(false)}
                 className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+                aria-label="Close modal"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveWorker} className="p-4 sm:p-6 pb-32 sm:pb-6 space-y-4 text-xs overflow-y-auto flex-1 min-h-0">
-              {duplicateWorkerMatch && (
-                <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
-                  <div className="flex items-start gap-2 text-amber-200">
-                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <p className="font-bold text-amber-200">
-                        Existing worker found ({duplicateWorkerMatch.matchReason})
-                      </p>
-                      <p className="text-[11px] text-amber-100/90">
-                        <span className="font-semibold text-white">{duplicateWorkerMatch.existingRecord.name}</span>
-                        {' • '}Role: {duplicateWorkerMatch.existingRecord.role}
-                        {duplicateWorkerMatch.existingRecord.phone ? ` • ${duplicateWorkerMatch.existingRecord.phone}` : ''}
+            <form onSubmit={handleSaveWorker} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+              <div className="p-4 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1 min-h-0">
+                {duplicateWorkerMatch && (
+                  <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
+                    <div className="flex items-start gap-2 text-amber-200">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="font-bold text-amber-200">
+                          Existing worker found ({duplicateWorkerMatch.matchReason})
+                        </p>
+                        <p className="text-[11px] text-amber-100/90">
+                          <span className="font-semibold text-white">{duplicateWorkerMatch.existingRecord.name}</span>
+                          {' • '}Role: {duplicateWorkerMatch.existingRecord.role}
+                          {duplicateWorkerMatch.existingRecord.phone ? ` • ${duplicateWorkerMatch.existingRecord.phone}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditWorker(duplicateWorkerMatch.existingRecord)}
+                      className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                    >
+                      Open Existing Worker
+                    </button>
+                  </div>
+                )}
+
+                {(workerPinError || duplicatePinWorker || duplicateEmailWorker) && (
+                  <div className="bg-rose-950/80 border border-rose-500/60 rounded-2xl p-3 text-xs text-rose-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold">
+                        {workerPinError ||
+                          (duplicatePinWorker
+                            ? `PIN "${workerPin.trim()}" is already assigned to "${duplicatePinWorker.name}". Choose a unique PIN.`
+                            : `Email "${workerEmail.trim()}" is already assigned to "${duplicateEmailWorker?.name}".`)}
                       </p>
                     </div>
                   </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-300 mb-1">Worker Full Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={workerName}
+                      onChange={(e) => setWorkerName(e.target.value)}
+                      placeholder="E.g. Grace Makasi"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-300 mb-1">Username (Login Handle)</label>
+                    <input
+                      type="text"
+                      value={workerUsername}
+                      onChange={(e) => setWorkerUsername(e.target.value.replace(/\s+/g, '').toLowerCase())}
+                      placeholder="E.g. grace.m"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-300 mb-1">Account Type</label>
+                    <select
+                      value={workerAccountType}
+                      onChange={(e) => setWorkerAccountType(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                    >
+                      <option value="Cashier">Cashier</option>
+                      <option value="Attendant">Attendant</option>
+                      <option value="Sales Rep">Sales Rep</option>
+                      <option value="Storekeeper">Storekeeper</option>
+                      <option value="Manager">Manager</option>
+                      <option value="Admin">Admin</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-300 mb-1">Phone Number</label>
+                    <input
+                      type="text"
+                      value={workerPhone}
+                      onChange={(e) => setWorkerPhone(e.target.value)}
+                      placeholder="E.g. +254 711 223344"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-300 mb-1">
+                      Worker Email Address (Independent Google / Login Email)
+                    </label>
+                    <input
+                      type="email"
+                      value={workerEmail}
+                      onChange={(e) => setWorkerEmail(e.target.value)}
+                      placeholder="E.g. grace@gmail.com (optional)"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-300 mb-1">Account Status</label>
+                    <select
+                      value={workerStatus}
+                      onChange={(e) => setWorkerStatus(e.target.value as 'active' | 'inactive')}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                    >
+                      <option value="active">Active (Can Sign In)</option>
+                      <option value="inactive">Inactive (Suspended / Disabled)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-300 mb-1">Role / Permission</label>
+                    <select
+                      value={workerRole}
+                      onChange={(e) => {
+                        const newRole = e.target.value as Role;
+                        setWorkerRole(newRole);
+                        if (newRole === 'Custom') {
+                          setWorkerRoles([]);
+                          setWorkerPermsObj({ ...DEFAULT_EMPTY_PERMISSIONS });
+                        } else {
+                          setWorkerRoles([newRole]);
+                          setWorkerPermsObj({ ...DEFAULT_ROLE_WORKER_PERMISSIONS[newRole] });
+                        }
+                      }}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                    >
+                      <option value="Admin">Admin (Full Store Control)</option>
+                      <option value="Manager">Manager</option>
+                      <option value="Cashier">Cashier</option>
+                      <option value="Storekeeper">Storekeeper</option>
+                      <option value="Inventory Staff">Inventory Staff</option>
+                      <option value="Sales Role">Sales Role</option>
+                      <option value="Stock Ins Role">Stock Ins Role</option>
+                      <option value="Stock Setup Role">Stock Setup Role</option>
+                      <option value="Expenses Role">Expenses Role</option>
+                      <option value="Custom">Custom Permissions</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-300 mb-1">Commission Rate (%)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="100"
+                      value={workerCommission}
+                      onChange={(e) => setWorkerCommission(parseFloat(e.target.value) || 0)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-semibold text-slate-300">Access PIN (4-Digit) *</label>
+                      <button
+                        type="button"
+                        onClick={generateRandomPin}
+                        className="text-[10px] text-blue-400 hover:text-blue-300 font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className="w-2.5 h-2.5" /> Randomize
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={workerPin}
+                      onChange={(e) => {
+                        setWorkerPin(e.target.value.replace(/\D/g, ''));
+                        if (workerPinError) setWorkerPinError(null);
+                      }}
+                      placeholder="4-6 digits"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono font-bold tracking-widest text-center"
+                    />
+                  </div>
+                </div>
+
+                {/* Redesigned Assigned Roles & Categorized Permissions */}
+                <div className="pt-2 border-t border-slate-800">
+                  <AssignedRolesPermissionsSection
+                    roles={workerRoles}
+                    permissions={workerPermsObj}
+                    primaryRole={workerRole}
+                    isOwnerProtected={isProtectedOwnerAccount(
+                      editingWorkerId ? localStaffUsers.find((u) => u.id === editingWorkerId) : null
+                    )}
+                    canAssignAdmin
+                    onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
+                      setWorkerRoles(nextRoles);
+                      setWorkerRole(primaryRole);
+                      setWorkerPermsObj(nextPerms);
+                    }}
+                    onNotify={(msg) => triggerNotify(msg)}
+                  />
+                </div>
+              </div>
+
+              {/* Sticky Footer Bar so Save Changes / Save Worker is ALWAYS visible on mobile & desktop */}
+              <div className="shrink-0 sticky bottom-0 z-20 p-4 sm:p-5 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 flex items-center justify-between gap-3">
+                <span className="text-[11px] text-slate-400 hidden sm:inline truncate">
+                  {editingWorkerId
+                    ? `Editing ${workerName.trim() || 'worker'} — saves locally & to Cloud Firestore`
+                    : 'New worker receives independent PIN, email & permissions'}
+                </span>
+                <div className="flex items-center justify-end gap-2 ml-auto">
                   <button
                     type="button"
-                    onClick={() => handleOpenEditWorker(duplicateWorkerMatch.existingRecord)}
-                    className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition cursor-pointer"
+                    onClick={() => setWorkerModalOpen(false)}
+                    className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl transition cursor-pointer"
                   >
-                    Open Existing Worker
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={Boolean(duplicateWorkerMatch || duplicatePinWorker || duplicateEmailWorker || isSavingWorker)}
+                    className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold rounded-xl shadow-lg shadow-blue-600/30 transition cursor-pointer flex items-center gap-2"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>
+                      {isSavingWorker
+                        ? 'Saving...'
+                        : editingWorkerId
+                        ? 'Save Changes'
+                        : 'Save Worker'}
+                    </span>
                   </button>
                 </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-300 mb-1">Worker Full Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={workerName}
-                    onChange={(e) => setWorkerName(e.target.value)}
-                    placeholder="E.g. Grace Makasi"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-300 mb-1">Username (Login Handle)</label>
-                  <input
-                    type="text"
-                    value={workerUsername}
-                    onChange={(e) => setWorkerUsername(e.target.value.replace(/\s+/g, '').toLowerCase())}
-                    placeholder="E.g. grace.m"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-300 mb-1">Account Type</label>
-                  <select
-                    value={workerAccountType}
-                    onChange={(e) => setWorkerAccountType(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
-                  >
-                    <option value="Cashier">Cashier</option>
-                    <option value="Attendant">Attendant</option>
-                    <option value="Sales Rep">Sales Rep</option>
-                    <option value="Storekeeper">Storekeeper</option>
-                    <option value="Manager">Manager</option>
-                    <option value="Admin">Admin</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-300 mb-1">Phone Number</label>
-                  <input
-                    type="text"
-                    value={workerPhone}
-                    onChange={(e) => setWorkerPhone(e.target.value)}
-                    placeholder="E.g. +254 711 223344"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-300 mb-1">Role / Permission</label>
-                  <select
-                    value={workerRole}
-                    onChange={(e) => {
-                      const newRole = e.target.value as Role;
-                      setWorkerRole(newRole);
-                      if (newRole === 'Custom') {
-                        setWorkerRoles([]);
-                        setWorkerPermsObj({ ...DEFAULT_EMPTY_PERMISSIONS });
-                      } else {
-                        setWorkerRoles([newRole]);
-                        setWorkerPermsObj({ ...DEFAULT_ROLE_WORKER_PERMISSIONS[newRole] });
-                      }
-                    }}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
-                  >
-                    <option value="Admin">Admin (Full Store Control)</option>
-                    <option value="Manager">Manager</option>
-                    <option value="Cashier">Cashier</option>
-                    <option value="Inventory Staff">Inventory Staff</option>
-                    <option value="Sales Role">Sales Role</option>
-                    <option value="Stock Ins Role">Stock Ins Role</option>
-                    <option value="Stock Setup Role">Stock Setup Role</option>
-                    <option value="Expenses Role">Expenses Role</option>
-                    <option value="Custom">Custom Permissions</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-300 mb-1">Commission Rate (%)</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    max="100"
-                    value={workerCommission}
-                    onChange={(e) => setWorkerCommission(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono font-bold"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block font-semibold text-slate-300">Access PIN (4-Digit) *</label>
-                    <button
-                      type="button"
-                      onClick={generateRandomPin}
-                      className="text-[10px] text-blue-400 hover:text-blue-300 font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw className="w-2.5 h-2.5" /> Randomize
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    maxLength={6}
-                    required
-                    value={workerPin}
-                    onChange={(e) => setWorkerPin(e.target.value.replace(/\D/g, ''))}
-                    placeholder="1234"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono font-bold tracking-widest text-center"
-                  />
-                </div>
-              </div>
-
-              {/* Redesigned Assigned Roles & Categorized Permissions */}
-              <div className="pt-2 border-t border-slate-800">
-                <AssignedRolesPermissionsSection
-                  roles={workerRoles}
-                  permissions={workerPermsObj}
-                  primaryRole={workerRole}
-                  isOwnerProtected={isProtectedOwnerAccount(
-                    editingWorkerId ? localStaffUsers.find((u) => u.id === editingWorkerId) : null
-                  )}
-                  canAssignAdmin
-                  onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
-                    setWorkerRoles(nextRoles);
-                    setWorkerRole(primaryRole);
-                    setWorkerPermsObj(nextPerms);
-                  }}
-                  onNotify={(msg) => triggerNotify(msg)}
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setWorkerModalOpen(false)}
-                  className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={Boolean(duplicateWorkerMatch)}
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold rounded-xl shadow-md transition cursor-pointer"
-                >
-                  {editingWorkerId ? 'Save Changes' : 'Create Worker'}
-                </button>
               </div>
             </form>
           </div>

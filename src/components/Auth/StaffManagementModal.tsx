@@ -35,6 +35,7 @@ import {
   Square,
   Plus,
   Fingerprint,
+  Save,
 } from 'lucide-react';
 import { User, Role, WorkerPermissions } from '../../types';
 import {
@@ -381,6 +382,20 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
       return;
     }
 
+    const trimmedEmail = email.trim();
+    if (trimmedEmail) {
+      const duplicateEmailUser = users.find(
+        (u) => String(u.email || '').trim().toLowerCase() === trimmedEmail.toLowerCase()
+      );
+      if (duplicateEmailUser) {
+        showNotification(
+          `Email "${trimmedEmail}" is already assigned to ${duplicateEmailUser.name}. Use a unique email for each worker.`,
+          'error'
+        );
+        return;
+      }
+    }
+
     const cleanRoles = addRoles.filter((r) => r !== 'Custom');
     const resolvedPrimaryRole: Role = cleanRoles.includes('Admin')
       ? 'Admin'
@@ -400,8 +415,9 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
       roles: cleanRoles,
       assignedRoles: cleanRoles,
       phone: phone.trim() || undefined,
-      email: email.trim() || `${name.toLowerCase().replace(/[^a-z0-9]/g, '.')}@rofani.co.ke`,
+      email: trimmedEmail,
       status: status,
+      isActive: status === 'active',
       department: department.trim() || undefined,
       hireDate: new Date().toISOString().slice(0, 10),
       pin: trimmedPin,
@@ -409,11 +425,12 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
       notes: notes.trim() || undefined,
       customRoleTitle: addCustomRoleTitle.trim() || undefined,
       permissions: { ...DEFAULT_EMPTY_PERMISSIONS, ...combinedPerms, ...addPermissions },
+      updatedAt: new Date().toISOString(),
     };
 
     onAddUser(newUser);
     setShowAddModal(false);
-    showNotification(`Worker "${newUser.name}" successfully added with ${cleanRoles.length} assigned roles!`, 'success');
+    showNotification(`Worker saved — "${newUser.name}" added with ${cleanRoles.length} assigned roles!`, 'success');
   };
 
   const handleSaveEditWorker = (e: React.FormEvent) => {
@@ -428,6 +445,39 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
       return;
     }
 
+    const trimmedPin = String(editingUser.pin || '').trim();
+    if (!/^\d{4,6}$/.test(trimmedPin)) {
+      showNotification('PIN must be 4 to 6 numeric digits.', 'error');
+      return;
+    }
+
+    const duplicatePinUser = users.find(
+      (u) => u.id !== editingUser.id && String(u.pin || '').trim() === trimmedPin
+    );
+    if (duplicatePinUser) {
+      showNotification(
+        `PIN "${trimmedPin}" is already used by ${duplicatePinUser.name}. Choose a unique PIN for this worker.`,
+        'error'
+      );
+      return;
+    }
+
+    const trimmedEmail = String(editingUser.email || '').trim();
+    if (trimmedEmail) {
+      const duplicateEmailUser = users.find(
+        (u) =>
+          u.id !== editingUser.id &&
+          String(u.email || '').trim().toLowerCase() === trimmedEmail.toLowerCase()
+      );
+      if (duplicateEmailUser) {
+        showNotification(
+          `Email "${trimmedEmail}" is already assigned to ${duplicateEmailUser.name}. Use a unique email for each worker.`,
+          'error'
+        );
+        return;
+      }
+    }
+
     if (hasRole(editingUser, 'Admin') && effectiveRole !== 'Admin') {
       showNotification('Security Notice: Only an Administrator can assign the Administrator role.', 'error');
       return;
@@ -436,8 +486,15 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
     const currentRoles = getUserRoles(editingUser);
     const isOwner = isProtectedOwnerAccount(editingUser);
     const finalRoles = isOwner && !currentRoles.includes('Admin') ? [...currentRoles, 'Admin' as Role] : currentRoles;
+    const resolvedStatus: 'active' | 'inactive' =
+      editingUser.status === 'inactive' ? 'inactive' : 'active';
     const finalUser: User = {
       ...editingUser,
+      name: editingUser.name.trim(),
+      email: trimmedEmail,
+      pin: trimmedPin,
+      status: resolvedStatus,
+      isActive: resolvedStatus === 'active',
       role: finalRoles.includes('Admin')
         ? 'Admin'
         : finalRoles.length > 0
@@ -445,10 +502,11 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
         : 'Custom',
       roles: finalRoles,
       assignedRoles: finalRoles,
+      updatedAt: new Date().toISOString(),
     };
 
     onUpdateUser(finalUser);
-    showNotification(`Updated profile for ${finalUser.name}`, 'success');
+    showNotification(`Worker saved — Updated profile for ${finalUser.name}`, 'success');
     setEditingUser(null);
   };
 
@@ -733,30 +791,32 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
           </div>
         </div>
 
-        {/* NOTIFICATION FEEDBACK BANNER */}
+        {/* FLOATING NOTIFICATION FEEDBACK TOAST */}
         {feedbackMessage && (
           <div
-            className={`px-4 py-2 text-xs font-semibold flex items-center justify-between transition-all ${
+            role="status"
+            aria-live="polite"
+            className={`fixed bottom-20 sm:bottom-6 right-4 sm:right-6 z-[220] max-w-sm px-4 py-3 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2.5 shadow-2xl backdrop-blur-md transition-all ${
               feedbackMessage.type === 'success'
-                ? 'bg-emerald-950 border-b border-emerald-800 text-emerald-300'
+                ? 'bg-emerald-950/95 border-emerald-500/70 text-emerald-100'
                 : feedbackMessage.type === 'error'
-                ? 'bg-rose-950 border-b border-rose-800 text-rose-300'
-                : 'bg-sky-950 border-b border-sky-800 text-sky-300'
+                ? 'bg-rose-950/95 border-rose-500/70 text-rose-100'
+                : 'bg-sky-950/95 border-sky-500/70 text-sky-100'
             }`}
           >
             <div className="flex items-center gap-2">
               {feedbackMessage.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
               ) : feedbackMessage.type === 'error' ? (
-                <AlertTriangle className="w-4 h-4 text-rose-400" />
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
               ) : (
-                <ShieldCheck className="w-4 h-4 text-sky-400" />
+                <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0" />
               )}
               <span>{feedbackMessage.text}</span>
             </div>
             <button
               onClick={() => setFeedbackMessage(null)}
-              className="text-slate-400 hover:text-white ml-2"
+              className="text-slate-300 hover:text-white ml-2 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -1265,26 +1325,28 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
         {/* MODAL 1: ADD NEW WORKER */}
         {showAddModal && (
           <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
-            <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto shadow-2xl p-5 sm:p-6 pb-32 sm:pb-6 space-y-4">
-              <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800">
+            <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-hidden flex flex-col shadow-2xl">
+              <div className="sticky top-0 z-20 shrink-0 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2 bg-sky-950 border border-sky-800 text-sky-400 rounded-xl">
                     <UserPlus className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 className="font-extrabold text-slate-100 text-base">Add New Worker Account</h3>
-                    <p className="text-[11px] text-slate-400">Enroll new employee, configure role, and issue access PIN</p>
+                    <p className="text-[11px] text-slate-400">Enroll new employee, configure role &amp; independent PIN</p>
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition"
+                  className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <form onSubmit={handleCreateWorker} className="space-y-3.5 text-xs">
+              <form onSubmit={handleCreateWorker} className="flex flex-col flex-1 min-h-0 overflow-hidden text-xs">
+                <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-3.5">
                 {duplicateAddWorkerMatch && (
                   <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
                     <div className="flex items-start gap-2 text-amber-200">
@@ -1349,6 +1411,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                       <option value="Stock Setup Role">Stock Setup Role (Products, Offers, Counts, Barcodes)</option>
                       <option value="Expenses Role">Expenses Role (Daily Business Expenditures)</option>
                       <option value="Cashier">Cashier (Standard POS Sales & Register)</option>
+                      <option value="Storekeeper">Storekeeper (Stock &amp; Receiving)</option>
                       <option value="Inventory Staff">Inventory Staff (Stock & Receiving)</option>
                       <option value="Manager">Manager (Full Store Operations)</option>
                       <option value="Admin">Admin (Full System Access)</option>
@@ -1546,22 +1609,24 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
 
 
 
-                {/* Action Buttons */}
-                <div className="pt-3 border-t border-slate-800 flex justify-end gap-2">
+                </div>
+
+                {/* Sticky Action Buttons Footer */}
+                <div className="shrink-0 sticky bottom-0 z-20 p-4 sm:p-5 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 flex justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => setShowAddModal(false)}
-                    className="px-4 py-2 rounded-xl border border-slate-800 text-slate-400 hover:text-white transition"
+                    className="px-4 py-2.5 rounded-xl border border-slate-800 text-slate-300 hover:text-white font-bold transition cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={Boolean(duplicateAddWorkerMatch)}
-                    className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-sky-600/25 transition flex items-center gap-1.5"
+                    className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold px-5 py-2.5 rounded-xl shadow-lg shadow-sky-600/25 transition flex items-center gap-1.5 cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4" />
-                    <span>Save & Add Worker</span>
+                    <span>Save Worker</span>
                   </button>
                 </div>
               </form>
@@ -1572,26 +1637,28 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
         {/* MODAL 2: EDIT WORKER */}
         {editingUser && (
           <div className="fixed inset-0 z-[125] bg-slate-950/85 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
-            <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto shadow-2xl p-5 sm:p-6 pb-32 sm:pb-6 space-y-4">
-              <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800">
+            <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-lg h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-hidden flex flex-col shadow-2xl">
+              <div className="sticky top-0 z-20 shrink-0 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2 bg-sky-950 border border-sky-800 text-sky-400 rounded-xl">
                     <Edit2 className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 className="font-extrabold text-slate-100 text-base">Edit Worker Profile & Role</h3>
-                    <p className="text-[11px] text-slate-400">Modify details, contact information, and security PIN</p>
+                    <p className="text-[11px] text-slate-400">Modify details, email, permissions &amp; independent PIN</p>
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setEditingUser(null)}
-                  className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition"
+                  className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <form onSubmit={handleSaveEditWorker} className="space-y-3.5 text-xs">
+              <form onSubmit={handleSaveEditWorker} className="flex flex-col flex-1 min-h-0 overflow-hidden text-xs">
+                <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-3.5">
                 {duplicateEditWorkerMatch && (
                   <div className="bg-amber-950/75 border border-amber-500/60 rounded-2xl p-3 space-y-2 text-xs">
                     <div className="flex items-start gap-2 text-amber-200">
@@ -1654,6 +1721,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                       <option value="Stock Setup Role">Stock Setup Role (Products, Offers, Counts, Barcodes)</option>
                       <option value="Expenses Role">Expenses Role (Daily Business Expenditures)</option>
                       <option value="Cashier">Cashier (Standard POS Sales & Register)</option>
+                      <option value="Storekeeper">Storekeeper (Stock &amp; Receiving)</option>
                       <option value="Inventory Staff">Inventory Staff (Stock & Receiving)</option>
                       <option value="Manager">Manager (Full Store Operations)</option>
                       <option value="Admin">Admin (Full System Access)</option>
@@ -1803,10 +1871,11 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
 
                   <input
                     type="text"
+                    inputMode="numeric"
                     required
                     maxLength={6}
                     value={editingUser.pin}
-                    onChange={(e) => setEditingUser({ ...editingUser, pin: e.target.value })}
+                    onChange={(e) => setEditingUser({ ...editingUser, pin: e.target.value.replace(/\D/g, '') })}
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sky-400 font-mono font-black text-lg text-center tracking-widest focus:outline-none focus:border-sky-500"
                   />
                 </div>
@@ -1851,21 +1920,23 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                     <span>Customize {PERMISSION_DEFINITIONS.length} Roles</span>
                   </button>
                 </div>
+                </div>
 
-                <div className="pt-3 border-t border-slate-800 flex justify-end gap-2">
+                <div className="shrink-0 sticky bottom-0 z-20 p-4 sm:p-5 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 flex justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => setEditingUser(null)}
-                    className="px-4 py-2 rounded-xl border border-slate-800 text-slate-400 hover:text-white transition"
+                    className="px-4 py-2.5 rounded-xl border border-slate-800 text-slate-300 hover:text-white font-bold transition cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={Boolean(duplicateEditWorkerMatch)}
-                    className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold px-5 py-2 rounded-xl shadow-lg shadow-sky-600/25 transition"
+                    className="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold px-5 py-2.5 rounded-xl shadow-lg shadow-sky-600/25 transition flex items-center gap-1.5 cursor-pointer"
                   >
-                    Save Changes
+                    <Save className="w-4 h-4" />
+                    <span>Save Changes</span>
                   </button>
                 </div>
               </form>

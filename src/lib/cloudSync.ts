@@ -12,6 +12,7 @@ import {
   where,
   orderBy,
   limit,
+  onSnapshot,
   Query,
   DocumentData,
 } from 'firebase/firestore';
@@ -2541,9 +2542,227 @@ export async function saveStoreSecurityToCloud(config: StoreSecurityConfig, stor
     await withFirestoreTimeout(setDoc(docRef, cleaned, { merge: true }), 'saving store security config');
     patchCachedSettingsBundle(sid, { security_config: cleaned as StoreSecurityConfig });
   } catch (error) {
+    if (
+      !isQuotaExceededError(error) &&
+      isTransportStallError(error) &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      try {
+        await commitChunkViaRest(
+          getScopedCollectionPath('store_settings', sid),
+          [{ ...cleaned, id: 'security_config' }],
+          (item) => cleanForFirestore(item),
+          'saving store security config'
+        );
+        patchCachedSettingsBundle(sid, { security_config: cleaned as StoreSecurityConfig });
+        return;
+      } catch (restError) {
+        handleFirestoreError(restError, OperationType.WRITE, path);
+        throw restError;
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
   }
+}
+
+export async function saveStoreMasterPinToCloud(
+  newMasterPin: string,
+  storeId?: string,
+  extraSecurityConfig?: Partial<StoreSecurityConfig>
+): Promise<{ cloudSynced: boolean; updatedAt: string }> {
+  const cleanPin = String(newMasterPin || '').trim();
+  if (cleanPin.length < 4) {
+    throw new Error('Master PIN must be at least 4 characters.');
+  }
+
+  const sid = resolveCloudStoreId(storeId);
+  const nowIso = new Date().toISOString();
+
+  // Always update local cached storeProfile & settings bundle immediately
+  const cachedProfile = readLocalCachedStoreProfile(sid);
+  if (cachedProfile) {
+    const nextProfile: StoreSubscriptionProfile = {
+      ...cachedProfile,
+      masterPin: cleanPin,
+      masterPinUpdatedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    writeLocalCachedStoreProfile(sid, nextProfile);
+    storeProfileMemoryCache.set(sid, { profile: nextProfile, fetchedAt: Date.now() });
+  }
+
+  const existingBundle = readCachedSettingsBundle(sid);
+  const nextSecurityConfig: StoreSecurityConfig = {
+    requirePinOnStartup:
+      typeof extraSecurityConfig?.requirePinOnStartup === 'boolean'
+        ? extraSecurityConfig.requirePinOnStartup
+        : existingBundle?.security_config?.requirePinOnStartup ?? true,
+    biometricUnlockEnabled:
+      typeof extraSecurityConfig?.biometricUnlockEnabled === 'boolean'
+        ? extraSecurityConfig.biometricUnlockEnabled
+        : existingBundle?.security_config?.biometricUnlockEnabled ?? false,
+    ...(extraSecurityConfig?.recoveryEmail || existingBundle?.security_config?.recoveryEmail
+      ? {
+          recoveryEmail:
+            extraSecurityConfig?.recoveryEmail || existingBundle?.security_config?.recoveryEmail,
+        }
+      : {}),
+    ...(extraSecurityConfig?.emergencyKey || existingBundle?.security_config?.emergencyKey
+      ? {
+          emergencyKey:
+            extraSecurityConfig?.emergencyKey || existingBundle?.security_config?.emergencyKey,
+        }
+      : {}),
+    masterPin: cleanPin,
+    updatedAt: nowIso,
+  };
+  patchCachedSettingsBundle(sid, { security_config: nextSecurityConfig });
+
+  if (
+    !sid ||
+    isUnauthenticatedScope(sid) ||
+    isClientDemoScope(sid) ||
+    !auth.currentUser ||
+    !isAuthorizedCloudUser(auth.currentUser) ||
+    getIsQuotaExceeded() ||
+    (typeof navigator !== 'undefined' && !navigator.onLine)
+  ) {
+    return { cloudSynced: false, updatedAt: nowIso };
+  }
+
+  const storeDocPath = `stores/${sid}`;
+  const storePayload = cleanForFirestore({
+    masterPin: cleanPin,
+    masterPinUpdatedAt: nowIso,
+    updatedAt: nowIso,
+  });
+
+  try {
+    try {
+      await withFirestoreTimeout(
+        updateDoc(doc(db, 'stores', sid), storePayload),
+        `saving masterPin to stores/${sid}`,
+        6000
+      );
+    } catch (updateErr: any) {
+      const msg = String(updateErr?.message || updateErr || '').toLowerCase();
+      if (msg.includes('not-found') || msg.includes('no document to update')) {
+        await withFirestoreTimeout(
+          setDoc(
+            doc(db, 'stores', sid),
+            cleanForFirestore({
+              ...storePayload,
+              ownerUid: cachedProfile?.ownerUid || auth.currentUser.uid,
+            }),
+            { merge: true }
+          ),
+          `creating stores/${sid} with masterPin`,
+          6000
+        );
+      } else if (!isQuotaExceededError(updateErr) && isTransportStallError(updateErr)) {
+        await commitDocOperationsViaRest(
+          [
+            {
+              type: 'set',
+              collectionPath: 'stores',
+              docId: sid,
+              data: storePayload,
+              requireExists: true,
+            },
+          ],
+          `saving masterPin to stores/${sid}`
+        );
+      } else {
+        throw updateErr;
+      }
+    }
+
+    await saveStoreSecurityToCloud(nextSecurityConfig, sid);
+    markLocalCachePresent(sid, 'store_profile');
+    markCollectionSynced(sid, 'store_profile');
+    return { cloudSynced: true, updatedAt: nowIso };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, storeDocPath);
+    throw error;
+  }
+}
+
+/**
+ * Real-time onSnapshot listener on stores/{storeId} that immediately refreshes
+ * cached masterPin on connected owner and worker devices whenever the owner rotates it.
+ */
+export function subscribeToStoreMasterPin(
+  storeId: string,
+  onMasterPinUpdate: (masterPin: string, updatedAt?: string) => void,
+  onError?: (err: any) => void
+): () => void {
+  const sid = (storeId || '').trim();
+  if (
+    !sid ||
+    isUnauthenticatedScope(sid) ||
+    isClientDemoScope(sid) ||
+    getIsQuotaExceeded() ||
+    (typeof navigator !== 'undefined' && !navigator.onLine)
+  ) {
+    return () => {};
+  }
+
+  let unsubscribed = false;
+  const storeRef = doc(db, 'stores', sid);
+  const stopSnapshot = onSnapshot(
+    storeRef,
+    (snap) => {
+      if (unsubscribed || !snap.exists()) return;
+      const raw = snap.data() as any;
+      const cloudMasterPin =
+        typeof raw?.masterPin === 'string' && raw.masterPin.trim()
+          ? raw.masterPin.trim()
+          : '';
+      const updatedAt =
+        typeof raw?.masterPinUpdatedAt === 'string'
+          ? raw.masterPinUpdatedAt
+          : typeof raw?.updatedAt === 'string'
+          ? raw.updatedAt
+          : undefined;
+
+      // Sync cached storeProfile & settings_bundle if masterPin field is present on stores/{storeId}
+      if (cloudMasterPin) {
+        const cachedProfile = readLocalCachedStoreProfile(sid);
+        if (cachedProfile && cachedProfile.masterPin !== cloudMasterPin) {
+          const nextProfile: StoreSubscriptionProfile = {
+            ...cachedProfile,
+            masterPin: cloudMasterPin,
+            ...(updatedAt ? { masterPinUpdatedAt: updatedAt } : {}),
+          };
+          writeLocalCachedStoreProfile(sid, nextProfile);
+          storeProfileMemoryCache.set(sid, { profile: nextProfile, fetchedAt: Date.now() });
+        }
+        const cachedBundle = readCachedSettingsBundle(sid);
+        patchCachedSettingsBundle(sid, {
+          security_config: {
+            requirePinOnStartup: cachedBundle?.security_config?.requirePinOnStartup ?? true,
+            ...(cachedBundle?.security_config || {}),
+            masterPin: cloudMasterPin,
+            ...(updatedAt ? { updatedAt } : {}),
+          },
+        });
+        onMasterPinUpdate(cloudMasterPin, updatedAt);
+      }
+    },
+    (error) => {
+      if (unsubscribed) return;
+      handleFirestoreError(error, OperationType.GET, `stores/${sid}`);
+      if (onError) onError(error);
+    }
+  );
+
+  return () => {
+    unsubscribed = true;
+    try {
+      stopSnapshot();
+    } catch {}
+  };
 }
 
 // ---------------- MPESA TILL & DARAJA CONFIG SESSION-GATED SYNC ----------------
@@ -3956,10 +4175,30 @@ export async function hydrateStoreCatalogForPinSession(
       if (d?.id === 'item') nextBundle.item = d;
       if (d?.id === 'general') nextBundle.general = d;
     });
+    if (storeProfile?.masterPin && storeProfile.masterPin.trim().length >= 4) {
+      nextBundle.security_config = {
+        requirePinOnStartup: nextBundle.security_config?.requirePinOnStartup ?? false,
+        ...(nextBundle.security_config || {}),
+        masterPin: storeProfile.masterPin.trim(),
+        ...(storeProfile.masterPinUpdatedAt ? { updatedAt: storeProfile.masterPinUpdatedAt } : {}),
+      };
+    }
     saveCachedSettingsBundle(sid, nextBundle);
     markFetchedThisSession(sid, 'settings_bundle');
     markLocalCachePresent(sid, 'settings_bundle');
     markCollectionSynced(sid, 'settings_bundle');
+    bundle = nextBundle;
+  } else if (storeProfile?.masterPin && storeProfile.masterPin.trim().length >= 4) {
+    const nextBundle: StoreSettingsBundle = {
+      ...(bundle || {}),
+      security_config: {
+        requirePinOnStartup: bundle?.security_config?.requirePinOnStartup ?? false,
+        ...(bundle?.security_config || {}),
+        masterPin: storeProfile.masterPin.trim(),
+        ...(storeProfile.masterPinUpdatedAt ? { updatedAt: storeProfile.masterPinUpdatedAt } : {}),
+      },
+    };
+    saveCachedSettingsBundle(sid, nextBundle);
     bundle = nextBundle;
   }
 
@@ -4331,6 +4570,17 @@ export async function fetchStoreProfile(
         ? { customBusinessLines: resolvedCustomBusinessLines }
         : {}),
     });
+    if (resolved?.masterPin && resolved.masterPin.trim().length >= 4) {
+      const existingBundle = readCachedSettingsBundle(storeId);
+      patchCachedSettingsBundle(storeId, {
+        security_config: {
+          requirePinOnStartup: existingBundle?.security_config?.requirePinOnStartup ?? true,
+          ...(existingBundle?.security_config || {}),
+          masterPin: resolved.masterPin.trim(),
+          ...(resolved.masterPinUpdatedAt ? { updatedAt: resolved.masterPinUpdatedAt } : {}),
+        },
+      });
+    }
     storeProfileMemoryCache.set(storeId, { profile: resolved, fetchedAt: Date.now() });
     markLocalCachePresent(storeId, 'store_profile');
     markCollectionSynced(storeId, 'store_profile');
@@ -4743,7 +4993,7 @@ export async function createMerchantStoreProfile(params: {
       role: 'Admin',
       roles: ['Admin'],
       email: profile.ownerEmail,
-      pin: '1234',
+      pin: '',
       phone: profile.phone,
       status: 'active',
       updatedAt: nowIso,
@@ -5777,7 +6027,7 @@ export async function createBranchStoreInGroup(params: {
             role: 'Admin' as const,
             roles: ['Admin' as const],
             email: params.ownerEmail.toLowerCase(),
-            pin: '1234',
+            pin: params.parentProfile?.masterPin || '',
             phone: branchProfile.phone,
             status: 'active' as const,
             assignedBranchIds: [params.primaryStoreId, branchStoreId],
@@ -5810,7 +6060,7 @@ export async function createBranchStoreInGroup(params: {
               role: 'Admin' as const,
               roles: ['Admin' as const],
               email: params.ownerEmail.toLowerCase(),
-              pin: '1234',
+              pin: params.parentProfile?.masterPin || '',
               phone: branchProfile.phone,
               status: 'active' as const,
               assignedBranchIds: [params.primaryStoreId, branchStoreId],

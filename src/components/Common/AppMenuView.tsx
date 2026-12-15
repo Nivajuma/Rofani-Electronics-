@@ -235,7 +235,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   activeStoreId = '',
   currentUser,
   allUsers = [],
-  masterPin = '1234',
+  masterPin = '',
   cloudSyncStatus = 'synced',
   inPhoneFrame = false,
   isOwnerAccount = false,
@@ -2897,7 +2897,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             name: 'Admin',
             role: 'Admin',
             email: cloudUserEmail || '',
-            pin: masterPin || '1234',
+            pin: masterPin || '',
             status: 'active',
           }
         }
@@ -2945,7 +2945,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             name: 'Admin',
             role: 'Admin',
             email: cloudUserEmail || '',
-            pin: masterPin || '1234',
+            pin: masterPin || '',
             status: 'active',
           }
         }

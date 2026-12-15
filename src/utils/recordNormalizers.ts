@@ -398,7 +398,7 @@ export function normalizeUserRecord(raw: any): User | null {
     role: primaryRole,
     roles: combinedRoles.length > 0 ? combinedRoles : [primaryRole],
     email: typeof raw.email === 'string' ? raw.email : '',
-    pin: typeof raw.pin === 'string' && raw.pin.trim() ? raw.pin : '1234',
+    pin: typeof raw.pin === 'string' && raw.pin.trim() ? raw.pin.trim() : '',
     status: raw.status === 'inactive' ? 'inactive' : 'active',
     ...(commissionRate !== undefined ? { commissionRate } : {}),
     ...(fixedCommissionPerSale !== undefined ? { fixedCommissionPerSale } : {}),
@@ -504,6 +504,12 @@ export function normalizeStoreProfileRecord(raw: any): StoreSubscriptionProfile 
     ...(rawBusinessTypes ? { businessTypes: rawBusinessTypes } : {}),
     ...(rawCustomLines ? { customBusinessLines: rawCustomLines } : {}),
     ...(normalizedSettings ? { settings: normalizedSettings } : {}),
+    ...(typeof raw.masterPin === 'string' && raw.masterPin.trim()
+      ? { masterPin: raw.masterPin.trim() }
+      : {}),
+    ...(typeof raw.masterPinUpdatedAt === 'string' && raw.masterPinUpdatedAt.trim()
+      ? { masterPinUpdatedAt: raw.masterPinUpdatedAt.trim() }
+      : {}),
     createdAt:
       typeof raw.createdAt === 'string' && raw.createdAt.trim()
         ? raw.createdAt

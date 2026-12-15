@@ -104,6 +104,7 @@ export interface User {
   avatar?: string;
   phone?: string;
   status?: 'active' | 'inactive';
+  isActive?: boolean;
   department?: string;
   hireDate?: string;
   notes?: string;
@@ -1164,6 +1165,8 @@ export interface StoreSubscriptionProfile {
   onlineStoreSettings?: StoreOnlineStoreSettings;
   notificationPreferences?: StoreNotificationPreferences;
   storeSettings?: StoreSettingsData;
+  masterPin?: string;
+  masterPinUpdatedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

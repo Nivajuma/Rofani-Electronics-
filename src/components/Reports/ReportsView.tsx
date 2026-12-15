@@ -225,7 +225,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onUpdateTransaction,
   onDeleteTransaction,
   activeStoreId,
-  masterPin = '1234',
+  masterPin = '',
   allUsers = [],
   salaryPayouts = [],
   commissionPayouts = [],
@@ -505,7 +505,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
     if (txSettings.passcodeForEditDelete) {
       const entered = pinPromptInput.trim();
-      const isMasterValid = entered === (masterPin || '1234');
+      const activeMaster = (masterPin || '').trim();
+      const isMasterValid = Boolean(activeMaster) && entered === activeMaster;
       const isAdminWorkerValid = (allUsers || []).some(
         (u) =>
           u.status !== 'inactive' &&

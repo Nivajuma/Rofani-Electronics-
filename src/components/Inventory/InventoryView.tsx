@@ -1394,7 +1394,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         errorMessage.toLowerCase().includes('denied') ||
         errorMessage.toLowerCase().includes('permission')
       ) {
-        friendlyMessage = 'Camera permission was denied. Please allow camera access in your browser site settings or use Phone Gallery / Browse instead.';
+        friendlyMessage =
+          'Camera permission was denied or blocked in your browser. Open Browser Site Settings (tap the lock/tune icon next to the URL), set Camera to "Allow", then tap Retry Camera — or use Phone Gallery / Browse below.';
       } else if (
         errorName === 'NotFoundError' ||
         errorName === 'DevicesNotFoundError' ||
@@ -1406,7 +1407,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       } else if (errorMessage === 'DEVICE_UNSUPPORTED' || errorName === 'TypeError') {
         friendlyMessage = 'Live camera stream is not supported on this browser or connection. Please use the Phone Gallery button to upload photos.';
       } else if (errorName === 'SecurityError') {
-        friendlyMessage = 'Camera access is blocked by security or iframe permissions. Please use the Phone Gallery button.';
+        friendlyMessage = 'Camera access is blocked by browser or embedded frame permissions. Allow Camera in browser Site Settings or use Phone Gallery.';
       } else if (err?.message) {
         friendlyMessage = `Camera error: ${err.message}. Please switch to Phone Gallery or Browse instead.`;
       }
@@ -6394,11 +6395,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             {/* Video Viewport Container */}
             <div className="relative bg-black flex items-center justify-center aspect-video sm:aspect-[4/3] w-full overflow-hidden">
               {cameraStreamError ? (
-                <div className="p-6 text-center text-rose-300 space-y-3.5 max-w-md mx-auto">
-                  <VideoOff className="w-12 h-12 text-rose-400 mx-auto opacity-90 animate-pulse" />
+                <div className="p-5 sm:p-6 text-center text-rose-300 space-y-3 max-w-md mx-auto">
+                  <VideoOff className="w-10 h-10 text-rose-400 mx-auto opacity-90" />
                   <div className="space-y-1">
-                    <h4 className="text-sm font-bold text-white">Camera Access Notice</h4>
+                    <h4 className="text-sm font-bold text-white">Camera Permission or Access Blocked</h4>
                     <p className="text-xs text-slate-300 leading-relaxed">{cameraStreamError}</p>
+                  </div>
+                  <div className="bg-slate-950/90 border border-slate-700 rounded-xl p-2.5 text-left text-[11px] text-slate-300 space-y-1">
+                    <div className="font-bold text-amber-300">How to enable Camera in Browser Site Settings:</div>
+                    <div>1. Tap the Lock / Tune icon next to the address bar.</div>
+                    <div>2. Open Permissions or Site Settings → Camera → Allow.</div>
+                    <div>3. Tap Retry Camera below, or choose Phone Gallery / Native Camera File.</div>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     <button

@@ -121,7 +121,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   onPullFromCloud,
   onSyncDelta,
   onEmergencyRestore,
-  masterPin = '1234',
+  masterPin = '',
   requirePinOnStartup = true,
   onLockNow,
   recoveryEmail = 'NivaJuma@gmail.com',
@@ -1457,7 +1457,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <div className="flex items-center justify-center sm:justify-start gap-2 text-[11px] text-sky-300 font-mono">
                     <span>Master Passcode:</span>
                     <strong className="text-white font-bold bg-slate-800/90 px-1.5 py-0.5 rounded tracking-widest">
-                      {showPinOnScreen ? masterPin : '••••'}
+                      {showPinOnScreen ? (masterPin || 'Not Set') : '••••'}
                     </strong>
                     <button
                       type="button"

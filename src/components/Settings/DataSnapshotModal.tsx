@@ -62,7 +62,7 @@ export const DataSnapshotModal: React.FC<DataSnapshotModalProps> = ({
   allUsers = [],
   stores = [],
   storeName = 'Rofani POS',
-  masterPin = '1234',
+  masterPin = '',
   onRestoreSnapshot,
 }) => {
   const [activeTab, setActiveTab] = useState<'export' | 'verify'>('export');
@@ -376,16 +376,18 @@ export const DataSnapshotModal: React.FC<DataSnapshotModalProps> = ({
                       <Lock className="w-3.5 h-3.5" />
                       <span>Snapshot Encryption Key / Passphrase</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPassphrase(masterPin);
-                        setConfirmPassphrase(masterPin);
-                      }}
-                      className="text-[10px] text-sky-400 hover:underline flex items-center gap-1 font-mono"
-                    >
-                      <KeyRound className="w-3 h-3" /> Autofill Store Master PIN (••••)
-                    </button>
+                    {Boolean((masterPin || '').trim()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPassphrase(masterPin);
+                          setConfirmPassphrase(masterPin);
+                        }}
+                        className="text-[10px] text-sky-400 hover:underline flex items-center gap-1 font-mono"
+                      >
+                        <KeyRound className="w-3 h-3" /> Autofill Store Master PIN (••••)
+                      </button>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

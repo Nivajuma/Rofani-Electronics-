@@ -1129,17 +1129,26 @@ export function verifyStoreOwnerPin(
   const ownerUsers = allUsers.filter(
     (u) => isShopOwnerRole(u) && u.status !== 'inactive'
   );
-  const matchedUser = ownerUsers.find((u) => (u.pin || '').trim() === cleanPin);
-  if (matchedUser) {
-    return { valid: true, authorizedBy: matchedUser };
-  }
-
   const cleanMaster = (masterPin || '').trim();
+
   if (cleanMaster && cleanPin === cleanMaster) {
     return {
       valid: true,
       authorizedBy: ownerUsers[0],
     };
+  }
+
+  const matchedUser = ownerUsers.find((u) => {
+    const userPin = (u.pin || '').trim();
+    if (!userPin || userPin !== cleanPin) return false;
+    // Never let a stale or default '1234' on a protected owner shell override an active or unset Store Master PIN
+    if (isProtectedOwnerAccount(u) && userPin === '1234' && cleanMaster !== '1234') {
+      return false;
+    }
+    return true;
+  });
+  if (matchedUser) {
+    return { valid: true, authorizedBy: matchedUser };
   }
 
   return { valid: false };

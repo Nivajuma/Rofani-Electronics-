@@ -283,6 +283,23 @@
       },
       "required": ["email", "workerId", "status", "storeId"]
     },
+    "StaffSession": {
+      "title": "StaffSession",
+      "description": "Active PIN-authenticated staff session backed by Firebase Anonymous Auth and bound to an active store worker",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "workerId": { "type": "string", "maxLength": 128 },
+        "workerName": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "authProvider": { "type": "string", "enum": ["anonymous_pin"] },
+        "pinSignedInAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "storeId", "workerId", "workerName", "role", "status", "pinSignedInAt", "updatedAt"]
+    },
     "RestockRecord": {
       "title": "RestockRecord",
       "description": "Inventory restock batch record",
@@ -654,6 +671,10 @@
     "/stores/{storeId}/worker_emails/{emailKey}": {
       "schema": { "$ref": "#/entities/WorkerEmailAccess" },
       "description": "O(1) active Google email membership index authorizing invited store staff"
+    },
+    "/stores/{storeId}/staff_sessions/{authUid}": {
+      "schema": { "$ref": "#/entities/StaffSession" },
+      "description": "Active PIN-authenticated staff terminal sessions backed by Firebase Anonymous Auth"
     },
     "/stores/{storeId}/restock_records/{recordId}": {
       "schema": { "$ref": "#/entities/RestockRecord" },

@@ -170,6 +170,9 @@ export interface Product {
   storeStock?: Record<string, number>; // Mapping from store location ID to stock quantity
   kraTaxType?: KraTaxClassification;
   expiryDate?: string; // Optional YYYY-MM-DD expiry date for perishable or tracked inventory
+  storeId?: string;
+  workerId?: string;
+  workerName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -212,6 +215,9 @@ export interface Customer {
   creditLimit?: number; // Maximum allowed credit balance
   customerType?: 'Individual' | 'Wholesaler' | 'Corporate' | 'VIP';
   notes?: string;
+  storeId?: string;
+  workerId?: string;
+  workerName?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -482,6 +488,8 @@ export interface Transaction {
   cashierId: string;
   salesRepId?: string; // Staff member who assisted / made the sale
   salesRepName?: string;
+  workerId?: string;
+  workerName?: string;
   cashierCommissionRate?: number; // e.g. 5 for 5%
   cashierCommissionAmount?: number; // e.g. grandTotal * 0.05
   commissionModelApplied?: string; // e.g. "5% Standard", "Tier 2 (7.5%)", "Fixed KSh 50/sale", "15% Margin Share"
@@ -506,6 +514,7 @@ export interface Transaction {
   etimsComplianceMode?: 'etims_ready' | 'vscu_certified';
   editedAt?: string;
   updatedAt?: string;
+  syncedAt?: string;
 }
 
 export interface StaffCommissionPayout {
@@ -1070,9 +1079,12 @@ export interface StoreSettingsData {
   phone?: string;
   whatsappPhone?: string;
   paybillTillNumber?: string;
+  tillNumber?: string;
+  mpesaTill?: string;
   kraPin?: string;
   receiptLogoUrl?: string;
   branchLocation?: string;
+  location?: string;
   address?: string;
   city?: string;
   country?: string;
@@ -1106,6 +1118,7 @@ export interface StoreSubscriptionProfile {
   businessType?: BusinessTypeId;
   businessTypes?: BusinessTypeId[];
   customBusinessLines?: string[];
+  businessLines?: string[];
   settings?: {
     language?: string;
     currency?: string;
@@ -1115,6 +1128,8 @@ export interface StoreSubscriptionProfile {
   phone: string;
   kraPin?: string;
   mpesaShortcode?: string;
+  tillNumber?: string;
+  mpesaTill?: string;
   mpesaShortcodeType?: 'till' | 'paybill';
   mpesaStoreNumber?: string;
   planType: SubscriptionPlanType;
@@ -1156,6 +1171,8 @@ export interface StoreSubscriptionProfile {
   branchCode?: string;
   branchCity?: string;
   branchAddress?: string;
+  location?: string;
+  address?: string;
   branchManagerName?: string;
   locationPin?: StoreLocationPin;
   isSupplier?: boolean;

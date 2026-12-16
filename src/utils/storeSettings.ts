@@ -7,13 +7,16 @@ import {
   StoreSettingsData,
   StoreSubscriptionProfile,
 } from '../types';
-import { safeGetJSON, safeSetJSON } from './safeStorage';
+import { safeGetJSON, safeSetJSON, safeSetRawItem } from './safeStorage';
+import { getFromIDB, saveToIDB } from './idbStorage';
 import {
   CLIENT_DEMO_STORE_ID,
   OWNER_PRIMARY_STORE_ID,
   UNAUTHENTICATED_SCOPE_ID,
   getActiveTenantStoreId,
   isUnauthenticatedScope,
+  readTenantStorageRaw,
+  resolveTenantStorageKey,
 } from './tenantScope';
 import {
   DEFAULT_SHOP_FEATURES,
@@ -240,6 +243,24 @@ export function mergeStoreSettingsNonEmpty(
         })
       : undefined;
 
+  const resolvedIncomingTill = pickNonEmptyString(
+    incoming.paybillTillNumber || incoming.tillNumber || incoming.mpesaTill,
+    ''
+  );
+  const resolvedExistingTill = pickNonEmptyString(
+    existing.paybillTillNumber || existing.tillNumber || existing.mpesaTill,
+    ''
+  );
+  const mergedTill = pickNonEmptyString(resolvedIncomingTill, resolvedExistingTill);
+  const mergedAddress = pickNonEmptyString(
+    incoming.address || incoming.location,
+    existing.address || existing.location
+  );
+  const mergedLocation = pickNonEmptyString(
+    incoming.location || incoming.address || incoming.branchLocation,
+    existing.location || existing.address || existing.branchLocation
+  );
+
   return {
     ...existing,
     ...incoming,
@@ -248,11 +269,17 @@ export function mergeStoreSettingsNonEmpty(
     }),
     phone: pickNonEmptyString(incoming.phone, existing.phone),
     whatsappPhone: pickNonEmptyString(incoming.whatsappPhone, existing.whatsappPhone),
-    paybillTillNumber: pickNonEmptyString(incoming.paybillTillNumber, existing.paybillTillNumber),
+    paybillTillNumber: mergedTill,
+    tillNumber: mergedTill,
+    mpesaTill: mergedTill,
     kraPin: pickNonEmptyString(incoming.kraPin, existing.kraPin).toUpperCase(),
     receiptLogoUrl: pickNonEmptyString(incoming.receiptLogoUrl, existing.receiptLogoUrl),
-    branchLocation: pickNonEmptyString(incoming.branchLocation, existing.branchLocation),
-    address: pickNonEmptyString(incoming.address, existing.address),
+    branchLocation: pickNonEmptyString(
+      incoming.branchLocation || incoming.location,
+      existing.branchLocation || existing.location
+    ),
+    location: mergedLocation,
+    address: mergedAddress,
     city: pickNonEmptyString(incoming.city, existing.city),
     country: pickNonEmptyString(incoming.country, existing.country) || 'Kenya',
     landmarkNote: pickNonEmptyString(incoming.landmarkNote, existing.landmarkNote),
@@ -339,6 +366,24 @@ function readLegacySettingWithUidFallback<T>(
   return direct;
 }
 
+function readStoredSettingsRawForScope(scope: string, key: string): StoreSettingsData | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(scope)) {
+      const explicitRaw = readTenantStorageRaw(key, scope);
+      if (explicitRaw) {
+        const parsed = JSON.parse(explicitRaw);
+        if (parsed && typeof parsed === 'object') return parsed as StoreSettingsData;
+      }
+      const directRaw = window.localStorage.getItem(resolveTenantStorageKey(key, scope));
+      if (directRaw) {
+        const parsed = JSON.parse(directRaw);
+        if (parsed && typeof parsed === 'object') return parsed as StoreSettingsData;
+      }
+    }
+  } catch {}
+  return safeGetJSON<StoreSettingsData | null>(key, null);
+}
+
 /**
  * Loads the authoritative saved StoreSettingsData for `storeId` by reading:
  * 1) Dedicated `rofani_pos_store_settings` object
@@ -355,13 +400,14 @@ export function loadUnifiedStoreSettings(
   const scope = normalizeSettingsScopeId(storeId || profile?.id);
   const isStr = (v: any) => typeof v === 'string';
 
-  const storedObj = safeGetJSON<StoreSettingsData | null>(
-    getStoreSettingsStorageKey(scope),
-    null
-  );
+  const storedObj =
+    readStoredSettingsRawForScope(scope, STORE_SETTINGS_STORAGE_KEY) ||
+    readStoredSettingsRawForScope(scope, getStoreSettingsStorageKey(scope));
+  const rawStoreId = (storeId || '').trim();
   const uidObj =
-    storeId && storeId.trim() && `${STORE_SETTINGS_STORAGE_KEY}_${storeId.trim()}` !== getStoreSettingsStorageKey(scope)
-      ? safeGetJSON<StoreSettingsData | null>(`${STORE_SETTINGS_STORAGE_KEY}_${storeId.trim()}`, null)
+    rawStoreId && rawStoreId !== scope
+      ? readStoredSettingsRawForScope(rawStoreId, STORE_SETTINGS_STORAGE_KEY) ||
+        safeGetJSON<StoreSettingsData | null>(`${STORE_SETTINGS_STORAGE_KEY}_${rawStoreId}`, null)
       : null;
 
   const savedStoreName =
@@ -493,6 +539,23 @@ export function loadUnifiedStoreSettings(
   combined = mergeStoreSettingsNonEmpty(combined, storedObj || {});
 
   if (profile) {
+    const resolvedProfTill =
+      profile.storeSettings?.paybillTillNumber ||
+      profile.storeSettings?.tillNumber ||
+      profile.storeSettings?.mpesaTill ||
+      profile.mpesaShortcode ||
+      profile.tillNumber ||
+      profile.mpesaTill ||
+      '';
+    const resolvedProfAddress =
+      profile.storeSettings?.address ||
+      profile.locationPin?.address ||
+      profile.branchAddress ||
+      profile.address ||
+      profile.location ||
+      profile.storeSettings?.location ||
+      profile.storeSettings?.branchLocation ||
+      '';
     const profileDirect: StoreSettingsData = {
       ...(profile.storeSettings || {}),
       storeName: profile.storeSettings?.storeName || profile.storeName,
@@ -501,16 +564,23 @@ export function loadUnifiedStoreSettings(
         profile.storeSettings?.whatsappPhone ||
         profile.onlineStoreSettings?.whatsappPhone ||
         profile.phone,
-      paybillTillNumber:
-        profile.storeSettings?.paybillTillNumber || profile.mpesaShortcode || '',
+      paybillTillNumber: resolvedProfTill,
+      tillNumber: resolvedProfTill,
+      mpesaTill: resolvedProfTill,
       kraPin: (profile.storeSettings?.kraPin || profile.kraPin || '').toUpperCase(),
       receiptLogoUrl:
         profile.storeSettings?.receiptLogoUrl || profile.features?.receiptShopLogoUrl || '',
-      address:
-        profile.storeSettings?.address ||
-        profile.locationPin?.address ||
+      branchLocation:
+        profile.storeSettings?.branchLocation ||
+        profile.location ||
         profile.branchAddress ||
+        profile.locationPin?.address ||
         '',
+      location:
+        profile.storeSettings?.location ||
+        profile.location ||
+        resolvedProfAddress,
+      address: resolvedProfAddress,
       city:
         profile.storeSettings?.city || profile.locationPin?.city || profile.branchCity || '',
       country: profile.storeSettings?.country || profile.locationPin?.country || 'Kenya',
@@ -620,6 +690,12 @@ export function saveUnifiedStoreSettingsLocal(
     for (const k of options.allowClearKeys) {
       if (k in patch) {
         (next as any)[k] = (patch as any)[k];
+        if (k === 'paybillTillNumber') {
+          next.tillNumber = (patch as any)[k];
+          next.mpesaTill = (patch as any)[k];
+        } else if (k === 'address') {
+          next.location = (patch as any)[k];
+        }
       }
     }
   }
@@ -640,6 +716,21 @@ export function saveUnifiedStoreSettingsLocal(
 
   track(safeSetJSON(getStoreSettingsStorageKey(scope), next));
 
+  // Also persist directly under explicit target scope in BOTH localStorage and IndexedDB
+  // so settings survive reloads, service worker updates, and UID/primary scope switches.
+  if (!isUnauthenticatedScope(scope)) {
+    const serialized = JSON.stringify(next);
+    safeSetRawItem(resolveTenantStorageKey(STORE_SETTINGS_STORAGE_KEY, scope), serialized);
+    saveToIDB(resolveTenantStorageKey(STORE_SETTINGS_STORAGE_KEY, scope), next).catch(() => {});
+    saveToIDB(`rofani_idb_store_settings_${scope}`, next).catch(() => {});
+    const rawId = (storeId || '').trim();
+    if (rawId && rawId !== scope && !isUnauthenticatedScope(rawId)) {
+      safeSetRawItem(resolveTenantStorageKey(STORE_SETTINGS_STORAGE_KEY, rawId), serialized);
+      saveToIDB(resolveTenantStorageKey(STORE_SETTINGS_STORAGE_KEY, rawId), next).catch(() => {});
+      saveToIDB(`rofani_idb_store_settings_${rawId}`, next).catch(() => {});
+    }
+  }
+
   if (typeof next.storeName === 'string' && next.storeName.trim()) {
     track(safeSetJSON(getScopedSettingKey('retail_pos_store_name', scope), next.storeName.trim()));
     track(safeSetJSON(getScopedSettingKey('rofani_settings_shop_name', scope), next.storeName.trim()));
@@ -652,7 +743,10 @@ export function saveUnifiedStoreSettingsLocal(
 
   if (
     typeof next.paybillTillNumber === 'string' &&
-    ('paybillTillNumber' in patch || options?.allowClearKeys?.includes('paybillTillNumber'))
+    ('paybillTillNumber' in patch ||
+      'tillNumber' in patch ||
+      'mpesaTill' in patch ||
+      options?.allowClearKeys?.includes('paybillTillNumber'))
   ) {
     track(
       safeSetJSON(
@@ -675,8 +769,13 @@ export function saveUnifiedStoreSettingsLocal(
     );
   }
 
-  if (typeof next.branchLocation === 'string' && 'branchLocation' in patch) {
-    track(safeSetJSON(getScopedSettingKey('rofani_settings_branch', scope), next.branchLocation.trim()));
+  if (
+    (typeof next.branchLocation === 'string' && 'branchLocation' in patch) ||
+    (typeof next.address === 'string' && 'address' in patch) ||
+    (typeof next.location === 'string' && 'location' in patch)
+  ) {
+    const branchText = (next.branchLocation || next.location || next.address || '').trim();
+    track(safeSetJSON(getScopedSettingKey('rofani_settings_branch', scope), branchText));
   }
 
   if (next.businessTypes && next.businessTypes.length > 0) {
@@ -752,4 +851,77 @@ export function saveUnifiedStoreSettingsLocal(
     quotaExceeded: !allSaved,
     settings: next,
   };
+}
+
+/**
+ * Reads persisted StoreSettingsData from IndexedDB across canonical and raw store keys.
+ */
+export async function readStoreSettingsFromIDB(
+  storeId?: string | null
+): Promise<StoreSettingsData | null> {
+  const cleanRaw = (storeId || '').trim();
+  const scope = normalizeSettingsScopeId(cleanRaw);
+  const candidateKeys = Array.from(
+    new Set(
+      [
+        scope && !isUnauthenticatedScope(scope) ? `rofani_idb_store_settings_${scope}` : '',
+        cleanRaw && !isUnauthenticatedScope(cleanRaw) ? `rofani_idb_store_settings_${cleanRaw}` : '',
+        scope && !isUnauthenticatedScope(scope)
+          ? resolveTenantStorageKey(STORE_SETTINGS_STORAGE_KEY, scope)
+          : '',
+        cleanRaw && !isUnauthenticatedScope(cleanRaw)
+          ? resolveTenantStorageKey(STORE_SETTINGS_STORAGE_KEY, cleanRaw)
+          : '',
+        scope && !isUnauthenticatedScope(scope)
+          ? resolveTenantStorageKey(getStoreSettingsStorageKey(scope), scope)
+          : '',
+      ].filter(Boolean)
+    )
+  );
+
+  let merged: StoreSettingsData | null = null;
+  for (const key of candidateKeys) {
+    try {
+      const val = (await getFromIDB(key)) as StoreSettingsData | null;
+      if (val && typeof val === 'object') {
+        merged = merged ? mergeStoreSettingsNonEmpty(merged, val) : val;
+      }
+    } catch {}
+  }
+  return merged;
+}
+
+/**
+ * Hydrates StoreSettingsData from IndexedDB, localStorage, and optional cloud StoreSubscriptionProfile,
+ * preserving all non-empty saved values and repairing localStorage if cleared by a browser/SW reload.
+ */
+export async function hydrateUnifiedStoreSettingsFromIDB(
+  storeId?: string | null,
+  profile?: StoreSubscriptionProfile | null,
+  storeLocation?: StoreLocation | null
+): Promise<StoreSettingsData> {
+  const localAndCloud = loadUnifiedStoreSettings(storeId, profile, storeLocation);
+  const idbSettings = await readStoreSettingsFromIDB(storeId || profile?.id);
+  if (!idbSettings) {
+    return localAndCloud;
+  }
+
+  const localTs = Date.parse(localAndCloud.updatedAt || '');
+  const idbTs = Date.parse(idbSettings.updatedAt || '');
+  const merged =
+    Number.isFinite(idbTs) && (!Number.isFinite(localTs) || idbTs >= localTs)
+      ? mergeStoreSettingsNonEmpty(localAndCloud, idbSettings)
+      : mergeStoreSettingsNonEmpty(idbSettings, localAndCloud);
+
+  const scope = normalizeSettingsScopeId(storeId || profile?.id);
+  if (!isUnauthenticatedScope(scope)) {
+    try {
+      safeSetRawItem(
+        resolveTenantStorageKey(STORE_SETTINGS_STORAGE_KEY, scope),
+        JSON.stringify(merged)
+      );
+    } catch {}
+  }
+
+  return merged;
 }

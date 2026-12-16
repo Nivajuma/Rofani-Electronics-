@@ -482,16 +482,66 @@ export function normalizeStoreProfileRecord(raw: any): StoreSubscriptionProfile 
     ? raw.storeSettings.customBusinessLines
     : undefined;
 
+  const resolvedStoreName =
+    (typeof raw.storeName === 'string' && raw.storeName.trim()) ||
+    (typeof raw.storeSettings?.storeName === 'string' && raw.storeSettings.storeName.trim()) ||
+    'Rofani POS Store';
+  const resolvedPhone =
+    (typeof raw.phone === 'string' && raw.phone.trim()) ||
+    (typeof raw.storeSettings?.phone === 'string' && raw.storeSettings.phone.trim()) ||
+    '';
+  const resolvedTill =
+    (typeof raw.mpesaShortcode === 'string' && raw.mpesaShortcode.trim()) ||
+    (typeof raw.tillNumber === 'string' && raw.tillNumber.trim()) ||
+    (typeof raw.mpesaTill === 'string' && raw.mpesaTill.trim()) ||
+    (typeof raw.paybillTillNumber === 'string' && raw.paybillTillNumber.trim()) ||
+    (typeof raw.storeSettings?.paybillTillNumber === 'string' &&
+      raw.storeSettings.paybillTillNumber.trim()) ||
+    (typeof raw.storeSettings?.tillNumber === 'string' && raw.storeSettings.tillNumber.trim()) ||
+    (typeof raw.storeSettings?.mpesaTill === 'string' && raw.storeSettings.mpesaTill.trim()) ||
+    '';
+  const resolvedLocationAddress =
+    (typeof raw.locationPin?.address === 'string' && raw.locationPin.address.trim()) ||
+    (typeof raw.branchAddress === 'string' && raw.branchAddress.trim()) ||
+    (typeof raw.address === 'string' && raw.address.trim()) ||
+    (typeof raw.location === 'string' && raw.location.trim()) ||
+    (typeof raw.storeSettings?.address === 'string' && raw.storeSettings.address.trim()) ||
+    (typeof raw.storeSettings?.location === 'string' && raw.storeSettings.location.trim()) ||
+    (typeof raw.storeSettings?.branchLocation === 'string' &&
+      raw.storeSettings.branchLocation.trim()) ||
+    '';
+
   return {
     ...raw,
     id,
     ownerUid: typeof raw.ownerUid === 'string' ? raw.ownerUid : '',
     ownerEmail: typeof raw.ownerEmail === 'string' ? raw.ownerEmail : '',
-    storeName:
-      typeof raw.storeName === 'string' && raw.storeName.trim()
-        ? raw.storeName.trim()
-        : 'Rofani POS Store',
-    phone: typeof raw.phone === 'string' ? raw.phone : '',
+    storeName: resolvedStoreName,
+    phone: resolvedPhone,
+    ...(resolvedTill
+      ? {
+          mpesaShortcode: resolvedTill,
+          tillNumber: resolvedTill,
+          mpesaTill: resolvedTill,
+        }
+      : {}),
+    ...(resolvedLocationAddress
+      ? {
+          branchAddress:
+            (typeof raw.branchAddress === 'string' && raw.branchAddress.trim()) ||
+            resolvedLocationAddress,
+          location:
+            (typeof raw.location === 'string' && raw.location.trim()) || resolvedLocationAddress,
+          address:
+            (typeof raw.address === 'string' && raw.address.trim()) || resolvedLocationAddress,
+          locationPin: {
+            country: 'Kenya',
+            city: typeof raw.branchCity === 'string' ? raw.branchCity : '',
+            ...(raw.locationPin && typeof raw.locationPin === 'object' ? raw.locationPin : {}),
+            address: resolvedLocationAddress,
+          },
+        }
+      : {}),
     planType,
     subscriptionStatus,
     expiresAt:

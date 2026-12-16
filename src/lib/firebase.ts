@@ -16,12 +16,14 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signInWithRedirect,
+  signInAnonymously,
   getRedirectResult,
   signOut,
   User as FirebaseUser,
 } from 'firebase/auth';
 import rawConfig from '../../firebase-applet-config.json';
 import { getMappedStoreIdForUid } from '../utils/tenantScope';
+import { getStaffPinSession } from '../utils/staffInvite';
 
 export const MANAGED_FIREBASE_PROJECT_ID = 'gen-lang-client-0043475796';
 export const MANAGED_FIRESTORE_DATABASE_ID =
@@ -130,6 +132,51 @@ export function isOwnerCloudUser(user: FirebaseUser | null | undefined): boolean
 
 export function isAuthorizedCloudUser(user: FirebaseUser | null | undefined): boolean {
   return Boolean(user && user.emailVerified);
+}
+
+export function isPinAnonymousCloudUser(user: FirebaseUser | null | undefined): boolean {
+  return Boolean(user && user.isAnonymous && getStaffPinSession()?.storeId);
+}
+
+export function isCloudSessionAuthenticated(user: FirebaseUser | null | undefined): boolean {
+  return Boolean(user && (user.emailVerified || isPinAnonymousCloudUser(user)));
+}
+
+export interface AnonymousWorkerAuthResult {
+  user: FirebaseUser | null;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export async function ensureAnonymousWorkerCloudAuth(): Promise<AnonymousWorkerAuthResult> {
+  if (auth.currentUser) {
+    return { user: auth.currentUser };
+  }
+  try {
+    const cred = await signInAnonymously(auth);
+    return { user: cred.user };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const lower = `${code} ${String(err?.message || '')}`.toLowerCase();
+    if (
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/admin-restricted-operation' ||
+      lower.includes('operation-not-allowed') ||
+      lower.includes('admin-restricted-operation')
+    ) {
+      return {
+        user: null,
+        errorCode: code || 'auth/operation-not-allowed',
+        errorMessage:
+          'Anonymous sign-in is disabled in Firebase Console. Enable Authentication -> Sign-in method -> Anonymous so PIN workers can sync to Cloud Firestore.',
+      };
+    }
+    return {
+      user: null,
+      errorCode: code || 'auth/anonymous-failed',
+      errorMessage: err?.message || 'Could not establish Firebase Anonymous session for PIN login.',
+    };
+  }
 }
 
 export function getStoreIdForUser(user: FirebaseUser | null | undefined): string | null {
@@ -288,16 +335,16 @@ export async function testFirestoreConnection(force: boolean = false): Promise<b
     return false;
   }
 
-  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+  if (!isCloudSessionAuthenticated(auth.currentUser)) {
     return false;
   }
 
-  const uid = auth.currentUser.uid;
+  const uid = auth.currentUser!.uid;
   if (!force && isFirestoreConnectionRecentlyVerified(uid)) {
     return true;
   }
 
-  const storeId = getStoreIdForUser(auth.currentUser) || uid;
+  const storeId = getStoreIdForUser(auth.currentUser) || getStaffPinSession()?.storeId || uid;
   try {
     const fetchDoc = getDocFromServer(doc(db, 'stores', storeId));
     const timeout = new Promise<never>((_, reject) =>

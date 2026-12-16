@@ -5,6 +5,20 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { safeGetJSON, safeSetJSON, safeSetRawItem } from './safeStorage';
+import {
+  getActiveTenantStoreId,
+  getActiveBranchCloudStoreId,
+  getMappedStoreIdForUid,
+  isClientDemoScope,
+  isUnauthenticatedScope,
+  OWNER_PRIMARY_STORE_ID,
+  CACHED_CLOUD_SESSION_KEY,
+} from './tenantScope';
+import {
+  getStaffPinSession,
+  getStaffInviteLockStoreId,
+  getPendingStaffInvite,
+} from './staffInvite';
 
 export interface PendingSyncItem {
   id: string;
@@ -28,9 +42,11 @@ export interface PendingSyncItem {
     | 'cash_transaction'
     | 'bank_account'
     | 'recycle_bin'
-    | 'financial_year';
+    | 'financial_year'
+    | 'store_profile';
   description: string;
   timestamp: string;
+  storeId?: string;
   data: any;
 }
 
@@ -41,6 +57,7 @@ export interface SyncRetryResult {
 }
 
 const STORAGE_KEY = 'retail_pos_pending_sync_queue';
+const RESILIENT_QUEUE_KEY = 'rofani_resilient_pending_syncs_v1';
 const SYNC_EVENT = 'retail_pos_sync_queue_changed';
 const SIMULATED_OFFLINE_KEY = 'retail_pos_simulated_offline';
 const NETWORK_STATUS_EVENT = 'retail_pos_network_status_changed';
@@ -48,6 +65,96 @@ const AGGRESSIVE_AUTO_SYNC_KEY = 'retail_pos_aggressive_auto_sync';
 const AGGRESSIVE_SYNC_EVENT = 'retail_pos_aggressive_auto_sync_changed';
 
 let _simulatedOffline: boolean = false;
+
+function resolveCurrentStoreAliases(): Set<string> {
+  const aliases = new Set<string>();
+  const addAlias = (val?: string | null) => {
+    const clean = (val || '').trim();
+    if (clean && !isUnauthenticatedScope(clean)) {
+      aliases.add(clean);
+    }
+  };
+
+  addAlias(getActiveTenantStoreId());
+  addAlias(getActiveBranchCloudStoreId());
+  addAlias(getStaffPinSession()?.storeId);
+  addAlias(getStaffInviteLockStoreId());
+  addAlias(getPendingStaffInvite()?.storeId);
+
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const rawSession = window.localStorage.getItem(CACHED_CLOUD_SESSION_KEY);
+      if (rawSession) {
+        const parsed = JSON.parse(rawSession);
+        if (parsed?.uid) {
+          addAlias(String(parsed.uid));
+          addAlias(getMappedStoreIdForUid(String(parsed.uid)));
+          if (parsed.isOwner) {
+            addAlias(OWNER_PRIMARY_STORE_ID);
+          }
+        }
+      }
+    }
+  } catch {}
+
+  return aliases;
+}
+
+function getDefaultQueueStoreId(): string | undefined {
+  const active = getActiveTenantStoreId();
+  if (isClientDemoScope(active)) return active;
+  const branch = getActiveBranchCloudStoreId();
+  if (branch && !isUnauthenticatedScope(branch)) return branch;
+  const pinStore = getStaffPinSession()?.storeId;
+  if (pinStore && !isUnauthenticatedScope(pinStore)) return pinStore;
+  const lockStore = getStaffInviteLockStoreId();
+  if (lockStore && !isUnauthenticatedScope(lockStore)) return lockStore;
+  if (active && !isUnauthenticatedScope(active) && active !== OWNER_PRIMARY_STORE_ID) return active;
+
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const rawSession = window.localStorage.getItem(CACHED_CLOUD_SESSION_KEY);
+      if (rawSession) {
+        const parsed = JSON.parse(rawSession);
+        if (parsed?.uid) {
+          return parsed.isOwner
+            ? String(parsed.uid)
+            : getMappedStoreIdForUid(String(parsed.uid)) || String(parsed.uid);
+        }
+      }
+    }
+  } catch {}
+
+  return active && !isUnauthenticatedScope(active) ? active : undefined;
+}
+
+function readResilientPendingQueueRaw(): PendingSyncItem[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(RESILIENT_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingSyncItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeResilientPendingQueueRaw(items: PendingSyncItem[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    safeSetRawItem(RESILIENT_QUEUE_KEY, JSON.stringify(items.slice(0, 1000)));
+  } catch {}
+}
+
+function doesItemBelongToStoreAliases(item: PendingSyncItem, aliases: Set<string>): boolean {
+  if (aliases.size === 0) return false;
+  const itemStoreId = String(item.storeId || item.data?.storeId || '').trim();
+  if (!itemStoreId) return true;
+  if (aliases.has(itemStoreId)) return true;
+  if (itemStoreId === OWNER_PRIMARY_STORE_ID && aliases.has(OWNER_PRIMARY_STORE_ID)) return true;
+  return false;
+}
 
 /**
  * Check if the app is currently online (factoring in real browser connectivity and optional simulation)
@@ -85,10 +192,30 @@ export function setSimulatedOffline(offline: boolean): void {
 }
 
 /**
- * Get all queued offline actions from storage
+ * Get all queued offline actions for the active store (preserving items across PIN & Google auth switches)
  */
 export function getPendingSyncQueue(): PendingSyncItem[] {
-  return safeGetJSON<PendingSyncItem[]>(STORAGE_KEY, []);
+  const scoped = safeGetJSON<PendingSyncItem[]>(STORAGE_KEY, []);
+  const activeScope = getActiveTenantStoreId();
+  if (isClientDemoScope(activeScope)) {
+    return Array.isArray(scoped) ? scoped : [];
+  }
+
+  const aliases = resolveCurrentStoreAliases();
+  const resilientAll = readResilientPendingQueueRaw();
+  const resilientMatching = resilientAll.filter((item) => doesItemBelongToStoreAliases(item, aliases));
+
+  const mergedById = new Map<string, PendingSyncItem>();
+  (Array.isArray(scoped) ? scoped : []).forEach((item) => {
+    if (item && item.id) mergedById.set(item.id, item);
+  });
+  resilientMatching.forEach((item) => {
+    if (item && item.id && !mergedById.has(item.id)) {
+      mergedById.set(item.id, item);
+    }
+  });
+
+  return Array.from(mergedById.values());
 }
 
 /**
@@ -105,6 +232,7 @@ export function getPendingSyncCount(): number {
 export function addPendingSyncItem(
   item: Omit<PendingSyncItem, 'id' | 'timestamp'>
 ): PendingSyncItem {
+  const targetStoreId = item.storeId || item.data?.storeId || getDefaultQueueStoreId();
   const current = getPendingSyncQueue();
   const targetRecordId = item.data?.id ? String(item.data.id) : '';
   const filtered = targetRecordId
@@ -113,12 +241,27 @@ export function addPendingSyncItem(
 
   const newItem: PendingSyncItem = {
     ...item,
+    ...(targetStoreId ? { storeId: targetStoreId } : {}),
     id: `sync-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: new Date().toISOString(),
   };
 
   const updated = [newItem, ...filtered];
   safeSetJSON(STORAGE_KEY, updated);
+
+  if (!isClientDemoScope(getActiveTenantStoreId())) {
+    const aliases = resolveCurrentStoreAliases();
+    if (targetStoreId) aliases.add(targetStoreId);
+    const existingResilient = readResilientPendingQueueRaw();
+    const otherStores = existingResilient.filter((existing) => {
+      if (!doesItemBelongToStoreAliases(existing, aliases)) return true;
+      if (targetRecordId && existing.type === item.type && String(existing.data?.id || '') === targetRecordId) {
+        return false;
+      }
+      return existing.id !== newItem.id;
+    });
+    writeResilientPendingQueueRaw([newItem, ...otherStores]);
+  }
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
@@ -137,6 +280,14 @@ export function removePendingSyncItem(id: string): void {
   const updated = current.filter((item) => item.id !== id);
   safeSetJSON(STORAGE_KEY, updated);
 
+  if (!isClientDemoScope(getActiveTenantStoreId())) {
+    const existingResilient = readResilientPendingQueueRaw();
+    const nextResilient = existingResilient.filter((item) => item.id !== id);
+    if (nextResilient.length !== existingResilient.length) {
+      writeResilientPendingQueueRaw(nextResilient);
+    }
+  }
+
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(SYNC_EVENT, { detail: { count: updated.length } })
@@ -145,10 +296,17 @@ export function removePendingSyncItem(id: string): void {
 }
 
 /**
- * Clear all pending sync items
+ * Clear all pending sync items for the current store
  */
 export function clearPendingSyncQueue(): void {
   safeSetJSON(STORAGE_KEY, []);
+  if (!isClientDemoScope(getActiveTenantStoreId())) {
+    const aliases = resolveCurrentStoreAliases();
+    const existingResilient = readResilientPendingQueueRaw();
+    writeResilientPendingQueueRaw(
+      existingResilient.filter((item) => !doesItemBelongToStoreAliases(item, aliases))
+    );
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { count: 0 } }));
   }
@@ -162,6 +320,7 @@ export function addPendingSyncItemsBatch(
   items: Array<Omit<PendingSyncItem, 'id' | 'timestamp'>>
 ): void {
   if (!items || items.length === 0) return;
+  const fallbackStoreId = getDefaultQueueStoreId();
   const current = getPendingSyncQueue();
   const incomingKeys = new Set<string>();
   const nowIso = new Date().toISOString();
@@ -172,8 +331,10 @@ export function addPendingSyncItemsBatch(
     if (targetRecordId) {
       incomingKeys.add(`${item.type}::${targetRecordId}`);
     }
+    const targetStoreId = item.storeId || item.data?.storeId || fallbackStoreId;
     return {
       ...item,
+      ...(targetStoreId ? { storeId: targetStoreId } : {}),
       id: `sync-${batchIdBase}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: nowIso,
     };
@@ -190,6 +351,18 @@ export function addPendingSyncItemsBatch(
   const updated = [...newEntries, ...filtered];
   safeSetJSON(STORAGE_KEY, updated);
 
+  if (!isClientDemoScope(getActiveTenantStoreId())) {
+    const aliases = resolveCurrentStoreAliases();
+    if (fallbackStoreId) aliases.add(fallbackStoreId);
+    const existingResilient = readResilientPendingQueueRaw();
+    const keptResilient = existingResilient.filter((existing) => {
+      if (!doesItemBelongToStoreAliases(existing, aliases)) return true;
+      const recId = existing.data?.id ? String(existing.data.id) : '';
+      return !(recId && incomingKeys.has(`${existing.type}::${recId}`));
+    });
+    writeResilientPendingQueueRaw([...newEntries, ...keptResilient]);
+  }
+
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(SYNC_EVENT, { detail: { count: updated.length } })
@@ -205,7 +378,6 @@ export function clearPendingSyncItemsBatch(
 ): void {
   if (!targets || targets.length === 0) return;
   const current = getPendingSyncQueue();
-  if (current.length === 0) return;
 
   const targetKeys = new Set(
     targets
@@ -219,9 +391,21 @@ export function clearPendingSyncItemsBatch(
     return !(recId && targetKeys.has(`${item.type}::${recId}`));
   });
 
-  if (updated.length === current.length) return;
-
   safeSetJSON(STORAGE_KEY, updated);
+
+  if (!isClientDemoScope(getActiveTenantStoreId())) {
+    const aliases = resolveCurrentStoreAliases();
+    const existingResilient = readResilientPendingQueueRaw();
+    const nextResilient = existingResilient.filter((item) => {
+      if (!doesItemBelongToStoreAliases(item, aliases)) return true;
+      const recId = item.data?.id ? String(item.data.id) : '';
+      return !(recId && targetKeys.has(`${item.type}::${recId}`));
+    });
+    if (nextResilient.length !== existingResilient.length) {
+      writeResilientPendingQueueRaw(nextResilient);
+    }
+  }
+
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(SYNC_EVENT, { detail: { count: updated.length } })

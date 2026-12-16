@@ -179,6 +179,13 @@ interface DataManagementViewProps {
   onUpdateStorePhone?: (phone: string) => Promise<void> | void;
   paybillTillNumber?: string;
   onUpdatePaybillTillNumber?: (paybill: string) => Promise<void> | void;
+  onSaveStoreIdentity?: (params: {
+    storeName: string;
+    phone: string;
+    paybillTillNumber: string;
+    kraPin: string;
+  }) => Promise<{ syncedToCloud: boolean; queuedOffline: boolean } | void> | void;
+  onRefreshStoreSettings?: (force?: boolean) => Promise<void> | void;
   onSwitchToBlankPos?: (options?: { alsoClearSalesAndExpenses?: boolean }) => Promise<void> | void;
   onZeroTransactionsAndResetStock?: () => Promise<void> | void;
   openZeroResetSignal?: number;
@@ -288,6 +295,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onUpdateStorePhone,
   paybillTillNumber: paybillTillNumberProp,
   onUpdatePaybillTillNumber,
+  onSaveStoreIdentity,
+  onRefreshStoreSettings,
   onSwitchToBlankPos,
   onZeroTransactionsAndResetStock,
   openZeroResetSignal = 0,
@@ -2417,13 +2426,29 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           setPaybillTillNumber(nextPaybill);
           saveUnifiedStoreSettingsLocal(
             resolvedStoreScopeId,
-            { paybillTillNumber: nextPaybill },
-            { allowClearKeys: ['paybillTillNumber'] }
+            {
+              paybillTillNumber: nextPaybill,
+              tillNumber: nextPaybill,
+              mpesaTill: nextPaybill,
+            },
+            { allowClearKeys: ['paybillTillNumber', 'tillNumber', 'mpesaTill'] }
           );
           if (onUpdatePaybillTillNumber) {
             await onUpdatePaybillTillNumber(nextPaybill);
           }
         }}
+        onSaveStoreIdentity={
+          onSaveStoreIdentity
+            ? async (params) => {
+                setStoreName(params.storeName);
+                setStorePhone(params.phone);
+                setPaybillTillNumber(params.paybillTillNumber);
+                setKraPin(params.kraPin.toUpperCase());
+                return onSaveStoreIdentity(params);
+              }
+            : undefined
+        }
+        onRefreshStoreSettings={onRefreshStoreSettings}
         onOpenShopQrShare={onOpenShopQrShare}
         onPreview9PmSummary={onPreview9PmSummary}
         deviceFormat={deviceFormat}

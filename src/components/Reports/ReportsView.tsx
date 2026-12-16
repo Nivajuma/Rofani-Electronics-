@@ -3885,9 +3885,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <div className="flex items-center justify-between sm:justify-end gap-2">
                       <span className="text-slate-400 text-[11px]">Served By:</span>
                       <span className="font-semibold text-slate-200">
-                        {selectedTransactionDetail.cashierName || 'Staff'}
+                        {selectedTransactionDetail.workerName || selectedTransactionDetail.cashierName || 'Staff'}
                         {selectedTransactionDetail.salesRepName &&
-                        selectedTransactionDetail.salesRepName !== selectedTransactionDetail.cashierName
+                        selectedTransactionDetail.salesRepName !==
+                          (selectedTransactionDetail.workerName || selectedTransactionDetail.cashierName)
                           ? ` (Rep: ${selectedTransactionDetail.salesRepName})`
                           : ''}
                       </span>
@@ -4716,7 +4717,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                 <div className="flex flex-wrap items-center gap-3 font-mono text-slate-300">
                                   {canViewProfit && <span>COGS: {formatMoney(txCost)}</span>}
                                   <span>Paid: {formatMoney(tx.amountPaid)}</span>
-                                  {tx.cashierName && <span>Cashier: {tx.cashierName}</span>}
+                                  {(tx.workerName || tx.cashierName) && (
+                                    <span>Staff: {tx.workerName || tx.cashierName}</span>
+                                  )}
                                 </div>
                                 <button
                                   type="button"

@@ -32,6 +32,8 @@ import {
   OWNER_CLOUD_EMAIL,
   isOwnerCloudUser,
   isAuthorizedCloudUser,
+  isCloudSessionAuthenticated,
+  ensureAnonymousWorkerCloudAuth,
   isSuperAdminEmail,
   markFirestoreConnectionVerified,
 } from './firebase';
@@ -49,8 +51,9 @@ import {
   markScopedStorageReady,
 } from '../utils/tenantScope';
 import { safeSetRawItem } from '../utils/safeStorage';
-import { saveToIDB } from '../utils/idbStorage';
-import { getIsOnline } from '../utils/offlineSync';
+import { getFromIDB, saveToIDB } from '../utils/idbStorage';
+import { addPendingSyncItem, getIsOnline } from '../utils/offlineSync';
+import { isPlaceholderStoreName, mergeStoreSettingsNonEmpty } from '../utils/storeSettings';
 import { TRANSACTION_SETTINGS_DEFAULT } from '../utils/transactionSettings';
 import {
   getOwnerMaxAllowedBranches,
@@ -68,7 +71,12 @@ import {
   normalizeUsersList,
   normalizeStoreProfileRecord,
 } from '../utils/recordNormalizers';
-import { normalizeWorkerEmailKey, verifyWorkerPinInRoster } from '../utils/staffInvite';
+import {
+  normalizeWorkerEmailKey,
+  verifyWorkerPinInRoster,
+  getStaffPinSession,
+  StaffPinSession,
+} from '../utils/staffInvite';
 import {
   Product,
   Transaction,
@@ -592,7 +600,7 @@ export function readCachedLocalArray<T>(storageKey: string, storeId: string): T[
 export function canAttemptCloudRead(options?: { bypassQuotaLock?: boolean }): boolean {
   if (!getIsOnline()) return false;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return false;
+  if (!isCloudSessionAuthenticated(auth.currentUser)) return false;
   if (!options?.bypassQuotaLock && getIsQuotaExceeded()) return false;
   return true;
 }
@@ -787,6 +795,15 @@ export function resolveCloudStoreId(explicitStoreId?: string): string {
   if (mappedAuthStoreId && !isUnauthenticatedScope(mappedAuthStoreId) && !isClientDemoScope(mappedAuthStoreId)) {
     return mappedAuthStoreId;
   }
+  const activePinSessionStoreId = getStaffPinSession()?.storeId?.trim();
+  if (
+    activePinSessionStoreId &&
+    !isUnauthenticatedScope(activePinSessionStoreId) &&
+    !isClientDemoScope(activePinSessionStoreId) &&
+    (activePinSessionStoreId !== OWNER_PRIMARY_STORE_ID || isOwnerCloudUser(auth.currentUser))
+  ) {
+    return activePinSessionStoreId;
+  }
   const activeScope = getActiveTenantStoreId();
   if (
     activeScope &&
@@ -923,6 +940,7 @@ export async function saveProductToCloud(product: Product, storeId?: string): Pr
   const path = `${scopedColPath}/${product.id}`;
   const productWithTimestamp: Product = {
     ...product,
+    storeId: product.storeId || sid,
     updatedAt: product.updatedAt || new Date().toISOString(),
   };
   try {
@@ -1908,60 +1926,96 @@ export async function commitSaleToCloudBatch(
   updatedCustomer?: Customer,
   storeId?: string
 ): Promise<void> {
-  const sid = resolveCloudStoreId(storeId);
+  const sid = resolveCloudStoreId(storeId || tx.storeId);
   const nowIso = new Date().toISOString();
+  const stampedTx: Transaction = {
+    ...tx,
+    storeId: tx.storeId || sid,
+    workerId: tx.workerId || tx.cashierId || tx.salesRepId,
+    workerName: tx.workerName || tx.cashierName || tx.salesRepName,
+    updatedAt: tx.updatedAt || tx.editedAt || nowIso,
+    syncedAt: nowIso,
+  };
+  const soldProductIds = new Set((stampedTx.items || []).map((it) => it.product?.id || (it as any).productId));
+  const matchedProducts = updatedProducts.filter((p) => soldProductIds.has(p.id));
+  const syncedProducts = (matchedProducts.length > 0 ? matchedProducts : updatedProducts.slice(0, 5)).map((p) => ({
+    ...p,
+    storeId: p.storeId || sid,
+    updatedAt: p.updatedAt || nowIso,
+  }));
+  const stampedCustomer =
+    updatedCustomer && updatedCustomer.id
+      ? {
+          ...updatedCustomer,
+          storeId: updatedCustomer.storeId || sid,
+          updatedAt: updatedCustomer.updatedAt || nowIso,
+        }
+      : undefined;
+
   try {
     const batch = writeBatch(db);
 
-    const txRef = getScopedDocRef('transactions', tx.id, sid);
-    batch.set(
-      txRef,
-      cleanForFirestore({
-        ...tx,
-        updatedAt: tx.updatedAt || tx.editedAt || nowIso,
-        syncedAt: nowIso,
-      }),
-      { merge: true }
-    );
+    const txRef = getScopedDocRef('transactions', stampedTx.id, sid);
+    batch.set(txRef, cleanForFirestore(stampedTx), { merge: true });
 
-    const soldProductIds = new Set((tx.items || []).map((it) => it.product?.id || (it as any).productId));
-    const targetProducts = updatedProducts.filter((p) => soldProductIds.has(p.id));
-    for (const p of targetProducts.length > 0 ? targetProducts : updatedProducts.slice(0, 5)) {
+    for (const p of syncedProducts) {
       const pRef = getScopedDocRef('products', p.id, sid);
-      batch.set(
-        pRef,
-        cleanProductForFirestore({
-          ...p,
-          updatedAt: p.updatedAt || nowIso,
-        }),
-        { merge: true }
-      );
+      batch.set(pRef, cleanProductForFirestore(p), { merge: true });
     }
 
-    if (updatedCustomer && updatedCustomer.id) {
-      const cRef = getScopedDocRef('customers', updatedCustomer.id, sid);
-      batch.set(
-        cRef,
-        cleanForFirestore({
-          ...updatedCustomer,
-          updatedAt: (updatedCustomer as any).updatedAt || nowIso,
-        }),
-        { merge: true }
-      );
+    if (stampedCustomer) {
+      const cRef = getScopedDocRef('customers', stampedCustomer.id, sid);
+      batch.set(cRef, cleanForFirestore(stampedCustomer), { merge: true });
     }
 
     await withFirestoreTimeout(batch.commit(), 'committing sale batch');
-    upsertCachedCollectionItem(sid, 'transactions', {
-      ...tx,
-      updatedAt: tx.updatedAt || tx.editedAt || nowIso,
-      syncedAt: nowIso,
-    });
-    const syncedProducts = targetProducts.length > 0 ? targetProducts : updatedProducts.slice(0, 5);
+    upsertCachedCollectionItem(sid, 'transactions', stampedTx);
     syncedProducts.forEach((p) => upsertCachedCollectionItem(sid, 'products', p));
-    if (updatedCustomer && updatedCustomer.id) {
-      upsertCachedCollectionItem(sid, 'customers', updatedCustomer);
+    if (stampedCustomer) {
+      upsertCachedCollectionItem(sid, 'customers', stampedCustomer);
     }
   } catch (error) {
+    if (
+      !isQuotaExceededError(error) &&
+      isTransportStallError(error) &&
+      (typeof navigator === 'undefined' || navigator.onLine) &&
+      auth.currentUser
+    ) {
+      try {
+        const ops: RestWriteOperation[] = [
+          {
+            type: 'set',
+            collectionPath: `stores/${sid}/transactions`,
+            docId: stampedTx.id,
+            data: cleanForFirestore(stampedTx),
+          },
+          ...syncedProducts.map((p) => ({
+            type: 'set' as const,
+            collectionPath: `stores/${sid}/products`,
+            docId: p.id,
+            data: cleanProductForFirestore(p),
+          })),
+        ];
+        if (stampedCustomer) {
+          ops.push({
+            type: 'set',
+            collectionPath: `stores/${sid}/customers`,
+            docId: stampedCustomer.id,
+            data: cleanForFirestore(stampedCustomer),
+          });
+        }
+        await commitDocOperationsViaRest(ops, 'committing sale batch');
+        upsertCachedCollectionItem(sid, 'transactions', stampedTx);
+        syncedProducts.forEach((p) => upsertCachedCollectionItem(sid, 'products', p));
+        if (stampedCustomer) {
+          upsertCachedCollectionItem(sid, 'customers', stampedCustomer);
+        }
+        return;
+      } catch (restError) {
+        handleFirestoreError(restError, OperationType.WRITE, `stores/${sid}/sales/writeBatch`);
+        throw restError;
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, `stores/${sid}/sales/writeBatch`);
     throw error;
   }
@@ -2094,11 +2148,14 @@ export async function fetchTransactionsByDateRangeFromCloud(
 }
 
 export async function saveTransactionToCloud(tx: Transaction, storeId?: string): Promise<void> {
-  const sid = resolveCloudStoreId(storeId);
+  const sid = resolveCloudStoreId(storeId || tx.storeId);
   const path = `${getScopedCollectionPath('transactions', sid)}/${tx.id}`;
   const nowIso = new Date().toISOString();
   const stampedTx: Transaction = {
     ...tx,
+    storeId: tx.storeId || sid,
+    workerId: tx.workerId || tx.cashierId || tx.salesRepId,
+    workerName: tx.workerName || tx.cashierName || tx.salesRepName,
     updatedAt: tx.updatedAt || tx.editedAt || nowIso,
   };
   try {
@@ -2110,6 +2167,31 @@ export async function saveTransactionToCloud(tx: Transaction, storeId?: string):
     );
     upsertCachedCollectionItem(sid, 'transactions', stampedTx);
   } catch (error) {
+    if (
+      !isQuotaExceededError(error) &&
+      isTransportStallError(error) &&
+      (typeof navigator === 'undefined' || navigator.onLine) &&
+      auth.currentUser
+    ) {
+      try {
+        await commitDocOperationsViaRest(
+          [
+            {
+              type: 'set',
+              collectionPath: `stores/${sid}/transactions`,
+              docId: stampedTx.id,
+              data: cleanForFirestore(stampedTx),
+            },
+          ],
+          `saving sale ${stampedTx.receiptNumber || stampedTx.id}`
+        );
+        upsertCachedCollectionItem(sid, 'transactions', stampedTx);
+        return;
+      } catch (restError) {
+        handleFirestoreError(restError, OperationType.WRITE, path);
+        throw restError;
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
   }
@@ -2147,11 +2229,12 @@ export function subscribeToCustomers(
 }
 
 export async function saveCustomerToCloud(cust: Customer, storeId?: string): Promise<void> {
-  const sid = resolveCloudStoreId(storeId);
+  const sid = resolveCloudStoreId(storeId || cust.storeId);
   const path = `${getScopedCollectionPath('customers', sid)}/${cust.id}`;
-  const stampedCust = {
+  const stampedCust: Customer = {
     ...cust,
-    updatedAt: (cust as any).updatedAt || new Date().toISOString(),
+    storeId: cust.storeId || sid,
+    updatedAt: cust.updatedAt || new Date().toISOString(),
   };
   try {
     const docRef = getScopedDocRef('customers', cust.id, sid);
@@ -2162,6 +2245,31 @@ export async function saveCustomerToCloud(cust: Customer, storeId?: string): Pro
     );
     upsertCachedCollectionItem(sid, 'customers', stampedCust);
   } catch (error) {
+    if (
+      !isQuotaExceededError(error) &&
+      isTransportStallError(error) &&
+      (typeof navigator === 'undefined' || navigator.onLine) &&
+      auth.currentUser
+    ) {
+      try {
+        await commitDocOperationsViaRest(
+          [
+            {
+              type: 'set',
+              collectionPath: `stores/${sid}/customers`,
+              docId: stampedCust.id,
+              data: cleanForFirestore(stampedCust),
+            },
+          ],
+          `saving customer ${cust.name || cust.id}`
+        );
+        upsertCachedCollectionItem(sid, 'customers', stampedCust);
+        return;
+      } catch (restError) {
+        handleFirestoreError(restError, OperationType.WRITE, path);
+        throw restError;
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
   }
@@ -4210,6 +4318,144 @@ export async function hydrateStoreCatalogForPinSession(
   };
 }
 
+const registeredPinSessionKeys = new Set<string>();
+const inFlightPinSessionRegistrations = new Map<string, Promise<PinStaffSessionRegistrationResult>>();
+
+export interface PinStaffSessionRegistrationResult {
+  authenticated: boolean;
+  uid?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export async function registerPinStaffSessionInCloud(
+  storeId: string,
+  worker: Pick<User, 'id' | 'name' | 'role'> | Pick<StaffPinSession, 'workerId' | 'workerName' | 'role'>,
+  options?: { signedInAt?: string; force?: boolean }
+): Promise<PinStaffSessionRegistrationResult> {
+  const sid = (storeId || '').trim();
+  const workerId = String(('id' in worker ? worker.id : worker.workerId) || '').trim();
+  const workerName = String(('name' in worker ? worker.name : worker.workerName) || 'Staff Member')
+    .trim()
+    .slice(0, 200);
+  const workerRole = String(worker.role || 'Cashier').trim().slice(0, 128) || 'Cashier';
+
+  if (!sid || !workerId || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) {
+    return { authenticated: false, errorCode: 'invalid_scope', errorMessage: 'Missing store or worker ID.' };
+  }
+  if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return { authenticated: false, errorCode: 'offline', errorMessage: 'Device is offline.' };
+  }
+  if (getIsQuotaExceeded()) {
+    return { authenticated: false, errorCode: 'quota', errorMessage: 'Cloud quota temporarily exceeded.' };
+  }
+
+  const authRes = await ensureAnonymousWorkerCloudAuth();
+  if (!authRes.user) {
+    return {
+      authenticated: false,
+      errorCode: authRes.errorCode || 'auth_failed',
+      errorMessage: authRes.errorMessage,
+    };
+  }
+
+  const uid = authRes.user.uid;
+  const cacheKey = `${sid}::${uid}::${workerId}`;
+  if (!options?.force && registeredPinSessionKeys.has(cacheKey)) {
+    return { authenticated: true, uid };
+  }
+  const existingFlight = inFlightPinSessionRegistrations.get(cacheKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const runPromise = (async (): Promise<PinStaffSessionRegistrationResult> => {
+    const nowIso = new Date().toISOString();
+    const sessionPayload = cleanForFirestore({
+      id: uid,
+      storeId: sid,
+      workerId,
+      workerName: workerName || 'Staff Member',
+      role: workerRole,
+      status: 'active',
+      authProvider: 'anonymous_pin',
+      pinSignedInAt: (options?.signedInAt || nowIso).slice(0, 64),
+      updatedAt: nowIso.slice(0, 64),
+    });
+    const sessionDocRef = doc(db, 'stores', sid, 'staff_sessions', uid);
+    const sessionPath = `stores/${sid}/staff_sessions/${uid}`;
+    try {
+      await withFirestoreTimeout(
+        setDoc(sessionDocRef, sessionPayload, { merge: true }),
+        `registering staff PIN session for ${workerName}`,
+        7000
+      );
+      registeredPinSessionKeys.add(cacheKey);
+      markFirestoreConnectionVerified(uid);
+      return { authenticated: true, uid };
+    } catch (error: any) {
+      if (
+        !isQuotaExceededError(error) &&
+        isTransportStallError(error) &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        try {
+          await commitDocOperationsViaRest(
+            [
+              {
+                type: 'set',
+                collectionPath: `stores/${sid}/staff_sessions`,
+                docId: uid,
+                data: sessionPayload,
+              },
+            ],
+            `registering staff PIN session for ${workerName}`
+          );
+          registeredPinSessionKeys.add(cacheKey);
+          markFirestoreConnectionVerified(uid);
+          return { authenticated: true, uid };
+        } catch (restError: any) {
+          handleFirestoreError(restError, OperationType.WRITE, sessionPath);
+          return {
+            authenticated: false,
+            uid,
+            errorCode: String(restError?.code || 'session_register_failed'),
+            errorMessage: restError?.message || 'Could not register staff PIN session in Cloud Firestore.',
+          };
+        }
+      }
+      handleFirestoreError(error, OperationType.WRITE, sessionPath);
+      return {
+        authenticated: false,
+        uid,
+        errorCode: String(error?.code || 'session_register_failed'),
+        errorMessage: error?.message || 'Could not register staff PIN session in Cloud Firestore.',
+      };
+    }
+  })().finally(() => {
+    inFlightPinSessionRegistrations.delete(cacheKey);
+  });
+
+  inFlightPinSessionRegistrations.set(cacheKey, runPromise);
+  return runPromise;
+}
+
+export async function revokePinStaffSessionInCloud(storeId?: string): Promise<void> {
+  const sid = (storeId || getStaffPinSession()?.storeId || '').trim();
+  const uid = auth.currentUser?.isAnonymous ? auth.currentUser.uid : '';
+  registeredPinSessionKeys.clear();
+  if (!sid || !uid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) return;
+  try {
+    await withFirestoreTimeout(
+      deleteDoc(doc(db, 'stores', sid, 'staff_sessions', uid)),
+      'revoking staff PIN session',
+      4000
+    );
+  } catch {
+    // Best-effort cleanup on sign-out
+  }
+}
+
 export interface WorkerEmailVerificationResult {
   authorized: boolean;
   isOwnerFallback?: boolean;
@@ -4394,8 +4640,12 @@ function writeLocalCachedStoreProfile(storeId: string, profile: StoreSubscriptio
     const serialized = JSON.stringify(profile);
     const cacheScope = resolveProfileCacheStorageScope(storeId);
     safeSetRawItem(resolveTenantStorageKey('rofani_pos_store_profile', cacheScope), serialized);
+    saveToIDB(resolveTenantStorageKey('rofani_pos_store_profile', cacheScope), profile).catch(() => {});
+    saveToIDB(`rofani_idb_store_profile_${storeId}`, profile).catch(() => {});
     if (cacheScope !== storeId) {
       safeSetRawItem(resolveTenantStorageKey('rofani_pos_store_profile', storeId), serialized);
+      saveToIDB(resolveTenantStorageKey('rofani_pos_store_profile', storeId), profile).catch(() => {});
+      saveToIDB(`rofani_idb_store_profile_${cacheScope}`, profile).catch(() => {});
     }
   } catch {}
 }
@@ -4416,6 +4666,160 @@ function readLocalCachedStoreProfile(storeId: string): StoreSubscriptionProfile 
     }
   } catch {}
   return null;
+}
+
+export async function readStoreProfileFromIDB(
+  storeId: string
+): Promise<StoreSubscriptionProfile | null> {
+  const sid = (storeId || '').trim();
+  if (!sid || isUnauthenticatedScope(sid)) return null;
+  const cacheScope = resolveProfileCacheStorageScope(sid);
+  const candidateKeys = Array.from(
+    new Set([
+      `rofani_idb_store_profile_${sid}`,
+      `rofani_idb_store_profile_${cacheScope}`,
+      resolveTenantStorageKey('rofani_pos_store_profile', sid),
+      resolveTenantStorageKey('rofani_pos_store_profile', cacheScope),
+    ])
+  );
+  for (const key of candidateKeys) {
+    try {
+      const val = await getFromIDB(key);
+      if (val && typeof val === 'object') {
+        const norm = normalizeStoreProfileRecord(val);
+        if (norm && norm.id === sid) {
+          return norm;
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export function mergeStoreProfilesNonEmpty(
+  base: StoreSubscriptionProfile,
+  incoming: StoreSubscriptionProfile
+): StoreSubscriptionProfile {
+  const baseName = (base.storeName || '').trim();
+  const incName = (incoming.storeName || '').trim();
+  const resolvedStoreName =
+    incName && !isPlaceholderStoreName(incName)
+      ? incName
+      : baseName && !isPlaceholderStoreName(baseName)
+      ? baseName
+      : incName || baseName || 'Rofani POS';
+
+  const resolvedPhone = (incoming.phone || base.phone || '').trim();
+  const resolvedTill = (
+    incoming.mpesaShortcode ||
+    incoming.tillNumber ||
+    incoming.mpesaTill ||
+    incoming.storeSettings?.paybillTillNumber ||
+    incoming.storeSettings?.tillNumber ||
+    incoming.storeSettings?.mpesaTill ||
+    base.mpesaShortcode ||
+    base.tillNumber ||
+    base.mpesaTill ||
+    base.storeSettings?.paybillTillNumber ||
+    ''
+  ).trim();
+  const resolvedKra = (incoming.kraPin || base.kraPin || '').trim().toUpperCase();
+  const resolvedAddress = (
+    incoming.locationPin?.address ||
+    incoming.branchAddress ||
+    incoming.address ||
+    incoming.location ||
+    base.locationPin?.address ||
+    base.branchAddress ||
+    base.address ||
+    base.location ||
+    ''
+  ).trim();
+  const resolvedCity = (
+    incoming.locationPin?.city ||
+    incoming.branchCity ||
+    base.locationPin?.city ||
+    base.branchCity ||
+    ''
+  ).trim();
+
+  const mergedBusinessTypes =
+    Array.isArray(incoming.businessTypes) && incoming.businessTypes.length > 0
+      ? incoming.businessTypes
+      : Array.isArray(base.businessTypes) && base.businessTypes.length > 0
+      ? base.businessTypes
+      : undefined;
+  const mergedCustomLines =
+    Array.isArray(incoming.customBusinessLines) && incoming.customBusinessLines.length > 0
+      ? incoming.customBusinessLines
+      : Array.isArray(base.customBusinessLines) && base.customBusinessLines.length > 0
+      ? base.customBusinessLines
+      : incoming.customBusinessLines ?? base.customBusinessLines;
+
+  const mergedStoreSettings = mergeStoreSettingsNonEmpty(
+    base.storeSettings || {},
+    incoming.storeSettings || {}
+  );
+
+  return {
+    ...base,
+    ...incoming,
+    storeName: resolvedStoreName,
+    phone: resolvedPhone,
+    ...(resolvedTill
+      ? {
+          mpesaShortcode: resolvedTill,
+          tillNumber: resolvedTill,
+          mpesaTill: resolvedTill,
+        }
+      : {}),
+    ...(resolvedKra ? { kraPin: resolvedKra } : {}),
+    ...(resolvedAddress
+      ? {
+          branchAddress: resolvedAddress,
+          location: resolvedAddress,
+          address: resolvedAddress,
+        }
+      : {}),
+    ...(resolvedCity ? { branchCity: resolvedCity } : {}),
+    ...(mergedBusinessTypes
+      ? {
+          businessTypes: mergedBusinessTypes,
+          businessType: incoming.businessType || mergedBusinessTypes[0] || base.businessType,
+        }
+      : {}),
+    ...(mergedCustomLines !== undefined ? { customBusinessLines: mergedCustomLines } : {}),
+    locationPin: {
+      country: incoming.locationPin?.country || base.locationPin?.country || 'Kenya',
+      city: resolvedCity,
+      address: resolvedAddress,
+      landmarkNote: incoming.locationPin?.landmarkNote || base.locationPin?.landmarkNote,
+      latitude:
+        typeof incoming.locationPin?.latitude === 'number'
+          ? incoming.locationPin.latitude
+          : base.locationPin?.latitude ?? null,
+      longitude:
+        typeof incoming.locationPin?.longitude === 'number'
+          ? incoming.locationPin.longitude
+          : base.locationPin?.longitude ?? null,
+      googleMapsUrl: incoming.locationPin?.googleMapsUrl || base.locationPin?.googleMapsUrl,
+      updatedAt: incoming.locationPin?.updatedAt || base.locationPin?.updatedAt,
+    },
+    storeSettings: {
+      ...mergedStoreSettings,
+      ...(resolvedStoreName ? { storeName: resolvedStoreName } : {}),
+      ...(resolvedPhone ? { phone: resolvedPhone } : {}),
+      ...(resolvedTill
+        ? {
+            paybillTillNumber: resolvedTill,
+            tillNumber: resolvedTill,
+            mpesaTill: resolvedTill,
+          }
+        : {}),
+      ...(resolvedAddress ? { address: resolvedAddress, location: resolvedAddress } : {}),
+      ...(resolvedCity ? { city: resolvedCity } : {}),
+    },
+  };
 }
 
 export function generateUniqueClientStoreId(uid: string): string {
@@ -4518,23 +4922,23 @@ export async function fetchStoreProfile(
   if (
     !options?.forceRefresh &&
     mem &&
-    (hasFetchedThisSession(storeId, 'store_profile') || Date.now() - mem.fetchedAt < DEFAULT_COLLECTION_CACHE_TTL_MS)
+    hasFetchedThisSession(storeId, 'store_profile')
   ) {
     return mem.profile;
   }
-  const localCached = readLocalCachedStoreProfile(storeId);
+  const localCached =
+    readLocalCachedStoreProfile(storeId) ||
+    (await readStoreProfileFromIDB(storeId).catch(() => null));
   if (
     !options?.forceRefresh &&
     localCached &&
-    (hasFetchedThisSession(storeId, 'store_profile') ||
-      hasLocalCacheMarker(storeId, 'store_profile') ||
-      isCollectionCacheFresh(storeId, 'store_profile', DEFAULT_COLLECTION_CACHE_TTL_MS))
+    hasFetchedThisSession(storeId, 'store_profile')
   ) {
     storeProfileMemoryCache.set(storeId, { profile: localCached, fetchedAt: Date.now() });
     return localCached;
   }
   if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
-    if (mem) return mem.profile;
+    if (mem?.profile) return mem.profile;
     return localCached;
   }
   try {
@@ -4546,6 +4950,7 @@ export async function fetchStoreProfile(
     markFirestoreConnectionVerified();
     markFetchedThisSession(storeId, 'store_profile');
     if (!snap.exists()) {
+      if (localCached) return localCached;
       storeProfileMemoryCache.set(storeId, { profile: null, fetchedAt: Date.now() });
       return null;
     }
@@ -4561,7 +4966,7 @@ export async function fetchStoreProfile(
       : Array.isArray(raw?.storeSettings?.customBusinessLines)
       ? raw.storeSettings.customBusinessLines
       : undefined;
-    const resolved = normalizeStoreProfileRecord({
+    const normalizedCloud = normalizeStoreProfileRecord({
       id: snap.id,
       ...raw,
       ...(resolvedBusinessType ? { businessType: resolvedBusinessType } : {}),
@@ -4570,6 +4975,18 @@ export async function fetchStoreProfile(
         ? { customBusinessLines: resolvedCustomBusinessLines }
         : {}),
     });
+    let resolved = normalizedCloud;
+    if (normalizedCloud && localCached) {
+      const localTs = Date.parse(localCached.updatedAt || '');
+      const cloudTs = Date.parse(normalizedCloud.updatedAt || '');
+      resolved =
+        Number.isFinite(cloudTs) && (!Number.isFinite(localTs) || cloudTs >= localTs)
+          ? mergeStoreProfilesNonEmpty(localCached, normalizedCloud)
+          : mergeStoreProfilesNonEmpty(normalizedCloud, localCached);
+    }
+    if (resolved) {
+      writeLocalCachedStoreProfile(storeId, resolved);
+    }
     if (resolved?.masterPin && resolved.masterPin.trim().length >= 4) {
       const existingBundle = readCachedSettingsBundle(storeId);
       patchCachedSettingsBundle(storeId, {
@@ -5207,12 +5624,15 @@ export async function updateStoreProfileDetails(
       | 'businessType'
       | 'businessTypes'
       | 'customBusinessLines'
+      | 'businessLines'
       | 'features'
       | 'taxMode'
       | 'transactionWiseTax'
       | 'phone'
       | 'kraPin'
       | 'mpesaShortcode'
+      | 'tillNumber'
+      | 'mpesaTill'
       | 'mpesaShortcodeType'
       | 'skipLegacySeed'
       | 'preferredLabelSizeId'
@@ -5234,6 +5654,8 @@ export async function updateStoreProfileDetails(
       | 'branchCode'
       | 'branchCity'
       | 'branchAddress'
+      | 'location'
+      | 'address'
       | 'branchManagerName'
       | 'locationPin'
       | 'isSupplier'
@@ -5249,17 +5671,68 @@ export async function updateStoreProfileDetails(
   const path = `stores/${storeId}`;
   const nowIso = new Date().toISOString();
   const baseMem =
-    storeProfileMemoryCache.get(storeId)?.profile || readLocalCachedStoreProfile(storeId);
+    storeProfileMemoryCache.get(storeId)?.profile ||
+    readLocalCachedStoreProfile(storeId) ||
+    (await readStoreProfileFromIDB(storeId).catch(() => null));
+  const resolvedTillUpdate =
+    updates.mpesaShortcode ??
+    updates.tillNumber ??
+    updates.mpesaTill ??
+    updates.storeSettings?.paybillTillNumber ??
+    updates.storeSettings?.tillNumber ??
+    updates.storeSettings?.mpesaTill;
+  const resolvedLocationUpdate =
+    updates.location ??
+    updates.address ??
+    updates.branchAddress ??
+    updates.locationPin?.address ??
+    updates.storeSettings?.location ??
+    updates.storeSettings?.address;
+
   const mergedStoreSettings =
     updates.storeSettings || baseMem?.storeSettings
-      ? {
-          ...(baseMem?.storeSettings || {}),
+      ? mergeStoreSettingsNonEmpty(baseMem?.storeSettings || {}, {
           ...(updates.storeSettings || {}),
+          ...(updates.storeName !== undefined ? { storeName: updates.storeName } : {}),
+          ...(updates.phone !== undefined ? { phone: updates.phone } : {}),
+          ...(resolvedTillUpdate !== undefined
+            ? {
+                paybillTillNumber: resolvedTillUpdate,
+                tillNumber: resolvedTillUpdate,
+                mpesaTill: resolvedTillUpdate,
+              }
+            : {}),
+          ...(resolvedLocationUpdate !== undefined
+            ? {
+                location: resolvedLocationUpdate,
+                address: resolvedLocationUpdate,
+              }
+            : {}),
+          ...(updates.businessType !== undefined ? { businessType: updates.businessType } : {}),
+          ...(updates.businessTypes !== undefined ? { businessTypes: updates.businessTypes } : {}),
+          ...(updates.customBusinessLines !== undefined
+            ? { customBusinessLines: updates.customBusinessLines }
+            : {}),
           updatedAt: updates.storeSettings?.updatedAt || nowIso,
-        }
+        })
       : undefined;
+
   const payloadUpdates = {
     ...updates,
+    ...(resolvedTillUpdate !== undefined
+      ? {
+          mpesaShortcode: resolvedTillUpdate,
+          tillNumber: resolvedTillUpdate,
+          mpesaTill: resolvedTillUpdate,
+        }
+      : {}),
+    ...(resolvedLocationUpdate !== undefined
+      ? {
+          branchAddress: updates.branchAddress ?? resolvedLocationUpdate,
+          location: resolvedLocationUpdate,
+          address: updates.address ?? resolvedLocationUpdate,
+        }
+      : {}),
     ...(mergedStoreSettings ? { storeSettings: mergedStoreSettings } : {}),
     updatedAt: nowIso,
   };
@@ -5274,6 +5747,19 @@ export async function updateStoreProfileDetails(
       fetchedAt: Date.now(),
     });
     writeLocalCachedStoreProfile(storeId, optimisticProfile);
+  }
+
+  if (!getIsOnline() || !isAuthorizedCloudUser(auth.currentUser)) {
+    addPendingSyncItem({
+      type: 'store_profile',
+      description: `Store settings update (${payloadUpdates.storeName || storeId})`,
+      data: {
+        id: storeId,
+        storeId,
+        updates: payloadUpdates,
+      },
+    });
+    return;
   }
 
   try {
@@ -5295,7 +5781,19 @@ export async function updateStoreProfileDetails(
       });
       writeLocalCachedStoreProfile(storeId, syncedProfile);
     }
+    markFetchedThisSession(storeId, 'store_profile');
+    markLocalCachePresent(storeId, 'store_profile');
+    markCollectionSynced(storeId, 'store_profile');
   } catch (error) {
+    addPendingSyncItem({
+      type: 'store_profile',
+      description: `Store settings update (${payloadUpdates.storeName || storeId})`,
+      data: {
+        id: storeId,
+        storeId,
+        updates: payloadUpdates,
+      },
+    });
     handleFirestoreError(error, OperationType.UPDATE, path);
     throw error;
   }

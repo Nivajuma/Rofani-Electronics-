@@ -55,8 +55,76 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/stores/$(storeId)/worker_emails/$(callerNormalizedEmail())).data.status == 'active';
     }
 
+    function isWorkerDocActive(workerData) {
+      return (!('status' in workerData) || workerData.status != 'inactive')
+        && (!('isActive' in workerData) || workerData.isActive != false);
+    }
+
+    function isActiveStoreWorkerRecord(storeId, workerId) {
+      return isValidDocId(workerId)
+        && (
+          (
+            exists(/databases/$(database)/documents/stores/$(storeId)/workers/$(workerId))
+            && isWorkerDocActive(get(/databases/$(database)/documents/stores/$(storeId)/workers/$(workerId)).data)
+          )
+          || (
+            exists(/databases/$(database)/documents/stores/$(storeId)/users/$(workerId))
+            && isWorkerDocActive(get(/databases/$(database)/documents/stores/$(storeId)/users/$(workerId)).data)
+          )
+        );
+    }
+
+    function isValidStaffSession(data, storeId, authUid) {
+      return data.keys().hasAll([
+          'id',
+          'storeId',
+          'workerId',
+          'workerName',
+          'role',
+          'status',
+          'pinSignedInAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'storeId',
+          'workerId',
+          'workerName',
+          'role',
+          'status',
+          'authProvider',
+          'pinSignedInAt',
+          'updatedAt'
+        ])
+        && data.id == authUid
+        && isValidId(data.id)
+        && data.storeId == storeId
+        && isValidDocId(data.storeId)
+        && isValidDocId(data.workerId)
+        && data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 200
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 128
+        && data.status in ['active', 'revoked']
+        && (!('authProvider' in data) || data.authProvider == 'anonymous_pin')
+        && data.pinSignedInAt is string && data.pinSignedInAt.size() >= 1 && data.pinSignedInAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    function isPinAuthorizedStoreWorker(storeId) {
+      return request.auth != null
+        && isValidDocId(storeId)
+        && exists(/databases/$(database)/documents/stores/$(storeId)/staff_sessions/$(request.auth.uid))
+        && get(/databases/$(database)/documents/stores/$(storeId)/staff_sessions/$(request.auth.uid)).data.status == 'active'
+        && get(/databases/$(database)/documents/stores/$(storeId)/staff_sessions/$(request.auth.uid)).data.storeId == storeId
+        && isActiveStoreWorkerRecord(
+          storeId,
+          get(/databases/$(database)/documents/stores/$(storeId)/staff_sessions/$(request.auth.uid)).data.workerId
+        );
+    }
+
     function hasStoreOperationalAccess(storeId) {
-      return isStoreOwnerOrAdmin(storeId) || isAuthorizedStoreWorker(storeId);
+      return isStoreOwnerOrAdmin(storeId)
+        || isAuthorizedStoreWorker(storeId)
+        || isPinAuthorizedStoreWorker(storeId);
     }
 
     function canListStoreSubcollection(storeId) {
@@ -431,6 +499,35 @@ service cloud.firestore {
           && incoming().status in ['active', 'inactive']
           && incoming().storeId == storeId;
         allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(emailKey);
+      }
+
+      match /staff_sessions/{authUid} {
+        allow get: if isValidDocId(storeId)
+          && isValidId(authUid)
+          && (
+            isStoreOwnerOrAdmin(storeId)
+            || (request.auth != null && request.auth.uid == authUid)
+          );
+        allow list: if isStoreOwnerOrAdmin(storeId);
+        allow create, update: if isValidDocId(storeId)
+          && isValidId(authUid)
+          && isValidStaffSession(incoming(), storeId, authUid)
+          && (
+            isStoreOwnerOrAdmin(storeId)
+            || (
+              request.auth != null
+              && request.auth.uid == authUid
+              && incoming().status == 'active'
+              && exists(/databases/$(database)/documents/stores/$(storeId))
+              && isActiveStoreWorkerRecord(storeId, incoming().workerId)
+            )
+          );
+        allow delete: if isValidDocId(storeId)
+          && isValidId(authUid)
+          && (
+            isStoreOwnerOrAdmin(storeId)
+            || (request.auth != null && request.auth.uid == authUid)
+          );
       }
 
       match /restock_records/{recordId} {

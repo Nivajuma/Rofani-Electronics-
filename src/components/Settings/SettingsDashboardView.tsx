@@ -162,6 +162,13 @@ interface SettingsDashboardViewProps {
   onUpdateStorePhone?: (phone: string) => Promise<void> | void;
   paybillTillNumber?: string;
   onUpdatePaybillTillNumber?: (paybill: string) => Promise<void> | void;
+  onSaveStoreIdentity?: (params: {
+    storeName: string;
+    phone: string;
+    paybillTillNumber: string;
+    kraPin: string;
+  }) => Promise<{ syncedToCloud: boolean; queuedOffline: boolean } | void> | void;
+  onRefreshStoreSettings?: (force?: boolean) => Promise<void> | void;
   onOpenShopQrShare?: () => void;
   onPreview9PmSummary?: () => void;
   accountEmail?: string;
@@ -469,6 +476,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   onUpdateStorePhone,
   paybillTillNumber = '',
   onUpdatePaybillTillNumber,
+  onSaveStoreIdentity,
+  onRefreshStoreSettings,
   onOpenShopQrShare,
   onPreview9PmSummary,
   accountEmail = '',
@@ -630,6 +639,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
   useEffect(() => {
     setIdentityDirty(false);
+    void Promise.resolve(onRefreshStoreSettings?.(false)).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolvedSettingsStoreId]);
 
   useEffect(() => {
@@ -1595,10 +1606,12 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           storeName: cleanName,
           phone: cleanPhone,
           paybillTillNumber: cleanPaybill,
+          tillNumber: cleanPaybill,
+          mpesaTill: cleanPaybill,
           kraPin: cleanPin,
           updatedAt: nowIso,
         },
-        { allowClearKeys: ['phone', 'paybillTillNumber', 'kraPin'] }
+        { allowClearKeys: ['phone', 'paybillTillNumber', 'tillNumber', 'mpesaTill', 'kraPin'] }
       );
       if (!localSave.saved || localSave.quotaExceeded) {
         setStorageSaveWarning(
@@ -1607,11 +1620,21 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       }
       setStorageNonce((n) => n + 1);
 
-      await Promise.resolve(onUpdateStoreName?.(cleanName));
-      await Promise.resolve(onUpdateStorePhone?.(cleanPhone));
-      await Promise.resolve(onUpdatePaybillTillNumber?.(cleanPaybill));
-      if (onUpdateStoreKraPin) {
-        await onUpdateStoreKraPin(cleanPin);
+      let identitySyncResult: { syncedToCloud: boolean; queuedOffline: boolean } | void;
+      if (onSaveStoreIdentity) {
+        identitySyncResult = await onSaveStoreIdentity({
+          storeName: cleanName,
+          phone: cleanPhone,
+          paybillTillNumber: cleanPaybill,
+          kraPin: cleanPin,
+        });
+      } else {
+        await Promise.resolve(onUpdateStoreName?.(cleanName));
+        await Promise.resolve(onUpdateStorePhone?.(cleanPhone));
+        await Promise.resolve(onUpdatePaybillTillNumber?.(cleanPaybill));
+        if (onUpdateStoreKraPin) {
+          await onUpdateStoreKraPin(cleanPin);
+        }
       }
 
       if (onUpdateCompanySettings) {
@@ -1619,11 +1642,17 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         const notif = storeProfile?.notificationPreferences;
         const online = storeProfile?.onlineStoreSettings;
         const mergedSaved = localSave.settings;
+        const resolvedAddr =
+          mergedSaved.address ||
+          mergedSaved.location ||
+          locPin?.address ||
+          storeProfile?.branchAddress ||
+          '';
         await onUpdateCompanySettings({
           storeName: cleanName,
           phone: cleanPhone || '',
           locationPin: {
-            address: mergedSaved.address || locPin?.address || storeProfile?.branchAddress || '',
+            address: resolvedAddr,
             city: mergedSaved.city || locPin?.city || storeProfile?.branchCity || '',
             country: mergedSaved.country || locPin?.country || 'Kenya',
             landmarkNote: mergedSaved.landmarkNote ?? locPin?.landmarkNote,
@@ -1716,7 +1745,14 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
         });
       }
 
-      triggerNotify('Shop Identity & Branding saved for this store!');
+      const queuedOffline =
+        (identitySyncResult && identitySyncResult.queuedOffline) ||
+        (typeof navigator !== 'undefined' && !navigator.onLine);
+      triggerNotify(
+        queuedOffline
+          ? 'Shop Identity & Branding saved locally — will sync to cloud automatically once online.'
+          : 'Shop Identity & Branding saved and synced for this store!'
+      );
     } finally {
       setIdentitySaving(false);
     }

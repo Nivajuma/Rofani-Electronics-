@@ -225,7 +225,7 @@ export function cleanupLocalStorageQuota(aggressive = false): void {
       retail_pos_sensitive_action_logs: aggressive ? 100 : 300,
       retail_pos_ai_messages: aggressive ? 10 : 40,
       retail_pos_pos_payment_entries: aggressive ? 5 : 20,
-      retail_pos_pending_sync_queue: aggressive ? 20 : 100,
+      retail_pos_pending_sync_queue: 1000,
     };
 
     const allStorageKeys: string[] = [];
@@ -771,7 +771,7 @@ export function safeSetJSON(key: string, value: any): boolean {
       retail_pos_sensitive_action_logs: 300,
       retail_pos_ai_messages: 50,
       retail_pos_pos_payment_entries: 20,
-      retail_pos_pending_sync_queue: 100,
+      retail_pos_pending_sync_queue: 1000,
       rofani_ai_promotions_history: 25,
       rofani_email_dispatch_logs: 50,
     };

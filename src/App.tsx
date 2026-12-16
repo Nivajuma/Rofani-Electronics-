@@ -229,7 +229,10 @@ import { AccessRestrictedView } from './components/Auth/AccessRestrictedView';
 import { getEffectiveBranchStatus } from './utils/branchLicensing';
 import {
   getScopedSettingKey,
+  hydrateUnifiedStoreSettingsFromIDB,
   loadUnifiedStoreSettings,
+  mergeStoreSettingsNonEmpty,
+  readStoreSettingsFromIDB,
   saveUnifiedStoreSettingsLocal,
   STORE_SETTINGS_UPDATED_EVENT,
 } from './utils/storeSettings';
@@ -334,10 +337,14 @@ import {
   isNonRetryableCloudError,
   StoreSettingsBundle,
   readCachedLocalArray,
+  readStoreProfileFromIDB,
+  mergeStoreProfilesNonEmpty,
   syncAllWorkersToCloudAccess,
   verifyWorkerEmailAccessInStore,
   verifyWorkerPinDirectlyFromCloud,
   hydrateStoreCatalogForPinSession,
+  registerPinStaffSessionInCloud,
+  revokePinStaffSessionInCloud,
   cacheTenantArrayLocally,
 } from './lib/cloudSync';
 import {
@@ -420,6 +427,7 @@ import {
 import {
   auth,
   isAuthorizedCloudUser,
+  isCloudSessionAuthenticated,
   isOwnerCloudUser,
   isSuperAdminEmail,
   getStoreIdForUser,
@@ -1247,21 +1255,105 @@ export default function App() {
   });
   const [storeProfile, setStoreProfile] = useState<StoreSubscriptionProfile | null>(() => {
     const cached = safeGetJSON<StoreSubscriptionProfile | null>('rofani_pos_store_profile', null);
-    if (!cached) return null;
     const scope = getActiveTenantStoreId();
     const hydrated = loadUnifiedStoreSettings(scope, cached);
+    if (!cached) {
+      if (
+        scope &&
+        scope !== UNAUTHENTICATED_SCOPE_ID &&
+        (hydrated.storeName || hydrated.phone || hydrated.paybillTillNumber || hydrated.address || hydrated.location)
+      ) {
+        return {
+          id: scope,
+          ownerUid: scope,
+          ownerEmail: '',
+          storeName: hydrated.storeName || 'Rofani POS',
+          phone: hydrated.phone || '',
+          ...(hydrated.kraPin ? { kraPin: hydrated.kraPin } : {}),
+          ...(hydrated.paybillTillNumber
+            ? {
+                mpesaShortcode: hydrated.paybillTillNumber,
+                tillNumber: hydrated.paybillTillNumber,
+                mpesaTill: hydrated.paybillTillNumber,
+              }
+            : {}),
+          ...(hydrated.address || hydrated.location
+            ? {
+                branchAddress: hydrated.address || hydrated.location,
+                location: hydrated.location || hydrated.address,
+                address: hydrated.address || hydrated.location,
+              }
+            : {}),
+          ...(hydrated.city ? { branchCity: hydrated.city } : {}),
+          ...(hydrated.businessType ? { businessType: hydrated.businessType } : {}),
+          ...(hydrated.businessTypes?.length ? { businessTypes: hydrated.businessTypes } : {}),
+          ...(hydrated.customBusinessLines?.length
+            ? { customBusinessLines: hydrated.customBusinessLines }
+            : {}),
+          ...(hydrated.backupEmail ? { backupEmail: hydrated.backupEmail } : {}),
+          locationPin: {
+            address: hydrated.address || hydrated.location || '',
+            city: hydrated.city || '',
+            country: hydrated.country || 'Kenya',
+            landmarkNote: hydrated.landmarkNote || undefined,
+            latitude: hydrated.latitude ?? null,
+            longitude: hydrated.longitude ?? null,
+            googleMapsUrl: hydrated.googleMapsUrl || undefined,
+          },
+          planType: 'trial',
+          subscriptionStatus: 'trial',
+          expiresAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+          updatedAt: hydrated.updatedAt || new Date().toISOString(),
+          storeSettings: hydrated,
+        };
+      }
+      return null;
+    }
+    const resolvedTill =
+      hydrated.paybillTillNumber ||
+      hydrated.tillNumber ||
+      hydrated.mpesaTill ||
+      cached.mpesaShortcode ||
+      cached.tillNumber ||
+      cached.mpesaTill ||
+      '';
+    const resolvedAddress =
+      hydrated.address ||
+      hydrated.location ||
+      cached.locationPin?.address ||
+      cached.branchAddress ||
+      cached.address ||
+      cached.location ||
+      '';
     return {
       ...cached,
       ...(hydrated.storeName ? { storeName: hydrated.storeName } : {}),
       ...(hydrated.phone ? { phone: hydrated.phone } : {}),
       ...(hydrated.kraPin ? { kraPin: hydrated.kraPin } : {}),
-      ...(hydrated.paybillTillNumber ? { mpesaShortcode: hydrated.paybillTillNumber } : {}),
+      ...(resolvedTill
+        ? { mpesaShortcode: resolvedTill, tillNumber: resolvedTill, mpesaTill: resolvedTill }
+        : {}),
+      ...(resolvedAddress
+        ? { branchAddress: resolvedAddress, address: resolvedAddress, location: resolvedAddress }
+        : {}),
+      ...(hydrated.city ? { branchCity: hydrated.city } : {}),
       ...(hydrated.businessType ? { businessType: hydrated.businessType } : {}),
       ...(hydrated.businessTypes?.length ? { businessTypes: hydrated.businessTypes } : {}),
       ...(hydrated.customBusinessLines?.length
         ? { customBusinessLines: hydrated.customBusinessLines }
         : {}),
       ...(hydrated.backupEmail ? { backupEmail: hydrated.backupEmail } : {}),
+      locationPin: {
+        ...(cached.locationPin || {}),
+        address: resolvedAddress,
+        city: hydrated.city || cached.locationPin?.city || cached.branchCity || '',
+        country: hydrated.country || cached.locationPin?.country || 'Kenya',
+        landmarkNote: hydrated.landmarkNote || cached.locationPin?.landmarkNote,
+        latitude: hydrated.latitude !== undefined ? hydrated.latitude : cached.locationPin?.latitude ?? null,
+        longitude: hydrated.longitude !== undefined ? hydrated.longitude : cached.locationPin?.longitude ?? null,
+        googleMapsUrl: hydrated.googleMapsUrl || cached.locationPin?.googleMapsUrl,
+      },
       storeSettings: hydrated,
     };
   });
@@ -1382,7 +1474,7 @@ export default function App() {
   const canManageBranches = !isStaffInviteModeActive && (isShopOwner || hasRole(currentUser, 'Manager'));
   const primaryCloudStoreId = isClientDemoMode
     ? CLIENT_DEMO_STORE_ID
-    : (staffPinSession?.storeId && !firebaseUser ? staffPinSession.storeId : null) ||
+    : staffPinSession?.storeId ||
       staffInviteLockStoreId ||
       getStoreIdForUser(firebaseUser) ||
       (firebaseUser &&
@@ -1405,12 +1497,16 @@ export default function App() {
     return storeProfile;
   }, [groupBranches, effectiveCloudStoreId, storeProfile]);
   const isCloudAuthReady =
-    !isClientDemoMode && isFirebaseAuthReady && isAuthorizedCloudUser(firebaseUser);
+    !isClientDemoMode &&
+    isFirebaseAuthReady &&
+    (isAuthorizedCloudUser(firebaseUser) ||
+      Boolean(staffPinSession?.storeId && firebaseUser));
   const canAutoSyncCloud = () =>
     !isClientDemoMode &&
     !getIsQuotaExceeded() &&
     getIsOnline() &&
-    isAuthorizedCloudUser(auth.currentUser);
+    (isAuthorizedCloudUser(auth.currentUser) ||
+      Boolean(getStaffPinSession()?.storeId && auth.currentUser));
   const [isCloudQuotaExceeded, setIsCloudQuotaExceeded] = useState<boolean>(() => getIsQuotaExceeded());
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'synced' | 'syncing' | 'offline' | 'error' | 'quota_exceeded'>(() =>
     getIsQuotaExceeded() ? 'quota_exceeded' : 'offline'
@@ -1945,12 +2041,18 @@ export default function App() {
 
     let cancelled = false;
 
-    const applyStoreProfileToWorkspace = (prof: StoreSubscriptionProfile | null) => {
+    const applyStoreProfileToWorkspace = (rawProf: StoreSubscriptionProfile | null) => {
       if (cancelled) return;
-      if (!prof) {
+      if (!rawProf) {
         setStoreProfile(null);
         return;
       }
+
+      const existingRef = storeProfileRef.current;
+      const prof =
+        existingRef && existingRef.id === rawProf.id
+          ? mergeStoreProfilesNonEmpty(existingRef, rawProf)
+          : rawProf;
 
       const hydratedSettings = loadUnifiedStoreSettings(prof.id, prof);
       const resolvedFeatures =
@@ -1963,14 +2065,44 @@ export default function App() {
         ? 'Rofani POS'
         : prof.storeName || 'Rofani POS';
 
+      const resolvedTill =
+        hydratedSettings.paybillTillNumber ||
+        hydratedSettings.tillNumber ||
+        hydratedSettings.mpesaTill ||
+        prof.mpesaShortcode ||
+        prof.tillNumber ||
+        prof.mpesaTill ||
+        '';
+      const resolvedAddress =
+        hydratedSettings.address ||
+        hydratedSettings.location ||
+        prof.locationPin?.address ||
+        prof.branchAddress ||
+        prof.address ||
+        prof.location ||
+        '';
+      const resolvedCity = hydratedSettings.city || prof.locationPin?.city || prof.branchCity || '';
+
       const hydratedProfile: StoreSubscriptionProfile = {
         ...prof,
         storeName: cleanProfileStoreName,
         phone: hydratedSettings.phone || prof.phone || '',
         ...(hydratedSettings.kraPin ? { kraPin: hydratedSettings.kraPin } : {}),
-        ...(hydratedSettings.paybillTillNumber
-          ? { mpesaShortcode: hydratedSettings.paybillTillNumber }
+        ...(resolvedTill
+          ? {
+              mpesaShortcode: resolvedTill,
+              tillNumber: resolvedTill,
+              mpesaTill: resolvedTill,
+            }
           : {}),
+        ...(resolvedAddress
+          ? {
+              branchAddress: resolvedAddress,
+              address: resolvedAddress,
+              location: resolvedAddress,
+            }
+          : {}),
+        ...(resolvedCity ? { branchCity: resolvedCity } : {}),
         ...(hydratedSettings.businessType ? { businessType: hydratedSettings.businessType } : {}),
         ...(hydratedSettings.businessTypes?.length
           ? { businessTypes: hydratedSettings.businessTypes }
@@ -1994,8 +2126,8 @@ export default function App() {
         ...(resolvedFeatures ? { features: resolvedFeatures } : {}),
         locationPin: {
           ...(prof.locationPin || {}),
-          address: hydratedSettings.address || prof.locationPin?.address || prof.branchAddress || '',
-          city: hydratedSettings.city || prof.locationPin?.city || prof.branchCity || '',
+          address: resolvedAddress,
+          city: resolvedCity,
           country: hydratedSettings.country || prof.locationPin?.country || 'Kenya',
           landmarkNote: hydratedSettings.landmarkNote || prof.locationPin?.landmarkNote,
           latitude:
@@ -2016,6 +2148,11 @@ export default function App() {
 
       setStoreProfile(hydratedProfile);
       safeSetJSON('rofani_pos_store_profile', hydratedProfile);
+      void saveToIDB(`rofani_idb_store_profile_${hydratedProfile.id}`, hydratedProfile);
+      void saveToIDB(
+        resolveTenantStorageKey('rofani_pos_store_profile', getActiveTenantStoreId()),
+        hydratedProfile
+      );
       if (typeof hydratedProfile.masterPin === 'string' && hydratedProfile.masterPin.trim().length >= 4) {
         const cloudMaster = hydratedProfile.masterPin.trim();
         setMasterPin(cloudMaster);
@@ -2255,6 +2392,7 @@ export default function App() {
     if (
       pendingStaffInvite &&
       firebaseUser &&
+      isAuthorizedCloudUser(firebaseUser) &&
       verifiedStaffStoreId !== pendingStaffInvite.storeId &&
       staffPinSession?.storeId !== pendingStaffInvite.storeId
     ) {
@@ -2431,7 +2569,7 @@ export default function App() {
     }
 
     if (isOwnerFirebaseUser && firebaseUser) {
-      if (!hasMatchingCachedProfile || (!hasFetchedThisSession(nextCloudStoreId, 'store_profile') && !hasLocalCacheMarker(nextCloudStoreId, 'store_profile'))) {
+      if (!hasMatchingCachedProfile || !hasFetchedThisSession(nextCloudStoreId, 'store_profile')) {
         ensureOwnerPrimaryStoreProfile(firebaseUser)
           .then((prof) => {
             applyStoreProfileToWorkspace(prof);
@@ -2484,19 +2622,19 @@ export default function App() {
             if (!cancelled) setIsCheckingStoreProfile(false);
           });
       }
-    } else if (!hasMatchingCachedProfile && !hasFetchedThisSession(nextCloudStoreId, 'store_profile')) {
-      // One-shot startup profile fetch ONLY when local store profile cache does not exist yet
+    } else if (!hasMatchingCachedProfile || !hasFetchedThisSession(nextCloudStoreId, 'store_profile')) {
+      // Non-blocking startup Firestore profile sync so saved store details always hydrate cleanly on reload/app update
       fetchStoreProfile(nextCloudStoreId)
         .then((prof) => {
           if (cancelled) return;
-          if (!prof && firebaseUser?.uid) {
+          if (!prof && !hasMatchingCachedProfile && firebaseUser?.uid) {
             setMappedStoreIdForUid(firebaseUser.uid, null);
           }
           if (prof && !prof.referralCode) {
             ensureReferralCodeForStore(prof)
               .then((ensured) => applyStoreProfileToWorkspace(ensured))
               .catch(() => applyStoreProfileToWorkspace(prof));
-          } else {
+          } else if (prof || !hasMatchingCachedProfile) {
             applyStoreProfileToWorkspace(prof);
           }
           setIsCheckingStoreProfile(false);
@@ -2747,6 +2885,9 @@ export default function App() {
         idbCommissionPayouts,
         idbSalaryPayouts,
         idbCategories,
+        idbStores,
+        idbStoreProfile,
+        idbStoreSettings,
       ] = await Promise.all([
         getFromIDB(resolveTenantStorageKey('retail_pos_products', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_transactions', activeScope)).catch(() => null),
@@ -2779,6 +2920,13 @@ export default function App() {
         getFromIDB(resolveTenantStorageKey('retail_pos_commission_payouts', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_salary_payouts', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_categories_v2', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_stores', activeScope)).catch(() => null),
+        readStoreProfileFromIDB(
+          effectiveCloudStoreId || (activeScope === OWNER_PRIMARY_STORE_ID && firebaseUser?.uid ? firebaseUser.uid : activeScope)
+        ).catch(() => null),
+        readStoreSettingsFromIDB(
+          effectiveCloudStoreId || (activeScope === OWNER_PRIMARY_STORE_ID && firebaseUser?.uid ? firebaseUser.uid : activeScope)
+        ).catch(() => null),
       ]);
 
       if (getActiveTenantStoreId() !== activeScope) return;
@@ -3155,6 +3303,164 @@ export default function App() {
       hydrateSecondaryArray(idbCommissionPayouts, setCommissionPayouts);
       hydrateSecondaryArray(idbSalaryPayouts, setSalaryPayouts);
       hydrateSecondaryArray(idbCategories, setCategories);
+
+      // 13. Hydrate Store Settings & Store Profile from IndexedDB (repair cleared localStorage across app updates)
+      const currentProf = storeProfileRef.current;
+      const resolvedHydrateId =
+        currentProf?.id ||
+        effectiveCloudStoreId ||
+        (activeScope === OWNER_PRIMARY_STORE_ID && firebaseUser?.uid ? firebaseUser.uid : activeScope);
+      const idbProfileCandidate = idbStoreProfile as StoreSubscriptionProfile | null;
+      const mergedBaseProfile =
+        currentProf && idbProfileCandidate && currentProf.id === idbProfileCandidate.id
+          ? mergeStoreProfilesNonEmpty(currentProf, idbProfileCandidate)
+          : idbProfileCandidate || currentProf;
+      const hydratedStoreSettings = await hydrateUnifiedStoreSettingsFromIDB(
+        resolvedHydrateId,
+        mergedBaseProfile,
+        storesRef.current[0]
+      );
+      const resolvedCombinedSettings = idbStoreSettings
+        ? mergeStoreSettingsNonEmpty(idbStoreSettings, hydratedStoreSettings)
+        : hydratedStoreSettings;
+      if (mergedBaseProfile || resolvedCombinedSettings) {
+        saveUnifiedStoreSettingsLocal(resolvedHydrateId, resolvedCombinedSettings);
+      }
+      if (mergedBaseProfile) {
+        const nextResolvedTill =
+          resolvedCombinedSettings.paybillTillNumber ||
+          resolvedCombinedSettings.tillNumber ||
+          resolvedCombinedSettings.mpesaTill ||
+          mergedBaseProfile.mpesaShortcode ||
+          '';
+        const nextResolvedAddr =
+          resolvedCombinedSettings.address ||
+          resolvedCombinedSettings.location ||
+          mergedBaseProfile.locationPin?.address ||
+          mergedBaseProfile.branchAddress ||
+          '';
+        const updatedProf: StoreSubscriptionProfile = {
+          ...mergedBaseProfile,
+          ...(resolvedCombinedSettings.storeName ? { storeName: resolvedCombinedSettings.storeName } : {}),
+          ...(resolvedCombinedSettings.phone ? { phone: resolvedCombinedSettings.phone } : {}),
+          ...(resolvedCombinedSettings.kraPin ? { kraPin: resolvedCombinedSettings.kraPin } : {}),
+          ...(nextResolvedTill
+            ? {
+                mpesaShortcode: nextResolvedTill,
+                tillNumber: nextResolvedTill,
+                mpesaTill: nextResolvedTill,
+              }
+            : {}),
+          ...(nextResolvedAddr
+            ? {
+                branchAddress: nextResolvedAddr,
+                address: nextResolvedAddr,
+                location: nextResolvedAddr,
+              }
+            : {}),
+          ...(resolvedCombinedSettings.city ? { branchCity: resolvedCombinedSettings.city } : {}),
+          ...(resolvedCombinedSettings.businessType
+            ? { businessType: resolvedCombinedSettings.businessType }
+            : {}),
+          ...(resolvedCombinedSettings.businessTypes?.length
+            ? { businessTypes: resolvedCombinedSettings.businessTypes }
+            : {}),
+          ...(resolvedCombinedSettings.customBusinessLines?.length
+            ? { customBusinessLines: resolvedCombinedSettings.customBusinessLines }
+            : {}),
+          locationPin: {
+            ...(mergedBaseProfile.locationPin || {}),
+            address: nextResolvedAddr,
+            city:
+              resolvedCombinedSettings.city ||
+              mergedBaseProfile.locationPin?.city ||
+              mergedBaseProfile.branchCity ||
+              '',
+            country:
+              resolvedCombinedSettings.country ||
+              mergedBaseProfile.locationPin?.country ||
+              'Kenya',
+            landmarkNote:
+              resolvedCombinedSettings.landmarkNote ||
+              mergedBaseProfile.locationPin?.landmarkNote,
+            latitude:
+              resolvedCombinedSettings.latitude !== undefined
+                ? resolvedCombinedSettings.latitude
+                : mergedBaseProfile.locationPin?.latitude ?? null,
+            longitude:
+              resolvedCombinedSettings.longitude !== undefined
+                ? resolvedCombinedSettings.longitude
+                : mergedBaseProfile.locationPin?.longitude ?? null,
+            googleMapsUrl:
+              resolvedCombinedSettings.googleMapsUrl ||
+              mergedBaseProfile.locationPin?.googleMapsUrl,
+          },
+          storeSettings: resolvedCombinedSettings,
+        };
+        setStoreProfile(updatedProf);
+        safeSetJSON('rofani_pos_store_profile', updatedProf);
+      }
+
+      // Hydrate store location array from IDB & merged settings without wiping non-empty fields
+      const idbStoreList = Array.isArray(idbStores) ? (idbStores as StoreLocation[]) : [];
+      if (idbStoreList.length > 0 || resolvedCombinedSettings.storeName || resolvedCombinedSettings.phone || resolvedCombinedSettings.address) {
+        setStores((prev) => {
+          const baseList = prev.length > 0 ? prev : idbStoreList;
+          if (baseList.length === 0) return prev;
+          return baseList.map((s, idx) => {
+            const idbMatch = idbStoreList.find((x) => x.id === s.id) || (idx === 0 ? idbStoreList[0] : undefined);
+            const isMain = idx === 0 || s.id === 'store-main';
+            return {
+              ...s,
+              name:
+                (isMain && resolvedCombinedSettings.storeName) ||
+                s.name ||
+                idbMatch?.name ||
+                'Rofani POS',
+              phone:
+                (isMain && resolvedCombinedSettings.phone) ||
+                s.phone ||
+                idbMatch?.phone ||
+                '',
+              address:
+                (isMain && (resolvedCombinedSettings.address || resolvedCombinedSettings.location)) ||
+                s.address ||
+                idbMatch?.address ||
+                '',
+              city:
+                (isMain && resolvedCombinedSettings.city) ||
+                s.city ||
+                idbMatch?.city ||
+                '',
+              country:
+                (isMain && resolvedCombinedSettings.country) ||
+                s.country ||
+                idbMatch?.country ||
+                'Kenya',
+              landmarkNote:
+                (isMain && resolvedCombinedSettings.landmarkNote) ||
+                s.landmarkNote ||
+                idbMatch?.landmarkNote,
+              latitude:
+                isMain && resolvedCombinedSettings.latitude !== undefined && resolvedCombinedSettings.latitude !== null
+                  ? resolvedCombinedSettings.latitude
+                  : s.latitude ?? idbMatch?.latitude ?? null,
+              longitude:
+                isMain && resolvedCombinedSettings.longitude !== undefined && resolvedCombinedSettings.longitude !== null
+                  ? resolvedCombinedSettings.longitude
+                  : s.longitude ?? idbMatch?.longitude ?? null,
+              googleMapsUrl:
+                (isMain && resolvedCombinedSettings.googleMapsUrl) ||
+                s.googleMapsUrl ||
+                idbMatch?.googleMapsUrl,
+              whatsappPhone:
+                (isMain && resolvedCombinedSettings.whatsappPhone) ||
+                s.whatsappPhone ||
+                idbMatch?.whatsappPhone,
+            };
+          });
+        });
+      }
     } catch (err) {
       console.warn('[Sleep Mode Recovery] IDB hydration notice:', err);
     } finally {
@@ -4307,10 +4613,16 @@ export default function App() {
     return () => window.removeEventListener('popstate', handleUrlAudit);
   }, [products.length]);
 
-  // Save changes to LocalStorage
+  // Save changes to LocalStorage + IndexedDB
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
+    if (stores.length === 0) return;
     safeSetJSON('retail_pos_stores', stores);
-  }, [stores]);
+    const activeScope = getActiveTenantStoreId();
+    if (activeScope && activeScope !== UNAUTHENTICATED_SCOPE_ID) {
+      void saveToIDB(resolveTenantStorageKey('retail_pos_stores', activeScope), stores);
+    }
+  }, [stores, isClientDemoMode]);
 
   useEffect(() => {
     safeSetJSON('retail_pos_active_store_id', activeStoreId);
@@ -4561,7 +4873,7 @@ export default function App() {
         if (now - lastAutoSyncFailedAtRef.current < 180000) return;
         refreshFirestoreConnection()
           .then((ok) => {
-            if (ok && getIsOnline() && !getIsQuotaExceeded() && isAuthorizedCloudUser(auth.currentUser) && getPendingSyncCount() > 0) {
+            if (ok && getIsOnline() && !getIsQuotaExceeded() && isCloudSessionAuthenticated(auth.currentUser) && getPendingSyncCount() > 0) {
               syncPendingQueueToCloudRef.current().catch(() => {});
             }
           })
@@ -5606,9 +5918,31 @@ export default function App() {
           errorMessage: errMsg,
         };
       }
-      if (!isAuthorizedCloudUser(auth.currentUser)) {
+      const activePinSession = getStaffPinSession();
+      let pinSessionAuthErrorMsg: string | undefined;
+      if (
+        !isAuthorizedCloudUser(auth.currentUser) &&
+        activePinSession?.storeId
+      ) {
+        const regRes = await registerPinStaffSessionInCloud(
+          activePinSession.storeId,
+          activePinSession,
+          { signedInAt: activePinSession.signedInAt }
+        ).catch((err) => ({
+          authenticated: false,
+          errorCode: 'session_register_failed',
+          errorMessage: err instanceof Error ? err.message : String(err),
+        }));
+        if (!regRes.authenticated && regRes.errorMessage) {
+          pinSessionAuthErrorMsg = regRes.errorMessage;
+        }
+      }
+
+      if (!isCloudSessionAuthenticated(auth.currentUser)) {
         setCloudSyncStatus('offline');
-        const errMsg = 'Sign in with your verified Google account in Sync & Share to sync queued records.';
+        const errMsg =
+          pinSessionAuthErrorMsg ||
+          'Sign in with your verified Google account or Staff PIN session to sync queued records.';
         if (initialQueue.length > 0) {
           addSyncHistoryEntry({
             operation: 'queue_flush',
@@ -5633,89 +5967,100 @@ export default function App() {
 
       try {
         // 1. Flush pendingSyncQueue first (oldest-to-newest so newest edits always win)
+        const fallbackStoreId =
+          effectiveCloudStoreId || primaryCloudStoreId || activePinSession?.storeId || undefined;
         const chronologicalQueue = [...initialQueue].reverse();
         for (const item of chronologicalQueue) {
+          const itemStoreId = item.storeId || item.data?.storeId || fallbackStoreId;
           try {
             if (item.type === 'sale') {
-              await saveTransactionToCloud(item.data);
+              await saveTransactionToCloud(item.data, itemStoreId);
             } else if (item.type === 'product') {
               if (item.data?._deleted) {
-                await deleteProductFromCloud(item.data.id);
+                await deleteProductFromCloud(item.data.id, itemStoreId);
               } else {
-                await saveProductToCloud(item.data);
+                await saveProductToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'customer') {
               if (item.data?._deleted) {
-                await deleteCustomerFromCloud(item.data.id);
+                await deleteCustomerFromCloud(item.data.id, itemStoreId);
               } else {
-                await saveCustomerToCloud(item.data);
+                await saveCustomerToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'supplier') {
               if (item.data?._deleted) {
-                await deleteSupplierFromCloud(item.data.id);
+                await deleteSupplierFromCloud(item.data.id, itemStoreId);
               } else {
-                await saveSupplierToCloud(item.data);
+                await saveSupplierToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'expense') {
-              await saveExpenseToCloud(item.data);
+              await saveExpenseToCloud(item.data, itemStoreId);
             } else if (item.type === 'restock') {
-              await saveRestockRecordToCloud(item.data);
+              await saveRestockRecordToCloud(item.data, itemStoreId);
             } else if (item.type === 'user') {
-              await saveUserToCloud(item.data, effectiveCloudStoreId || primaryCloudStoreId || undefined);
+              await saveUserToCloud(item.data, itemStoreId);
             } else if (item.type === 'customer_deposit') {
-              await saveCustomerDepositToCloud(item.data);
+              await saveCustomerDepositToCloud(item.data, itemStoreId);
             } else if (item.type === 'customer_complaint') {
-              await saveCustomerComplaintToCloud(item.data);
+              await saveCustomerComplaintToCloud(item.data, itemStoreId);
             } else if (item.type === 'customer_return') {
-              await saveCustomerReturnToCloud(item.data);
+              await saveCustomerReturnToCloud(item.data, itemStoreId);
             } else if (item.type === 'expense_categories') {
-              await saveExpenseCategoriesToCloud(item.data?.categories || [], item.data?.storeId);
+              await saveExpenseCategoriesToCloud(item.data?.categories || [], itemStoreId);
             } else if (item.type === 'offer') {
               if (item.data?._deleted) {
-                await deleteOfferFromCloud(item.data.id);
+                await deleteOfferFromCloud(item.data.id, itemStoreId);
               } else {
-                await saveOfferToCloud(item.data);
+                await saveOfferToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'stock_count_audit') {
-              await saveStockCountAuditToCloud(item.data);
+              await saveStockCountAuditToCloud(item.data, itemStoreId);
             } else if (item.type === 'bad_stock') {
               if (item.data?._deleted) {
-                await deleteBadStockRecordFromCloud(item.data.id);
+                await deleteBadStockRecordFromCloud(item.data.id, itemStoreId);
               } else {
-                await saveBadStockRecordToCloud(item.data);
+                await saveBadStockRecordToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'purchase_order') {
               if (item.data?._deleted) {
-                await deletePurchaseOrderFromCloud(item.data.id);
+                await deletePurchaseOrderFromCloud(item.data.id, itemStoreId);
               } else {
-                await savePurchaseOrderToCloud(item.data);
+                await savePurchaseOrderToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'purchase_return') {
               if (item.data?._deleted) {
-                await deletePurchaseReturnFromCloud(item.data.id);
+                await deletePurchaseReturnFromCloud(item.data.id, itemStoreId);
               } else {
-                await savePurchaseReturnToCloud(item.data);
+                await savePurchaseReturnToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'cash_transaction') {
               if (item.data?._deleted) {
-                await deleteCashTransactionFromCloud(item.data.id);
+                await deleteCashTransactionFromCloud(item.data.id, itemStoreId);
               } else {
-                await saveCashTransactionToCloud(item.data);
+                await saveCashTransactionToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'bank_account') {
               if (item.data?._deleted) {
-                await deleteBankAccountFromCloud(item.data.id);
+                await deleteBankAccountFromCloud(item.data.id, itemStoreId);
               } else {
-                await saveBankAccountToCloud(item.data);
+                await saveBankAccountToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'recycle_bin') {
               if (item.data?._deleted) {
-                await deleteRecycleBinEntryFromCloud(item.data.id);
+                await deleteRecycleBinEntryFromCloud(item.data.id, itemStoreId);
               } else {
-                await saveRecycleBinEntryToCloud(item.data);
+                await saveRecycleBinEntryToCloud(item.data, itemStoreId);
               }
             } else if (item.type === 'financial_year') {
-              await saveClosedFinancialYearToCloud(item.data);
+              await saveClosedFinancialYearToCloud(item.data, itemStoreId);
+            } else if (item.type === 'store_profile') {
+              const targetProfileId =
+                item.data?.storeId ||
+                item.data?.id ||
+                itemStoreId;
+              if (targetProfileId && item.data?.updates) {
+                await updateStoreProfileDetails(targetProfileId, item.data.updates);
+              }
             }
             removePendingSyncItem(item.id);
             syncedCount += 1;
@@ -5823,7 +6168,36 @@ export default function App() {
   const syncPendingQueueToCloudRef = useRef(syncPendingQueueToCloud);
   syncPendingQueueToCloudRef.current = syncPendingQueueToCloud;
 
-  // Proactively attempt flushing any queued offline records shortly after app launch & Google auth readiness when Aggressive Auto-Sync is enabled
+  // Automatically establish Firebase Anonymous Auth & register PIN staff session on launch/reload
+  useEffect(() => {
+    if (isClientDemoMode || !isFirebaseAuthReady || !staffPinSession?.storeId) return;
+    if (!getIsOnline() || getIsQuotaExceeded()) return;
+    if (isAuthorizedCloudUser(auth.currentUser)) return;
+
+    let cancelled = false;
+    registerPinStaffSessionInCloud(staffPinSession.storeId, staffPinSession, {
+      signedInAt: staffPinSession.signedInAt,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.authenticated && getPendingSyncCount() > 0 && getAggressiveAutoSync()) {
+          syncPendingQueueToCloudRef.current().catch(() => {});
+        } else if (!res.authenticated && res.errorCode === 'auth/operation-not-allowed') {
+          pushActivityAlert(
+            'warning',
+            'Cloud Sync Setup Needed',
+            'Enable Anonymous sign-in in Firebase Console (Authentication -> Sign-in method) so PIN workers can sync sales.'
+          );
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isClientDemoMode, isFirebaseAuthReady, staffPinSession?.storeId, staffPinSession?.workerId, firebaseUser?.uid]);
+
+  // Proactively attempt flushing any queued offline records shortly after app launch & auth readiness when Aggressive Auto-Sync is enabled
   useEffect(() => {
     if (
       !isCloudAuthReady ||
@@ -5846,9 +6220,9 @@ export default function App() {
       setCloudSyncStatus('offline');
       throw new Error('Device is offline. Please reconnect to internet and try pulling again.');
     }
-    if (!isAuthorizedCloudUser(auth.currentUser)) {
+    if (!isCloudSessionAuthenticated(auth.currentUser)) {
       setCloudSyncStatus('offline');
-      throw new Error('Sign in with your verified Google account first before pulling from Cloud Firestore.');
+      throw new Error('Sign in with your verified Google account or Staff PIN first before pulling from Cloud Firestore.');
     }
 
     setCloudSyncStatus('syncing');
@@ -6355,7 +6729,7 @@ export default function App() {
         setCloudSyncStatus('offline');
         return { syncedDocsCount: 0, skipped: true };
       }
-      if (!isAuthorizedCloudUser(auth.currentUser)) {
+      if (!isCloudSessionAuthenticated(auth.currentUser)) {
         return { syncedDocsCount: 0, skipped: true };
       }
 
@@ -7289,7 +7663,7 @@ export default function App() {
       if (
         !getIsQuotaExceeded() &&
         getAggressiveAutoSync() &&
-        isAuthorizedCloudUser(auth.currentUser) &&
+        (isCloudSessionAuthenticated(auth.currentUser) || Boolean(getStaffPinSession()?.storeId)) &&
         getPendingSyncCount() > 0 &&
         Date.now() - lastAutoSyncFailedAtRef.current >= 180000
       ) {
@@ -7646,6 +8020,29 @@ export default function App() {
       setActiveTab('pos');
     }
 
+    // Authenticate PIN session with Firebase Anonymous Auth + register staff_sessions/{uid}
+    // before flushing any offline queued records, while hydrating catalog/profile locally.
+    const anonSessionPromise =
+      getIsOnline() && !getIsQuotaExceeded()
+        ? registerPinStaffSessionInCloud(targetStoreId, resolvedStaffUser, {
+            signedInAt: nextPinSession.signedInAt,
+            force: true,
+          })
+            .then((regRes) => {
+              if (regRes.authenticated && getPendingSyncCount() > 0) {
+                syncPendingQueueToCloudRef.current().catch(() => {});
+              } else if (!regRes.authenticated && regRes.errorCode === 'auth/operation-not-allowed') {
+                pushActivityAlert(
+                  'warning',
+                  'Enable Anonymous Auth for Cloud Sync',
+                  'Enable Authentication -> Sign-in method -> Anonymous in Firebase Console so PIN workers can upload sales.'
+                );
+              }
+              return regRes.authenticated;
+            })
+            .catch(() => false)
+        : Promise.resolve(false);
+
     // Immediately hydrate store catalog, store profile & settings locally for offline use (bounded 2.5s await, then continues in background)
     const hydrationPromise = hydrateStoreCatalogForPinSession(targetStoreId)
       .then((hydrated) => {
@@ -7654,7 +8051,7 @@ export default function App() {
       })
       .catch(() => false);
     await Promise.race([
-      hydrationPromise,
+      Promise.all([anonSessionPromise, hydrationPromise]),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500)),
     ]);
 
@@ -7674,11 +8071,13 @@ export default function App() {
   };
 
   const performFullSignOut = async () => {
+    const activePinStoreToRevoke = staffPinSession?.storeId || effectiveCloudStoreId || undefined;
     setAllowOfflineOwnerMode(false);
     setActiveBranchCloudStoreId(null);
     setActiveBranchStoreIdState(null);
     setCachedCloudSession(null);
     safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
+    await revokePinStaffSessionInCloud(activePinStoreToRevoke).catch(() => {});
     clearStaffPinSession();
     setStaffPinSession(null);
     clearStaffInviteLockStoreId();
@@ -8438,14 +8837,35 @@ export default function App() {
     );
   };
 
+  const resolveActiveStoreMeta = () => {
+    const activeTenant = getActiveTenantStoreId();
+    const sid =
+      effectiveCloudStoreId ||
+      primaryCloudStoreId ||
+      staffPinSession?.storeId ||
+      (activeTenant &&
+      activeTenant !== UNAUTHENTICATED_SCOPE_ID &&
+      activeTenant !== 'default' &&
+      !isClientDemoScope(activeTenant)
+        ? activeTenant
+        : undefined);
+    const workerId = staffPinSession?.workerId || currentUser?.id || undefined;
+    const workerName = staffPinSession?.workerName || currentUser?.name || undefined;
+    return { storeId: sid || undefined, workerId, workerName };
+  };
+
   const handleCompleteSale = (
     tx: Transaction,
     updatedProducts: Product[],
     updatedCustomers: Customer[]
   ) => {
     const nowIso = new Date().toISOString();
+    const meta = resolveActiveStoreMeta();
     const stampedTx: Transaction = {
       ...tx,
+      storeId: tx.storeId || meta.storeId,
+      workerId: tx.workerId || tx.cashierId || tx.salesRepId || meta.workerId,
+      workerName: tx.workerName || tx.cashierName || tx.salesRepName || meta.workerName,
       updatedAt: tx.updatedAt || nowIso,
     };
     setTransactions((prev) => {
@@ -8500,10 +8920,26 @@ export default function App() {
     }
 
     const stampedUpdatedProducts = updatedProducts.map((p) =>
-      soldProductIds.has(p.id) ? { ...p, updatedAt: nowIso } : p
+      soldProductIds.has(p.id)
+        ? {
+            ...p,
+            storeId: p.storeId || meta.storeId,
+            workerId: meta.workerId || p.workerId,
+            workerName: meta.workerName || p.workerName,
+            updatedAt: nowIso,
+          }
+        : p
     );
     const stampedUpdatedCustomers = updatedCustomers.map((c) =>
-      c.id === stampedTx.customerId ? { ...c, updatedAt: nowIso } : c
+      c.id === stampedTx.customerId
+        ? {
+            ...c,
+            storeId: c.storeId || meta.storeId,
+            workerId: meta.workerId || c.workerId,
+            workerName: meta.workerName || c.workerName,
+            updatedAt: nowIso,
+          }
+        : c
     );
     setProducts(stampedUpdatedProducts);
     setCustomers(stampedUpdatedCustomers);
@@ -8515,12 +8951,14 @@ export default function App() {
     if (isCurrentlyOffline) {
       addPendingSyncItem({
         type: 'sale',
+        storeId: meta.storeId,
         description: `POS Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
         data: stampedTx,
       });
       productsToSync.forEach((p) => {
         addPendingSyncItem({
           type: 'product',
+          storeId: meta.storeId,
           description: `Stock Update: ${p.name} (${p.stockQuantity} ${p.unit})`,
           data: p,
         });
@@ -8529,6 +8967,7 @@ export default function App() {
       if (customerToUpdate) {
         addPendingSyncItem({
           type: 'customer',
+          storeId: meta.storeId,
           description: `Customer Update: ${customerToUpdate.name}`,
           data: customerToUpdate,
         });
@@ -8536,7 +8975,7 @@ export default function App() {
     } else {
       // Real-Time Atomic Cloud Sync via SINGLE writeBatch() (Zero quota waste)
       const customerToUpdate = stampedUpdatedCustomers.find((c) => c.id === stampedTx.customerId);
-      commitSaleToCloudBatch(stampedTx, productsToSync, customerToUpdate)
+      commitSaleToCloudBatch(stampedTx, productsToSync, customerToUpdate, meta.storeId)
         .then(() => {
           addSyncHistoryEntry({
             operation: 'realtime_sale',
@@ -8561,27 +9000,30 @@ export default function App() {
             summary: `Sale #${stampedTx.receiptNumber} queued offline after cloud write failure`,
             errorDetails: err instanceof Error ? err.message : String(err),
           });
-        // Graceful offline fallback queue so sale completes smoothly with 0 interruption
-        addPendingSyncItem({
-          type: 'sale',
-          description: `POS Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
-          data: stampedTx,
-        });
-        productsToSync.forEach((p) => {
+          // Graceful offline fallback queue so sale completes smoothly with 0 interruption
           addPendingSyncItem({
-            type: 'product',
-            description: `Stock Update: ${p.name} (${p.stockQuantity} ${p.unit})`,
-            data: p,
+            type: 'sale',
+            storeId: meta.storeId,
+            description: `POS Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
+            data: stampedTx,
           });
+          productsToSync.forEach((p) => {
+            addPendingSyncItem({
+              type: 'product',
+              storeId: meta.storeId,
+              description: `Stock Update: ${p.name} (${p.stockQuantity} ${p.unit})`,
+              data: p,
+            });
+          });
+          if (customerToUpdate) {
+            addPendingSyncItem({
+              type: 'customer',
+              storeId: meta.storeId,
+              description: `Customer Update: ${customerToUpdate.name}`,
+              data: customerToUpdate,
+            });
+          }
         });
-        if (customerToUpdate) {
-          addPendingSyncItem({
-            type: 'customer',
-            description: `Customer Update: ${customerToUpdate.name}`,
-            data: customerToUpdate,
-          });
-        }
-      });
     }
 
     // Record deposit wallet deduction entry if customer used advance deposit at POS checkout
@@ -8610,13 +9052,15 @@ export default function App() {
       if (!canAutoSyncCloud()) {
         addPendingSyncItem({
           type: 'customer_deposit',
+          storeId: meta.storeId,
           description: `Deposit Applied: ${depositUsedRecord.customerName}`,
           data: depositUsedRecord,
         });
       } else {
-        saveCustomerDepositToCloud(depositUsedRecord).catch(() => {
+        saveCustomerDepositToCloud(depositUsedRecord, meta.storeId).catch(() => {
           addPendingSyncItem({
             type: 'customer_deposit',
+            storeId: meta.storeId,
             description: `Deposit Applied: ${depositUsedRecord.customerName}`,
             data: depositUsedRecord,
           });
@@ -8630,8 +9074,12 @@ export default function App() {
       return;
     }
     const nowIso = new Date().toISOString();
+    const meta = resolveActiveStoreMeta();
     const stampedCust: Customer = {
       ...newCust,
+      storeId: newCust.storeId || meta.storeId,
+      workerId: newCust.workerId || meta.workerId,
+      workerName: newCust.workerName || meta.workerName,
       createdAt: newCust.createdAt || nowIso,
       updatedAt: newCust.updatedAt || nowIso,
     };
@@ -8642,13 +9090,15 @@ export default function App() {
     if (!canAutoSyncCloud()) {
       addPendingSyncItem({
         type: 'customer',
+        storeId: meta.storeId,
         description: `Add Customer: ${stampedCust.name} (${stampedCust.phone})`,
         data: stampedCust,
       });
     } else {
-      saveCustomerToCloud(stampedCust).catch(() => {
+      saveCustomerToCloud(stampedCust, meta.storeId).catch(() => {
         addPendingSyncItem({
           type: 'customer',
+          storeId: meta.storeId,
           description: `Add Customer: ${stampedCust.name} (${stampedCust.phone})`,
           data: stampedCust,
         });
@@ -8662,8 +9112,12 @@ export default function App() {
       return;
     }
     const nowIso = new Date().toISOString();
+    const meta = resolveActiveStoreMeta();
     const stampedCust: Customer = {
       ...cust,
+      storeId: cust.storeId || meta.storeId,
+      workerId: meta.workerId || cust.workerId,
+      workerName: meta.workerName || cust.workerName,
       createdAt: cust.createdAt || nowIso,
       updatedAt: nowIso,
     };
@@ -8680,13 +9134,15 @@ export default function App() {
     if (!canAutoSyncCloud()) {
       addPendingSyncItem({
         type: 'customer',
+        storeId: meta.storeId,
         description: `Update Customer: ${stampedCust.name} (${stampedCust.phone})`,
         data: stampedCust,
       });
     } else {
-      saveCustomerToCloud(stampedCust).catch(() => {
+      saveCustomerToCloud(stampedCust, meta.storeId).catch(() => {
         addPendingSyncItem({
           type: 'customer',
+          storeId: meta.storeId,
           description: `Update Customer: ${stampedCust.name} (${stampedCust.phone})`,
           data: stampedCust,
         });
@@ -9698,8 +10154,12 @@ export default function App() {
     const currentCatalog = productsRef.current || products;
     const existing = currentCatalog.find((p) => p.id === prod.id);
     const nowIso = new Date().toISOString();
+    const meta = resolveActiveStoreMeta();
     const stampedProd: Product = {
       ...prod,
+      storeId: prod.storeId || meta.storeId,
+      workerId: meta.workerId || prod.workerId,
+      workerName: meta.workerName || prod.workerName,
       createdAt: prod.createdAt || existing?.createdAt || nowIso,
       updatedAt: nowIso,
     };
@@ -9765,13 +10225,15 @@ export default function App() {
       if (!canAutoSyncCloud()) {
         addPendingSyncItem({
           type: 'product',
+          storeId: meta.storeId,
           description: `Product: ${stampedProd.name} (${stampedProd.stockQuantity} ${stampedProd.unit})`,
           data: queuedSyncProd,
         });
       } else {
-        saveProductToCloud(stampedProd).catch(() => {
+        saveProductToCloud(stampedProd, meta.storeId).catch(() => {
           addPendingSyncItem({
             type: 'product',
+            storeId: meta.storeId,
             description: `Product: ${stampedProd.name} (${stampedProd.stockQuantity} ${stampedProd.unit})`,
             data: queuedSyncProd,
           });
@@ -9941,6 +10403,7 @@ export default function App() {
   const handleBatchUpdateProducts = async (updatedProducts: Product[], summaryLabel?: string) => {
     if (!updatedProducts || updatedProducts.length === 0) return;
     const nowIso = new Date().toISOString();
+    const meta = resolveActiveStoreMeta();
     const deletedCats: string[] = safeGetJSON('retail_pos_deleted_categories', []);
     const assignedCats = new Set(
       updatedProducts.map((p) => (p.category || '').trim().toLowerCase()).filter(Boolean)
@@ -9956,6 +10419,9 @@ export default function App() {
       unmarkProductDeletedLocally(p.id);
       return {
         ...p,
+        storeId: p.storeId || meta.storeId,
+        workerId: meta.workerId || p.workerId,
+        workerName: meta.workerName || p.workerName,
         updatedAt: nowIso,
       };
     });
@@ -9967,17 +10433,19 @@ export default function App() {
       stampedUpdates.forEach((p) =>
         addPendingSyncItem({
           type: 'product',
+          storeId: meta.storeId,
           description: `Bulk Edit: ${p.name}`,
           data: p,
         })
       );
     } else {
       try {
-        await batchSaveProductsToCloud(stampedUpdates);
+        await batchSaveProductsToCloud(stampedUpdates, undefined, meta.storeId);
       } catch {
         stampedUpdates.forEach((p) =>
           addPendingSyncItem({
             type: 'product',
+            storeId: meta.storeId,
             description: `Bulk Edit: ${p.name}`,
             data: p,
           })
@@ -11457,8 +11925,12 @@ export default function App() {
     const targetCloudStoreId = effectiveCloudStoreId || getActiveTenantStoreId();
     const saveRes = saveUnifiedStoreSettingsLocal(
       targetCloudStoreId,
-      { paybillTillNumber: cleanPaybill },
-      { allowClearKeys: ['paybillTillNumber'] }
+      {
+        paybillTillNumber: cleanPaybill,
+        tillNumber: cleanPaybill,
+        mpesaTill: cleanPaybill,
+      },
+      { allowClearKeys: ['paybillTillNumber', 'tillNumber', 'mpesaTill'] }
     );
     if (!activeBranchStoreId || activeBranchStoreId === primaryCloudStoreId) {
       setStoreProfile((prev) => {
@@ -11466,17 +11938,26 @@ export default function App() {
         const updated = {
           ...prev,
           mpesaShortcode: cleanPaybill,
+          tillNumber: cleanPaybill,
+          mpesaTill: cleanPaybill,
           storeSettings: saveRes.settings,
           updatedAt: new Date().toISOString(),
         };
         safeSetJSON('rofani_pos_store_profile', updated);
+        void saveToIDB(`rofani_idb_store_profile_${targetCloudStoreId}`, updated);
         return updated;
       });
     }
     setGroupBranches((prev) =>
       prev.map((b) =>
         b.id === targetCloudStoreId
-          ? { ...b, mpesaShortcode: cleanPaybill, storeSettings: saveRes.settings }
+          ? {
+              ...b,
+              mpesaShortcode: cleanPaybill,
+              tillNumber: cleanPaybill,
+              mpesaTill: cleanPaybill,
+              storeSettings: saveRes.settings,
+            }
           : b
       )
     );
@@ -11488,9 +11969,273 @@ export default function App() {
     ) {
       await updateStoreProfileDetails(targetCloudStoreId, {
         mpesaShortcode: cleanPaybill,
+        tillNumber: cleanPaybill,
+        mpesaTill: cleanPaybill,
         storeSettings: saveRes.settings,
       }).catch(() => {});
     }
+  };
+
+  const lastSettingsRefreshAtRef = useRef<number>(0);
+
+  const handleRefreshStoreSettingsFromCloudAndLocal = useCallback(
+    async (force = false) => {
+      const targetCloudStoreId =
+        effectiveCloudStoreId ||
+        primaryCloudStoreId ||
+        getActiveTenantStoreId();
+      if (!targetCloudStoreId || targetCloudStoreId === UNAUTHENTICATED_SCOPE_ID) return;
+
+      const now = Date.now();
+      if (!force && now - lastSettingsRefreshAtRef.current < 4000) {
+        return;
+      }
+      lastSettingsRefreshAtRef.current = now;
+
+      const [idbSettings, idbProfile] = await Promise.all([
+        readStoreSettingsFromIDB(targetCloudStoreId).catch(() => null),
+        readStoreProfileFromIDB(targetCloudStoreId).catch(() => null),
+      ]);
+
+      let cloudProfile: StoreSubscriptionProfile | null = null;
+      if (
+        !isClientDemoMode &&
+        isAuthorizedCloudUser(firebaseUser) &&
+        canAttemptCloudRead()
+      ) {
+        try {
+          cloudProfile = await fetchStoreProfile(targetCloudStoreId, {
+            forceRefresh: true,
+          });
+        } catch {}
+      }
+
+      const currentProf = storeProfileRef.current;
+      let mergedProf: StoreSubscriptionProfile | null = currentProf;
+      if (idbProfile) {
+        mergedProf = mergedProf
+          ? mergeStoreProfilesNonEmpty(mergedProf, idbProfile)
+          : idbProfile;
+      }
+      if (cloudProfile) {
+        mergedProf = mergedProf
+          ? mergeStoreProfilesNonEmpty(mergedProf, cloudProfile)
+          : cloudProfile;
+      }
+
+      const unifiedLocal = await hydrateUnifiedStoreSettingsFromIDB(
+        targetCloudStoreId,
+        mergedProf,
+        storesRef.current[0]
+      );
+      const mergedSettings = idbSettings
+        ? mergeStoreSettingsNonEmpty(idbSettings, unifiedLocal)
+        : unifiedLocal;
+      saveUnifiedStoreSettingsLocal(targetCloudStoreId, mergedSettings);
+
+      if (mergedProf) {
+        const resolvedTill =
+          mergedSettings.paybillTillNumber ||
+          mergedSettings.tillNumber ||
+          mergedSettings.mpesaTill ||
+          mergedProf.mpesaShortcode ||
+          '';
+        const resolvedAddr =
+          mergedSettings.address ||
+          mergedSettings.location ||
+          mergedProf.locationPin?.address ||
+          mergedProf.branchAddress ||
+          '';
+        const nextProf: StoreSubscriptionProfile = {
+          ...mergedProf,
+          ...(mergedSettings.storeName ? { storeName: mergedSettings.storeName } : {}),
+          ...(mergedSettings.phone ? { phone: mergedSettings.phone } : {}),
+          ...(mergedSettings.kraPin ? { kraPin: mergedSettings.kraPin } : {}),
+          ...(resolvedTill
+            ? {
+                mpesaShortcode: resolvedTill,
+                tillNumber: resolvedTill,
+                mpesaTill: resolvedTill,
+              }
+            : {}),
+          ...(resolvedAddr
+            ? {
+                branchAddress: resolvedAddr,
+                address: resolvedAddr,
+                location: resolvedAddr,
+              }
+            : {}),
+          ...(mergedSettings.city ? { branchCity: mergedSettings.city } : {}),
+          ...(mergedSettings.businessType ? { businessType: mergedSettings.businessType } : {}),
+          ...(mergedSettings.businessTypes?.length
+            ? { businessTypes: mergedSettings.businessTypes }
+            : {}),
+          ...(mergedSettings.customBusinessLines?.length
+            ? { customBusinessLines: mergedSettings.customBusinessLines }
+            : {}),
+          locationPin: {
+            ...(mergedProf.locationPin || {}),
+            address: resolvedAddr,
+            city:
+              mergedSettings.city ||
+              mergedProf.locationPin?.city ||
+              mergedProf.branchCity ||
+              '',
+            country: mergedSettings.country || mergedProf.locationPin?.country || 'Kenya',
+            landmarkNote:
+              mergedSettings.landmarkNote || mergedProf.locationPin?.landmarkNote,
+            latitude:
+              mergedSettings.latitude !== undefined
+                ? mergedSettings.latitude
+                : mergedProf.locationPin?.latitude ?? null,
+            longitude:
+              mergedSettings.longitude !== undefined
+                ? mergedSettings.longitude
+                : mergedProf.locationPin?.longitude ?? null,
+            googleMapsUrl:
+              mergedSettings.googleMapsUrl || mergedProf.locationPin?.googleMapsUrl,
+          },
+          storeSettings: mergedSettings,
+        };
+        setStoreProfile(nextProf);
+        safeSetJSON('rofani_pos_store_profile', nextProf);
+        void saveToIDB(`rofani_idb_store_profile_${targetCloudStoreId}`, nextProf);
+        setGroupBranches((prev) =>
+          prev.map((b) => (b.id === targetCloudStoreId ? mergeStoreProfilesNonEmpty(b, nextProf) : b))
+        );
+      }
+
+      setStores((prev) =>
+        prev.map((s, idx) =>
+          s.id === activeStoreId ||
+          s.id === targetCloudStoreId ||
+          s.id === 'store-main' ||
+          (idx === 0 && s.isMainBranch)
+            ? {
+                ...s,
+                name: mergedSettings.storeName || s.name,
+                phone: mergedSettings.phone || s.phone,
+                address: mergedSettings.address || mergedSettings.location || s.address,
+                city: mergedSettings.city || s.city,
+                country: mergedSettings.country || s.country,
+                landmarkNote: mergedSettings.landmarkNote || s.landmarkNote,
+                latitude:
+                  mergedSettings.latitude !== undefined
+                    ? mergedSettings.latitude
+                    : s.latitude,
+                longitude:
+                  mergedSettings.longitude !== undefined
+                    ? mergedSettings.longitude
+                    : s.longitude,
+                googleMapsUrl: mergedSettings.googleMapsUrl || s.googleMapsUrl,
+                whatsappPhone: mergedSettings.whatsappPhone || s.whatsappPhone,
+              }
+            : s
+        )
+      );
+    },
+    [effectiveCloudStoreId, primaryCloudStoreId, isClientDemoMode, firebaseUser, activeStoreId]
+  );
+
+  const handleSaveStoreIdentity = async (params: {
+    storeName: string;
+    phone: string;
+    paybillTillNumber: string;
+    kraPin: string;
+  }): Promise<{ syncedToCloud: boolean; queuedOffline: boolean }> => {
+    const trimmedName = (params.storeName || '').trim();
+    const cleanName = !trimmedName || isLegacyRofaniStoreBrand(trimmedName) ? 'Rofani POS' : trimmedName;
+    const cleanPhone = (params.phone || '').trim();
+    const cleanPaybill = (params.paybillTillNumber || '').trim();
+    const cleanPin = (params.kraPin || '').trim().toUpperCase();
+    const nowIso = new Date().toISOString();
+    const targetCloudStoreId = effectiveCloudStoreId || primaryCloudStoreId || getActiveTenantStoreId();
+
+    const saveRes = saveUnifiedStoreSettingsLocal(
+      targetCloudStoreId,
+      {
+        storeName: cleanName,
+        phone: cleanPhone,
+        paybillTillNumber: cleanPaybill,
+        tillNumber: cleanPaybill,
+        mpesaTill: cleanPaybill,
+        kraPin: cleanPin,
+        updatedAt: nowIso,
+      },
+      { allowClearKeys: ['storeName', 'phone', 'paybillTillNumber', 'tillNumber', 'mpesaTill', 'kraPin'] }
+    );
+
+    setStores((prev) =>
+      prev.map((s, idx) =>
+        s.id === activeStoreId ||
+        s.id === targetCloudStoreId ||
+        s.id === 'store-main' ||
+        (idx === 0 && s.isMainBranch)
+          ? { ...s, name: cleanName, phone: cleanPhone }
+          : s
+      )
+    );
+
+    if (!activeBranchStoreId || activeBranchStoreId === primaryCloudStoreId) {
+      setStoreProfile((prev) => {
+        if (!prev) return prev;
+        const updated: StoreSubscriptionProfile = {
+          ...prev,
+          storeName: cleanName,
+          phone: cleanPhone,
+          mpesaShortcode: cleanPaybill,
+          tillNumber: cleanPaybill,
+          mpesaTill: cleanPaybill,
+          kraPin: cleanPin,
+          storeSettings: saveRes.settings,
+          updatedAt: nowIso,
+        };
+        safeSetJSON('rofani_pos_store_profile', updated);
+        void saveToIDB(`rofani_idb_store_profile_${targetCloudStoreId}`, updated);
+        return updated;
+      });
+    }
+
+    setGroupBranches((prev) =>
+      prev.map((b) =>
+        b.id === targetCloudStoreId
+          ? {
+              ...b,
+              storeName: cleanName,
+              phone: cleanPhone,
+              mpesaShortcode: cleanPaybill,
+              tillNumber: cleanPaybill,
+              mpesaTill: cleanPaybill,
+              kraPin: cleanPin,
+              storeSettings: saveRes.settings,
+              updatedAt: nowIso,
+            }
+          : b
+      )
+    );
+
+    if (
+      !isClientDemoMode &&
+      targetCloudStoreId &&
+      targetCloudStoreId !== '__unauthenticated__' &&
+      isAuthorizedCloudUser(firebaseUser)
+    ) {
+      try {
+        await updateStoreProfileDetails(targetCloudStoreId, {
+          storeName: cleanName,
+          phone: cleanPhone,
+          mpesaShortcode: cleanPaybill,
+          tillNumber: cleanPaybill,
+          mpesaTill: cleanPaybill,
+          kraPin: cleanPin,
+          storeSettings: saveRes.settings,
+        });
+        return { syncedToCloud: getIsOnline(), queuedOffline: !getIsOnline() };
+      } catch {
+        return { syncedToCloud: false, queuedOffline: true };
+      }
+    }
+    return { syncedToCloud: false, queuedOffline: false };
   };
 
   const activeBusinessTypes: BusinessTypeId[] = (() => {
@@ -11623,6 +12368,7 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
       safeSetJSON('rofani_pos_store_profile', updated);
+      void saveToIDB(`rofani_idb_store_profile_${targetCloudStoreId}`, updated);
       return updated;
     });
     setGroupBranches((prev) =>
@@ -11749,12 +12495,48 @@ export default function App() {
     if (cleanName) allowClearKeys.push('storeName');
     if (cleanPhone !== undefined) allowClearKeys.push('phone');
 
+    const currentExistingSettings = loadUnifiedStoreSettings(
+      targetCloudStoreId,
+      storeProfileRef.current,
+      storesRef.current[0]
+    );
+    const preservedTill =
+      storeProfileRef.current?.mpesaShortcode ||
+      storeProfileRef.current?.tillNumber ||
+      storeProfileRef.current?.mpesaTill ||
+      currentExistingSettings.paybillTillNumber ||
+      currentExistingSettings.tillNumber ||
+      currentExistingSettings.mpesaTill ||
+      '';
+    const preservedTypes =
+      storeProfileRef.current?.businessTypes?.length
+        ? storeProfileRef.current.businessTypes
+        : currentExistingSettings.businessTypes;
+    const preservedPrimaryType =
+      storeProfileRef.current?.businessType ||
+      currentExistingSettings.businessType ||
+      preservedTypes?.[0];
+    const preservedCustomLines =
+      storeProfileRef.current?.customBusinessLines ??
+      currentExistingSettings.customBusinessLines;
+
     const saveRes = saveUnifiedStoreSettingsLocal(
       targetCloudStoreId,
       {
         ...(cleanName ? { storeName: cleanName } : {}),
         ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
+        ...(preservedTill
+          ? {
+              paybillTillNumber: preservedTill,
+              tillNumber: preservedTill,
+              mpesaTill: preservedTill,
+            }
+          : {}),
+        ...(preservedPrimaryType ? { businessType: preservedPrimaryType } : {}),
+        ...(preservedTypes?.length ? { businessTypes: preservedTypes } : {}),
+        ...(preservedCustomLines ? { customBusinessLines: preservedCustomLines } : {}),
         whatsappPhone: payload.onlineStoreSettings.whatsappPhone || '',
+        location: payload.locationPin.address || '',
         address: payload.locationPin.address || '',
         city: payload.locationPin.city || '',
         country: payload.locationPin.country || 'Kenya',
@@ -11826,8 +12608,20 @@ export default function App() {
     const profilePatch: Partial<StoreSubscriptionProfile> = {
       ...(cleanName ? { storeName: cleanName } : {}),
       ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
+      ...(preservedTill
+        ? {
+            mpesaShortcode: preservedTill,
+            tillNumber: preservedTill,
+            mpesaTill: preservedTill,
+          }
+        : {}),
+      ...(preservedPrimaryType ? { businessType: preservedPrimaryType } : {}),
+      ...(preservedTypes?.length ? { businessTypes: preservedTypes } : {}),
+      ...(preservedCustomLines ? { customBusinessLines: preservedCustomLines } : {}),
       branchCity: payload.locationPin.city || undefined,
       branchAddress: payload.locationPin.address || undefined,
+      location: payload.locationPin.address || undefined,
+      address: payload.locationPin.address || undefined,
       locationPin: payload.locationPin,
       isSupplier: payload.isSupplier,
       supplierOrderingEnabled: payload.supplierOrderingEnabled,
@@ -11848,6 +12642,7 @@ export default function App() {
       if (!prev) return prev;
       const updated = { ...prev, ...profilePatch, updatedAt: new Date().toISOString() };
       safeSetJSON('rofani_pos_store_profile', updated);
+      void saveToIDB(`rofani_idb_store_profile_${targetCloudStoreId}`, updated);
       return updated;
     });
     setGroupBranches((prev) =>
@@ -11865,7 +12660,7 @@ export default function App() {
       isAuthorizedCloudUser(firebaseUser)
     ) {
       await Promise.all([
-        updateStoreProfileDetails(targetCloudStoreId, profilePatch),
+        updateStoreProfileDetails(targetCloudStoreId, profilePatch).catch(() => {}),
         saveShopProtectionSettingsToCloud(nextControls, targetCloudStoreId).catch(() => {}),
       ]);
     }
@@ -14595,13 +15390,25 @@ export default function App() {
             }
           }}
           onUpdateStoreName={handleUpdateStoreName}
+          storePhoneValue={
+            (activeBranchProfile || storeProfile)?.phone ||
+            (activeBranchProfile || storeProfile)?.storeSettings?.phone ||
+            stores[0]?.phone ||
+            ''
+          }
           onUpdateStorePhone={handleUpdateStorePhone}
           paybillTillNumber={
             (activeBranchProfile || storeProfile)?.mpesaShortcode ||
+            (activeBranchProfile || storeProfile)?.tillNumber ||
+            (activeBranchProfile || storeProfile)?.mpesaTill ||
             (activeBranchProfile || storeProfile)?.storeSettings?.paybillTillNumber ||
+            (activeBranchProfile || storeProfile)?.storeSettings?.tillNumber ||
+            (activeBranchProfile || storeProfile)?.storeSettings?.mpesaTill ||
             ''
           }
           onUpdatePaybillTillNumber={handleUpdatePaybillTillNumber}
+          onSaveStoreIdentity={handleSaveStoreIdentity}
+          onRefreshStoreSettings={handleRefreshStoreSettingsFromCloudAndLocal}
           onSwitchToBlankPos={handleSwitchToBlankRofaniPos}
           onZeroTransactionsAndResetStock={handleZeroTransactionsAndResetStock}
           openZeroResetSignal={openZeroResetSignal}

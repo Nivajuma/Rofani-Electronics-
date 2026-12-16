@@ -277,7 +277,14 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
   }, [
     cleanStoreId,
     storeProfile?.updatedAt,
+    storeProfile?.storeName,
+    storeProfile?.phone,
+    storeProfile?.mpesaShortcode,
+    storeProfile?.branchAddress,
+    storeProfile?.locationPin?.address,
+    storeProfile?.locationPin?.city,
     storeProfile?.locationPin?.updatedAt,
+    storeProfile?.storeSettings?.updatedAt,
     activeStoreLocation?.latitude,
     activeStoreLocation?.longitude,
   ]);
@@ -539,6 +546,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
         {
           ...(hideIdentityFields ? {} : { storeName: form.storeName.trim(), phone: form.phone.trim() }),
           whatsappPhone: onlineStoreSettings.whatsappPhone,
+          location: locationPin.address,
           address: locationPin.address,
           city: locationPin.city,
           country: locationPin.country,
@@ -558,6 +566,7 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
         },
         {
           allowClearKeys: [
+            'location',
             'address',
             'city',
             'landmarkNote',
@@ -586,15 +595,21 @@ export const CompanyOnlineStoreSettingsCard: React.FC<CompanyOnlineStoreSettings
       });
 
       setIsDirty(false);
+      const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
       if (!localSave.saved || localSave.quotaExceeded) {
         setStatusMessage({
           type: 'error',
           text: 'Saved to Cloud Firestore, but browser localStorage is full — clean temporary caches in Store Settings so offline copies save too.',
         });
+      } else if (isOfflineNow) {
+        setStatusMessage({
+          type: 'success',
+          text: `Saved locally for ${activeStoreName} — will automatically sync to Cloud Firestore once online.`,
+        });
       } else {
         setStatusMessage({
           type: 'success',
-          text: `Company, GPS pin, notifications & online store settings saved strictly for ${activeStoreName}.`,
+          text: `Company, GPS pin, notifications & online store settings saved and synced for ${activeStoreName}.`,
         });
       }
     } catch (err: any) {

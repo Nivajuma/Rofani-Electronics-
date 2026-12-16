@@ -436,6 +436,13 @@ service cloud.firestore {
         allow list: if canListStoreSubcollection(storeId);
       }
 
+      match /sales/{saleId} {
+        allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(saleId);
+        allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(saleId);
+        allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(saleId);
+        allow list: if canListStoreSubcollection(storeId);
+      }
+
       match /customers/{customerId} {
         allow get: if hasStoreOperationalAccess(storeId) && isValidDocId(customerId);
         allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(customerId);

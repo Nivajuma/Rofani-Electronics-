@@ -620,6 +620,10 @@
       "schema": { "$ref": "#/entities/Transaction" },
       "description": "Tenant-isolated sales transactions"
     },
+    "/stores/{storeId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Tenant-isolated real-time sales stream synced between worker terminals and owner dashboard"
+    },
     "/stores/{storeId}/customers/{customerId}": {
       "schema": { "$ref": "#/entities/Customer" },
       "description": "Tenant-isolated customer profiles"

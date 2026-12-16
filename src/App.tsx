@@ -154,6 +154,7 @@ import { OnlineStorefrontView } from './components/OnlineStore/OnlineStorefrontV
 import { OnlineOrdersManagerView } from './components/OnlineStore/OnlineOrdersManagerView';
 import { CustomersSuppliersView } from './components/Contacts/CustomersSuppliersView';
 import { AIAssistantModal } from './components/AI/AIAssistantModal';
+import { AiQuickActionId } from './utils/aiLocalQuickHelp';
 import { CloudSyncModal } from './components/CloudSync/CloudSyncModal';
 import { ConflictResolutionModal } from './components/CloudSync/ConflictResolutionModal';
 import { PrintBarcodesUtilityModal } from './components/Inventory/PrintBarcodesUtilityModal';
@@ -346,6 +347,8 @@ import {
   registerPinStaffSessionInCloud,
   revokePinStaffSessionInCloud,
   cacheTenantArrayLocally,
+  subscribeToRealtimeSales,
+  subscribeToRealtimeProductUpdates,
 } from './lib/cloudSync';
 import {
   PendingStaffInvite,
@@ -910,6 +913,36 @@ export default function App() {
       setRawActiveTab('pos');
     }
   }, []);
+
+  const handleAiQuickNavigate = useCallback(
+    (actionId: AiQuickActionId) => {
+      const nonce = Date.now();
+      if (actionId === 'open_todays_sales') {
+        setReportsNavIntent({ nonce, reportId: 'sale_report', datePreset: 'today' });
+        setActiveTab('reports');
+      } else if (actionId === 'open_sales_history') {
+        setReportsNavIntent({ nonce, reportId: 'all_transactions' });
+        setActiveTab('reports');
+      } else if (actionId === 'open_pos') {
+        setActiveTab('pos');
+      } else if (actionId === 'open_inventory') {
+        setActiveTab('inventory');
+      } else if (actionId === 'open_restock') {
+        setPurchasingNavIntent({ nonce, subTab: 'purchase_bills', statusFilter: 'all', showPayablesDueOnly: false });
+        setActiveTab('purchasing');
+      } else if (actionId === 'open_cloud_sync') {
+        setShowCloudSyncModal(true);
+      } else if (actionId === 'open_settings') {
+        setActiveTab('settings');
+      } else if (actionId === 'open_cash_in_hand') {
+        setActiveTab('cashinhand');
+      } else if (actionId === 'open_contacts') {
+        setContactsNavIntent({ nonce, tab: 'customers', subView: 'directory', customerFilter: 'debt' });
+        setActiveTab('contacts');
+      }
+    },
+    [setActiveTab]
+  );
 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() =>
     safeGetJSON<boolean>('retail_pos_sidebar_collapsed', false, (val) => typeof val === 'boolean')
@@ -4954,6 +4987,73 @@ export default function App() {
     };
   }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated]);
 
+  // Real-time onSnapshot listener for stores/{storeId}/sales (and transactions fallback)
+  // so every sale completed on a worker's phone updates the owner's Dashboard, Today's Sales,
+  // Cash In-Hand, and Sales History immediately without cache clears or manual refreshes.
+  useEffect(() => {
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
+    if (
+      isClientDemoMode ||
+      !isCloudAuthReady ||
+      !activeUid ||
+      isCloudQuotaExceeded ||
+      !isIdbProductsHydrated ||
+      !getIsOnline()
+    ) {
+      return;
+    }
+
+    const unsubscribe = subscribeToRealtimeSales(
+      activeUid,
+      (liveSales) => {
+        if (!liveSales || liveSales.length === 0) return;
+        const currentLocal =
+          transactionsRef.current.length > 0
+            ? transactionsRef.current
+            : safeGetJSON<Transaction[]>('retail_pos_transactions', []);
+        const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+          recordType: 'transaction',
+          localRecords: currentLocal,
+          incomingRecords: liveSales,
+          pendingMap: getPendingRecordMap<Transaction>('sale'),
+          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+          sourceLabel: 'Real-Time Sales Sync',
+        });
+        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+          transactionsRef.current = merged;
+          setTransactions(merged);
+          safeSetJSON('retail_pos_transactions', merged);
+          safeSetJSON('pos_store_sales', merged);
+        }
+        markLocalCachePresent(activeUid, 'transactions');
+        setLastSyncedTime(new Date().toLocaleTimeString());
+        if (conflicts.length > 0) {
+          enqueueSyncConflicts(conflicts, true);
+        }
+      },
+      (err) => {
+        if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
+          setIsCloudQuotaExceeded(true);
+          setCloudSyncStatus('quota_exceeded');
+        }
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [
+    isClientDemoMode,
+    isCloudAuthReady,
+    isCloudQuotaExceeded,
+    isOwnerAccount,
+    firebaseUser?.uid,
+    effectiveCloudStoreId,
+    isIdbProductsHydrated,
+  ]);
+
   // Session-gated & local/IDB-cache-first products hydration (0 reads on startup/navigation when 621+ items are cached)
   useEffect(() => {
     const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
@@ -5023,6 +5123,69 @@ export default function App() {
       cancelled = true;
     };
   }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated]);
+
+  // Real-time bounded onSnapshot listener for recently updated product stock levels
+  // so worker sales immediately adjust inventory counts on the owner's device.
+  useEffect(() => {
+    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
+    if (
+      isClientDemoMode ||
+      !isCloudAuthReady ||
+      !activeUid ||
+      isCloudQuotaExceeded ||
+      !isIdbProductsHydrated ||
+      !getIsOnline()
+    ) {
+      return;
+    }
+
+    const unsubscribe = subscribeToRealtimeProductUpdates(
+      activeUid,
+      (updatedCloudProducts) => {
+        if (!updatedCloudProducts || updatedCloudProducts.length === 0) return;
+        const deletedIds = getDeletedProductIds();
+        const pendingMap = getPendingProductMap();
+        const { merged, conflicts } = mergeRecordsWithConflictDetection<Product>({
+          recordType: 'product',
+          localRecords: productsRef.current,
+          incomingRecords: updatedCloudProducts,
+          deletedIds,
+          pendingMap,
+          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+          sourceLabel: 'Real-Time Stock Sync',
+        });
+        if (haveProductListsChanged(productsRef.current, merged)) {
+          productsRef.current = merged;
+          setProducts(merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
+          } catch {}
+        }
+        if (conflicts.length > 0) {
+          enqueueSyncConflicts(conflicts, true);
+        }
+      },
+      (err) => {
+        if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
+          setIsCloudQuotaExceeded(true);
+          setCloudSyncStatus('quota_exceeded');
+        }
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [
+    isClientDemoMode,
+    isCloudAuthReady,
+    isCloudQuotaExceeded,
+    isOwnerAccount,
+    firebaseUser?.uid,
+    effectiveCloudStoreId,
+    isIdbProductsHydrated,
+  ]);
 
   // Session-gated & local-cache-first expenses hydration (0 reads when cached locally)
   useEffect(() => {
@@ -6180,7 +6343,7 @@ export default function App() {
     })
       .then((res) => {
         if (cancelled) return;
-        if (res.authenticated && getPendingSyncCount() > 0 && getAggressiveAutoSync()) {
+        if (res.authenticated && getPendingSyncCount() > 0) {
           syncPendingQueueToCloudRef.current().catch(() => {});
         } else if (!res.authenticated && res.errorCode === 'auth/operation-not-allowed') {
           pushActivityAlert(
@@ -6197,22 +6360,24 @@ export default function App() {
     };
   }, [isClientDemoMode, isFirebaseAuthReady, staffPinSession?.storeId, staffPinSession?.workerId, firebaseUser?.uid]);
 
-  // Proactively attempt flushing any queued offline records shortly after app launch & auth readiness when Aggressive Auto-Sync is enabled
+  // Proactively attempt flushing any queued offline records shortly after app launch & auth readiness
   useEffect(() => {
     if (
       !isCloudAuthReady ||
       isCloudQuotaExceeded ||
-      !getAggressiveAutoSync() ||
       !getIsOnline() ||
       getPendingSyncCount() === 0
     ) {
       return;
     }
+    if (!getAggressiveAutoSync() && !staffPinSession?.storeId) {
+      return;
+    }
     const timer = setTimeout(() => {
       syncPendingQueueToCloudRef.current().catch(() => {});
-    }, 1500);
+    }, 800);
     return () => clearTimeout(timer);
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid]);
+  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, staffPinSession?.storeId]);
 
   // Comprehensive pull from Cloud Firestore handler with full-store pre-pull safety guard & non-reduction merge
   const handlePullFromCloud = async () => {
@@ -7657,15 +7822,17 @@ export default function App() {
     }
   };
 
-  // Automatically attempt sync when network connection transitions from offline to online (if Aggressive Auto-Sync is enabled & quota not exceeded)
+  // Automatically flush offline queued sales & stock updates as soon as internet connectivity returns
   useEffect(() => {
     const handleReconnected = () => {
+      const pinSess = getStaffPinSession();
       if (
+        !isClientDemoMode &&
         !getIsQuotaExceeded() &&
-        getAggressiveAutoSync() &&
-        (isCloudSessionAuthenticated(auth.currentUser) || Boolean(getStaffPinSession()?.storeId)) &&
+        getIsOnline() &&
+        (isCloudSessionAuthenticated(auth.currentUser) || Boolean(pinSess?.storeId)) &&
         getPendingSyncCount() > 0 &&
-        Date.now() - lastAutoSyncFailedAtRef.current >= 180000
+        Date.now() - lastAutoSyncFailedAtRef.current >= 3000
       ) {
         syncPendingQueueToCloudRef.current().catch(() => {});
       }
@@ -7675,7 +7842,7 @@ export default function App() {
     return () => {
       window.removeEventListener('online', handleReconnected);
     };
-  }, [isCloudAuthReady, firebaseUser?.uid]);
+  }, [isClientDemoMode, isCloudAuthReady, firebaseUser?.uid, staffPinSession?.storeId]);
 
   // Optimized Firebase Cloud Connection Status Strategy
   // Uses local store cache presence + verification cache to avoid startup getDocFromServer reads.
@@ -7985,6 +8152,9 @@ export default function App() {
     };
     saveStaffPinSession(nextPinSession);
     setStaffPinSession(nextPinSession);
+    // Enforce single shared storeId from staff invite/PIN session (clear any stale owner branch selection)
+    setActiveBranchCloudStoreId(null);
+    setActiveBranchStoreIdState(null);
     setStaffInviteLockStoreId(targetStoreId);
     setStaffInviteLockStoreIdState(targetStoreId);
     setVerifiedStaffStoreId(targetStoreId);
@@ -8839,18 +9009,23 @@ export default function App() {
 
   const resolveActiveStoreMeta = () => {
     const activeTenant = getActiveTenantStoreId();
+    const activePinSession = getStaffPinSession();
     const sid =
+      staffPinSession?.storeId ||
+      activePinSession?.storeId ||
+      staffInviteLockStoreId ||
       effectiveCloudStoreId ||
       primaryCloudStoreId ||
-      staffPinSession?.storeId ||
+      (isOwnerAccount ? firebaseUser?.uid : undefined) ||
       (activeTenant &&
       activeTenant !== UNAUTHENTICATED_SCOPE_ID &&
+      activeTenant !== OWNER_PRIMARY_STORE_ID &&
       activeTenant !== 'default' &&
       !isClientDemoScope(activeTenant)
         ? activeTenant
         : undefined);
-    const workerId = staffPinSession?.workerId || currentUser?.id || undefined;
-    const workerName = staffPinSession?.workerName || currentUser?.name || undefined;
+    const workerId = staffPinSession?.workerId || activePinSession?.workerId || currentUser?.id || undefined;
+    const workerName = staffPinSession?.workerName || activePinSession?.workerName || currentUser?.name || undefined;
     return { storeId: sid || undefined, workerId, workerName };
   };
 
@@ -8972,6 +9147,20 @@ export default function App() {
           data: customerToUpdate,
         });
       }
+      // If a PIN worker is online but Firebase Anonymous Auth hadn't completed yet,
+      // authenticate silently now and immediately flush the queued sale to Firestore.
+      const activePin = getStaffPinSession();
+      if (!isClientDemoMode && getIsOnline() && !getIsQuotaExceeded() && activePin?.storeId) {
+        registerPinStaffSessionInCloud(activePin.storeId, activePin, {
+          signedInAt: activePin.signedInAt,
+        })
+          .then((res) => {
+            if (res.authenticated) {
+              syncPendingQueueToCloudRef.current().catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
     } else {
       // Real-Time Atomic Cloud Sync via SINGLE writeBatch() (Zero quota waste)
       const customerToUpdate = stampedUpdatedCustomers.find((c) => c.id === stampedTx.customerId);
@@ -8984,6 +9173,9 @@ export default function App() {
             failedCount: 0,
             summary: `Live synced Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
           });
+          if (getPendingSyncCount() > 0) {
+            syncPendingQueueToCloudRef.current().catch(() => {});
+          }
         })
         .catch((err) => {
           if (isQuotaExceededError(err)) {
@@ -15944,10 +16136,12 @@ export default function App() {
             activeTab={activeTab}
             lowStockCount={lowStockCount}
             totalProductsCount={products.length}
-            totalSalesToday={todaySales > 0 ? todaySales : totalGrossSales}
+            totalSalesToday={todaySales}
+            pendingSyncCount={getPendingSyncCount()}
             products={products}
             transactions={transactions}
             onOpenPredictiveRestock={() => setActiveTab('inventory')}
+            onNavigateAction={handleAiQuickNavigate}
           />
         </div>
         </CurrencyProvider>
@@ -16315,12 +16509,14 @@ export default function App() {
           activeTab={activeTab}
           lowStockCount={lowStockCount}
           totalProductsCount={products.length}
-          totalSalesToday={todaySales > 0 ? todaySales : totalGrossSales}
+          totalSalesToday={todaySales}
+          pendingSyncCount={getPendingSyncCount()}
           products={products}
           transactions={transactions}
           onOpenPredictiveRestock={() => {
             setActiveTab('inventory');
           }}
+          onNavigateAction={handleAiQuickNavigate}
         />
 
         {/* Push-Style Low Stock Alert Notification (Phone Format Mode) */}
@@ -18798,12 +18994,14 @@ export default function App() {
         activeTab={activeTab}
         lowStockCount={lowStockCount}
         totalProductsCount={products.length}
-        totalSalesToday={todaySales > 0 ? todaySales : totalGrossSales}
+        totalSalesToday={todaySales}
+        pendingSyncCount={getPendingSyncCount()}
         products={products}
         transactions={transactions}
         onOpenPredictiveRestock={() => {
           setActiveTab('inventory');
         }}
+        onNavigateAction={handleAiQuickNavigate}
       />
       {/* Stock Alert & Daily Digest Email Notification Center Modal */}
       <StockAlertNotificationModal

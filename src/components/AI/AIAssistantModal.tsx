@@ -19,6 +19,9 @@ import {
   Package,
   AlertTriangle,
   RotateCcw,
+  ArrowUpRight,
+  Receipt,
+  RefreshCw,
 } from 'lucide-react';
 import { Product, Transaction } from '../../types';
 import { CustomerCareSupportCard } from '../Common/CustomerCareSupportCard';
@@ -28,6 +31,11 @@ import {
   parseAiHttpResponse,
   RATE_LIMIT_ASSISTANT_MESSAGE,
 } from '../../utils/aiErrorHandling';
+import {
+  AiQuickAction,
+  AiQuickActionId,
+  matchLocalQuickHelp,
+} from '../../utils/aiLocalQuickHelp';
 import {
   AppLanguageCode,
   getAiWelcomeText,
@@ -44,9 +52,11 @@ interface AIAssistantModalProps {
   lowStockCount: number;
   totalProductsCount: number;
   totalSalesToday: number;
+  pendingSyncCount?: number;
   products?: Product[];
   transactions?: Transaction[];
   onOpenPredictiveRestock?: () => void;
+  onNavigateAction?: (actionId: AiQuickActionId) => void;
 }
 
 interface Message {
@@ -56,13 +66,25 @@ interface Message {
   timestamp: string;
   isError?: boolean;
   retryPrompt?: string;
+  actions?: AiQuickAction[];
+  isLocalGuide?: boolean;
 }
 
 const QUICK_QUESTIONS = [
   {
-    icon: Building2,
-    label: 'Add New Shop',
-    prompt: 'How do I add a new shop or branch outlet in Rofani POS and switch between stores?',
+    icon: TrendingUp,
+    label: "Today's Sales",
+    prompt: "How do I check today's sales total and receipts?",
+  },
+  {
+    icon: Receipt,
+    label: 'Reprint Receipt',
+    prompt: 'How do I view sales records or reprint a receipt?',
+  },
+  {
+    icon: RefreshCw,
+    label: 'Sync & Offline',
+    prompt: 'How do I check offline sync and upload queued sales?',
   },
   {
     icon: Package,
@@ -70,14 +92,14 @@ const QUICK_QUESTIONS = [
     prompt: 'Which items are currently low on stock or out of stock, and how should I prioritize restocking?',
   },
   {
-    icon: TrendingUp,
-    label: 'Daily Profit',
-    prompt: 'How do I check my daily sales, expenses, and net profit in Rofani POS?',
-  },
-  {
     icon: CreditCard,
     label: 'M-Pesa Setup',
     prompt: 'How do I configure M-Pesa Till or Paybill payments and verify STK Push checkout?',
+  },
+  {
+    icon: Building2,
+    label: 'Add New Shop',
+    prompt: 'How do I add a new shop or branch outlet in Rofani POS and switch between stores?',
   },
   {
     icon: ArrowRightLeft,
@@ -240,8 +262,11 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
   lowStockCount,
   totalProductsCount,
   totalSalesToday,
+  pendingSyncCount = 0,
   products = [],
+  transactions = [],
   onOpenPredictiveRestock,
+  onNavigateAction,
 }) => {
   const { lang, langConfig, dir, t } = useI18n();
   const { formatMoney } = useCurrency();
@@ -316,9 +341,18 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
   const isAdminRole = /admin|owner/i.test(workerRole || '');
   const userQuestionLabel = isAdminRole ? 'ADMIN QUESTION' : 'WORKER QUESTION';
 
+  const triggerAction = (actionId: AiQuickActionId) => {
+    onClose();
+    if (onNavigateAction) {
+      onNavigateAction(actionId);
+    } else if (actionId === 'open_inventory' || actionId === 'open_restock') {
+      onOpenPredictiveRestock?.();
+    }
+  };
+
   const fetchAssistantReply = async (payloadBody: string) => {
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
     try {
       const response = await fetch('/api/ai/assistant', {
         method: 'POST',
@@ -343,7 +377,6 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
     if (now - lastSendTapRef.current < 800) return;
 
     lastSendTapRef.current = now;
-    requestInFlightRef.current = true;
 
     const userMsg: Message = {
       id: `user-${now}`,
@@ -352,6 +385,62 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
+    const quickHelpCtx = {
+      storeName: activeStoreName,
+      workerRole,
+      lowStockCount,
+      totalProductsCount,
+      totalSalesToday,
+      pendingSyncCount,
+      products,
+      transactions,
+      formatMoney,
+    };
+
+    // 1. Instant 0ms local quick-help match for common POS cashier/worker questions
+    const instantMatch = matchLocalQuickHelp(textToSend, quickHelpCtx);
+    if (instantMatch) {
+      setMessages((prev) => [
+        ...prev,
+        userMsg,
+        {
+          id: `bot-local-${Date.now()}`,
+          sender: 'assistant',
+          text: instantMatch.reply,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          actions: instantMatch.actions,
+          isLocalGuide: true,
+        },
+      ]);
+      if (!queryText) setInputQuery('');
+      return;
+    }
+
+    // 2. Immediate offline fallback if device reports offline (avoids slow timeout wait)
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const offlineMatch = matchLocalQuickHelp(textToSend, quickHelpCtx, {
+        isFallbackOnNetworkError: true,
+      });
+      if (offlineMatch) {
+        setMessages((prev) => [
+          ...prev,
+          userMsg,
+          {
+            id: `bot-offline-${Date.now()}`,
+            sender: 'assistant',
+            text: offlineMatch.reply,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            actions: offlineMatch.actions,
+            retryPrompt: textToSend,
+            isLocalGuide: true,
+          },
+        ]);
+        if (!queryText) setInputQuery('');
+        return;
+      }
+    }
+
+    requestInFlightRef.current = true;
     setMessages((prev) => [...prev, userMsg]);
     if (!queryText) setInputQuery('');
     setLoading(true);
@@ -379,6 +468,24 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
         if (parsed.isRateLimited) {
           setCooldownSeconds(5);
         }
+        const localFallback = !parsed.isRateLimited
+          ? matchLocalQuickHelp(textToSend, quickHelpCtx, { isFallbackOnNetworkError: true })
+          : null;
+        if (localFallback && localFallback.matchedTopic !== 'offline_general') {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `bot-fallback-${Date.now()}`,
+              sender: 'assistant',
+              text: localFallback.reply,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              actions: localFallback.actions,
+              retryPrompt: textToSend,
+              isLocalGuide: true,
+            },
+          ]);
+          return;
+        }
         setMessages((prev) => [
           ...prev,
           {
@@ -390,6 +497,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             isError: true,
             retryPrompt: textToSend,
+            actions: localFallback?.actions,
           },
         ]);
         return;
@@ -411,6 +519,24 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
       }
       console.warn('AI Assistant request could not complete:', errMsgText || err);
       const isTimeout = err?.name === 'AbortError' || /timeout|timed out|aborted|deadline/i.test(errMsgText);
+      const offlineFallback = !hitRateLimit
+        ? matchLocalQuickHelp(textToSend, quickHelpCtx, { isFallbackOnNetworkError: true })
+        : null;
+      if (offlineFallback) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `bot-timeout-local-${Date.now()}`,
+            sender: 'assistant',
+            text: offlineFallback.reply,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            actions: offlineFallback.actions,
+            retryPrompt: textToSend,
+            isLocalGuide: true,
+          },
+        ]);
+        return;
+      }
       const friendlyDetail = formatFriendlyAiError(
         err,
         'Could not reach AI Co-Pilot right now. Check your internet connection or use Live Human Support below.',
@@ -592,6 +718,11 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                       <Bot className="w-2.5 h-2.5" />
                     </span>
                     <span>AI Co-Pilot</span>
+                    {msg.isLocalGuide && (
+                      <span className="text-[10px] font-semibold text-emerald-400 normal-case tracking-normal">
+                        • Instant Offline Guide
+                      </span>
+                    )}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[10px] opacity-80">{msg.timestamp}</span>
@@ -613,6 +744,26 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
                 </div>
 
                 {renderFormattedMessage(msg.text)}
+
+                {msg.actions && msg.actions.length > 0 && (
+                  <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
+                    {msg.actions.map((action) => (
+                      <button
+                        key={action.id}
+                        type="button"
+                        onClick={() => triggerAction(action.id)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                          action.primary
+                            ? 'bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-400/40 shadow-sm'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
+                        }`}
+                      >
+                        <span>{action.label}</span>
+                        <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {msg.isError && msg.retryPrompt && (
                   <div className="mt-2.5 pt-2 border-t border-slate-800 flex items-center justify-end">

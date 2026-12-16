@@ -512,6 +512,7 @@ export interface Transaction {
   depositAppliedAmount?: number;
   creditNoteRef?: string;
   etimsComplianceMode?: 'etims_ready' | 'vscu_certified';
+  createdAt?: string;
   editedAt?: string;
   updatedAt?: string;
   syncedAt?: string;

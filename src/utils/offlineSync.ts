@@ -640,16 +640,16 @@ export function useNetworkStatus() {
 
 /**
  * Read whether Aggressive Auto-Sync on reconnect/detection is enabled.
- * Defaults to true for continuous real-time sync; disable to prioritize battery life & mobile data.
+ * Defaults to false so the offline queue syncs only once when the user taps Sync.
  */
 export function getAggressiveAutoSync(): boolean {
-  if (typeof window === 'undefined' || !window.localStorage) return true;
+  if (typeof window === 'undefined' || !window.localStorage) return false;
   try {
     const raw = localStorage.getItem(AGGRESSIVE_AUTO_SYNC_KEY);
-    if (raw === null) return true;
-    return raw !== 'false';
+    if (raw === null) return false;
+    return raw === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 

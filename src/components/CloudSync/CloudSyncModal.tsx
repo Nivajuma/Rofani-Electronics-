@@ -253,12 +253,12 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         setSyncFeedback({
           type: 'success',
           title: 'Google Cloud Account Connected',
-          details: `Signed in as ${signedInUser.email}. Cloud Firestore sync is now active for your isolated store.`,
+          details:
+            pendingCount > 0
+              ? `Signed in as ${signedInUser.email}. Tap "Retry All Pending Syncs (${pendingCount})" below whenever you are ready to upload queued records.`
+              : `Signed in as ${signedInUser.email}. Cloud Firestore sync is now connected for your isolated store.`,
           timestamp: new Date().toLocaleTimeString(),
         });
-        if (onTriggerSync && pendingCount > 0 && !getIsQuotaExceeded()) {
-          onTriggerSync({ manual: true });
-        }
       } else {
         setSyncFeedback({
           type: 'warning',

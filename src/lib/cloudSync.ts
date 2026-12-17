@@ -14,7 +14,6 @@ import {
   where,
   orderBy,
   limit,
-  onSnapshot,
   serverTimestamp,
   Timestamp,
   FieldValue,
@@ -116,10 +115,12 @@ const DEFAULT_FIRESTORE_WRITE_TIMEOUT_MS = 18000;
 const DEFAULT_FIRESTORE_BATCH_SDK_TIMEOUT_MS = 10000;
 const DEFAULT_FIRESTORE_READ_TIMEOUT_MS = 20000;
 
-export const DEFAULT_COLLECTION_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-export const DEFAULT_SETTINGS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
-export const DEFAULT_BRANCHES_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
-export const DEFAULT_RANGE_REPORT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const TWO_HOURS_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours cache window
+export const ONE_HOUR_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour legacy window alias
+export const DEFAULT_COLLECTION_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
+export const DEFAULT_SETTINGS_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
+export const DEFAULT_BRANCHES_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
+export const DEFAULT_RANGE_REPORT_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
 export const DELTA_CURSOR_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 export const LIVE_TRANSACTIONS_QUERY_LIMIT = 150;
 export const DEFAULT_TRANSACTIONS_FETCH_LIMIT = 250;
@@ -135,6 +136,7 @@ export interface CloudFetchOptions {
 }
 
 const SYNC_META_STORAGE_PREFIX = 'rofani_cloud_sync_meta_';
+const IDB_SYNC_META_PREFIX = 'rofani_idb_sync_meta_v1_';
 const DELTA_CURSOR_STORAGE_PREFIX = 'rofani_cloud_delta_cursors_';
 const SESSION_FETCH_STORAGE_PREFIX = 'rofani_session_fetched_v1_';
 const LOCAL_CACHE_PRESENT_PREFIX = 'rofani_local_cache_ready_v1_';
@@ -330,10 +332,44 @@ export function markCollectionSynced(storeId: string, channel: string): void {
   const map = { ...getSyncMetaMap(storeId), [channel]: Date.now() };
   memorySyncMeta.set(storeId, map);
   try {
-    if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
-      window.localStorage.setItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, storeId), JSON.stringify(map));
+    if (typeof window !== 'undefined' && !isUnauthenticatedScope(storeId)) {
+      if (window.localStorage) {
+        window.localStorage.setItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, storeId), JSON.stringify(map));
+      }
+      saveToIDB(getModePrefixedCloudKey(IDB_SYNC_META_PREFIX, storeId), map).catch(() => {});
     }
   } catch {}
+}
+
+export async function hydrateSyncMetaFromIDB(storeId?: string): Promise<Record<string, number>> {
+  let sid = '';
+  try {
+    sid = resolveCloudStoreId(storeId);
+  } catch {
+    return {};
+  }
+  if (!sid || isUnauthenticatedScope(sid)) return {};
+  const current = { ...getSyncMetaMap(sid) };
+  try {
+    const idbRaw = await getFromIDB(getModePrefixedCloudKey(IDB_SYNC_META_PREFIX, sid)).catch(() => null);
+    if (idbRaw && typeof idbRaw === 'object') {
+      let changed = false;
+      for (const [k, v] of Object.entries(idbRaw as Record<string, unknown>)) {
+        const ts = Number(v || 0);
+        if (Number.isFinite(ts) && ts > Number(current[k] || 0)) {
+          current[k] = ts;
+          changed = true;
+        }
+      }
+      memorySyncMeta.set(sid, current);
+      if (changed && typeof window !== 'undefined' && window.localStorage) {
+        try {
+          window.localStorage.setItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, sid), JSON.stringify(current));
+        } catch {}
+      }
+    }
+  } catch {}
+  return current;
 }
 
 function getSessionFetchedMap(storeId: string): Record<string, number> {
@@ -505,9 +541,12 @@ export function invalidateStoreSyncCache(storeId?: string, channel?: string): vo
     clearSessionFetchGuards(sid);
     clearLocalCacheMarker(sid);
     try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.removeItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, sid));
-        window.localStorage.removeItem(`${SYNC_META_STORAGE_PREFIX}${sid}`);
+      if (typeof window !== 'undefined') {
+        if (window.localStorage) {
+          window.localStorage.removeItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, sid));
+          window.localStorage.removeItem(`${SYNC_META_STORAGE_PREFIX}${sid}`);
+        }
+        saveToIDB(getModePrefixedCloudKey(IDB_SYNC_META_PREFIX, sid), {}).catch(() => {});
       }
     } catch {}
     return;
@@ -520,8 +559,11 @@ export function invalidateStoreSyncCache(storeId?: string, channel?: string): vo
   clearSessionFetchGuards(sid, channel);
   clearLocalCacheMarker(sid, channel);
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, sid), JSON.stringify(map));
+    if (typeof window !== 'undefined') {
+      if (window.localStorage) {
+        window.localStorage.setItem(getModePrefixedCloudKey(SYNC_META_STORAGE_PREFIX, sid), JSON.stringify(map));
+      }
+      saveToIDB(getModePrefixedCloudKey(IDB_SYNC_META_PREFIX, sid), map).catch(() => {});
     }
   } catch {}
 }
@@ -533,6 +575,55 @@ export function isCollectionCacheFresh(
 ): boolean {
   const ts = getCollectionLastSyncedAt(storeId, channel);
   return ts > 0 && Date.now() - ts < maxAgeMs;
+}
+
+export function isProductsCacheFresh(
+  storeId?: string,
+  maxAgeMs: number = TWO_HOURS_CACHE_TTL_MS
+): boolean {
+  try {
+    const sid = resolveCloudStoreId(storeId);
+    return isCollectionCacheFresh(sid, 'products', maxAgeMs);
+  } catch {
+    return false;
+  }
+}
+
+export async function isProductsCacheFreshAsync(
+  storeId?: string,
+  maxAgeMs: number = TWO_HOURS_CACHE_TTL_MS
+): Promise<boolean> {
+  try {
+    const sid = resolveCloudStoreId(storeId);
+    await hydrateSyncMetaFromIDB(sid);
+    if (!isCollectionCacheFresh(sid, 'products', maxAgeMs)) {
+      return false;
+    }
+    if (hasLocalCacheMarker(sid, 'products')) return true;
+    const mem = getMemoryCachedCollection<Product>(sid, 'products', maxAgeMs);
+    if (mem && mem.length > 0) return true;
+    if (readCachedLocalArray<Product>('retail_pos_products', sid).length > 0) return true;
+    for (const scope of resolveLocalStorageScopesForCloud(sid)) {
+      const idbVal = await getFromIDB(resolveTenantStorageKey('retail_pos_products', scope)).catch(() => null);
+      if (Array.isArray(idbVal) && idbVal.length > 0) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isStoreChannelCacheFresh(
+  channel: string,
+  storeId?: string,
+  maxAgeMs: number = TWO_HOURS_CACHE_TTL_MS
+): boolean {
+  try {
+    const sid = resolveCloudStoreId(storeId);
+    return isCollectionCacheFresh(sid, channel, maxAgeMs);
+  } catch {
+    return false;
+  }
 }
 
 export function resolveLocalStorageScopesForCloud(cloudStoreId: string): string[] {
@@ -603,6 +694,7 @@ export function readCachedLocalArray<T>(storageKey: string, storeId: string): T[
 }
 
 export function canAttemptCloudRead(options?: { bypassQuotaLock?: boolean }): boolean {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
   if (!getIsOnline()) return false;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
   if (!isCloudSessionAuthenticated(auth.currentUser)) return false;
@@ -611,6 +703,7 @@ export function canAttemptCloudRead(options?: { bypassQuotaLock?: boolean }): bo
 }
 
 export function canAttemptUnauthenticatedCloudRead(options?: { bypassQuotaLock?: boolean }): boolean {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
   if (!getIsOnline()) return false;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
   if (!options?.bypassQuotaLock && getIsQuotaExceeded()) return false;
@@ -662,9 +755,13 @@ function subscribeOneShotCollection<T extends { id: string }>(params: {
     return () => {};
   }
 
-  // Local cache first: skip Firestore read entirely when local cache already exists
+  // Cross-tab local cache check: skip Firestore read when already cached locally or synced within 2 hours
   const localArr = readCachedLocalArray<T>(params.localStorageKey, sid);
-  if (localArr.length > 0 || hasLocalCacheMarker(sid, params.subCollectionName)) {
+  if (
+    localArr.length > 0 ||
+    hasLocalCacheMarker(sid, params.subCollectionName) ||
+    isCollectionCacheFresh(sid, params.subCollectionName, TWO_HOURS_CACHE_TTL_MS)
+  ) {
     return () => {};
   }
 
@@ -734,7 +831,12 @@ function subscribeOneShotDoc<T>(params: {
   if (!canAttemptCloudRead()) {
     return () => {};
   }
-  if (params.hasLocalValue || hasLocalCacheMarker(sid, params.channel) || hasFetchedThisSession(sid, params.channel)) {
+  if (
+    params.hasLocalValue ||
+    hasLocalCacheMarker(sid, params.channel) ||
+    isCollectionCacheFresh(sid, params.channel, TWO_HOURS_CACHE_TTL_MS) ||
+    hasFetchedThisSession(sid, params.channel)
+  ) {
     return () => {};
   }
 
@@ -1136,6 +1238,9 @@ async function fetchCollectionViaRest<T extends { id: string }>(
   operationLabel: string,
   options?: { limitCount?: number; orderByField?: string; allowUnauthenticated?: boolean; timeoutMs?: number }
 ): Promise<T[]> {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    throw new Error('App is hidden or screen locked; cloud reads paused.');
+  }
   if (!firebaseConfig.projectId || !firebaseConfig.apiKey) {
     throw new Error('Firebase project configuration is missing.');
   }
@@ -1347,18 +1452,34 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
 ): Promise<T[]> {
   const sid = resolveCloudStoreId(storeId);
   const maxAgeMs = options?.maxAgeMs ?? DEFAULT_COLLECTION_CACHE_TTL_MS;
+  await hydrateSyncMetaFromIDB(sid);
   const memCached = getMemoryCachedCollection<T>(sid, subCollectionName, maxAgeMs);
-  const cachedLocal = memCached && memCached.length > 0 ? memCached : readCachedLocalArray<T>(localStorageKey, sid);
+  let cachedLocal = memCached && memCached.length > 0 ? memCached : readCachedLocalArray<T>(localStorageKey, sid);
 
-  // Serve directly from memory / localStorage cache if quota-locked, offline, already fetched this session, or fresh within TTL
+  // Hydrate products from IndexedDB across candidate store scopes so PWA restarts never trigger redundant Firestore reads
+  if (cachedLocal.length === 0 && subCollectionName === 'products' && !options?.forceRefresh) {
+    for (const scope of resolveLocalStorageScopesForCloud(sid)) {
+      try {
+        const idbData = (await getFromIDB(resolveTenantStorageKey(localStorageKey, scope))) as T[] | null;
+        if (Array.isArray(idbData) && idbData.length > 0) {
+          cachedLocal = idbData;
+          break;
+        }
+      } catch {}
+    }
+  }
+
+  const isFreshInStorage = isCollectionCacheFresh(sid, subCollectionName, maxAgeMs);
+
+  // Serve directly from memory / localStorage / IndexedDB cache if quota-locked, hidden, offline, or fetched within TTL (default 2 hours across ALL tabs & PWA sessions)
   if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
     return cachedLocal;
   }
   if (
     !options?.forceRefresh &&
-    (hasFetchedThisSession(sid, subCollectionName) ||
-      ((cachedLocal.length > 0 || hasLocalCacheMarker(sid, subCollectionName)) &&
-        isCollectionCacheFresh(sid, subCollectionName, maxAgeMs)))
+    ((isFreshInStorage && (subCollectionName !== 'products' || cachedLocal.length > 0 || hasLocalCacheMarker(sid, 'products'))) ||
+      (hasFetchedThisSession(sid, subCollectionName) &&
+        (cachedLocal.length > 0 || hasLocalCacheMarker(sid, subCollectionName))))
   ) {
     if (cachedLocal.length > 0) {
       setMemoryCachedCollection(sid, subCollectionName, cachedLocal);
@@ -1377,14 +1498,24 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
       forceRefresh: options?.forceRefresh,
     }
   );
-  const finalList =
+  const rawFinalList =
     effectiveLimit && cachedLocal.length > 0
       ? mergeUniqueById(cachedLocal, loaded)
       : loaded;
+  const finalList =
+    subCollectionName === 'products'
+      ? (normalizeProductsList(rawFinalList as any[]) as unknown as T[])
+      : rawFinalList;
+
   setMemoryCachedCollection(sid, subCollectionName, finalList);
   markFetchedThisSession(sid, subCollectionName);
   markLocalCachePresent(sid, subCollectionName);
   markCollectionSynced(sid, subCollectionName);
+  if (subCollectionName === 'products') {
+    for (const scope of resolveLocalStorageScopesForCloud(sid)) {
+      saveToIDB(resolveTenantStorageKey(localStorageKey, scope), finalList).catch(() => {});
+    }
+  }
   recordDeltaCursor(
     sid,
     subCollectionName,
@@ -1393,7 +1524,7 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   return finalList;
 }
 
-// Direct on-demand retrieval of products from Cloud Firestore (with TTL & quota cache)
+// Direct on-demand retrieval of products from Cloud Firestore (enforces 2-hour IndexedDB cache unless forceRefresh)
 export async function fetchProductsFromCloud(
   storeId?: string,
   options?: CloudFetchOptions
@@ -1403,7 +1534,10 @@ export async function fetchProductsFromCloud(
     'retail_pos_products',
     'fetching products from Cloud Firestore',
     storeId,
-    options
+    {
+      ...options,
+      maxAgeMs: options?.maxAgeMs ?? TWO_HOURS_CACHE_TTL_MS,
+    }
   );
   return normalizeProductsList(loaded);
 }
@@ -2227,277 +2361,8 @@ export function subscribeToTransactions(
   });
 }
 
-/**
- * Cache-first + incremental delta listener on stores/{storeId}/sales (`where('updatedAt', '>', sinceIso)`)
- * so worker terminal sales sync immediately to the owner without re-reading the full sales collection on every mount/reload.
- */
-export function subscribeToRealtimeSales(
-  storeId: string | undefined,
-  onSalesUpdate: (transactions: Transaction[]) => void,
-  onError?: (err: any) => void,
-  options?: { sinceIso?: string }
-): () => void {
-  let sid: string;
-  try {
-    sid = resolveCloudStoreId(storeId);
-  } catch {
-    return () => {};
-  }
-  if (!canAttemptCloudRead()) {
-    return () => {};
-  }
-
-  const hubKey = `${sid}::realtime_sales_delta`;
-  let entry = sharedListenerHub.get(hubKey) as SharedListenerEntry<Transaction[]> | undefined;
-
-  if (!entry) {
-    let disposed = false;
-    const listeners = new Set<(data: Transaction[]) => void>();
-    const errorListeners = new Set<(err: any) => void>();
-
-    const cachedLocal = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
-    const sinceIso =
-      (options?.sinceIso || '').trim() ||
-      getDeltaCursor(sid, 'transactions') ||
-      computeMaxUpdatedAtIso(cachedLocal) ||
-      new Date(Date.now() - 5 * 60 * 1000).toISOString();
-
-    const emitDocs = (rawDocs: Transaction[], advanceCursor: boolean) => {
-      if (disposed || rawDocs.length === 0) return;
-      const list = normalizeTransactionsList(rawDocs);
-      list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-      markFirestoreConnectionVerified();
-      markLocalCachePresent(sid, 'transactions');
-      if (advanceCursor) {
-        recordDeltaCursor(sid, 'transactions', list as any[]);
-      }
-      if (entry) {
-        entry.hasLastValue = true;
-        entry.lastValue = list;
-      }
-      listeners.forEach((cb) => {
-        try {
-          cb(list);
-        } catch {}
-      });
-    };
-
-    // Warm start from Firestore persistent IndexedDB cache (0 server reads)
-    getDocsFromCache(
-      query(
-        collection(db, 'stores', sid, 'sales'),
-        orderBy('date', 'desc'),
-        limit(LIVE_TRANSACTIONS_QUERY_LIMIT)
-      )
-    )
-      .then((cacheSnap) => {
-        if (disposed || cacheSnap.empty) return;
-        const cachedSales: Transaction[] = [];
-        cacheSnap.forEach((docSnap) => {
-          const hydrated = hydrateSnapshotTransactionDoc(docSnap.id, docSnap.data(), sid);
-          if (hydrated?.id) cachedSales.push(hydrated);
-        });
-        emitDocs(cachedSales, false);
-      })
-      .catch(() => {});
-
-    // Single bounded incremental listener for newly created/edited sales only
-    const salesDeltaQuery = query(
-      collection(db, 'stores', sid, 'sales'),
-      where('updatedAt', '>', sinceIso),
-      orderBy('updatedAt', 'asc'),
-      limit(50)
-    );
-
-    const unsubSales = onSnapshot(
-      salesDeltaQuery,
-      (snap) => {
-        if (disposed || snap.empty) return;
-        const deltaSales: Transaction[] = [];
-        snap.forEach((docSnap) => {
-          const hydrated = hydrateSnapshotTransactionDoc(docSnap.id, docSnap.data(), sid);
-          if (hydrated?.id) deltaSales.push(hydrated);
-        });
-        emitDocs(deltaSales, true);
-      },
-      (err) => {
-        if (disposed) return;
-        if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
-          tearDownAllCloudListeners();
-        } else {
-          console.warn(`[Realtime Sales stores/${sid}/sales] Listener notice:`, err?.message || err);
-        }
-        errorListeners.forEach((cb) => {
-          try {
-            cb(err);
-          } catch {}
-        });
-      }
-    );
-
-    entry = {
-      listeners,
-      errorListeners,
-      hasLastValue: false,
-      lastValue: undefined,
-      unsubscribeFirestore: () => {
-        disposed = true;
-        try {
-          unsubSales();
-        } catch {}
-      },
-    };
-    sharedListenerHub.set(hubKey, entry);
-  }
-
-  entry.listeners.add(onSalesUpdate);
-  if (onError) {
-    entry.errorListeners.add(onError);
-  }
-  if (entry.hasLastValue && entry.lastValue) {
-    try {
-      onSalesUpdate(entry.lastValue);
-    } catch {}
-  }
-
-  return () => {
-    const current = sharedListenerHub.get(hubKey);
-    if (!current) return;
-    current.listeners.delete(onSalesUpdate);
-    if (onError) current.errorListeners.delete(onError);
-    if (current.listeners.size === 0) {
-      try {
-        current.unsubscribeFirestore();
-      } catch {}
-      sharedListenerHub.delete(hubKey);
-    }
-  };
-}
-
-/**
- * Cache-first + incremental delta listener for recently updated products (`where('updatedAt', '>', sinceIso)`)
- * so stock reductions from worker sales reflect immediately without re-reading 200+ items on reload.
- */
-export function subscribeToRealtimeProductUpdates(
-  storeId: string | undefined,
-  onProductsUpdate: (updatedProducts: Product[]) => void,
-  onError?: (err: any) => void,
-  options?: { sinceIso?: string }
-): () => void {
-  let sid: string;
-  try {
-    sid = resolveCloudStoreId(storeId);
-  } catch {
-    return () => {};
-  }
-  if (!canAttemptCloudRead()) {
-    return () => {};
-  }
-
-  const hubKey = `${sid}::realtime_products_delta`;
-  let entry = sharedListenerHub.get(hubKey) as SharedListenerEntry<Product[]> | undefined;
-
-  if (!entry) {
-    let disposed = false;
-    const listeners = new Set<(data: Product[]) => void>();
-    const errorListeners = new Set<(err: any) => void>();
-
-    const cachedLocal = readCachedLocalArray<Product>('retail_pos_products', sid);
-    const sinceIso =
-      (options?.sinceIso || '').trim() ||
-      getDeltaCursor(sid, 'products') ||
-      computeMaxUpdatedAtIso(cachedLocal) ||
-      new Date(Date.now() - 5 * 60 * 1000).toISOString();
-
-    const emitProducts = (rawDocs: Product[], advanceCursor: boolean) => {
-      if (disposed || rawDocs.length === 0) return;
-      const normalized = normalizeProductsList(rawDocs);
-      markFirestoreConnectionVerified();
-      markLocalCachePresent(sid, 'products');
-      if (advanceCursor) {
-        recordDeltaCursor(sid, 'products', normalized as any[]);
-      }
-      if (entry) {
-        entry.hasLastValue = true;
-        entry.lastValue = normalized;
-      }
-      listeners.forEach((cb) => {
-        try {
-          cb(normalized);
-        } catch {}
-      });
-    };
-
-    const productsDeltaQuery = query(
-      collection(db, 'stores', sid, 'products'),
-      where('updatedAt', '>', sinceIso),
-      orderBy('updatedAt', 'asc'),
-      limit(50)
-    );
-
-    const unsubProducts = onSnapshot(
-      productsDeltaQuery,
-      (snap) => {
-        if (disposed || snap.empty) return;
-        const docs: Product[] = [];
-        snap.forEach((d) => {
-          docs.push({ id: d.id, ...d.data() } as Product);
-        });
-        emitProducts(docs, true);
-      },
-      (err) => {
-        if (disposed) return;
-        if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
-          tearDownAllCloudListeners();
-        } else {
-          console.warn(`[Realtime Products stores/${sid}/products] Listener notice:`, err?.message || err);
-        }
-        errorListeners.forEach((cb) => {
-          try {
-            cb(err);
-          } catch {}
-        });
-      }
-    );
-
-    entry = {
-      listeners,
-      errorListeners,
-      hasLastValue: false,
-      lastValue: undefined,
-      unsubscribeFirestore: () => {
-        disposed = true;
-        try {
-          unsubProducts();
-        } catch {}
-      },
-    };
-    sharedListenerHub.set(hubKey, entry);
-  }
-
-  entry.listeners.add(onProductsUpdate);
-  if (onError) entry.errorListeners.add(onError);
-  if (entry.hasLastValue && entry.lastValue) {
-    try {
-      onProductsUpdate(entry.lastValue);
-    } catch {}
-  }
-
-  return () => {
-    const current = sharedListenerHub.get(hubKey);
-    if (!current) return;
-    current.listeners.delete(onProductsUpdate);
-    if (onError) current.errorListeners.delete(onError);
-    if (current.listeners.size === 0) {
-      try {
-        current.unsubscribeFirestore();
-      } catch {}
-      sharedListenerHub.delete(hubKey);
-    }
-  };
-}
+// Real-time onSnapshot listeners removed to prevent mobile quota exhaustion.
+// All sales & product updates use one-time get()/getDocs() with a 1-hour localStorage cache or manual refresh.
 
 export async function fetchTransactionsByDateRangeFromCloud(
   storeId: string | undefined,
@@ -3236,93 +3101,86 @@ export async function saveStoreMasterPinToCloud(
 }
 
 /**
- * Real-time onSnapshot listener on stores/{storeId} that immediately refreshes
- * cached masterPin on connected owner and worker devices whenever the owner rotates it.
+ * One-time getDoc check on stores/{storeId} gated by a 1-hour cross-tab cache
+ * (zero real-time onSnapshot listeners).
  */
-export function subscribeToStoreMasterPin(
+export async function fetchStoreMasterPinOnce(
   storeId: string,
-  onMasterPinUpdate: (masterPin: string, updatedAt?: string) => void,
-  onError?: (err: any) => void,
-  onWorkersUpdate?: (workers: User[]) => void
-): () => void {
+  options?: { forceRefresh?: boolean }
+): Promise<{ masterPin?: string; updatedAt?: string; workers?: User[] } | null> {
   const sid = (storeId || '').trim();
   if (
     !sid ||
     isUnauthenticatedScope(sid) ||
     isClientDemoScope(sid) ||
-    getIsQuotaExceeded() ||
-    (typeof navigator !== 'undefined' && !navigator.onLine)
+    !canAttemptCloudRead()
   ) {
-    return () => {};
+    return null;
   }
 
-  let unsubscribed = false;
-  const storeRef = doc(db, 'stores', sid);
-  const stopSnapshot = onSnapshot(
-    storeRef,
-    (snap) => {
-      if (unsubscribed || !snap.exists()) return;
-      const raw = snap.data() as any;
-      const cloudMasterPin =
-        typeof raw?.masterPin === 'string' && raw.masterPin.trim()
-          ? raw.masterPin.trim()
-          : '';
-      const updatedAt =
-        typeof raw?.masterPinUpdatedAt === 'string'
-          ? raw.masterPinUpdatedAt
-          : typeof raw?.updatedAt === 'string'
-          ? raw.updatedAt
-          : undefined;
+  await hydrateSyncMetaFromIDB(sid);
+  if (!options?.forceRefresh && isCollectionCacheFresh(sid, 'store_master_pin', TWO_HOURS_CACHE_TTL_MS)) {
+    return null;
+  }
 
-      // Sync cached storeProfile & settings_bundle if masterPin field is present on stores/{storeId}
-      if (cloudMasterPin) {
-        const cachedProfile = readLocalCachedStoreProfile(sid);
-        if (cachedProfile && cachedProfile.masterPin !== cloudMasterPin) {
-          const nextProfile: StoreSubscriptionProfile = {
-            ...cachedProfile,
-            masterPin: cloudMasterPin,
-            ...(updatedAt ? { masterPinUpdatedAt: updatedAt } : {}),
-          };
-          writeLocalCachedStoreProfile(sid, nextProfile);
-          storeProfileMemoryCache.set(sid, { profile: nextProfile, fetchedAt: Date.now() });
-        }
-        const cachedBundle = readCachedSettingsBundle(sid);
-        patchCachedSettingsBundle(sid, {
-          security_config: {
-            requirePinOnStartup: cachedBundle?.security_config?.requirePinOnStartup ?? true,
-            ...(cachedBundle?.security_config || {}),
-            masterPin: cloudMasterPin,
-            ...(updatedAt ? { updatedAt } : {}),
-          },
-        });
-        onMasterPinUpdate(cloudMasterPin, updatedAt);
-      }
+  try {
+    const storeRef = doc(db, 'stores', sid);
+    const snap = await withFirestoreTimeout(getDoc(storeRef), `reading store ${sid}`, 8000);
+    markCollectionSynced(sid, 'store_master_pin');
+    if (!snap.exists()) return null;
+    const raw = snap.data() as any;
+    const cloudMasterPin =
+      typeof raw?.masterPin === 'string' && raw.masterPin.trim()
+        ? raw.masterPin.trim()
+        : '';
+    const updatedAt =
+      typeof raw?.masterPinUpdatedAt === 'string'
+        ? raw.masterPinUpdatedAt
+        : typeof raw?.updatedAt === 'string'
+        ? raw.updatedAt
+        : undefined;
 
-      if (onWorkersUpdate && Array.isArray(raw?.workers) && raw.workers.length > 0) {
-        const validWorkers = raw.workers.filter((w: any) => w && typeof w === 'object');
-        if (validWorkers.length > 0) {
-          onWorkersUpdate(normalizeUsersList(validWorkers as User[]));
-        }
+    if (cloudMasterPin) {
+      const cachedProfile = readLocalCachedStoreProfile(sid);
+      if (cachedProfile && cachedProfile.masterPin !== cloudMasterPin) {
+        const nextProfile: StoreSubscriptionProfile = {
+          ...cachedProfile,
+          masterPin: cloudMasterPin,
+          ...(updatedAt ? { masterPinUpdatedAt: updatedAt } : {}),
+        };
+        writeLocalCachedStoreProfile(sid, nextProfile);
+        storeProfileMemoryCache.set(sid, { profile: nextProfile, fetchedAt: Date.now() });
       }
-    },
-    (error) => {
-      if (unsubscribed) return;
-      if (isQuotaExceededError(error)) {
-        markQuotaExceeded();
-        tearDownAllCloudListeners();
-      } else {
-        handleFirestoreError(error, OperationType.GET, `stores/${sid}`);
-      }
-      if (onError) onError(error);
+      const cachedBundle = readCachedSettingsBundle(sid);
+      patchCachedSettingsBundle(sid, {
+        security_config: {
+          requirePinOnStartup: cachedBundle?.security_config?.requirePinOnStartup ?? true,
+          ...(cachedBundle?.security_config || {}),
+          masterPin: cloudMasterPin,
+          ...(updatedAt ? { updatedAt } : {}),
+        },
+      });
     }
-  );
 
-  return () => {
-    unsubscribed = true;
-    try {
-      stopSnapshot();
-    } catch {}
-  };
+    const workers =
+      Array.isArray(raw?.workers) && raw.workers.length > 0
+        ? normalizeUsersList(raw.workers.filter((w: any) => w && typeof w === 'object') as User[])
+        : undefined;
+
+    return {
+      masterPin: cloudMasterPin || undefined,
+      updatedAt,
+      workers,
+    };
+  } catch (error) {
+    if (isQuotaExceededError(error)) {
+      markQuotaExceeded();
+      tearDownAllCloudListeners();
+    } else {
+      handleFirestoreError(error, OperationType.GET, `stores/${sid}`);
+    }
+    return null;
+  }
 }
 
 // ---------------- MPESA TILL & DARAJA CONFIG SESSION-GATED SYNC ----------------
@@ -3868,6 +3726,7 @@ export async function fetchStoreSettingsBundleFromCloud(
   if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
     return cached || {};
   }
+  await hydrateSyncMetaFromIDB(sid);
   if (
     !options?.forceRefresh &&
     cached &&
@@ -5471,10 +5330,12 @@ export async function fetchStoreProfile(
   const localCached =
     readLocalCachedStoreProfile(storeId) ||
     (await readStoreProfileFromIDB(storeId).catch(() => null));
+  await hydrateSyncMetaFromIDB(storeId);
   if (
     !options?.forceRefresh &&
     localCached &&
-    hasFetchedThisSession(storeId, 'store_profile')
+    (hasFetchedThisSession(storeId, 'store_profile') ||
+      isCollectionCacheFresh(storeId, 'store_profile', TWO_HOURS_CACHE_TTL_MS))
   ) {
     storeProfileMemoryCache.set(storeId, { profile: localCached, fetchedAt: Date.now() });
     return localCached;

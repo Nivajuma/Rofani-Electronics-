@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { Download, Smartphone, Share, PlusSquare, Monitor, CheckCircle2, X, ExternalLink, ShieldCheck, Copy, Check, AlertCircle } from 'lucide-react';
+import React, { useState } from 'react';
+import { Download, Smartphone, Share, PlusSquare, CheckCircle2, X, ExternalLink, ShieldCheck, Copy, Check, AlertCircle } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface InstallPwaModalProps {
   isOpen: boolean;
@@ -7,43 +8,25 @@ interface InstallPwaModalProps {
 }
 
 export const InstallPwaModal: React.FC<InstallPwaModalProps> = ({ isOpen, onClose }) => {
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-  const [isInstalled, setIsInstalled] = useState<boolean>(false);
+  const { isInstallable, isInstalled, promptInstall } = usePWAInstall();
   const [copied, setCopied] = useState<boolean>(false);
 
-  // Standalone public app URL
-  const standaloneUrl = window.location.href.includes('ais-') 
-    ? window.location.href 
-    : 'https://ais-pre-agpwmbkm7pzkfhwvkrsqrv-987405654779.europe-west2.run.app';
+  const isInsideAiStudio =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.includes('aistudio') ||
+      window.location.hostname.includes('ais-dev-'));
 
-  useEffect(() => {
-    const handleBeforeInstallPrompt = (e: any) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-
-    if (window.matchMedia('(display-mode: standalone)').matches) {
-      setIsInstalled(true);
-    }
-
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    };
-  }, []);
+  const standaloneUrl =
+    typeof window !== 'undefined'
+      ? isInsideAiStudio
+        ? window.location.href
+        : `${window.location.origin}/`
+      : '/';
 
   if (!isOpen) return null;
 
   const handleInstallClick = async () => {
-    if (deferredPrompt) {
-      deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
-      if (outcome === 'accepted') {
-        setIsInstalled(true);
-      }
-      setDeferredPrompt(null);
-    }
+    await promptInstall();
   };
 
   const handleCopyLink = () => {
@@ -53,7 +36,11 @@ export const InstallPwaModal: React.FC<InstallPwaModalProps> = ({ isOpen, onClos
   };
 
   const handleOpenStandalone = () => {
-    window.open(standaloneUrl, '_blank', 'noopener,noreferrer');
+    if (isInsideAiStudio) {
+      window.open(standaloneUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      window.location.href = standaloneUrl;
+    }
   };
 
   return (
@@ -67,8 +54,8 @@ export const InstallPwaModal: React.FC<InstallPwaModalProps> = ({ isOpen, onClos
               <Smartphone className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-extrabold text-slate-100 text-base">Install App on Mobile Phone</h3>
-              <p className="text-xs text-slate-400">ROFANI POS Standalone Progressive Web Application</p>
+              <h3 className="font-extrabold text-slate-100 text-base">Install Rofani POS on Phone</h3>
+              <p className="text-xs text-slate-400">Runs as 1 dedicated app — stops extra Chrome tabs</p>
             </div>
           </div>
           <button onClick={onClose} className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl transition">
@@ -76,47 +63,53 @@ export const InstallPwaModal: React.FC<InstallPwaModalProps> = ({ isOpen, onClos
           </button>
         </div>
 
-        {/* AI Studio Frame Warning & Direct Link Button */}
+        {/* One-App Guidance / Copy Link */}
         <div className="bg-gradient-to-r from-amber-950/90 to-slate-900 border border-amber-800/80 p-4 rounded-2xl space-y-3">
           <div className="flex items-start gap-2 text-amber-300">
             <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
             <div className="space-y-1">
-              <h4 className="text-xs font-bold">Avoid Installing "Google AI Studio" Shell</h4>
+              <h4 className="text-xs font-bold">
+                {isInsideAiStudio ? 'Avoid Installing "Google AI Studio" Shell' : 'Use 1 Installed App (Close Extra Chrome Tabs)'}
+              </h4>
               <p className="text-[11px] text-amber-200/90 leading-relaxed">
-                If you are currently inside the AI Studio editor window, trying to "Add to Home Screen" will save the AI Studio website instead of the POS app.
+                {isInsideAiStudio
+                  ? 'If you are currently inside the AI Studio editor window, open the standalone app first before adding to home screen.'
+                  : 'Having 10–15 tabs of Rofani POS open in Chrome wastes your Firestore daily quota. Install it once to your home screen, close the old Chrome tabs, and open only the Rofani POS app icon.'}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              onClick={handleOpenStandalone}
-              className="flex-1 bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs px-3.5 py-2 rounded-xl transition flex items-center justify-center gap-1.5 shadow-lg shadow-sky-500/20"
-            >
-              <ExternalLink className="w-4 h-4" /> Open Standalone App Tab
-            </button>
+            {isInsideAiStudio && (
+              <button
+                onClick={handleOpenStandalone}
+                className="flex-1 bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs px-3.5 py-2 rounded-xl transition flex items-center justify-center gap-1.5 shadow-lg shadow-sky-500/20 cursor-pointer"
+              >
+                <ExternalLink className="w-4 h-4" /> Open Standalone App Tab
+              </button>
+            )}
             <button
               onClick={handleCopyLink}
-              className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 border border-slate-700"
+              className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs px-3.5 py-2 rounded-xl transition flex items-center justify-center gap-1.5 border border-slate-700 cursor-pointer"
             >
               {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4 text-slate-400" />}
-              {copied ? 'Copied Link!' : 'Copy Direct Link'}
+              {copied ? 'Copied App Link!' : 'Copy App Link'}
             </button>
           </div>
         </div>
 
         {/* Browser Direct Prompt Trigger if available */}
-        {deferredPrompt && !isInstalled && (
-          <div className="bg-gradient-to-r from-sky-950 to-blue-950 border border-sky-800/80 p-4 rounded-2xl flex items-center justify-between">
+        {isInstallable && !isInstalled && (
+          <div className="bg-gradient-to-r from-sky-950 to-blue-950 border border-sky-800/80 p-4 rounded-2xl flex items-center justify-between gap-3">
             <div className="space-y-1">
               <div className="text-xs font-bold text-sky-300 flex items-center gap-1.5">
                 <Download className="w-4 h-4 text-sky-400" /> Direct One-Tap Installation
               </div>
-              <p className="text-[11px] text-slate-300">Your mobile browser supports instant app installation.</p>
+              <p className="text-[11px] text-slate-300">Tap "Install Now" to add Rofani POS to your home screen.</p>
             </div>
             <button
               onClick={handleInstallClick}
-              className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-4 py-2 rounded-xl text-xs transition shadow-lg shadow-emerald-500/20 shrink-0"
+              className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-4 py-2 rounded-xl text-xs transition shadow-lg shadow-emerald-500/20 shrink-0 cursor-pointer"
             >
               Install Now
             </button>
@@ -128,7 +121,7 @@ export const InstallPwaModal: React.FC<InstallPwaModalProps> = ({ isOpen, onClos
             <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
             <div>
               <div className="font-bold text-sm">App Installed!</div>
-              <p className="text-[11px] text-emerald-200">You are running ROFANI POS as a standalone home-screen mobile application.</p>
+              <p className="text-[11px] text-emerald-200">You are running Rofani POS as 1 standalone phone application.</p>
             </div>
           </div>
         )}
@@ -144,10 +137,10 @@ export const InstallPwaModal: React.FC<InstallPwaModalProps> = ({ isOpen, onClos
               <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded font-mono">Chrome</span>
             </div>
             <ol className="list-decimal list-inside text-slate-300 space-y-1 text-[11px] pl-1">
-              <li>Tap <strong>"Open Standalone App Tab"</strong> button above (or paste the copied link in mobile Chrome).</li>
-              <li>In Chrome, tap the <strong>3 dots menu (⋮)</strong> at top-right.</li>
-              <li>Tap <strong>"Add to Home screen"</strong> or <strong>"Install app"</strong>.</li>
-              <li>ROFANI POS will install as a mobile app with its own icon on your phone!</li>
+              <li>Close any duplicate Rofani POS tabs in Chrome mobile, leaving just 1 tab open.</li>
+              <li>In Chrome, tap the <strong>3 dots menu (⋮)</strong> at the top-right.</li>
+              <li>Tap <strong>"Install app"</strong> or <strong>"Add to Home screen"</strong>.</li>
+              <li>Open Rofani POS from your phone Home Screen icon from now on (1 single app window!).</li>
             </ol>
           </div>
 

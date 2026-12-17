@@ -13,7 +13,8 @@ import {
   GitBranch,
   ChevronDown,
   Check,
-  ArrowLeft
+  ArrowLeft,
+  RefreshCw
 } from 'lucide-react';
 import { StoreSubscriptionProfile, User } from '../types';
 import { TabKey, isShopOwnerRole, hasRole } from '../utils/permissions';
@@ -22,6 +23,7 @@ import { SyncRetryResult } from '../utils/offlineSync';
 import { isLegacyRofaniStoreBrand } from '../lib/cloudSync';
 import { getEffectiveBranchStatus } from '../utils/branchLicensing';
 import { useI18n } from '../utils/i18n';
+import { PWAInstallButton } from './Common/PWAInstallButton';
 
 interface PhoneDeviceFrameProps {
   children: React.ReactNode;
@@ -55,6 +57,9 @@ interface PhoneDeviceFrameProps {
   activeBranchStoreId?: string;
   onSwitchBranch?: (targetStoreId: string) => void;
   onOpenMultiBranch?: () => void;
+  onManualRefresh?: () => Promise<void> | void;
+  isManualRefreshing?: boolean;
+  onOpenInstallModal?: () => void;
 }
 
 export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
@@ -86,6 +91,9 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   activeBranchStoreId,
   onSwitchBranch,
   onOpenMultiBranch,
+  onManualRefresh,
+  isManualRefreshing = false,
+  onOpenInstallModal,
 }) => {
   const { dir, t } = useI18n();
   const [showBranchMenu, setShowBranchMenu] = React.useState(false);
@@ -242,7 +250,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
+          <div className="flex items-center gap-1 shrink-0 flex-nowrap">
             <button
               type="button"
               id="btn-mobile-header-sell"
@@ -254,6 +262,22 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
               <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
               <span>{t('header.sell')}</span>
             </button>
+
+            <PWAInstallButton compact onOpenInstallModal={onOpenInstallModal} />
+
+            {onManualRefresh && (
+              <button
+                type="button"
+                id="btn-mobile-manual-refresh"
+                onClick={() => onManualRefresh()}
+                disabled={isManualRefreshing}
+                className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-sky-400 hover:text-white transition flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-60"
+                title="Refresh Products & Sales from Cloud"
+                aria-label="Manual Refresh from Cloud"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+              </button>
+            )}
 
             {onOpenCloudSync && isShopOwner && (
               <button

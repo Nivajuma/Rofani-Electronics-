@@ -166,6 +166,7 @@ import { CameraStartupPrompt } from './components/Common/CameraStartupPrompt';
 import { AppMenuView } from './components/Common/AppMenuView';
 import { AboutUsView } from './components/Common/AboutUsView';
 import { AppUpdateBanner } from './components/Common/AppUpdateBanner';
+import { PWAInstallButton } from './components/Common/PWAInstallButton';
 import { useAppUpdate } from './utils/useAppUpdate';
 import { LiveClientDemoOverlay } from './components/Demo/LiveClientDemoOverlay';
 import { ShopQrShareModal } from './components/Common/ShopQrShareModal';
@@ -258,7 +259,7 @@ import {
   saveRestockRecordToCloud,
   saveStoreSecurityToCloud,
   saveStoreMasterPinToCloud,
-  subscribeToStoreMasterPin,
+  fetchStoreMasterPinOnce,
   StoreSecurityConfig,
   saveUserToCloud,
   deleteUserFromCloud,
@@ -348,8 +349,11 @@ import {
   registerPinStaffSessionInCloud,
   revokePinStaffSessionInCloud,
   cacheTenantArrayLocally,
-  subscribeToRealtimeSales,
-  subscribeToRealtimeProductUpdates,
+  tearDownAllCloudListeners,
+  isProductsCacheFreshAsync,
+  isStoreChannelCacheFresh,
+  hydrateSyncMetaFromIDB,
+  TWO_HOURS_CACHE_TTL_MS,
 } from './lib/cloudSync';
 import {
   PendingStaffInvite,
@@ -438,8 +442,8 @@ import {
   OWNER_PRIMARY_STORE_ID,
   completeGoogleRedirectSignIn,
   signOutFromCloud,
-  testFirestoreConnection,
-  refreshFirestoreConnection,
+  pauseFirestoreNetwork,
+  resumeFirestoreNetwork,
   isFirestoreConnectionRecentlyVerified,
   isQuotaExceededError,
   getIsQuotaExceeded,
@@ -503,9 +507,7 @@ import {
   getPendingSyncQueue,
   getPendingSyncCount,
   removePendingSyncItem,
-  getAggressiveAutoSync,
   addSyncHistoryEntry,
-  canAttemptAutoSync,
   recordAutoSyncFailure,
   resetSyncBackoffState,
   SyncRetryResult,
@@ -2611,79 +2613,111 @@ export default function App() {
       setIsCheckingStoreProfile(false);
     }
 
+    const isProfileCacheFresh =
+      hasFetchedThisSession(nextCloudStoreId, 'store_profile') ||
+      isStoreChannelCacheFresh('store_profile', nextCloudStoreId, TWO_HOURS_CACHE_TTL_MS);
+
     if (isOwnerFirebaseUser && firebaseUser) {
-      if (!hasMatchingCachedProfile || !hasFetchedThisSession(nextCloudStoreId, 'store_profile')) {
-        ensureOwnerPrimaryStoreProfile(firebaseUser)
-          .then((prof) => {
-            applyStoreProfileToWorkspace(prof);
-            markFetchedThisSession(nextCloudStoreId, 'store_profile');
-            markLocalCachePresent(nextCloudStoreId, 'store_profile');
-            if (!cancelled) setIsCheckingStoreProfile(false);
-            runReferralReconciliation(nextCloudStoreId);
-            // Automatic One-Time Data Bridge: checks stores/{userId} first and copies root/legacy data if empty
-            migrateLegacyRootCollectionsToOwnerStoreIfNeeded(firebaseUser.uid)
-              .then((migrated) => {
-                if (!migrated || cancelled) return;
-                Promise.all([
-                  fetchProductsFromCloud(firebaseUser.uid).catch(() => []),
-                  fetchTransactionsFromCloud(firebaseUser.uid).catch(() => []),
-                ]).then(([migratedProducts, migratedSales]) => {
-                  if (cancelled) return;
-                  if (migratedProducts.length > 0) {
-                    const { merged } = mergeRecordsWithConflictDetection<Product>({
-                      recordType: 'product',
-                      localRecords: productsRef.current,
-                      incomingRecords: migratedProducts,
-                      deletedIds: getDeletedProductIds(),
-                      pendingMap: getPendingProductMap(),
-                      resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-                      sourceLabel: 'Legacy Root Data Bridge',
+      if (!hasMatchingCachedProfile || !isProfileCacheFresh) {
+        hydrateSyncMetaFromIDB(nextCloudStoreId)
+          .then(() => {
+            if (cancelled) return;
+            if (
+              hasMatchingCachedProfile &&
+              isStoreChannelCacheFresh('store_profile', nextCloudStoreId, TWO_HOURS_CACHE_TTL_MS)
+            ) {
+              setIsCheckingStoreProfile(false);
+              return;
+            }
+            return ensureOwnerPrimaryStoreProfile(firebaseUser)
+              .then((prof) => {
+                applyStoreProfileToWorkspace(prof);
+                markFetchedThisSession(nextCloudStoreId, 'store_profile');
+                markLocalCachePresent(nextCloudStoreId, 'store_profile');
+                if (!cancelled) setIsCheckingStoreProfile(false);
+                runReferralReconciliation(nextCloudStoreId);
+                // Automatic One-Time Data Bridge: checks stores/{userId} first and copies root/legacy data if empty
+                migrateLegacyRootCollectionsToOwnerStoreIfNeeded(firebaseUser.uid)
+                  .then((migrated) => {
+                    if (!migrated || cancelled) return;
+                    Promise.all([
+                      fetchProductsFromCloud(firebaseUser.uid).catch(() => []),
+                      fetchTransactionsFromCloud(firebaseUser.uid).catch(() => []),
+                    ]).then(([migratedProducts, migratedSales]) => {
+                      if (cancelled) return;
+                      if (migratedProducts.length > 0) {
+                        const { merged } = mergeRecordsWithConflictDetection<Product>({
+                          recordType: 'product',
+                          localRecords: productsRef.current,
+                          incomingRecords: migratedProducts,
+                          deletedIds: getDeletedProductIds(),
+                          pendingMap: getPendingProductMap(),
+                          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                          sourceLabel: 'Legacy Root Data Bridge',
+                        });
+                        productsRef.current = merged;
+                        setProducts(merged);
+                        safeSetJSON('retail_pos_products', merged);
+                      }
+                      if (migratedSales.length > 0) {
+                        const { merged: mergedSales } = mergeRecordsWithConflictDetection<Transaction>({
+                          recordType: 'transaction',
+                          localRecords: transactionsRef.current,
+                          incomingRecords: migratedSales,
+                          pendingMap: getPendingRecordMap<Transaction>('sale'),
+                          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                          sourceLabel: 'Legacy Root Sales Bridge',
+                        });
+                        mergedSales.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+                        transactionsRef.current = mergedSales;
+                        setTransactions(mergedSales);
+                        safeSetJSON('retail_pos_transactions', mergedSales);
+                      }
                     });
-                    productsRef.current = merged;
-                    setProducts(merged);
-                    safeSetJSON('retail_pos_products', merged);
-                  }
-                  if (migratedSales.length > 0) {
-                    const { merged: mergedSales } = mergeRecordsWithConflictDetection<Transaction>({
-                      recordType: 'transaction',
-                      localRecords: transactionsRef.current,
-                      incomingRecords: migratedSales,
-                      pendingMap: getPendingRecordMap<Transaction>('sale'),
-                      resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-                      sourceLabel: 'Legacy Root Sales Bridge',
-                    });
-                    mergedSales.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-                    transactionsRef.current = mergedSales;
-                    setTransactions(mergedSales);
-                    safeSetJSON('retail_pos_transactions', mergedSales);
-                  }
-                });
+                  })
+                  .catch(() => false);
               })
-              .catch(() => false);
+              .catch(() => {
+                if (!cancelled) setIsCheckingStoreProfile(false);
+              });
           })
           .catch(() => {
             if (!cancelled) setIsCheckingStoreProfile(false);
           });
       }
-    } else if (!hasMatchingCachedProfile || !hasFetchedThisSession(nextCloudStoreId, 'store_profile')) {
-      // Non-blocking startup Firestore profile sync so saved store details always hydrate cleanly on reload/app update
-      fetchStoreProfile(nextCloudStoreId)
-        .then((prof) => {
+    } else if (!hasMatchingCachedProfile || !isProfileCacheFresh) {
+      hydrateSyncMetaFromIDB(nextCloudStoreId)
+        .then(() => {
           if (cancelled) return;
-          if (!prof && !hasMatchingCachedProfile && firebaseUser?.uid) {
-            setMappedStoreIdForUid(firebaseUser.uid, null);
+          if (
+            hasMatchingCachedProfile &&
+            isStoreChannelCacheFresh('store_profile', nextCloudStoreId, TWO_HOURS_CACHE_TTL_MS)
+          ) {
+            setIsCheckingStoreProfile(false);
+            return;
           }
-          if (prof && !prof.referralCode) {
-            ensureReferralCodeForStore(prof)
-              .then((ensured) => applyStoreProfileToWorkspace(ensured))
-              .catch(() => applyStoreProfileToWorkspace(prof));
-          } else if (prof || !hasMatchingCachedProfile) {
-            applyStoreProfileToWorkspace(prof);
-          }
-          setIsCheckingStoreProfile(false);
-          if (prof) {
-            runReferralReconciliation(nextCloudStoreId);
-          }
+          // Non-blocking startup Firestore profile sync so saved store details always hydrate cleanly on reload/app update
+          return fetchStoreProfile(nextCloudStoreId)
+            .then((prof) => {
+              if (cancelled) return;
+              if (!prof && !hasMatchingCachedProfile && firebaseUser?.uid) {
+                setMappedStoreIdForUid(firebaseUser.uid, null);
+              }
+              if (prof && !prof.referralCode) {
+                ensureReferralCodeForStore(prof)
+                  .then((ensured) => applyStoreProfileToWorkspace(ensured))
+                  .catch(() => applyStoreProfileToWorkspace(prof));
+              } else if (prof || !hasMatchingCachedProfile) {
+                applyStoreProfileToWorkspace(prof);
+              }
+              setIsCheckingStoreProfile(false);
+              if (prof) {
+                runReferralReconciliation(nextCloudStoreId);
+              }
+            })
+            .catch(() => {
+              if (!cancelled) setIsCheckingStoreProfile(false);
+            });
         })
         .catch(() => {
           if (!cancelled) setIsCheckingStoreProfile(false);
@@ -2726,7 +2760,8 @@ export default function App() {
       isCloudAuthReady &&
       !isCloudQuotaExceeded &&
       (storeProfile?.isMultiBranch || cached.length > 1) &&
-      !hasFetchedThisSession(primaryId, 'business_group_branches')
+      !hasFetchedThisSession(primaryId, 'business_group_branches') &&
+      !isStoreChannelCacheFresh('group_branches', primaryId, TWO_HOURS_CACHE_TTL_MS)
     ) {
       fetchBusinessGroupBranches(firebaseUser?.uid || primaryId, primaryId, storeProfile)
         .then((branches) => {
@@ -2971,6 +3006,10 @@ export default function App() {
           effectiveCloudStoreId || (activeScope === OWNER_PRIMARY_STORE_ID && firebaseUser?.uid ? firebaseUser.uid : activeScope)
         ).catch(() => null),
       ]);
+
+      await hydrateSyncMetaFromIDB(
+        effectiveCloudStoreId || (activeScope === OWNER_PRIMARY_STORE_ID && firebaseUser?.uid ? firebaseUser.uid : activeScope)
+      ).catch(() => ({}));
 
       if (getActiveTenantStoreId() !== activeScope) return;
 
@@ -4888,10 +4927,8 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [products, transactions, customers, suppliers, expenses, allUsers, saveSnapshotToStorage]);
 
-  // Automatic Background Backup & Event-Driven Snapshots (reads refs so listeners never tear down on every sale/edit)
+  // Automatic Background Snapshot Backup (saves local state ONLY when hidden; never syncs cloud queue on wake)
   useEffect(() => {
-    let lastWakeSyncAt = 0;
-
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         try {
@@ -4908,25 +4945,6 @@ export default function App() {
           }
         } catch {}
         saveSnapshotToStorage();
-      } else if (document.visibilityState === 'visible') {
-        const now = Date.now();
-        if (now - lastWakeSyncAt < 30000) return;
-        lastWakeSyncAt = now;
-        if (
-          getIsQuotaExceeded() ||
-          !getIsOnline() ||
-          getPendingSyncCount() === 0 ||
-          !canAttemptAutoSync().allowed
-        ) {
-          return;
-        }
-        refreshFirestoreConnection()
-          .then((ok) => {
-            if (ok && getIsOnline() && !getIsQuotaExceeded() && isCloudSessionAuthenticated(auth.currentUser) && getPendingSyncCount() > 0) {
-              syncPendingQueueToCloudRef.current().catch(() => {});
-            }
-          })
-          .catch(() => {});
       }
     };
 
@@ -4941,195 +4959,35 @@ export default function App() {
     };
   }, [saveSnapshotToStorage]);
 
-  // Session-gated & local-cache-first transactions hydration (0 reads when local cache exists)
+  // Local delta cursor initialization without firing eager Firestore startup queries (all reads run only when user opens a page with 2-hour IndexedDB cache)
   useEffect(() => {
     const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
+    if (!activeUid || !isIdbProductsHydrated) return;
 
-    const hasLocalSales =
-      transactionsRef.current.length > 0 || hasLocalCacheMarker(activeUid, 'transactions');
-    if (hasLocalSales) {
-      markLocalCachePresent(activeUid, 'transactions');
-      if (!getDeltaCursor(activeUid, 'transactions') && transactionsRef.current.length > 0) {
-        const maxIso = computeMaxUpdatedAtIso(transactionsRef.current);
-        if (maxIso) recordDeltaCursor(activeUid, 'transactions', maxIso);
-      }
-      return;
-    }
-
-    if (hasFetchedThisSession(activeUid, 'transactions') || !canAttemptCloudRead()) {
-      return;
-    }
-
-    let cancelled = false;
-    fetchTransactionsFromCloud(activeUid)
-      .then((sales) => {
-        markFetchedThisSession(activeUid, 'transactions');
-        markLocalCachePresent(activeUid, 'transactions');
-        if (cancelled || !sales || sales.length === 0) return;
-        const currentLocal =
-          transactionsRef.current.length > 0
-            ? transactionsRef.current
-            : safeGetJSON<Transaction[]>('retail_pos_transactions', []);
-        const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
-          recordType: 'transaction',
-          localRecords: currentLocal,
-          incomingRecords: sales,
-          pendingMap: getPendingRecordMap<Transaction>('sale'),
-          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-          sourceLabel: 'Cloud Firestore Initial Sales Sync',
-        });
-        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        if (haveTransactionListsChanged(transactionsRef.current, merged)) {
-          transactionsRef.current = merged;
-          setTransactions(merged);
-        }
-        if (conflicts.length > 0) {
-          enqueueSyncConflicts(conflicts, true);
-        }
-      })
-      .catch((err) => {
-        if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
-          setIsCloudQuotaExceeded(true);
-          setCloudSyncStatus('quota_exceeded');
-        } else if (!isNonRetryableCloudError(err)) {
-          console.warn('Initial transactions fetch notice:', err);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated]);
-
-  // Real-time sales sync is attached ONCE inside the top-level consolidated store listener effect below.
-
-  // Session-gated & local/IDB-cache-first products hydration (0 reads on startup/navigation when 621+ items are cached)
-  useEffect(() => {
-    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
-
-    const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
-    const hasLocalProducts =
-      productsRef.current.length > 0 || hasLocalCacheMarker(activeUid, 'products') || isBlankMode;
-    if (hasLocalProducts) {
+    if (productsRef.current.length > 0) {
       markLocalCachePresent(activeUid, 'products');
-      if (!getDeltaCursor(activeUid, 'products') && productsRef.current.length > 0) {
+      if (!getDeltaCursor(activeUid, 'products')) {
         const maxIso = computeMaxUpdatedAtIso(productsRef.current);
         if (maxIso) recordDeltaCursor(activeUid, 'products', maxIso);
       }
       setCloudSyncStatus('synced');
       setLastSyncedTime((prev) => prev || new Date().toLocaleTimeString());
-      return;
     }
-
-    if (hasFetchedThisSession(activeUid, 'products') || !canAttemptCloudRead()) {
-      return;
+    if (transactionsRef.current.length > 0) {
+      markLocalCachePresent(activeUid, 'transactions');
+      if (!getDeltaCursor(activeUid, 'transactions')) {
+        const maxIso = computeMaxUpdatedAtIso(transactionsRef.current);
+        if (maxIso) recordDeltaCursor(activeUid, 'transactions', maxIso);
+      }
     }
-
-    let cancelled = false;
-    fetchProductsFromCloud(activeUid)
-      .then((cloudItems) => {
-        markFetchedThisSession(activeUid, 'products');
-        markLocalCachePresent(activeUid, 'products');
-        if (cancelled) return;
-        if (cloudItems && cloudItems.length > 0) {
-          const deletedIds = getDeletedProductIds();
-          const pendingMap = getPendingProductMap();
-          const { merged, conflicts } = mergeRecordsWithConflictDetection<Product>({
-            recordType: 'product',
-            localRecords: productsRef.current,
-            incomingRecords: cloudItems,
-            deletedIds,
-            pendingMap,
-            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-            sourceLabel: 'Cloud Firestore Initial Catalog Sync',
-          });
-          if (haveProductListsChanged(productsRef.current, merged)) {
-            productsRef.current = merged;
-            setProducts(merged);
-            try {
-              saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
-            } catch {}
-          }
-          if (conflicts.length > 0) {
-            enqueueSyncConflicts(conflicts, true);
-          }
-        }
-        setCloudSyncStatus('synced');
-        setLastSyncedTime(new Date().toLocaleTimeString());
-      })
-      .catch((err) => {
-        if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
-          setIsCloudQuotaExceeded(true);
-          setCloudSyncStatus('quota_exceeded');
-        } else if (!isNonRetryableCloudError(err)) {
-          console.warn('Initial products fetch notice:', err);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated]);
-
-  // Real-time product delta sync is attached ONCE inside the top-level consolidated store listener effect below.
-
-  // Session-gated & local-cache-first expenses hydration (0 reads when cached locally)
-  useEffect(() => {
-    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
-
-    const hasLocalExpenses =
-      expensesRef.current.length > 0 || hasLocalCacheMarker(activeUid, 'expenses');
-    if (hasLocalExpenses) {
+    if (expensesRef.current.length > 0) {
       markLocalCachePresent(activeUid, 'expenses');
-      if (!getDeltaCursor(activeUid, 'expenses') && expensesRef.current.length > 0) {
+      if (!getDeltaCursor(activeUid, 'expenses')) {
         const maxIso = computeMaxUpdatedAtIso(expensesRef.current);
         if (maxIso) recordDeltaCursor(activeUid, 'expenses', maxIso);
       }
-      return;
     }
-
-    if (hasFetchedThisSession(activeUid, 'expenses') || !canAttemptCloudRead()) {
-      return;
-    }
-
-    let cancelled = false;
-    fetchExpensesFromCloud(activeUid)
-      .then((cloudExpenses) => {
-        markFetchedThisSession(activeUid, 'expenses');
-        markLocalCachePresent(activeUid, 'expenses');
-        if (cancelled || !cloudExpenses || cloudExpenses.length === 0) return;
-        const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
-          recordType: 'expense',
-          localRecords: expensesRef.current,
-          incomingRecords: cloudExpenses,
-          pendingMap: getPendingRecordMap<Expense>('expense'),
-          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-          sourceLabel: 'Cloud Firestore Initial Expenses Sync',
-        });
-        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        expensesRef.current = merged;
-        setExpenses(merged);
-        if (conflicts.length > 0) {
-          enqueueSyncConflicts(conflicts, true);
-        }
-      })
-      .catch((err) => {
-        if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
-          setIsCloudQuotaExceeded(true);
-          setCloudSyncStatus('quota_exceeded');
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated]);
+  }, [firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated, isOwnerAccount]);
 
   // Unified settings bundle sync moved below activeLanguage/activeCurrency declarations to prevent stale reads and eliminate 7 permanent onSnapshot streams.
 
@@ -5596,15 +5454,54 @@ export default function App() {
     activeMasterPinSyncStoreId,
   ]);
 
-  // Attach top-level store listeners ONCE per active storeId (store masterPin/workers + delta sales + delta products)
-  // so auth/session micro-updates or component re-renders never tear down and re-read collections.
+  // Pause all Firestore connections immediately when tab is hidden or phone is locked (visibilitychange / pagehide)
+  useEffect(() => {
+    const handleVisibilityOrHide = () => {
+      if (document.visibilityState === 'hidden') {
+        tearDownAllCloudListeners();
+        void pauseFirestoreNetwork();
+      } else if (document.visibilityState === 'visible') {
+        if (isNetworkOnlineForListeners && !getIsQuotaExceeded()) {
+          void resumeFirestoreNetwork();
+        }
+      }
+    };
+
+    const handlePageHide = () => {
+      tearDownAllCloudListeners();
+      void pauseFirestoreNetwork();
+    };
+
+    // Apply initial visibility state on boot
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      tearDownAllCloudListeners();
+      void pauseFirestoreNetwork();
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [isNetworkOnlineForListeners]);
+
+  // One-time get() on page open (activeTab) with strict 2-hour IndexedDB/local cache (zero onSnapshot listeners)
   useEffect(() => {
     const storeId = topLevelCloudListenerStoreId;
-    if (!storeId || !isNetworkOnlineForListeners || getIsQuotaExceeded()) {
+    if (!storeId || !isNetworkOnlineForListeners || getIsQuotaExceeded() || !isIdbProductsHydrated) {
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+    if (!canAttemptCloudRead()) {
       return;
     }
 
-    const handleListenerError = (err: any) => {
+    let cancelled = false;
+
+    const handleQuotaOrWarn = (err: any) => {
       if (isQuotaExceededError(err)) {
         markQuotaExceeded();
         recordAutoSyncFailure('quota', 'Cloud Firestore daily free quota limit reached.');
@@ -5613,141 +5510,349 @@ export default function App() {
       }
     };
 
-    const stopMasterPinListener = subscribeToStoreMasterPin(
-      storeId,
-      (incomingMasterPin, updatedAt) => {
-        const cleanIncoming = (incomingMasterPin || '').trim();
-        if (!cleanIncoming) return;
-        const prevClean = (securitySettingsRef.current.masterPin || '').trim();
-        setMasterPin(cleanIncoming);
-        safeSetJSON('retail_pos_master_pin', cleanIncoming);
-        safeSetJSON('rofani_app_pin', cleanIncoming);
-
-        if (prevClean !== cleanIncoming) {
-          setAllUsers((prevUsers) => {
-            let changed = false;
-            const nextUsers = prevUsers.map((u) => {
-              const uPin = (u.pin || '').trim();
-              if (
-                (isProtectedOwnerAccount(u) || u.id === 'usr-owner' || u.id === 'usr-1') &&
-                (uPin === '1234' || (prevClean && uPin === prevClean)) &&
-                uPin !== cleanIncoming
-              ) {
-                changed = true;
-                return {
-                  ...u,
-                  pin: cleanIncoming,
-                  updatedAt: updatedAt || new Date().toISOString(),
-                };
-              }
-              return u;
-            });
-            return changed ? nextUsers : prevUsers;
-          });
-        }
-
-        setStoreProfile((prev) => {
-          if (!prev || prev.id !== storeId || prev.masterPin === cleanIncoming) {
-            return prev;
-          }
-          const updated: StoreSubscriptionProfile = {
-            ...prev,
-            masterPin: cleanIncoming,
-            ...(updatedAt ? { masterPinUpdatedAt: updatedAt } : {}),
-          };
-          safeSetJSON('rofani_pos_store_profile', updated);
-          return updated;
-        });
-      },
-      handleListenerError,
-      (incomingWorkers) => {
-        if (!Array.isArray(incomingWorkers) || incomingWorkers.length === 0) return;
-        const { merged } = mergeRecordsWithConflictDetection<User>({
-          recordType: 'user',
-          localRecords: allUsersRef.current,
-          incomingRecords: incomingWorkers,
-          pendingMap: getPendingRecordMap<User>('user'),
-          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-          sourceLabel: 'Live Store Workers Sync',
-        });
-        if (haveUserListsChanged(allUsersRef.current, merged)) {
-          allUsersRef.current = merged;
-          setAllUsers(merged);
-          cacheTenantArrayLocally('retail_pos_users', storeId, merged, 'users');
-        }
-        reconcileActiveWorkerWithRosterRef.current(merged);
+    const runPageOpenLoad = async () => {
+      await hydrateSyncMetaFromIDB(storeId);
+      if (cancelled || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+        return;
       }
-    );
 
-    const stopSalesListener = subscribeToRealtimeSales(
-      storeId,
-      (liveSales) => {
-        if (!liveSales || liveSales.length === 0) return;
-        const currentLocal =
-          transactionsRef.current.length > 0
-            ? transactionsRef.current
-            : safeGetJSON<Transaction[]>('retail_pos_transactions', []);
-        const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
-          recordType: 'transaction',
-          localRecords: currentLocal,
-          incomingRecords: liveSales,
-          pendingMap: getPendingRecordMap<Transaction>('sale'),
-          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-          sourceLabel: 'Real-Time Sales Sync',
-        });
-        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        if (haveTransactionListsChanged(transactionsRef.current, merged)) {
-          transactionsRef.current = merged;
-          setTransactions(merged);
-          safeSetJSON('retail_pos_transactions', merged);
-          safeSetJSON('pos_store_sales', merged);
+      if (activeTab === 'pos' || activeTab === 'inventory' || activeTab === 'stocktake') {
+        const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
+        const freshProducts = await isProductsCacheFreshAsync(storeId, TWO_HOURS_CACHE_TTL_MS);
+        if (!isBlankMode && !freshProducts && !cancelled) {
+          fetchProductsFromCloud(storeId)
+            .then((cloudProducts) => {
+              if (cancelled || !cloudProducts || cloudProducts.length === 0) return;
+              const deletedIds = getDeletedProductIds();
+              const pendingMap = getPendingProductMap();
+              const { merged, conflicts } = mergeRecordsWithConflictDetection<Product>({
+                recordType: 'product',
+                localRecords: productsRef.current,
+                incomingRecords: cloudProducts,
+                deletedIds,
+                pendingMap,
+                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                sourceLabel: 'Page-Open Cached Catalog Sync',
+              });
+              if (haveProductListsChanged(productsRef.current, merged)) {
+                productsRef.current = merged;
+                setProducts(merged);
+                try {
+                  saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
+                } catch {}
+              }
+              if (conflicts.length > 0) {
+                enqueueSyncConflicts(conflicts, true);
+              }
+              setLastSyncedTime(new Date().toLocaleTimeString());
+            })
+            .catch(handleQuotaOrWarn);
         }
-        markLocalCachePresent(storeId, 'transactions');
-        setLastSyncedTime(new Date().toLocaleTimeString());
-        if (conflicts.length > 0) {
-          enqueueSyncConflicts(conflicts, true);
-        }
-      },
-      handleListenerError,
-      { sinceIso: computeMaxUpdatedAtIso(transactionsRef.current) || undefined }
-    );
 
-    const stopProductsListener = subscribeToRealtimeProductUpdates(
-      storeId,
-      (updatedCloudProducts) => {
-        if (!updatedCloudProducts || updatedCloudProducts.length === 0) return;
-        const deletedIds = getDeletedProductIds();
-        const pendingMap = getPendingProductMap();
-        const { merged, conflicts } = mergeRecordsWithConflictDetection<Product>({
-          recordType: 'product',
-          localRecords: productsRef.current,
-          incomingRecords: updatedCloudProducts,
-          deletedIds,
-          pendingMap,
-          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-          sourceLabel: 'Real-Time Stock Sync',
-        });
-        if (haveProductListsChanged(productsRef.current, merged)) {
-          productsRef.current = merged;
-          setProducts(merged);
-          try {
-            saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
-          } catch {}
+        if (
+          (activeTab === 'inventory' || activeTab === 'stocktake') &&
+          !hasLocalCacheMarker(storeId, 'inventory_ledgers') &&
+          !hasFetchedThisSession(storeId, 'inventory_ledgers') &&
+          !isStoreChannelCacheFresh('offers', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
+          fetchInventoryLedgersFromCloud(storeId)
+            .then(({ offers: cloudOffers, stockAudits: cloudAudits, badStockRecords: cloudBadStock }) => {
+              if (cancelled) return;
+              if (cloudOffers && cloudOffers.length > 0) {
+                setOffers((prev) => mergeByTimestampList(prev, cloudOffers, 'updatedAt'));
+              }
+              if (cloudAudits && cloudAudits.length > 0) {
+                setStockAudits((prev) => mergeByTimestampList(prev, cloudAudits, 'auditDate'));
+              }
+              if (cloudBadStock && cloudBadStock.length > 0) {
+                setBadStockRecords((prev) => mergeByTimestampList(prev, cloudBadStock, 'date'));
+              }
+            })
+            .catch(handleQuotaOrWarn);
         }
-        if (conflicts.length > 0) {
-          enqueueSyncConflicts(conflicts, true);
+      } else if (activeTab === 'purchasing') {
+        if (
+          !hasLocalCacheMarker(storeId, 'purchase_ledgers') &&
+          !hasFetchedThisSession(storeId, 'purchase_ledgers') &&
+          !isStoreChannelCacheFresh('purchase_orders', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
+          fetchPurchaseLedgersFromCloud(storeId)
+            .then(({ purchaseOrders: cloudOrders, purchaseReturns: cloudReturns }) => {
+              if (cancelled) return;
+              if (cloudOrders && cloudOrders.length > 0) {
+                setPurchaseOrders((prev) => mergeByTimestampList(prev, cloudOrders, 'updatedAt'));
+              }
+              if (cloudReturns && cloudReturns.length > 0) {
+                setPurchaseReturns((prev) => mergeByTimestampList(prev, cloudReturns, 'updatedAt'));
+              }
+            })
+            .catch(handleQuotaOrWarn);
         }
-      },
-      handleListenerError,
-      { sinceIso: computeMaxUpdatedAtIso(productsRef.current) || undefined }
-    );
+        if (!isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS) && !hasLocalCacheMarker(storeId, 'suppliers')) {
+          fetchSuppliersFromCloud(storeId)
+            .then((cloudSuppliers) => {
+              if (cancelled || !cloudSuppliers || cloudSuppliers.length === 0) return;
+              const { merged } = mergeRecordsWithConflictDetection<Supplier>({
+                recordType: 'supplier',
+                localRecords: suppliersRef.current,
+                incomingRecords: cloudSuppliers,
+                pendingMap: getPendingRecordMap<Supplier>('supplier'),
+                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                sourceLabel: 'Page-Open Suppliers Sync',
+              });
+              suppliersRef.current = merged;
+              setSuppliers(merged);
+              safeSetJSON('retail_pos_suppliers', merged);
+            })
+            .catch(handleQuotaOrWarn);
+        }
+      } else if (activeTab === 'reports' || activeTab === 'cashmanagement') {
+        if (!isStoreChannelCacheFresh('transactions', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+          fetchTransactionsFromCloud(storeId)
+            .then((cloudSales) => {
+              if (cancelled || !cloudSales || cloudSales.length === 0) return;
+              const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+                recordType: 'transaction',
+                localRecords: transactionsRef.current,
+                incomingRecords: cloudSales,
+                pendingMap: getPendingRecordMap<Transaction>('sale'),
+                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                sourceLabel: 'Page-Open Sales Sync',
+              });
+              merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+              if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+                transactionsRef.current = merged;
+                setTransactions(merged);
+                safeSetJSON('retail_pos_transactions', merged);
+                safeSetJSON('pos_store_sales', merged);
+              }
+              if (conflicts.length > 0) {
+                enqueueSyncConflicts(conflicts, true);
+              }
+              setLastSyncedTime(new Date().toLocaleTimeString());
+            })
+            .catch(handleQuotaOrWarn);
+        }
+        if (!isStoreChannelCacheFresh('expenses', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+          fetchExpensesFromCloud(storeId)
+            .then((cloudExpenses) => {
+              if (cancelled || !cloudExpenses || cloudExpenses.length === 0) return;
+              const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
+                recordType: 'expense',
+                localRecords: expensesRef.current,
+                incomingRecords: cloudExpenses,
+                pendingMap: getPendingRecordMap<Expense>('expense'),
+                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                sourceLabel: 'Page-Open Expenses Sync',
+              });
+              merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+              expensesRef.current = merged;
+              setExpenses(merged);
+              if (conflicts.length > 0) {
+                enqueueSyncConflicts(conflicts, true);
+              }
+            })
+            .catch(handleQuotaOrWarn);
+        }
+      } else if (activeTab === 'cashinhand') {
+        if (
+          !hasLocalCacheMarker(storeId, 'cash_transactions') &&
+          !hasFetchedThisSession(storeId, 'cash_transactions') &&
+          !isStoreChannelCacheFresh('cash_transactions', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
+          fetchCashTransactionsFromCloud(storeId)
+            .then((cloudCash) => {
+              if (cancelled) return;
+              if (cloudCash && cloudCash.length > 0) {
+                setCashTransactions((prev) => mergeByTimestampList(prev, cloudCash, 'date'));
+              }
+            })
+            .catch(handleQuotaOrWarn);
+        }
+      } else if (activeTab === 'bankaccounts') {
+        if (
+          !hasLocalCacheMarker(storeId, 'bankAccounts') &&
+          !hasFetchedThisSession(storeId, 'bankAccounts') &&
+          !isStoreChannelCacheFresh('bankAccounts', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
+          fetchBankAccountsFromCloud(storeId)
+            .then((cloudBanks) => {
+              if (cancelled) return;
+              if (cloudBanks && cloudBanks.length > 0) {
+                setBankAccounts((prev) => mergeByTimestampList(prev, cloudBanks, 'updatedAt'));
+              }
+            })
+            .catch(handleQuotaOrWarn);
+        }
+      } else if (activeTab === 'expenses') {
+        if (!isStoreChannelCacheFresh('expenses', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+          fetchExpensesFromCloud(storeId)
+            .then((cloudExpenses) => {
+              if (cancelled || !cloudExpenses || cloudExpenses.length === 0) return;
+              const { merged } = mergeRecordsWithConflictDetection<Expense>({
+                recordType: 'expense',
+                localRecords: expensesRef.current,
+                incomingRecords: cloudExpenses,
+                pendingMap: getPendingRecordMap<Expense>('expense'),
+                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                sourceLabel: 'Page-Open Expenses Sync',
+              });
+              merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+              expensesRef.current = merged;
+              setExpenses(merged);
+            })
+            .catch(handleQuotaOrWarn);
+        }
+      } else if (activeTab === 'contacts') {
+        if (!isStoreChannelCacheFresh('customers', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+          fetchCustomersFromCloud(storeId)
+            .then((cloudCustomers) => {
+              if (cancelled || !cloudCustomers || cloudCustomers.length === 0) return;
+              const { merged } = mergeRecordsWithConflictDetection<Customer>({
+                recordType: 'customer',
+                localRecords: customersRef.current,
+                incomingRecords: cloudCustomers,
+                pendingMap: getPendingRecordMap<Customer>('customer'),
+                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                sourceLabel: 'Page-Open Customers Sync',
+              });
+              customersRef.current = merged;
+              setCustomers(merged);
+              safeSetJSON('retail_pos_customers', merged);
+            })
+            .catch(handleQuotaOrWarn);
+        }
+        if (!isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+          fetchSuppliersFromCloud(storeId)
+            .then((cloudSuppliers) => {
+              if (cancelled || !cloudSuppliers || cloudSuppliers.length === 0) return;
+              const { merged } = mergeRecordsWithConflictDetection<Supplier>({
+                recordType: 'supplier',
+                localRecords: suppliersRef.current,
+                incomingRecords: cloudSuppliers,
+                pendingMap: getPendingRecordMap<Supplier>('supplier'),
+                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                sourceLabel: 'Page-Open Suppliers Sync',
+              });
+              suppliersRef.current = merged;
+              setSuppliers(merged);
+              safeSetJSON('retail_pos_suppliers', merged);
+            })
+            .catch(handleQuotaOrWarn);
+        }
+        if (
+          !hasLocalCacheMarker(storeId, 'secondary_customer_ledgers') &&
+          !hasFetchedThisSession(storeId, 'secondary_customer_ledgers')
+        ) {
+          fetchSecondaryCustomerLedgersFromCloud(storeId)
+            .then(({ deposits, complaints, returns }) => {
+              if (cancelled) return;
+              if (deposits && deposits.length > 0) {
+                setCustomerDeposits((prev) => mergeByTimestampList(prev, deposits, 'date'));
+              }
+              if (complaints && complaints.length > 0) {
+                setCustomerComplaints((prev) => mergeByTimestampList(prev, complaints, 'createdAt'));
+              }
+              if (returns && returns.length > 0) {
+                setCustomerReturns((prev) => mergeByTimestampList(prev, returns, 'date'));
+              }
+            })
+            .catch(handleQuotaOrWarn);
+        }
+      } else if (activeTab === 'settings' || activeTab === 'attendance') {
+        if (!isStoreChannelCacheFresh('store_master_pin', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+          fetchStoreMasterPinOnce(storeId)
+            .then((res) => {
+              if (cancelled || !res) return;
+              const cleanIncoming = (res.masterPin || '').trim();
+              if (cleanIncoming) {
+                setMasterPin(cleanIncoming);
+                safeSetJSON('retail_pos_master_pin', cleanIncoming);
+                safeSetJSON('rofani_app_pin', cleanIncoming);
+              }
+              if (Array.isArray(res.workers) && res.workers.length > 0) {
+                const { merged } = mergeRecordsWithConflictDetection<User>({
+                  recordType: 'user',
+                  localRecords: allUsersRef.current,
+                  incomingRecords: res.workers,
+                  pendingMap: getPendingRecordMap<User>('user'),
+                  resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                  sourceLabel: 'Page-Open Store Workers Sync',
+                });
+                if (haveUserListsChanged(allUsersRef.current, merged)) {
+                  allUsersRef.current = merged;
+                  setAllUsers(merged);
+                  cacheTenantArrayLocally('retail_pos_users', storeId, merged, 'users');
+                }
+                reconcileActiveWorkerWithRosterRef.current(merged);
+              }
+            })
+            .catch(handleQuotaOrWarn);
+        }
+        if (
+          !hasLocalCacheMarker(storeId, 'users') &&
+          !hasFetchedThisSession(storeId, 'users') &&
+          !isStoreChannelCacheFresh('users', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
+          fetchUsersFromCloud(storeId)
+            .then((incomingRemoteUsers) => {
+              if (cancelled || !incomingRemoteUsers || incomingRemoteUsers.length === 0) return;
+              const { merged, conflicts } = mergeRecordsWithConflictDetection<User>({
+                recordType: 'user',
+                localRecords: allUsersRef.current,
+                incomingRecords: incomingRemoteUsers,
+                pendingMap: getPendingRecordMap<User>('user'),
+                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                sourceLabel: 'Page-Open Staff Sync',
+              });
+              if (haveUserListsChanged(allUsersRef.current, merged)) {
+                allUsersRef.current = merged;
+                setAllUsers(merged);
+              }
+              reconcileActiveWorkerWithRosterRef.current(merged);
+              if (conflicts.length > 0) {
+                enqueueSyncConflicts(conflicts, true);
+              }
+            })
+            .catch(handleQuotaOrWarn);
+        }
+        if (activeTab === 'settings') {
+          if (!hasLocalCacheMarker(storeId, 'recycleBin') && !hasFetchedThisSession(storeId, 'recycleBin')) {
+            fetchRecycleBinFromCloud(storeId)
+              .then((cloudBin) => {
+                if (cancelled || !cloudBin?.length) return;
+                const nowMs = Date.now();
+                const activeCloudBin = cloudBin.filter((e) => {
+                  const expMs = Date.parse(e.expiresAt || '');
+                  return !Number.isFinite(expMs) || expMs > nowMs;
+                });
+                if (activeCloudBin.length > 0) {
+                  setRecycleBin((prev) => mergeByTimestampList(prev, activeCloudBin, 'deletedAt'));
+                }
+              })
+              .catch(() => {});
+          }
+          if (
+            !hasLocalCacheMarker(storeId, 'closedFinancialYears') &&
+            !hasFetchedThisSession(storeId, 'closedFinancialYears')
+          ) {
+            fetchClosedFinancialYearsFromCloud(storeId)
+              .then((cloudYears) => {
+                if (cancelled || !cloudYears?.length) return;
+                setClosedFinancialYears((prev) => mergeByTimestampList(prev, cloudYears, 'closedAt'));
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    };
+
+    void runPageOpenLoad();
 
     return () => {
-      stopMasterPinListener();
-      stopSalesListener();
-      stopProductsListener();
+      cancelled = true;
     };
-  }, [topLevelCloudListenerStoreId, isNetworkOnlineForListeners]);
+  }, [activeTab, topLevelCloudListenerStoreId, isNetworkOnlineForListeners, isIdbProductsHydrated]);
 
   // One-shot startup/reload worker session permission refresh for active staff devices
   useEffect(() => {
@@ -5874,8 +5979,13 @@ export default function App() {
     };
 
     checkEveningSummary();
-    const timer = window.setInterval(checkEveningSummary, 60000);
-    return () => window.clearInterval(timer);
+    const handleEveningVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkEveningSummary();
+      }
+    };
+    document.addEventListener('visibilitychange', handleEveningVisibility);
+    return () => document.removeEventListener('visibilitychange', handleEveningVisibility);
   }, [
     shopControls.enable9PmDailySummary,
     isTerminalLocked,
@@ -5884,72 +5994,29 @@ export default function App() {
     allowOfflineOwnerMode,
   ]);
 
-  // Session-gated & local-cache-first loader for users & staff accounts (0 reads when cached locally)
+  // Local user cursor registration & helper (no automatic Firestore reads on boot; loaded on Settings/Attendance open)
   useEffect(() => {
     const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
+    if (!activeUid || !isIdbProductsHydrated) return;
 
-    const hasLocalUsers =
-      allUsersRef.current.length > 0 || hasLocalCacheMarker(activeUid, 'users');
-    if (hasLocalUsers) {
+    if (allUsersRef.current.length > 0) {
       markLocalCachePresent(activeUid, 'users');
-      if (!getDeltaCursor(activeUid, 'users') && allUsersRef.current.length > 0) {
+      if (!getDeltaCursor(activeUid, 'users')) {
         const maxIso = computeMaxUpdatedAtIso(allUsersRef.current);
         if (maxIso) recordDeltaCursor(activeUid, 'users', maxIso);
       }
       if (
         !isStaffInviteModeActive &&
         (isOwnerAccount || isShopOwner) &&
-        allUsersRef.current.length > 0 &&
+        allUsersRef.current.length > 1 &&
+        (activeTab === 'attendance' || activeTab === 'settings') &&
         !hasSyncedWorkerAccessRef.current.has(activeUid)
       ) {
         hasSyncedWorkerAccessRef.current.add(activeUid);
         void syncAllWorkersToCloudAccess(allUsersRef.current, activeUid);
       }
-      return;
     }
-
-    if (hasFetchedThisSession(activeUid, 'users') || !canAttemptCloudRead()) {
-      return;
-    }
-
-    let cancelled = false;
-    fetchUsersFromCloud(activeUid)
-      .then((incomingRemoteUsers) => {
-        markFetchedThisSession(activeUid, 'users');
-        markLocalCachePresent(activeUid, 'users');
-        if (cancelled || !incomingRemoteUsers || incomingRemoteUsers.length === 0) return;
-        const { merged, conflicts } = mergeRecordsWithConflictDetection<User>({
-          recordType: 'user',
-          localRecords: allUsersRef.current,
-          incomingRecords: incomingRemoteUsers,
-          pendingMap: getPendingRecordMap<User>('user'),
-          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-          sourceLabel: 'Cloud Firestore Initial Staff Sync',
-        });
-        if (haveUserListsChanged(allUsersRef.current, merged)) {
-          allUsersRef.current = merged;
-          setAllUsers(merged);
-        }
-        reconcileActiveWorkerWithRoster(merged);
-        if (conflicts.length > 0) {
-          enqueueSyncConflicts(conflicts, true);
-        }
-      })
-      .catch((err) => {
-        if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
-          setIsCloudQuotaExceeded(true);
-          setCloudSyncStatus('quota_exceeded');
-        } else if (!isNonRetryableCloudError(err)) {
-          console.warn('Initial users fetch notice:', err);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated]);
+  }, [firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated, isOwnerAccount, isShopOwner, isStaffInviteModeActive, activeTab]);
 
   const mergeByTimestampList = useCallback(<T extends { id: string; updatedAt?: string }>(
     localList: T[],
@@ -5977,234 +6044,21 @@ export default function App() {
     });
   }, []);
 
-  // Session-gated loader for Customer Deposits, Complaints & Goods Returns (0 reads once cached or fetched this session)
-  useEffect(() => {
-    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
-    if (
-      hasLocalCacheMarker(activeUid, 'secondary_customer_ledgers') ||
-      hasFetchedThisSession(activeUid, 'secondary_customer_ledgers')
-    ) {
-      return;
-    }
-    let cancelled = false;
-
-    fetchSecondaryCustomerLedgersFromCloud(activeUid)
-      .then(({ deposits, complaints, returns }) => {
-        if (cancelled) return;
-        if (deposits && deposits.length > 0) {
-          setCustomerDeposits((prev) => mergeByTimestampList(prev, deposits, 'date'));
-        }
-        if (complaints && complaints.length > 0) {
-          setCustomerComplaints((prev) => mergeByTimestampList(prev, complaints, 'createdAt'));
-        }
-        if (returns && returns.length > 0) {
-          setCustomerReturns((prev) => mergeByTimestampList(prev, returns, 'date'));
-        }
-      })
-      .catch((err) => {
-        if (!isQuotaExceededError(err)) {
-          console.warn('Secondary customer ledgers fetch notice:', err);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, mergeByTimestampList, isIdbProductsHydrated]);
-
-  // Session-gated loader for Promotional Offers, Physical Stock Count Audits & Bad/Damaged Stock Ledgers
-  useEffect(() => {
-    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
-    if (
-      hasLocalCacheMarker(activeUid, 'inventory_ledgers') ||
-      hasFetchedThisSession(activeUid, 'inventory_ledgers')
-    ) {
-      return;
-    }
-    let cancelled = false;
-
-    fetchInventoryLedgersFromCloud(activeUid)
-      .then(({ offers: cloudOffers, stockAudits: cloudAudits, badStockRecords: cloudBadStock }) => {
-        if (cancelled) return;
-        if (cloudOffers && cloudOffers.length > 0) {
-          setOffers((prev) => mergeByTimestampList(prev, cloudOffers, 'updatedAt'));
-        }
-        if (cloudAudits && cloudAudits.length > 0) {
-          setStockAudits((prev) => mergeByTimestampList(prev, cloudAudits, 'auditDate'));
-        }
-        if (cloudBadStock && cloudBadStock.length > 0) {
-          setBadStockRecords((prev) => mergeByTimestampList(prev, cloudBadStock, 'date'));
-        }
-      })
-      .catch((err) => {
-        if (!isQuotaExceededError(err)) {
-          console.warn('Inventory ledgers fetch notice:', err);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
-
-  // Session-gated loader for Purchase Orders, Purchase Bills & Purchase Returns (Debit Notes)
-  useEffect(() => {
-    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
-    if (
-      hasLocalCacheMarker(activeUid, 'purchase_ledgers') ||
-      hasFetchedThisSession(activeUid, 'purchase_ledgers')
-    ) {
-      return;
-    }
-    let cancelled = false;
-
-    fetchPurchaseLedgersFromCloud(activeUid)
-      .then(({ purchaseOrders: cloudOrders, purchaseReturns: cloudReturns }) => {
-        if (cancelled) return;
-        if (cloudOrders && cloudOrders.length > 0) {
-          setPurchaseOrders((prev) => mergeByTimestampList(prev, cloudOrders, 'updatedAt'));
-        }
-        if (cloudReturns && cloudReturns.length > 0) {
-          setPurchaseReturns((prev) => mergeByTimestampList(prev, cloudReturns, 'updatedAt'));
-        }
-      })
-      .catch((err) => {
-        if (!isQuotaExceededError(err)) {
-          console.warn('Purchase ledgers fetch notice:', err);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
-
-  // Session-gated loader for Cash In-Hand & Cashbook Transactions
-  useEffect(() => {
-    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
-    if (
-      hasLocalCacheMarker(activeUid, 'cash_transactions') ||
-      hasFetchedThisSession(activeUid, 'cash_transactions')
-    ) {
-      return;
-    }
-    let cancelled = false;
-
-    fetchCashTransactionsFromCloud(activeUid)
-      .then((cloudCash) => {
-        if (cancelled) return;
-        if (cloudCash && cloudCash.length > 0) {
-          setCashTransactions((prev) => mergeByTimestampList(prev, cloudCash, 'date'));
-        }
-      })
-      .catch((err) => {
-        if (!isQuotaExceededError(err)) {
-          console.warn('Cash transactions fetch notice:', err);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
-
-  // Session-gated loader for Bank Accounts
-  useEffect(() => {
-    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
-    if (
-      hasLocalCacheMarker(activeUid, 'bankAccounts') ||
-      hasFetchedThisSession(activeUid, 'bankAccounts')
-    ) {
-      return;
-    }
-    let cancelled = false;
-
-    fetchBankAccountsFromCloud(activeUid)
-      .then((cloudBanks) => {
-        if (cancelled) return;
-        if (cloudBanks && cloudBanks.length > 0) {
-          setBankAccounts((prev) => mergeByTimestampList(prev, cloudBanks, 'updatedAt'));
-        }
-      })
-      .catch((err) => {
-        if (!isQuotaExceededError(err)) {
-          console.warn('Bank accounts fetch notice:', err);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
-
-  // Session-gated loader for Recycle Bin (30-Day Archive) & Closed Financial Years
-  useEffect(() => {
-    const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
-    if (!isCloudAuthReady || !activeUid || isCloudQuotaExceeded || !isIdbProductsHydrated) return;
-    let cancelled = false;
-
-    if (!hasLocalCacheMarker(activeUid, 'recycleBin') && !hasFetchedThisSession(activeUid, 'recycleBin')) {
-      fetchRecycleBinFromCloud(activeUid)
-        .then((cloudBin) => {
-          if (cancelled || !cloudBin?.length) return;
-          const nowMs = Date.now();
-          const activeCloudBin = cloudBin.filter((e) => {
-            const expMs = Date.parse(e.expiresAt || '');
-            return !Number.isFinite(expMs) || expMs > nowMs;
-          });
-          if (activeCloudBin.length > 0) {
-            setRecycleBin((prev) => mergeByTimestampList(prev, activeCloudBin, 'deletedAt'));
-          }
-        })
-        .catch(() => {});
-    }
-
-    if (
-      !hasLocalCacheMarker(activeUid, 'closedFinancialYears') &&
-      !hasFetchedThisSession(activeUid, 'closedFinancialYears')
-    ) {
-      fetchClosedFinancialYearsFromCloud(activeUid)
-        .then((cloudYears) => {
-          if (cancelled || !cloudYears?.length) return;
-          setClosedFinancialYears((prev) => mergeByTimestampList(prev, cloudYears, 'closedAt'));
-        })
-        .catch(() => {});
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isOwnerAccount, mergeByTimestampList, isIdbProductsHydrated]);
-
   const syncInFlightPromiseRef = useRef<Promise<SyncRetryResult> | null>(null);
 
-  // Offline and bidirectional cloud sync handler (serialized + exponential backoff & hard failure cap)
+  // Offline and bidirectional cloud sync handler — strictly manual-only (runs once ONLY when user presses Sync)
   const syncPendingQueueToCloud = useCallback(
     (options?: { manual?: boolean; isReconnect?: boolean }): Promise<SyncRetryResult> => {
-      if (syncInFlightPromiseRef.current) {
-        return syncInFlightPromiseRef.current;
+      if (!options?.manual) {
+        return Promise.resolve({
+          syncedCount: 0,
+          remainingCount: getPendingSyncCount(),
+          errorMessage: 'Tap Sync whenever you want to upload queued records.',
+        });
       }
 
-      if (!options?.manual) {
-        const gate = canAttemptAutoSync({ isReconnect: options?.isReconnect });
-        if (!gate.allowed) {
-          if (gate.state.pauseReason === 'quota') {
-            setIsCloudQuotaExceeded(true);
-            setCloudSyncStatus('quota_exceeded');
-          }
-          return Promise.resolve({
-            syncedCount: 0,
-            remainingCount: getPendingSyncCount(),
-            errorMessage:
-              gate.state.lastError ||
-              'Automatic queue sync is paused to protect reads. Queued items remain safely saved locally.',
-          });
-        }
+      if (syncInFlightPromiseRef.current) {
+        return syncInFlightPromiseRef.current;
       }
 
       const runSync = async (): Promise<SyncRetryResult> => {
@@ -6511,9 +6365,6 @@ export default function App() {
     []
   );
 
-  const syncPendingQueueToCloudRef = useRef(syncPendingQueueToCloud);
-  syncPendingQueueToCloudRef.current = syncPendingQueueToCloud;
-
   // Automatically establish Firebase Anonymous Auth & register PIN staff session on launch/reload
   useEffect(() => {
     if (isClientDemoMode || !isFirebaseAuthReady || !staffPinSession?.storeId) return;
@@ -6526,9 +6377,7 @@ export default function App() {
     })
       .then((res) => {
         if (cancelled) return;
-        if (res.authenticated && getPendingSyncCount() > 0) {
-          syncPendingQueueToCloudRef.current().catch(() => {});
-        } else if (!res.authenticated && res.errorCode === 'auth/operation-not-allowed') {
+        if (!res.authenticated && res.errorCode === 'auth/operation-not-allowed') {
           pushActivityAlert(
             'warning',
             'Cloud Sync Setup Needed',
@@ -6542,25 +6391,6 @@ export default function App() {
       cancelled = true;
     };
   }, [isClientDemoMode, isFirebaseAuthReady, staffPinSession?.storeId, staffPinSession?.workerId, firebaseUser?.uid]);
-
-  // Proactively attempt flushing any queued offline records shortly after app launch & auth readiness
-  useEffect(() => {
-    if (
-      !isCloudAuthReady ||
-      isCloudQuotaExceeded ||
-      !getIsOnline() ||
-      getPendingSyncCount() === 0
-    ) {
-      return;
-    }
-    if (!getAggressiveAutoSync() && !staffPinSession?.storeId) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      syncPendingQueueToCloudRef.current().catch(() => {});
-    }, 800);
-    return () => clearTimeout(timer);
-  }, [isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, staffPinSession?.storeId]);
 
   // Comprehensive pull from Cloud Firestore handler with full-store pre-pull safety guard & non-reduction merge
   const handlePullFromCloud = async () => {
@@ -7195,6 +7025,64 @@ export default function App() {
     },
     [effectiveCloudStoreId, applySettingsBundleIncremental]
   );
+
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+
+  const handleManualCloudRefresh = useCallback(async () => {
+    if (isManualRefreshing) return;
+    if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      pushActivityAlert('warning', 'Offline Mode', 'No internet connection. Your local sales and items are safe.');
+      return;
+    }
+    if (getIsQuotaExceeded()) {
+      setIsCloudQuotaExceeded(true);
+      setCloudSyncStatus('quota_exceeded');
+      pushActivityAlert('warning', 'Cloud Quota Reached', 'Running safely from local cache until midnight UTC.');
+      return;
+    }
+
+    setIsManualRefreshing(true);
+    try {
+      await resumeFirestoreNetwork();
+      const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
+      const [deltaResult] = await Promise.all([
+        handleSyncDeltaFromCloud(true),
+        syncPendingQueueToCloud({ manual: true }),
+      ]);
+      // Explicit user tap on Manual Refresh fetches fresh products & resets the 2-hour IndexedDB cache window
+      const refreshedProducts = await fetchProductsFromCloud(targetSid, { forceRefresh: true }).catch(() => []);
+      if (refreshedProducts.length > 0) {
+        const { merged } = mergeRecordsWithConflictDetection<Product>({
+          recordType: 'product',
+          localRecords: productsRef.current,
+          incomingRecords: refreshedProducts,
+          deletedIds: getDeletedProductIds(),
+          pendingMap: getPendingProductMap(),
+          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+          sourceLabel: 'Manual Refresh Sync',
+        });
+        if (haveProductListsChanged(productsRef.current, merged)) {
+          productsRef.current = merged;
+          setProducts(merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
+          } catch {}
+        }
+      }
+      setLastSyncedTime(new Date().toLocaleTimeString());
+      pushActivityAlert(
+        'info',
+        'Store Synced',
+        deltaResult.syncedDocsCount > 0
+          ? `Updated ${deltaResult.syncedDocsCount} record(s) from Cloud.`
+          : 'Your store data is up to date.'
+      );
+    } catch {
+      pushActivityAlert('warning', 'Refresh Incomplete', 'Could not reach Cloud right now. Local data is safe.');
+    } finally {
+      setIsManualRefreshing(false);
+    }
+  }, [isManualRefreshing, effectiveCloudStoreId, handleSyncDeltaFromCloud, syncPendingQueueToCloud]);
 
   // Scoped date-range loader for historical ReportsView presets/custom ranges
   const handleSyncReportDateRange = useCallback(
@@ -8007,88 +7895,28 @@ export default function App() {
     }
   };
 
-  // Automatically flush offline queued sales & stock updates when internet connectivity returns (backoff & quota guarded)
-  useEffect(() => {
-    const handleReconnected = () => {
-      const pinSess = getStaffPinSession();
-      if (
-        !isClientDemoMode &&
-        !getIsQuotaExceeded() &&
-        getIsOnline() &&
-        (isCloudSessionAuthenticated(auth.currentUser) || Boolean(pinSess?.storeId)) &&
-        getPendingSyncCount() > 0 &&
-        canAttemptAutoSync({ isReconnect: true }).allowed
-      ) {
-        syncPendingQueueToCloudRef.current({ isReconnect: true }).catch(() => {});
-      }
-    };
-
-    window.addEventListener('online', handleReconnected);
-    return () => {
-      window.removeEventListener('online', handleReconnected);
-    };
-  }, [isClientDemoMode, isCloudAuthReady, firebaseUser?.uid, staffPinSession?.storeId]);
-
-  // Optimized Firebase Cloud Connection Status Strategy
-  // Uses local store cache presence + verification cache to avoid startup getDocFromServer reads.
+  // Derive Cloud Connection Status cleanly from local state & quota without startup Firestore reads or timers
   useEffect(() => {
     if (!isFirebaseAuthReady || !isIdbProductsHydrated) return;
     if (isCloudQuotaExceeded || getIsQuotaExceeded()) {
       setCloudSyncStatus('quota_exceeded');
       return;
     }
-    if (!isCloudAuthReady) {
+    if (!isCloudAuthReady || !getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       setCloudSyncStatus('offline');
       return;
     }
     const activeSid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
     const hasLocalStoreCache = Boolean(
       productsRef.current.length > 0 ||
-        (activeSid && hasLocalCacheMarker(activeSid, 'products'))
+        (activeSid && hasLocalCacheMarker(activeSid, 'products')) ||
+        isFirestoreConnectionRecentlyVerified(firebaseUser?.uid)
     );
-    if (hasLocalStoreCache || isFirestoreConnectionRecentlyVerified(firebaseUser?.uid)) {
+    if (hasLocalStoreCache || isCloudAuthReady) {
       setCloudSyncStatus('synced');
       setLastSyncedTime((prev) => prev || new Date().toLocaleTimeString());
-      return;
     }
-    let active = true;
-
-    const timer = window.setTimeout(() => {
-      if (!active) return;
-      if (isFirestoreConnectionRecentlyVerified(firebaseUser?.uid)) {
-        setCloudSyncStatus('synced');
-        setLastSyncedTime((prev) => prev || new Date().toLocaleTimeString());
-        return;
-      }
-      testFirestoreConnection()
-        .then((connected) => {
-          if (!active) return;
-          if (connected) {
-            setCloudSyncStatus('synced');
-            setLastSyncedTime((prev) => prev || new Date().toLocaleTimeString());
-          } else if (getIsQuotaExceeded()) {
-            setIsCloudQuotaExceeded(true);
-            setCloudSyncStatus('quota_exceeded');
-          } else {
-            setCloudSyncStatus('offline');
-          }
-        })
-        .catch(() => {
-          if (!active) return;
-          if (getIsQuotaExceeded()) {
-            setIsCloudQuotaExceeded(true);
-            setCloudSyncStatus('quota_exceeded');
-          } else {
-            setCloudSyncStatus('offline');
-          }
-        });
-    }, 1200);
-
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [isFirebaseAuthReady, isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated]);
+  }, [isFirebaseAuthReady, isCloudAuthReady, isCloudQuotaExceeded, firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated, isOwnerAccount, isNetworkOnlineForListeners]);
 
   // Sensitive Action Role Authorization & Audit Trail State
   const [auditLogs, setAuditLogs] = useState<SensitiveActionLog[]>(() =>
@@ -8384,9 +8212,7 @@ export default function App() {
             force: true,
           })
             .then((regRes) => {
-              if (regRes.authenticated && getPendingSyncCount() > 0) {
-                syncPendingQueueToCloudRef.current().catch(() => {});
-              } else if (!regRes.authenticated && regRes.errorCode === 'auth/operation-not-allowed') {
+              if (!regRes.authenticated && regRes.errorCode === 'auth/operation-not-allowed') {
                 pushActivityAlert(
                   'warning',
                   'Enable Anonymous Auth for Cloud Sync',
@@ -8908,14 +8734,12 @@ export default function App() {
     };
 
     performDailyBackupCheck();
-    const intervalId = window.setInterval(performDailyBackupCheck, 60000);
     window.addEventListener('online', handleOnlineOrFocus);
     window.addEventListener('focus', handleOnlineOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       isCancelled = true;
-      window.clearInterval(intervalId);
       window.removeEventListener('online', handleOnlineOrFocus);
       window.removeEventListener('focus', handleOnlineOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -9332,19 +9156,12 @@ export default function App() {
           data: customerToUpdate,
         });
       }
-      // If a PIN worker is online but Firebase Anonymous Auth hadn't completed yet,
-      // authenticate silently now and immediately flush the queued sale to Firestore.
+      // Offline queue items remain safely stored until the user taps the Sync button.
       const activePin = getStaffPinSession();
       if (!isClientDemoMode && getIsOnline() && !getIsQuotaExceeded() && activePin?.storeId) {
         registerPinStaffSessionInCloud(activePin.storeId, activePin, {
           signedInAt: activePin.signedInAt,
-        })
-          .then((res) => {
-            if (res.authenticated) {
-              syncPendingQueueToCloudRef.current().catch(() => {});
-            }
-          })
-          .catch(() => {});
+        }).catch(() => {});
       }
     } else {
       // Real-Time Atomic Cloud Sync via SINGLE writeBatch() (Zero quota waste)
@@ -9358,9 +9175,6 @@ export default function App() {
             failedCount: 0,
             summary: `Live synced Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
           });
-          if (getPendingSyncCount() > 0) {
-            syncPendingQueueToCloudRef.current().catch(() => {});
-          }
         })
         .catch((err) => {
           if (isQuotaExceededError(err)) {
@@ -16383,6 +16197,9 @@ export default function App() {
           activeBranchStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
           onSwitchBranch={handleSwitchBranchStore}
           onOpenMultiBranch={() => setShowMultiBranchModal(true)}
+          onManualRefresh={handleManualCloudRefresh}
+          isManualRefreshing={isManualRefreshing}
+          onOpenInstallModal={() => setShowInstallModal(true)}
           topDemoBanner={
             isClientDemoMode ? (
               <LiveClientDemoOverlay
@@ -18742,15 +18559,20 @@ export default function App() {
               <span>Full View</span>
             </button>
 
-            {/* Install App on Mobile Phone Button */}
+            {/* Manual Cloud Refresh Button */}
             <button
-              onClick={() => setShowInstallModal(true)}
-              title="Install App on Android or iPhone Home Screen"
-              className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2 rounded-xl text-xs font-bold transition shadow-md shadow-emerald-600/20"
+              type="button"
+              onClick={() => void handleManualCloudRefresh()}
+              disabled={isManualRefreshing}
+              title="Manually refresh store data from Cloud"
+              className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-sky-300 px-3 py-2 rounded-xl text-xs font-bold transition border border-slate-700 shadow-sm cursor-pointer disabled:opacity-60"
             >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Install Mobile App</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+              <span className="hidden xl:inline">{isManualRefreshing ? 'Refreshing...' : 'Refresh'}</span>
             </button>
+
+            {/* Install App on Mobile Phone Button (hides when already installed in standalone mode) */}
+            <PWAInstallButton onOpenInstallModal={() => setShowInstallModal(true)} />
 
             {/* Format Selector: Clear Desktop vs Mobile Phone Switch */}
             <div

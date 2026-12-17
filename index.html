@@ -105,46 +105,6 @@
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
-    <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          var host = window.location.hostname || '';
-          var isDevPreview = host === 'localhost' || host === '127.0.0.1' || host.indexOf('ais-dev-') === 0;
-          if (isDevPreview) {
-            navigator.serviceWorker.getRegistrations().then((regs) => {
-              regs.forEach((reg) => reg.unregister());
-            }).catch(() => {});
-            if ('caches' in window) {
-              caches.keys().then((names) => {
-                names.forEach((name) => {
-                  if (name.indexOf('rofani-pos-offline') === 0) caches.delete(name);
-                });
-              }).catch(() => {});
-            }
-          } else {
-            navigator.serviceWorker
-              .register('/sw.js', { updateViaCache: 'none' })
-              .then((reg) => {
-                reg.update().catch(() => {});
-                if (reg.waiting) {
-                  try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
-                }
-                window.addEventListener('pageshow', () => {
-                  reg.update().catch(() => {});
-                });
-                document.addEventListener('visibilitychange', () => {
-                  if (document.visibilityState === 'visible') {
-                    reg.update().catch(() => {});
-                  }
-                });
-              })
-              .catch((err) => {
-                console.log('SW registration skipped or failed:', err);
-              });
-          }
-        });
-      }
-    </script>
   </body>
 </html>
 

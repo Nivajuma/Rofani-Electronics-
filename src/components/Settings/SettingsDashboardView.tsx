@@ -141,7 +141,7 @@ interface SettingsDashboardViewProps {
   isSidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
   onOpenCloudSync?: () => void;
-  onTriggerSync?: () => Promise<any> | void;
+  onTriggerSync?: (options?: { manual?: boolean }) => Promise<any> | void;
   onOpenDataManagement?: () => void;
   onExportFullBackup?: () => void;
   onOpenEmailBackup?: () => void;

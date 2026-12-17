@@ -16,8 +16,7 @@ export interface UseAppUpdateResult {
   triggerSafeRefresh: () => Promise<void>;
 }
 
-const MIN_CHECK_INTERVAL_MS = 15 * 1000; // 15s throttle on focus/visibility/pageshow
-const PERIODIC_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes passive check while visible
+const MIN_CHECK_INTERVAL_MS = 15 * 1000; // 15s throttle on manual checks
 const AUTO_RELOAD_GUARD_MS = 20 * 1000; // Prevent reload loops if CDN/SW propagation lags
 const AUTO_RELOAD_STORAGE_KEY = 'rofani_sw_reloaded_build';
 
@@ -215,10 +214,6 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
             if (versionChanged || buildChanged) {
               markUpdateDetected(remoteVersion || APP_VERSION);
               void checkServiceWorkerRegistration();
-              void performSafeReload(
-                `manifest:${remoteVersion || APP_VERSION}:${remoteBuildId || 'new'}`,
-                true
-              );
               return true;
             }
           }
@@ -259,9 +254,9 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
 
     const handleControllerChange = () => {
       if (shouldSkipVersionCheck()) return;
-      if (userInitiatedRefreshRef.current || hadControllerRef.current) {
+      if (userInitiatedRefreshRef.current) {
         hadControllerRef.current = true;
-        void performSafeReload(`sw-controller:${APP_BUILD_ID || APP_VERSION}`, !userInitiatedRefreshRef.current);
+        void performSafeReload(`sw-controller:${APP_BUILD_ID || APP_VERSION}`, false);
       } else {
         hadControllerRef.current = true;
       }
@@ -282,31 +277,7 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
         .catch(() => {});
     }
 
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        void checkForUpdates(false);
-      }
-    };
-
-    const handlePageShow = () => {
-      void checkForUpdates(false);
-    };
-
-    window.addEventListener('focus', handleVisibilityOrFocus);
-    window.addEventListener('pageshow', handlePageShow);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-
-    const periodicTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void checkForUpdates(false);
-      }
-    }, PERIODIC_CHECK_INTERVAL_MS);
-
     return () => {
-      window.clearInterval(periodicTimer);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
-      window.removeEventListener('pageshow', handlePageShow);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       if (attachedReg) {
         attachedReg.removeEventListener('updatefound', handleUpdateFound);
       }

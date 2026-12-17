@@ -7,6 +7,7 @@ import {
   persistentSingleTabManager,
   memoryLocalCache,
   enableNetwork,
+  disableNetwork,
   doc,
   getDoc,
   getDocFromServer,
@@ -106,24 +107,64 @@ export const db: Firestore = (() => {
 })();
 
 let hadOfflineTransition = false;
+let isFirestorePausedByVisibility = false;
 if (typeof window !== 'undefined') {
   window.addEventListener('offline', () => {
     hadOfflineTransition = true;
   });
 }
 
-// Safely re-enable Firestore network stream only after an actual offline transition
-export async function refreshFirestoreConnection(): Promise<boolean> {
+// Immediately pause Firestore network sockets/channels when the phone is locked or tab is hidden
+export async function pauseFirestoreNetwork(): Promise<void> {
+  isFirestorePausedByVisibility = true;
+  try {
+    await disableNetwork(db);
+  } catch {
+    // Ignore disableNetwork failures in restricted environments
+  }
+}
+
+// Re-enable Firestore network only when the page is visible, online, and under quota
+export async function resumeFirestoreNetwork(): Promise<boolean> {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return false;
+  }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     hadOfflineTransition = true;
     return false;
   }
-  if (!hadOfflineTransition) {
+  if (getIsQuotaExceeded()) {
+    return false;
+  }
+  if (!isFirestorePausedByVisibility && !hadOfflineTransition) {
+    return true;
+  }
+  try {
+    await enableNetwork(db);
+    isFirestorePausedByVisibility = false;
+    hadOfflineTransition = false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Safely re-enable Firestore network stream only after an actual offline transition or visibility pause
+export async function refreshFirestoreConnection(): Promise<boolean> {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return false;
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    hadOfflineTransition = true;
+    return false;
+  }
+  if (!hadOfflineTransition && !isFirestorePausedByVisibility) {
     return true;
   }
   try {
     await enableNetwork(db);
     hadOfflineTransition = false;
+    isFirestorePausedByVisibility = false;
     return true;
   } catch {
     return false;
@@ -338,6 +379,10 @@ export function isFirestoreConnectionRecentlyVerified(uid?: string | null): bool
 // with HTTPS REST fallback when WebChannel is slow or blocked in iframe/mobile proxies.
 // Respects quota lockout and caches positive checks for 15 minutes to save reads.
 export async function testFirestoreConnection(force: boolean = false): Promise<boolean> {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return false;
+  }
+
   if (
     !firebaseConfig?.projectId ||
     !firebaseConfig?.apiKey ||

@@ -143,7 +143,7 @@ export interface AppMenuViewProps {
   onOpenStockAlerts?: () => void;
   onOpenAiAssistant?: () => void;
   onOpenBarcodePrinter?: () => void;
-  onTriggerSync?: () => Promise<any> | void;
+  onTriggerSync?: (options?: { manual?: boolean }) => Promise<any> | void;
   onSwitchToComputer?: () => void;
   lowStockCount: number;
   storeName?: string;
@@ -436,7 +436,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     if (onTriggerSync) {
       try {
         setIsManualSyncing(true);
-        await onTriggerSync();
+        await onTriggerSync({ manual: true });
         showToast('Cloud sync complete. All device records are up to date.');
       } catch {
         if (onOpenCloudSync) onOpenCloudSync();

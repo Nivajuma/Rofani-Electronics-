@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { VitePWA } from 'vite-plugin-pwa';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
@@ -53,40 +54,15 @@ const resolveDisplayVersion = (baseVersion: string, command: 'build' | 'serve'):
 function rofaniVersionManifestPlugin(version: string, buildId: string): Plugin {
   const releasedAt = new Date().toISOString();
   const payload = JSON.stringify({version, buildId, releasedAt}, null, 2);
-  let resolvedOutDir = path.resolve(__dirname, 'dist');
-
-  const stampServiceWorker = (source: string) =>
-    source
-      .replace(/__ROFANI_APP_VERSION__/g, version)
-      .replace(/__ROFANI_BUILD_ID__/g, buildId);
 
   return {
     name: 'rofani-version-manifest',
-    configResolved(config) {
-      resolvedOutDir = path.resolve(config.root, config.build.outDir || 'dist');
-    },
     configureServer(server) {
       server.middlewares.use('/version.json', (_req, res) => {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.end(payload);
-      });
-      server.middlewares.use('/sw.js', (_req, res, next) => {
-        try {
-          const swPath = path.resolve(__dirname, 'public/sw.js');
-          if (!fs.existsSync(swPath)) {
-            next();
-            return;
-          }
-          const raw = fs.readFileSync(swPath, 'utf-8');
-          res.statusCode = 200;
-          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-          res.end(stampServiceWorker(raw));
-        } catch {
-          next();
-        }
       });
     },
     generateBundle() {
@@ -95,17 +71,6 @@ function rofaniVersionManifestPlugin(version: string, buildId: string): Plugin {
         fileName: 'version.json',
         source: payload,
       });
-    },
-    closeBundle() {
-      try {
-        const distSwPath = path.join(resolvedOutDir, 'sw.js');
-        if (fs.existsSync(distSwPath)) {
-          const raw = fs.readFileSync(distSwPath, 'utf-8');
-          fs.writeFileSync(distSwPath, stampServiceWorker(raw), 'utf-8');
-        }
-      } catch {
-        // Ignore if outDir/sw.js is not present
-      }
     },
   };
 }
@@ -120,6 +85,79 @@ export default defineConfig(({command}) => {
       react(),
       tailwindcss(),
       rofaniVersionManifestPlugin(appVersion, buildId),
+      VitePWA({
+        registerType: 'autoUpdate',
+        filename: 'sw.js',
+        manifestFilename: 'manifest.json',
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
+        manifest: {
+          id: '/',
+          name: 'Rofani POS',
+          short_name: 'Rofani POS',
+          description:
+            'Rofani POS — Point of sale, inventory tracking, M-Pesa STK push, expenses, and credit ledger.',
+          theme_color: '#0284c7',
+          background_color: '#0f172a',
+          display: 'standalone',
+          orientation: 'portrait',
+          scope: '/',
+          start_url: '/',
+          launch_handler: {
+            client_mode: ['focus-existing', 'auto'],
+          },
+          icons: [
+            {
+              src: '/pwa-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+        },
+        workbox: {
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /\/version\.json$/],
+          runtimeCaching: [
+            {
+              urlPattern: /\.(?:png|jpg|jpeg|svg|gif|webp|woff2?)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'rofani-static-assets',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+              },
+            },
+          ],
+        },
+        devOptions: {
+          enabled: false,
+        },
+      }),
     ],
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),

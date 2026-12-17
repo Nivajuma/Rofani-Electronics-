@@ -156,7 +156,7 @@ interface DataManagementViewProps {
   isSidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
   onOpenCloudSync?: () => void;
-  onTriggerSync?: () => Promise<any> | void;
+  onTriggerSync?: (options?: { manual?: boolean }) => Promise<any> | void;
   onPullFromCloud?: () => Promise<any>;
   onEmergencyRestore?: (sourceKey?: string) => Promise<boolean> | boolean;
   deviceFormat?: 'computer' | 'phone';
@@ -3560,7 +3560,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                   {onTriggerSync && (
                     <button
                       type="button"
-                      onClick={() => Promise.resolve(onTriggerSync()).catch(() => {})}
+                      onClick={() => Promise.resolve(onTriggerSync({ manual: true })).catch(() => {})}
                       className="px-2.5 py-1 bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer transition"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />

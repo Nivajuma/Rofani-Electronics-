@@ -449,10 +449,8 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
                 {isQuotaExceeded
                   ? 'Local Cache Mode active (daily Cloud Firestore free read quota reached). Your sales and edits remain 100% safe on this device until quota resets or you push manually after upgrading.'
                   : syncBackoff.autoPaused
-                  ? 'Automatic sync retries paused after connection/cloud errors to protect battery and quota. All queued items remain safely saved on this device until you tap "Retry All Pending Syncs" or reconnect.'
-                  : aggressiveAutoSync
-                  ? 'Your connection is online, and these changes are safely saved on this device—sync them now so they appear across all worker phones and devices.'
-                  : 'Battery & Mobile Data Saver is active (Aggressive Auto-Sync is off). Your changes stay safely on this device until you tap "Retry All Pending Syncs".'}
+                  ? 'Queue sync paused after connection/cloud errors to protect battery and quota. All queued items remain safely saved on this device until you tap "Retry All Pending Syncs".'
+                  : 'Your changes stay safely saved on this device until you tap "Retry All Pending Syncs" (manual-only sync saves Firestore reads).'}
               </p>
 
               {renderPendingSalesProgress('online-queued')}
@@ -582,7 +580,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
             <Wifi className="w-3.5 h-3.5 text-white animate-pulse" /> Connection Re-established
           </span>
           <span className="font-semibold text-white text-xs sm:text-sm">
-            Stable connection re-established! Synchronizing local actions and inventory records to cloud...
+            Internet connection is back! Tap Retry All Pending Syncs or Sync whenever you want to upload queued changes.
           </span>
         </div>
         <button

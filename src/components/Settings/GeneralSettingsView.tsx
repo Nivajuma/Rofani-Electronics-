@@ -23,7 +23,7 @@ interface GeneralSettingsViewProps {
   onOpenStoreManager?: () => void;
   onOpenCloudSync?: () => void;
   onOpenDataManagement?: () => void;
-  onTriggerSync?: () => Promise<any> | void;
+  onTriggerSync?: (options?: { manual?: boolean }) => Promise<any> | void;
   onExportFullBackup?: () => void;
   onOpenEmailBackup?: () => void;
   displayTheme?: 'light' | 'dark' | 'contrast';

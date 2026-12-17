@@ -6,7 +6,9 @@ import {
   deleteDoc,
   writeBatch,
   getDocs,
+  getDocsFromCache,
   getDoc,
+  getDocFromCache,
   runTransaction,
   query,
   where,
@@ -1247,8 +1249,44 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
     bypassQuotaLock?: boolean;
     allowUnauthenticated?: boolean;
     timeoutMs?: number;
+    forceRefresh?: boolean;
   }
 ): Promise<T[]> {
+  const segments = collectionPath.split('/').filter(Boolean);
+  const colRef =
+    segments.length === 1
+      ? collection(db, segments[0])
+      : segments.length === 3
+      ? collection(db, segments[0], segments[1], segments[2])
+      : collection(db, collectionPath);
+
+  let targetQuery: Query<DocumentData> = colRef;
+  if (queryOptions?.orderByField && queryOptions?.limitCount && queryOptions.limitCount > 0) {
+    targetQuery = query(colRef, orderBy(queryOptions.orderByField, 'desc'), limit(queryOptions.limitCount));
+  } else if (queryOptions?.orderByField) {
+    targetQuery = query(colRef, orderBy(queryOptions.orderByField, 'desc'));
+  } else if (queryOptions?.limitCount && queryOptions.limitCount > 0) {
+    targetQuery = query(colRef, limit(queryOptions.limitCount));
+  }
+
+  // Hit persistent IndexedDB cache first (0 server reads) whenever not explicitly force-refreshing
+  if (!queryOptions?.forceRefresh) {
+    try {
+      const cacheSnap = await getDocsFromCache(targetQuery);
+      if (!cacheSnap.empty) {
+        const cachedLoaded: T[] = [];
+        cacheSnap.forEach((d) => {
+          cachedLoaded.push({ id: d.id, ...d.data() } as T);
+        });
+        if (cachedLoaded.length > 0) {
+          return cachedLoaded;
+        }
+      }
+    } catch {
+      // Cache miss or unsupported environment -> proceed to server query if allowed
+    }
+  }
+
   const canRead = queryOptions?.allowUnauthenticated
     ? canAttemptUnauthenticatedCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock })
     : canAttemptCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock });
@@ -1261,23 +1299,6 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
   }
 
   try {
-    const segments = collectionPath.split('/').filter(Boolean);
-    const colRef =
-      segments.length === 1
-        ? collection(db, segments[0])
-        : segments.length === 3
-        ? collection(db, segments[0], segments[1], segments[2])
-        : collection(db, collectionPath);
-
-    let targetQuery: Query<DocumentData> = colRef;
-    if (queryOptions?.orderByField && queryOptions?.limitCount && queryOptions.limitCount > 0) {
-      targetQuery = query(colRef, orderBy(queryOptions.orderByField, 'desc'), limit(queryOptions.limitCount));
-    } else if (queryOptions?.orderByField) {
-      targetQuery = query(colRef, orderBy(queryOptions.orderByField, 'desc'));
-    } else if (queryOptions?.limitCount && queryOptions.limitCount > 0) {
-      targetQuery = query(colRef, limit(queryOptions.limitCount));
-    }
-
     const sdkTimeout = queryOptions?.timeoutMs && queryOptions.timeoutMs > 0 ? queryOptions.timeoutMs : 10000;
     const snap = await withFirestoreTimeout(getDocs(targetQuery), operationLabel, sdkTimeout);
     const loaded: T[] = [];
@@ -1353,6 +1374,7 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
       limitCount: effectiveLimit,
       orderByField: options?.orderByField,
       bypassQuotaLock: options?.bypassQuotaLock,
+      forceRefresh: options?.forceRefresh,
     }
   );
   const finalList =
@@ -2206,13 +2228,14 @@ export function subscribeToTransactions(
 }
 
 /**
- * Real-time onSnapshot listener on stores/{storeId}/sales (and stores/{storeId}/transactions fallback)
- * so worker terminal sales synchronize immediately to the owner's Dashboard, Today's Sales, Cash In-Hand, and Sales History.
+ * Cache-first + incremental delta listener on stores/{storeId}/sales (`where('updatedAt', '>', sinceIso)`)
+ * so worker terminal sales sync immediately to the owner without re-reading the full sales collection on every mount/reload.
  */
 export function subscribeToRealtimeSales(
   storeId: string | undefined,
   onSalesUpdate: (transactions: Transaction[]) => void,
-  onError?: (err: any) => void
+  onError?: (err: any) => void,
+  options?: { sinceIso?: string }
 ): () => void {
   let sid: string;
   try {
@@ -2224,37 +2247,30 @@ export function subscribeToRealtimeSales(
     return () => {};
   }
 
-  const hubKey = `${sid}::realtime_sales_and_transactions`;
+  const hubKey = `${sid}::realtime_sales_delta`;
   let entry = sharedListenerHub.get(hubKey) as SharedListenerEntry<Transaction[]> | undefined;
 
   if (!entry) {
-    const salesById = new Map<string, Transaction>();
-    const txById = new Map<string, Transaction>();
     let disposed = false;
-
     const listeners = new Set<(data: Transaction[]) => void>();
     const errorListeners = new Set<(err: any) => void>();
 
-    const emitMerged = () => {
-      if (disposed) return;
-      const combined = new Map<string, Transaction>();
-      txById.forEach((v, k) => combined.set(k, v));
-      salesById.forEach((v, k) => {
-        const prev = combined.get(k);
-        if (!prev) {
-          combined.set(k, v);
-        } else {
-          const prevMs = Date.parse(prev.updatedAt || prev.syncedAt || prev.date || '') || 0;
-          const nextMs = Date.parse(v.updatedAt || v.syncedAt || v.date || '') || 0;
-          if (nextMs >= prevMs) {
-            combined.set(k, v);
-          }
-        }
-      });
-      const list = normalizeTransactionsList(Array.from(combined.values()));
+    const cachedLocal = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
+    const sinceIso =
+      (options?.sinceIso || '').trim() ||
+      getDeltaCursor(sid, 'transactions') ||
+      computeMaxUpdatedAtIso(cachedLocal) ||
+      new Date(Date.now() - 5 * 60 * 1000).toISOString();
+
+    const emitDocs = (rawDocs: Transaction[], advanceCursor: boolean) => {
+      if (disposed || rawDocs.length === 0) return;
+      const list = normalizeTransactionsList(rawDocs);
       list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
       markFirestoreConnectionVerified();
-      setMemoryCachedCollection(sid, 'transactions', list);
+      markLocalCachePresent(sid, 'transactions');
+      if (advanceCursor) {
+        recordDeltaCursor(sid, 'transactions', list as any[]);
+      }
       if (entry) {
         entry.hasLastValue = true;
         entry.lastValue = list;
@@ -2266,56 +2282,58 @@ export function subscribeToRealtimeSales(
       });
     };
 
-    const handleSnapError = (err: any, colPath: string) => {
-      if (disposed) return;
-      if (isQuotaExceededError(err)) {
-        markQuotaExceeded();
-        tearDownAllCloudListeners();
-      } else {
-        console.warn(`[Realtime Sales ${colPath}] Listener notice:`, err?.message || err);
-      }
-      errorListeners.forEach((cb) => {
-        try {
-          cb(err);
-        } catch {}
-      });
-    };
+    // Warm start from Firestore persistent IndexedDB cache (0 server reads)
+    getDocsFromCache(
+      query(
+        collection(db, 'stores', sid, 'sales'),
+        orderBy('date', 'desc'),
+        limit(LIVE_TRANSACTIONS_QUERY_LIMIT)
+      )
+    )
+      .then((cacheSnap) => {
+        if (disposed || cacheSnap.empty) return;
+        const cachedSales: Transaction[] = [];
+        cacheSnap.forEach((docSnap) => {
+          const hydrated = hydrateSnapshotTransactionDoc(docSnap.id, docSnap.data(), sid);
+          if (hydrated?.id) cachedSales.push(hydrated);
+        });
+        emitDocs(cachedSales, false);
+      })
+      .catch(() => {});
 
-    const salesQuery = query(
+    // Single bounded incremental listener for newly created/edited sales only
+    const salesDeltaQuery = query(
       collection(db, 'stores', sid, 'sales'),
-      orderBy('date', 'desc'),
-      limit(LIVE_TRANSACTIONS_QUERY_LIMIT)
-    );
-    const txQuery = query(
-      collection(db, 'stores', sid, 'transactions'),
-      orderBy('date', 'desc'),
-      limit(LIVE_TRANSACTIONS_QUERY_LIMIT)
+      where('updatedAt', '>', sinceIso),
+      orderBy('updatedAt', 'asc'),
+      limit(50)
     );
 
     const unsubSales = onSnapshot(
-      salesQuery,
+      salesDeltaQuery,
       (snap) => {
-        salesById.clear();
+        if (disposed || snap.empty) return;
+        const deltaSales: Transaction[] = [];
         snap.forEach((docSnap) => {
           const hydrated = hydrateSnapshotTransactionDoc(docSnap.id, docSnap.data(), sid);
-          if (hydrated?.id) salesById.set(hydrated.id, hydrated);
+          if (hydrated?.id) deltaSales.push(hydrated);
         });
-        emitMerged();
+        emitDocs(deltaSales, true);
       },
-      (err) => handleSnapError(err, `stores/${sid}/sales`)
-    );
-
-    const unsubTx = onSnapshot(
-      txQuery,
-      (snap) => {
-        txById.clear();
-        snap.forEach((docSnap) => {
-          const hydrated = hydrateSnapshotTransactionDoc(docSnap.id, docSnap.data(), sid);
-          if (hydrated?.id) txById.set(hydrated.id, hydrated);
+      (err) => {
+        if (disposed) return;
+        if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
+          tearDownAllCloudListeners();
+        } else {
+          console.warn(`[Realtime Sales stores/${sid}/sales] Listener notice:`, err?.message || err);
+        }
+        errorListeners.forEach((cb) => {
+          try {
+            cb(err);
+          } catch {}
         });
-        emitMerged();
-      },
-      (err) => handleSnapError(err, `stores/${sid}/transactions`)
+      }
     );
 
     entry = {
@@ -2327,9 +2345,6 @@ export function subscribeToRealtimeSales(
         disposed = true;
         try {
           unsubSales();
-        } catch {}
-        try {
-          unsubTx();
         } catch {}
       },
     };
@@ -2361,13 +2376,14 @@ export function subscribeToRealtimeSales(
 }
 
 /**
- * Real-time bounded onSnapshot listener for recently updated products so stock reductions
- * from worker sales reflect immediately on the owner's dashboard & POS without fetching all items.
+ * Cache-first + incremental delta listener for recently updated products (`where('updatedAt', '>', sinceIso)`)
+ * so stock reductions from worker sales reflect immediately without re-reading 200+ items on reload.
  */
 export function subscribeToRealtimeProductUpdates(
   storeId: string | undefined,
   onProductsUpdate: (updatedProducts: Product[]) => void,
-  onError?: (err: any) => void
+  onError?: (err: any) => void,
+  options?: { sinceIso?: string }
 ): () => void {
   let sid: string;
   try {
@@ -2387,31 +2403,48 @@ export function subscribeToRealtimeProductUpdates(
     const listeners = new Set<(data: Product[]) => void>();
     const errorListeners = new Set<(err: any) => void>();
 
-    const productsQuery = query(
+    const cachedLocal = readCachedLocalArray<Product>('retail_pos_products', sid);
+    const sinceIso =
+      (options?.sinceIso || '').trim() ||
+      getDeltaCursor(sid, 'products') ||
+      computeMaxUpdatedAtIso(cachedLocal) ||
+      new Date(Date.now() - 5 * 60 * 1000).toISOString();
+
+    const emitProducts = (rawDocs: Product[], advanceCursor: boolean) => {
+      if (disposed || rawDocs.length === 0) return;
+      const normalized = normalizeProductsList(rawDocs);
+      markFirestoreConnectionVerified();
+      markLocalCachePresent(sid, 'products');
+      if (advanceCursor) {
+        recordDeltaCursor(sid, 'products', normalized as any[]);
+      }
+      if (entry) {
+        entry.hasLastValue = true;
+        entry.lastValue = normalized;
+      }
+      listeners.forEach((cb) => {
+        try {
+          cb(normalized);
+        } catch {}
+      });
+    };
+
+    const productsDeltaQuery = query(
       collection(db, 'stores', sid, 'products'),
-      orderBy('updatedAt', 'desc'),
-      limit(200)
+      where('updatedAt', '>', sinceIso),
+      orderBy('updatedAt', 'asc'),
+      limit(50)
     );
 
     const unsubProducts = onSnapshot(
-      productsQuery,
+      productsDeltaQuery,
       (snap) => {
-        if (disposed) return;
+        if (disposed || snap.empty) return;
         const docs: Product[] = [];
         snap.forEach((d) => {
           docs.push({ id: d.id, ...d.data() } as Product);
         });
-        const normalized = normalizeProductsList(docs);
-        markFirestoreConnectionVerified();
-        if (entry) {
-          entry.hasLastValue = true;
-          entry.lastValue = normalized;
-        }
-        listeners.forEach((cb) => {
-          try {
-            cb(normalized);
-          } catch {}
-        });
+        emitProducts(docs, true);
       },
       (err) => {
         if (disposed) return;
@@ -3209,7 +3242,8 @@ export async function saveStoreMasterPinToCloud(
 export function subscribeToStoreMasterPin(
   storeId: string,
   onMasterPinUpdate: (masterPin: string, updatedAt?: string) => void,
-  onError?: (err: any) => void
+  onError?: (err: any) => void,
+  onWorkersUpdate?: (workers: User[]) => void
 ): () => void {
   const sid = (storeId || '').trim();
   if (
@@ -3263,10 +3297,22 @@ export function subscribeToStoreMasterPin(
         });
         onMasterPinUpdate(cloudMasterPin, updatedAt);
       }
+
+      if (onWorkersUpdate && Array.isArray(raw?.workers) && raw.workers.length > 0) {
+        const validWorkers = raw.workers.filter((w: any) => w && typeof w === 'object');
+        if (validWorkers.length > 0) {
+          onWorkersUpdate(normalizeUsersList(validWorkers as User[]));
+        }
+      }
     },
     (error) => {
       if (unsubscribed) return;
-      handleFirestoreError(error, OperationType.GET, `stores/${sid}`);
+      if (isQuotaExceededError(error)) {
+        markQuotaExceeded();
+        tearDownAllCloudListeners();
+      } else {
+        handleFirestoreError(error, OperationType.GET, `stores/${sid}`);
+      }
       if (onError) onError(error);
     }
   );
@@ -4373,6 +4419,67 @@ export async function fetchWorkersFromCloud(storeId: string): Promise<User[]> {
   }
 }
 
+/**
+ * Quota-safe targeted single-worker fetch for refreshing an active worker's latest
+ * permissions (e.g., View total sales amount) on launch or sync without pulling whole collections.
+ */
+export async function fetchSingleWorkerFromCloud(
+  storeId: string,
+  workerId?: string | null,
+  workerEmail?: string | null
+): Promise<User | null> {
+  const sid = (storeId || '').trim();
+  const cleanId = (workerId || '').trim();
+  const cleanEmailKey = normalizeWorkerEmailKey(workerEmail);
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) return null;
+  if (!canAttemptUnauthenticatedCloudRead()) return null;
+
+  const pickBest = (candidates: Array<User | null | undefined>): User | null => {
+    const valid = candidates.filter((c): c is User => Boolean(c && c.id));
+    if (valid.length === 0) return null;
+    const merged = normalizeUsersList(mergeWorkerRecordLists(valid));
+    return merged[0] || valid[0];
+  };
+
+  if (cleanId && cleanId.length <= 128 && !/[\\/]/.test(cleanId)) {
+    const [workerSnap, userSnap] = await Promise.all([
+      withFirestoreTimeout(
+        getDoc(doc(db, 'stores', sid, 'workers', cleanId)),
+        'refreshing worker permissions',
+        4500
+      ).catch(() => null),
+      withFirestoreTimeout(
+        getDoc(doc(db, 'stores', sid, 'users', cleanId)),
+        'refreshing worker profile',
+        4500
+      ).catch(() => null),
+    ]);
+    const workerDoc =
+      workerSnap && workerSnap.exists()
+        ? ({ ...(workerSnap.data() as any), id: workerSnap.id } as User)
+        : null;
+    const userDoc =
+      userSnap && userSnap.exists()
+        ? ({ ...(userSnap.data() as any), id: userSnap.id } as User)
+        : null;
+    const direct = pickBest([userDoc, workerDoc]);
+    if (direct) return direct;
+  }
+
+  const storeWorkers = await fetchStoreWorkersArrayDirect(sid, 4500).catch(() => [] as User[]);
+  if (storeWorkers.length > 0) {
+    const normalized = normalizeUsersList(storeWorkers);
+    const matched =
+      (cleanId ? normalized.find((u) => u.id === cleanId) : undefined) ||
+      (cleanEmailKey
+        ? normalized.find((u) => normalizeWorkerEmailKey(u.email) === cleanEmailKey)
+        : undefined);
+    if (matched) return matched;
+  }
+
+  return null;
+}
+
 export function cacheTenantArrayLocally<T extends { id?: string }>(
   baseKey: string,
   storeId: string,
@@ -4642,40 +4749,69 @@ export async function hydrateStoreCatalogForPinSession(
   if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) {
     return { storeProfile: null, products: [], offers: [], bundle: null };
   }
+  const cachedProfile = readLocalCachedStoreProfile(sid);
+  const cachedProducts = normalizeProductsList(readCachedLocalArray<Product>('retail_pos_products', sid));
+  const cachedOffers = readCachedLocalArray<OfferDeal>('retail_pos_offers', sid);
+  const cachedBundle = readCachedSettingsBundle(sid);
+  const hasCachedProducts = cachedProducts.length > 0 || hasLocalCacheMarker(sid, 'products');
+  const hasCachedSettings = Boolean(cachedBundle && hasLocalCacheMarker(sid, 'settings_bundle'));
+  const hasCachedOffers = cachedOffers.length > 0 || hasLocalCacheMarker(sid, 'offers');
+
   if (!canAttemptUnauthenticatedCloudRead()) {
     return {
-      storeProfile: readLocalCachedStoreProfile(sid),
-      products: normalizeProductsList(readCachedLocalArray<Product>('retail_pos_products', sid)),
-      offers: readCachedLocalArray<OfferDeal>('retail_pos_offers', sid),
-      bundle: readCachedSettingsBundle(sid),
+      storeProfile: cachedProfile,
+      products: cachedProducts,
+      offers: cachedOffers,
+      bundle: cachedBundle,
     };
   }
 
+  const prodCursor = hasCachedProducts
+    ? getDeltaCursor(sid, 'products') || computeMaxUpdatedAtIso(cachedProducts)
+    : null;
+
   const [storeProfile, rawProducts, rawSettingsDocs, rawOffers] = await Promise.all([
-    fetchStoreProfileDocumentDirect(sid, timeoutMs).catch(() => readLocalCachedStoreProfile(sid)),
-    fetchCollectionWithFallback<Product>(
-      `stores/${sid}/products`,
-      'caching store product catalog for staff terminal',
-      { limitCount: 2000, allowUnauthenticated: true, timeoutMs }
-    ).catch(() => [] as Product[]),
-    fetchCollectionWithFallback<any>(
-      `stores/${sid}/settings`,
-      'caching store settings for staff terminal',
-      { limitCount: 20, allowUnauthenticated: true, timeoutMs }
-    ).catch(() => [] as any[]),
-    fetchCollectionWithFallback<OfferDeal>(
-      `stores/${sid}/offers`,
-      'caching store offers for staff terminal',
-      { limitCount: 200, allowUnauthenticated: true, timeoutMs }
-    ).catch(() => [] as OfferDeal[]),
+    cachedProfile && hasLocalCacheMarker(sid, 'store_profile')
+      ? Promise.resolve(cachedProfile)
+      : fetchStoreProfileDocumentDirect(sid, timeoutMs).catch(() => cachedProfile),
+    hasCachedProducts && prodCursor
+      ? fetchCollectionDeltaSince<Product>('products', sid, prodCursor).catch(() => [] as Product[])
+      : fetchCollectionWithFallback<Product>(
+          `stores/${sid}/products`,
+          'caching store product catalog for staff terminal',
+          { limitCount: 2000, allowUnauthenticated: true, timeoutMs }
+        ).catch(() => [] as Product[]),
+    hasCachedSettings
+      ? Promise.resolve([] as any[])
+      : fetchCollectionWithFallback<any>(
+          `stores/${sid}/settings`,
+          'caching store settings for staff terminal',
+          { limitCount: 20, allowUnauthenticated: true, timeoutMs }
+        ).catch(() => [] as any[]),
+    hasCachedOffers
+      ? Promise.resolve([] as OfferDeal[])
+      : fetchCollectionWithFallback<OfferDeal>(
+          `stores/${sid}/offers`,
+          'caching store offers for staff terminal',
+          { limitCount: 200, allowUnauthenticated: true, timeoutMs }
+        ).catch(() => [] as OfferDeal[]),
   ]);
 
-  const products = normalizeProductsList(rawProducts);
+  const normalizedDeltaProducts = normalizeProductsList(rawProducts);
+  const products =
+    hasCachedProducts && normalizedDeltaProducts.length > 0
+      ? mergeUniqueById(cachedProducts, normalizedDeltaProducts)
+      : normalizedDeltaProducts.length > 0
+      ? normalizedDeltaProducts
+      : cachedProducts;
   if (products.length > 0) {
     cacheTenantArrayLocally('retail_pos_products', sid, products, 'products');
   }
 
-  const offers = Array.isArray(rawOffers) ? rawOffers : [];
+  const offers =
+    Array.isArray(rawOffers) && rawOffers.length > 0
+      ? rawOffers
+      : cachedOffers;
   if (offers.length > 0) {
     cacheTenantArrayLocally('retail_pos_offers', sid, offers, 'offers');
   }

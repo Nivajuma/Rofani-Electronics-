@@ -1833,6 +1833,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           expenses={expenses}
           cashTransactions={cashTransactions}
           canViewProfit={canViewProfit}
+          canViewTotalSales={canViewTotalSales}
           onRequestOwnerUnlock={() => setPendingOwnerProfitAction({ type: 'unlock_only' })}
           onDrillToReport={(reportId, preset, metricDetail) => {
             if (preset) setDatePreset(preset);
@@ -3454,7 +3455,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                               </div>
                               <div className="flex items-center gap-3">
                                 <div className="text-right font-mono font-bold text-blue-600">
-                                  {formatMoney(tx.grandTotal)}
+                                  {canViewTotalSales ? formatMoney(tx.grandTotal) : 'Hidden'}
                                 </div>
                                 <button
                                   type="button"

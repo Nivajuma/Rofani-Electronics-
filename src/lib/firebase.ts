@@ -2,6 +2,9 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   initializeFirestore,
   getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  persistentSingleTabManager,
   memoryLocalCache,
   enableNetwork,
   doc,
@@ -57,7 +60,7 @@ try {
 export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
 // Initialize Cloud Firestore locked directly to the AI Studio managed named database
-// ("ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014") instead of "(default)".
+// ("ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014") with persistent IndexedDB cache.
 export const db: Firestore = (() => {
   try {
     return initializeFirestore(
@@ -65,7 +68,9 @@ export const db: Firestore = (() => {
       {
         ignoreUndefinedProperties: true,
         experimentalAutoDetectLongPolling: true,
-        localCache: memoryLocalCache(),
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
       },
       'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014'
     );
@@ -76,11 +81,26 @@ export const db: Firestore = (() => {
         {
           ignoreUndefinedProperties: true,
           experimentalAutoDetectLongPolling: true,
+          localCache: persistentLocalCache({
+            tabManager: persistentSingleTabManager({}),
+          }),
         },
         'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014'
       );
     } catch {
-      return getFirestore(app, 'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014');
+      try {
+        return initializeFirestore(
+          app,
+          {
+            ignoreUndefinedProperties: true,
+            experimentalAutoDetectLongPolling: true,
+            localCache: memoryLocalCache(),
+          },
+          'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014'
+        );
+      } catch {
+        return getFirestore(app, 'ai-studio-retailstockmanag-35779e9e-08d0-4311-8158-8be055847014');
+      }
     }
   }
 })();

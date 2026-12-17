@@ -25,7 +25,7 @@ import { getIsQuotaExceeded, subscribeToQuotaExceeded } from '../../lib/firebase
 
 interface OfflineSyncBannerProps {
   compact?: boolean;
-  onTriggerSync?: () => Promise<SyncRetryResult | void> | void;
+  onTriggerSync?: (options?: { manual?: boolean }) => Promise<SyncRetryResult | void> | void;
   onOpenCloudSync?: () => void;
   conflictCount?: number;
   onOpenConflictAssistant?: () => void;
@@ -44,6 +44,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
     pendingCount,
     queuedItems,
     isSimulated,
+    syncBackoff,
     toggleSimulatedOffline,
     checkConnection,
   } = useNetworkStatus();
@@ -71,10 +72,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
     });
   }, []);
 
-  const onTriggerSyncRef = React.useRef(onTriggerSync);
-  onTriggerSyncRef.current = onTriggerSync;
-
-  // Monitor network transitions to show reconnection notification & optionally trigger automatic flush (disabled when quota-locked)
+  // Monitor network transitions to show reconnection notification (App.tsx handles single backoff-guarded reconnect flush)
   useEffect(() => {
     if (!isOnline) {
       setWasOffline(true);
@@ -87,18 +85,12 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
       }
       setShowReconnectedBanner(true);
 
-      if (aggressiveAutoSync && onTriggerSyncRef.current) {
-        Promise.resolve(onTriggerSyncRef.current()).catch((err) => {
-          console.warn('Auto-sync on reconnect error:', err);
-        });
-      }
-
       const timer = setTimeout(() => {
         setShowReconnectedBanner(false);
       }, 5000);
       return () => clearTimeout(timer);
     }
-  }, [isOnline, wasOffline, aggressiveAutoSync]);
+  }, [isOnline, wasOffline]);
 
   // Clear stale error feedback once queue drains completely
   useEffect(() => {
@@ -112,7 +104,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
     try {
       const recovered = await checkConnection();
       if (recovered && onTriggerSync && !getIsQuotaExceeded()) {
-        await onTriggerSync();
+        await onTriggerSync({ manual: true });
       }
     } finally {
       setTimeout(() => setIsChecking(false), 600);
@@ -142,7 +134,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
         return;
       }
 
-      const result = await onTriggerSync();
+      const result = await onTriggerSync({ manual: true });
       if (result && typeof result === 'object') {
         if (result.remainingCount === 0) {
           setRetryFeedback({
@@ -456,6 +448,8 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
               <p className="text-xs font-semibold text-slate-950/90 mt-1 leading-snug">
                 {isQuotaExceeded
                   ? 'Local Cache Mode active (daily Cloud Firestore free read quota reached). Your sales and edits remain 100% safe on this device until quota resets or you push manually after upgrading.'
+                  : syncBackoff.autoPaused
+                  ? 'Automatic sync retries paused after connection/cloud errors to protect battery and quota. All queued items remain safely saved on this device until you tap "Retry All Pending Syncs" or reconnect.'
                   : aggressiveAutoSync
                   ? 'Your connection is online, and these changes are safely saved on this device—sync them now so they appear across all worker phones and devices.'
                   : 'Battery & Mobile Data Saver is active (Aggressive Auto-Sync is off). Your changes stay safely on this device until you tap "Retry All Pending Syncs".'}

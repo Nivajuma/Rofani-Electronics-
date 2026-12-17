@@ -63,8 +63,143 @@ const SIMULATED_OFFLINE_KEY = 'retail_pos_simulated_offline';
 const NETWORK_STATUS_EVENT = 'retail_pos_network_status_changed';
 const AGGRESSIVE_AUTO_SYNC_KEY = 'retail_pos_aggressive_auto_sync';
 const AGGRESSIVE_SYNC_EVENT = 'retail_pos_aggressive_auto_sync_changed';
+const SYNC_BACKOFF_STORAGE_KEY = 'rofani_sync_backoff_state_v1';
+const SYNC_BACKOFF_EVENT = 'rofani_sync_backoff_changed';
+export const MAX_AUTO_SYNC_FAILURES = 3;
+
+export interface SyncBackoffState {
+  consecutiveFailures: number;
+  nextRetryAt: number;
+  autoPaused: boolean;
+  pauseReason?: 'quota' | 'network' | 'max_retries';
+  lastError?: string;
+  lastFailedAt?: number;
+}
+
+const DEFAULT_SYNC_BACKOFF_STATE: SyncBackoffState = {
+  consecutiveFailures: 0,
+  nextRetryAt: 0,
+  autoPaused: false,
+};
 
 let _simulatedOffline: boolean = false;
+
+export function getSyncBackoffState(): SyncBackoffState {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ...DEFAULT_SYNC_BACKOFF_STATE };
+  }
+  try {
+    const raw = window.localStorage.getItem(SYNC_BACKOFF_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SYNC_BACKOFF_STATE };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_SYNC_BACKOFF_STATE };
+    return {
+      consecutiveFailures: Number(parsed.consecutiveFailures) || 0,
+      nextRetryAt: Number(parsed.nextRetryAt) || 0,
+      autoPaused: Boolean(parsed.autoPaused),
+      pauseReason: parsed.pauseReason,
+      lastError: typeof parsed.lastError === 'string' ? parsed.lastError : undefined,
+      lastFailedAt: Number(parsed.lastFailedAt) || undefined,
+    };
+  } catch {
+    return { ...DEFAULT_SYNC_BACKOFF_STATE };
+  }
+}
+
+function saveSyncBackoffState(next: SyncBackoffState): SyncBackoffState {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      safeSetRawItem(SYNC_BACKOFF_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {}
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SYNC_BACKOFF_EVENT, { detail: next }));
+  }
+  return next;
+}
+
+export function recordAutoSyncFailure(
+  reason: 'quota' | 'network' | 'other',
+  errorMessage?: string
+): SyncBackoffState {
+  const prev = getSyncBackoffState();
+  const consecutiveFailures = prev.consecutiveFailures + 1;
+  const now = Date.now();
+
+  if (reason === 'quota') {
+    return saveSyncBackoffState({
+      consecutiveFailures,
+      nextRetryAt: 0,
+      autoPaused: true,
+      pauseReason: 'quota',
+      lastError: errorMessage || 'Cloud Firestore daily free quota reached.',
+      lastFailedAt: now,
+    });
+  }
+
+  // Exponential backoff: 30s -> 60s -> 120s (capped at 5 min) AND immediate auto-pause on network errors
+  const backoffDelayMs = Math.min(30000 * Math.pow(2, consecutiveFailures - 1), 300000);
+  const autoPaused =
+    reason === 'network' || consecutiveFailures >= MAX_AUTO_SYNC_FAILURES;
+
+  return saveSyncBackoffState({
+    consecutiveFailures,
+    nextRetryAt: now + backoffDelayMs,
+    autoPaused,
+    pauseReason:
+      reason === 'network'
+        ? 'network'
+        : consecutiveFailures >= MAX_AUTO_SYNC_FAILURES
+        ? 'max_retries'
+        : undefined,
+    lastError: errorMessage,
+    lastFailedAt: now,
+  });
+}
+
+export function resetSyncBackoffState(): SyncBackoffState {
+  return saveSyncBackoffState({ ...DEFAULT_SYNC_BACKOFF_STATE });
+}
+
+export function canAttemptAutoSync(options?: {
+  isReconnect?: boolean;
+}): { allowed: boolean; waitMs: number; state: SyncBackoffState } {
+  const state = getSyncBackoffState();
+  if (state.pauseReason === 'quota') {
+    return { allowed: false, waitMs: 0, state };
+  }
+  if (state.consecutiveFailures >= MAX_AUTO_SYNC_FAILURES) {
+    return { allowed: false, waitMs: 0, state };
+  }
+  const now = Date.now();
+  if (state.nextRetryAt > now) {
+    return { allowed: false, waitMs: state.nextRetryAt - now, state };
+  }
+  if (state.autoPaused) {
+    // Only allow a reconnect-triggered retry if paused strictly due to a network drop and under the hard cap
+    if (options?.isReconnect && state.pauseReason === 'network') {
+      return { allowed: true, waitMs: 0, state };
+    }
+    return { allowed: false, waitMs: 0, state };
+  }
+  return { allowed: true, waitMs: 0, state };
+}
+
+export function subscribeToSyncBackoff(
+  callback: (state: SyncBackoffState) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (ev: Event) => {
+    const detail = (ev as CustomEvent<SyncBackoffState>)?.detail;
+    callback(detail || getSyncBackoffState());
+  };
+  window.addEventListener(SYNC_BACKOFF_EVENT, handler);
+  window.addEventListener('storage', handler);
+  return () => {
+    window.removeEventListener(SYNC_BACKOFF_EVENT, handler);
+    window.removeEventListener('storage', handler);
+  };
+}
 
 function resolveCurrentStoreAliases(): Set<string> {
   const aliases = new Set<string>();
@@ -437,6 +572,7 @@ export function useNetworkStatus() {
   const [pendingCount, setPendingCount] = useState<number>(() => getPendingSyncCount());
   const [queuedItems, setQueuedItems] = useState<PendingSyncItem[]>(() => getPendingSyncQueue());
   const [isSimulated, setIsSimulated] = useState<boolean>(() => getIsSimulatedOffline());
+  const [syncBackoff, setSyncBackoff] = useState<SyncBackoffState>(() => getSyncBackoffState());
 
   useEffect(() => {
     const handleStatusChange = () => {
@@ -452,12 +588,16 @@ export function useNetworkStatus() {
       setPendingCount(count);
       setQueuedItems(getPendingSyncQueue());
     });
+    const unsubscribeBackoff = subscribeToSyncBackoff((nextState) => {
+      setSyncBackoff(nextState);
+    });
 
     return () => {
       window.removeEventListener('online', handleStatusChange);
       window.removeEventListener('offline', handleStatusChange);
       window.removeEventListener(NETWORK_STATUS_EVENT, handleStatusChange);
       unsubscribeQueue();
+      unsubscribeBackoff();
     };
   }, []);
 
@@ -492,6 +632,7 @@ export function useNetworkStatus() {
     pendingCount,
     queuedItems,
     isSimulated,
+    syncBackoff,
     toggleSimulatedOffline,
     checkConnection,
   };

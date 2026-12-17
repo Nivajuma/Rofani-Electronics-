@@ -75,7 +75,7 @@ interface CloudSyncModalProps {
   cloudSyncStatus?: 'synced' | 'syncing' | 'offline' | 'error' | 'quota_exceeded';
   isQuotaExceeded?: boolean;
   lastSyncedTime?: string | null;
-  onTriggerSync?: () => Promise<SyncRetryResult | void> | void;
+  onTriggerSync?: (options?: { manual?: boolean }) => Promise<SyncRetryResult | void> | void;
   onSyncCatalogComplete?: () => void;
   onSyncError?: () => void;
   onPullFromCloud?: () => Promise<{
@@ -134,7 +134,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   isShopOwner,
   currentUser = null,
 }) => {
-  const { isOnline, pendingCount, queuedItems, isSimulated, toggleSimulatedOffline, checkConnection } = useNetworkStatus();
+  const { isOnline, pendingCount, queuedItems, isSimulated, syncBackoff, toggleSimulatedOffline, checkConnection } = useNetworkStatus();
   const [copied, setCopied] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isPulling, setIsPulling] = useState(false);
@@ -256,8 +256,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
           details: `Signed in as ${signedInUser.email}. Cloud Firestore sync is now active for your isolated store.`,
           timestamp: new Date().toLocaleTimeString(),
         });
-        if (onTriggerSync && pendingCount > 0) {
-          onTriggerSync();
+        if (onTriggerSync && pendingCount > 0 && !getIsQuotaExceeded()) {
+          onTriggerSync({ manual: true });
         }
       } else {
         setSyncFeedback({
@@ -327,6 +327,15 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
 
   const handleRetryPendingQueue = async () => {
     if (!onTriggerSync || isRetryingPending || isUploading || isPulling) return;
+    if (isQuotaExceeded || getIsQuotaExceeded()) {
+      setSyncFeedback({
+        type: 'warning',
+        title: 'Local Cache Mode Active (Daily Quota Reached)',
+        details: `Cloud Firestore daily free quota is reached. Your ${pendingCount} queued record(s) stay safely saved in local storage and IndexedDB until quota resets.`,
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      return;
+    }
     if (!hasAuthorizedCloudUser) {
       setSyncFeedback({
         type: 'warning',
@@ -350,7 +359,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     setIsRetryingPending(true);
     setSyncFeedback(null);
     try {
-      const result = await onTriggerSync();
+      const result = await onTriggerSync({ manual: true });
       if (result && typeof result === 'object') {
         if (result.remainingCount === 0) {
           setSyncFeedback({
@@ -787,8 +796,10 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
-                    await checkConnection();
-                    if (onTriggerSync) onTriggerSync();
+                    const recovered = await checkConnection();
+                    if (recovered && onTriggerSync && !getIsQuotaExceeded()) {
+                      onTriggerSync({ manual: true });
+                    }
                   }}
                   className="px-3 py-1.5 bg-slate-950 text-amber-300 hover:bg-slate-900 border border-amber-500/40 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95"
                 >
@@ -899,7 +910,11 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-orange-200/90 leading-relaxed">
-                      These offline or previously interrupted edits/sales are safely stored on this device and have not uploaded to Cloud Firestore yet.
+                      {isQuotaExceeded || getIsQuotaExceeded()
+                        ? 'Daily Firestore free quota reached — automatic retries are paused while all queued records stay safely saved in Local Cache Mode.'
+                        : syncBackoff.autoPaused
+                        ? 'Automatic retries paused after a connection error. Your queued sales & edits stay safely saved locally until you tap Retry below.'
+                        : 'These offline or previously interrupted edits/sales are safely stored on this device and have not uploaded to Cloud Firestore yet.'}
                     </p>
                   </div>
                 </div>
@@ -909,11 +924,17 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     type="button"
                     id="btn-modal-retry-all-pending-syncs"
                     onClick={handleRetryPendingQueue}
-                    disabled={isRetryingPending || isUploading || isPulling}
+                    disabled={isRetryingPending || isUploading || isPulling || isQuotaExceeded || getIsQuotaExceeded()}
                     className="px-3.5 py-2 bg-orange-500 hover:bg-orange-400 active:scale-95 text-slate-950 font-black text-xs rounded-xl shadow-md transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isRetryingPending ? 'animate-spin' : ''}`} />
-                    <span>{isRetryingPending ? 'Retrying Queue...' : `Retry All Pending Syncs (${pendingCount})`}</span>
+                    <span>
+                      {isQuotaExceeded || getIsQuotaExceeded()
+                        ? `Saved Locally (${pendingCount})`
+                        : isRetryingPending
+                        ? 'Retrying Queue...'
+                        : `Retry All Pending Syncs (${pendingCount})`}
+                    </span>
                   </button>
                 )}
               </div>

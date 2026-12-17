@@ -1368,15 +1368,27 @@ export function getCombinedPermissionsForRoles(roles: Role[]): WorkerPermissions
         }
       }
     }
-    // 2. Check if it matches any of the 21 granular roles
+    // 2. Check if it matches any of the 21 granular roles (including snake_case / dot-path aliases)
+    const rCompact = rNorm.replace(/[^a-z0-9]/g, '');
     const granular = ALL_21_GRANULAR_ROLES.find(
       (g) =>
-        g.role.toLowerCase() === r.toString().toLowerCase() ||
-        g.key.toLowerCase() === r.toString().toLowerCase() ||
-        g.label.toLowerCase() === r.toString().toLowerCase()
+        g.role.toLowerCase() === rNorm ||
+        g.key.toLowerCase() === rNorm ||
+        g.label.toLowerCase() === rNorm ||
+        g.role.toLowerCase().replace(/[^a-z0-9]/g, '') === rCompact ||
+        g.key.toLowerCase().replace(/[^a-z0-9]/g, '') === rCompact
     );
     if (granular) {
       combined[granular.key] = true;
+    }
+    if (
+      rNorm === 'view_total_sales_amount' ||
+      rNorm === 'sales.viewtotalsalesamount' ||
+      rNorm === 'viewtotalsalesamount' ||
+      rCompact === 'viewtotalsalesamount' ||
+      rCompact === 'salesviewtotalsalesamount'
+    ) {
+      combined.canViewTotalSalesAmount = true;
     }
   });
 
@@ -1404,13 +1416,46 @@ export function getWorkerPermissions(user?: User | null): WorkerPermissions {
   }
   const userRoles = getUserRoles(user);
   const baseDefaults = getCombinedPermissionsForRoles(userRoles);
-  if (!user.permissions) {
-    return { ...baseDefaults };
+  const rawUser = user as any;
+  const rawPerms = rawUser.permissions;
+
+  const resolved: WorkerPermissions = { ...baseDefaults };
+
+  if (Array.isArray(rawPerms)) {
+    const arrayPerms = getCombinedPermissionsForRoles(
+      rawPerms.filter((p): p is string => typeof p === 'string' && p.trim().length > 0) as Role[]
+    );
+    (Object.keys(arrayPerms) as (keyof WorkerPermissions)[]).forEach((k) => {
+      if (arrayPerms[k]) resolved[k] = true;
+    });
+  } else if (rawPerms && typeof rawPerms === 'object') {
+    (Object.keys(DEFAULT_EMPTY_PERMISSIONS) as (keyof WorkerPermissions)[]).forEach((k) => {
+      if (typeof rawPerms[k] === 'boolean') {
+        resolved[k] = rawPerms[k];
+      }
+    });
+    if (typeof rawPerms.view_total_sales_amount === 'boolean') {
+      resolved.canViewTotalSalesAmount = rawPerms.view_total_sales_amount;
+    }
+    if (typeof rawPerms['View total sales amount'] === 'boolean') {
+      resolved.canViewTotalSalesAmount = rawPerms['View total sales amount'];
+    }
+    if (typeof rawPerms.viewTotalSalesAmount === 'boolean') {
+      resolved.canViewTotalSalesAmount = rawPerms.viewTotalSalesAmount;
+    }
+    if (rawPerms.sales && typeof rawPerms.sales === 'object' && typeof rawPerms.sales.viewTotalSalesAmount === 'boolean') {
+      resolved.canViewTotalSalesAmount = rawPerms.sales.viewTotalSalesAmount;
+    }
   }
-  return {
-    ...baseDefaults,
-    ...user.permissions,
-  };
+
+  if (rawUser.sales && typeof rawUser.sales === 'object' && typeof rawUser.sales.viewTotalSalesAmount === 'boolean') {
+    resolved.canViewTotalSalesAmount = rawUser.sales.viewTotalSalesAmount;
+  }
+  if (typeof rawUser.view_total_sales_amount === 'boolean') {
+    resolved.canViewTotalSalesAmount = rawUser.view_total_sales_amount;
+  }
+
+  return resolved;
 }
 
 /**
@@ -1480,6 +1525,8 @@ export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean 
       return perms.canManageCustomerOrders || perms.canUpdateSalesOrderStatus;
     case 'attendance':
       return perms.canEnableSalesCommission;
+    case 'reports':
+      return perms.canViewTotalSalesAmount || perms.canReprintReceipt || hasRole(user, 'Manager');
     case 'auditlogs':
       return hasRole(user, 'Admin') || hasRole(user, 'Manager') || perms.canDeleteDailyEntries || perms.canEditDailyEntries;
     case 'settings':

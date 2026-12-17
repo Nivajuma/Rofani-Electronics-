@@ -287,6 +287,13 @@ export function sanitizeStaffSessionUser(
     ownerOnlyRoleNames.has(String(baseUser.role || '').trim().toLowerCase()) ||
     rawRolesList.some((r) => typeof r === 'string' && ownerOnlyRoleNames.has(r.trim().toLowerCase()));
 
+  const rawNormalizedPerms = getWorkerPermissions({
+    ...baseUser,
+    role: primaryRole,
+    roles: normalizedRoles,
+    assignedRoles: normalizedRoles,
+  });
+
   const resolvedBase: User = isPrivilegedOwnerSource
     ? applyRoleToWorker(
         {
@@ -295,8 +302,8 @@ export function sanitizeStaffSessionUser(
           roles: normalizedRoles,
           assignedRoles: normalizedRoles,
           permissions:
-            nonOwnerRoles.length > 0 && baseUser.permissions && !ownerOnlyRoleNames.has(String(baseUser.role || '').trim().toLowerCase())
-              ? baseUser.permissions
+            nonOwnerRoles.length > 0 && baseUser.permissions
+              ? rawNormalizedPerms
               : undefined,
         },
         primaryRole
@@ -326,6 +333,8 @@ export function sanitizeStaffSessionUser(
             currentPerms.canUpdateSalesOrderStatus || primaryRole.trim().toLowerCase() === 'cashier',
           canViewManageCustomers:
             currentPerms.canViewManageCustomers || primaryRole.trim().toLowerCase() === 'cashier',
+          canViewTotalSalesAmount:
+            currentPerms.canViewTotalSalesAmount || rawNormalizedPerms.canViewTotalSalesAmount,
         }
       : { ...currentPerms },
   };

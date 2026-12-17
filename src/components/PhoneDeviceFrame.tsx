@@ -44,7 +44,7 @@ interface PhoneDeviceFrameProps {
   onOpenCloudSync?: () => void;
   onOpenStockAlerts?: () => void;
   cloudSyncStatus?: 'synced' | 'syncing' | 'offline' | 'error' | 'quota_exceeded';
-  onTriggerSync?: () => Promise<SyncRetryResult | void> | void;
+  onTriggerSync?: (options?: { manual?: boolean }) => Promise<SyncRetryResult | void> | void;
   conflictCount?: number;
   onOpenConflictAssistant?: () => void;
   hideBottomNav?: boolean;

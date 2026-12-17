@@ -47,6 +47,7 @@ interface DailyOverviewCardProps {
   onNavigateToInventory?: (filter: 'all' | 'low_stock' | 'out_of_stock') => void;
   onOpenCashInHand?: () => void;
   canViewProfit?: boolean;
+  canViewTotalSales?: boolean;
   onRequestOwnerUnlock?: () => void;
 }
 
@@ -80,6 +81,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
   onNavigateToInventory,
   onOpenCashInHand,
   canViewProfit = true,
+  canViewTotalSales = true,
   onRequestOwnerUnlock,
 }) => {
   const { symbol, formatMoney } = useCurrency();
@@ -253,11 +255,13 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
 
   const handleExportOverviewCsv = () =>
     runLockedAction('excel', () => {
-      const headers = canViewProfit
+      const headers = canViewProfit && canViewTotalSales
         ? ['Date', 'Label', `Sales (${symbol})`, `Net Profit (${symbol})`, 'Transactions', 'Units Sold', 'Turnover Rate']
-        : ['Date', 'Label', `Sales (${symbol})`, 'Transactions', 'Units Sold', 'Turnover Rate'];
+        : canViewTotalSales
+        ? ['Date', 'Label', `Sales (${symbol})`, 'Transactions', 'Units Sold', 'Turnover Rate']
+        : ['Date', 'Label', 'Transactions', 'Units Sold'];
       const rows = analytics.dailyTrendData.map((pt) =>
-        canViewProfit
+        canViewProfit && canViewTotalSales
           ? [
               pt.dateKey,
               pt.dateLabel,
@@ -267,13 +271,20 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               Number(pt.units || 0),
               `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
             ]
-          : [
+          : canViewTotalSales
+          ? [
               pt.dateKey,
               pt.dateLabel,
               Number(pt.sales || 0).toFixed(2),
               Number(pt.txCount || 0),
               Number(pt.units || 0),
               `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
+            ]
+          : [
+              pt.dateKey,
+              pt.dateLabel,
+              Number(pt.txCount || 0),
+              Number(pt.units || 0),
             ]
       );
       const csv = [headers, ...rows]
@@ -291,7 +302,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       doc.setFontSize(14);
       doc.setFont('helvetica', 'bold');
       doc.text(
-        canViewProfit
+        canViewProfit && canViewTotalSales
           ? `DAILY OVERVIEW & PROFIT SUMMARY (${trendWindowDays}D)`
           : `DAILY OVERVIEW SUMMARY (${trendWindowDays}D)`,
         14,
@@ -301,20 +312,25 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(203, 213, 225);
       doc.text(
-        canViewProfit
+        canViewProfit && canViewTotalSales
           ? `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} | Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))} | Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`
-          : `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} | Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`,
+          : canViewTotalSales
+          ? `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} | Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`
+          : `Today Receipts: ${analytics.todayTxCount} | Units Sold: ${analytics.todayUnitsSold}`,
         14,
         20
       );
 
       autoTable(doc, {
         startY: 32,
-        head: canViewProfit
-          ? [['Date', 'Sales', 'Net Profit', 'Receipts', 'Units', 'Turnover %']]
-          : [['Date', 'Sales', 'Receipts', 'Units', 'Turnover %']],
+        head:
+          canViewProfit && canViewTotalSales
+            ? [['Date', 'Sales', 'Net Profit', 'Receipts', 'Units', 'Turnover %']]
+            : canViewTotalSales
+            ? [['Date', 'Sales', 'Receipts', 'Units', 'Turnover %']]
+            : [['Date', 'Receipts', 'Units']],
         body: analytics.dailyTrendData.map((pt) =>
-          canViewProfit
+          canViewProfit && canViewTotalSales
             ? [
                 pt.dateKey,
                 formatMoney(Number(pt.sales || 0)),
@@ -323,12 +339,18 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                 String(Number(pt.units || 0)),
                 `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
               ]
-            : [
+            : canViewTotalSales
+            ? [
                 pt.dateKey,
                 formatMoney(Number(pt.sales || 0)),
                 String(Number(pt.txCount || 0)),
                 String(Number(pt.units || 0)),
                 `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
+              ]
+            : [
+                pt.dateKey,
+                String(Number(pt.txCount || 0)),
+                String(Number(pt.units || 0)),
               ]
         ),
         theme: 'striped',
@@ -340,10 +362,16 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
 
   const handleShareOverview = () =>
     runLockedAction('share', async () => {
-      const profitLine = canViewProfit
+      const salesSummary = canViewTotalSales
+        ? `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} (${analytics.todayTxCount} receipts)`
+        : `Today Sales: Hidden (${analytics.todayTxCount} receipts)`;
+      const profitLine = canViewProfit && canViewTotalSales
         ? `\nToday Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))}`
         : '';
-      const text = `*Daily Overview (${analytics.formattedDate})*\nToday Sales: ${formatMoney(Number(analytics.todaySales || 0))} (${analytics.todayTxCount} receipts)${profitLine}\nToday Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}\n${trendWindowDays}-Day Total Sales: ${formatMoney(Number(analytics.periodTotalSales || 0))}`;
+      const periodLine = canViewTotalSales
+        ? `\n${trendWindowDays}-Day Total Sales: ${formatMoney(Number(analytics.periodTotalSales || 0))}`
+        : '';
+      const text = `*Daily Overview (${analytics.formattedDate})*\n${salesSummary}${profitLine}\nToday Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}${periodLine}`;
       await triggerNativeOrWhatsAppShare({
         title: `Daily Overview - ${analytics.formattedDate}`,
         text,
@@ -412,8 +440,8 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Total Sales (Today)
               </p>
-              <p className="text-lg sm:text-xl font-extrabold text-white tabular-nums mt-0.5">
-                {formatMoney(analytics.todaySales)}
+              <p className={`text-lg sm:text-xl font-extrabold tabular-nums mt-0.5 ${canViewTotalSales ? 'text-white' : 'text-slate-400'}`}>
+                {canViewTotalSales ? formatMoney(analytics.todaySales) : 'Hidden'}
               </p>
             </div>
             <div className="flex flex-col items-end gap-1 shrink-0">
@@ -428,44 +456,51 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           </div>
 
           <div className="h-14 w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={analytics.dailyTrendData}
-                margin={{ top: 4, right: 2, left: 2, bottom: 2 }}
-              >
-                <defs>
-                  <linearGradient id="daily-overview-sales-grad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.45} />
-                    <stop offset="95%" stopColor="#38bdf8" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <XAxis dataKey="dateLabel" hide />
-                <YAxis hide domain={[0, 'auto']} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    borderColor: '#334155',
-                    borderRadius: '0.5rem',
-                    fontSize: '11px',
-                    color: '#f8fafc',
-                    padding: '6px 8px',
-                  }}
-                  labelStyle={{ color: '#94a3b8', fontWeight: 600 }}
-                  formatter={(value: any) => [
-                    formatMoney(Number(value || 0)),
-                    'Daily Sales',
-                  ]}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="sales"
-                  stroke="#38bdf8"
-                  strokeWidth={2}
-                  fill="url(#daily-overview-sales-grad)"
-                  isAnimationActive={false}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
+            {canViewTotalSales ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart
+                  data={analytics.dailyTrendData}
+                  margin={{ top: 4, right: 2, left: 2, bottom: 2 }}
+                >
+                  <defs>
+                    <linearGradient id="daily-overview-sales-grad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.45} />
+                      <stop offset="95%" stopColor="#38bdf8" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <XAxis dataKey="dateLabel" hide />
+                  <YAxis hide domain={[0, 'auto']} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0f172a',
+                      borderColor: '#334155',
+                      borderRadius: '0.5rem',
+                      fontSize: '11px',
+                      color: '#f8fafc',
+                      padding: '6px 8px',
+                    }}
+                    labelStyle={{ color: '#94a3b8', fontWeight: 600 }}
+                    formatter={(value: any) => [
+                      formatMoney(Number(value || 0)),
+                      'Daily Sales',
+                    ]}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="sales"
+                    stroke="#38bdf8"
+                    strokeWidth={2}
+                    fill="url(#daily-overview-sales-grad)"
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full rounded-lg bg-slate-900/70 border border-slate-800/80 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-slate-400">
+                <Lock className="w-3.5 h-3.5 text-slate-500" />
+                <span>Sales totals restricted</span>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
@@ -779,67 +814,80 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               Daily Sales Trend ({trendWindowDays}-Day Sparkline)
             </p>
             <p className="text-[11px] text-slate-400">
-              Avg: <span className="text-slate-200 font-semibold tabular-nums">{formatMoney(Math.round(analytics.periodAvgDailySales))}/day</span>
-              {analytics.peakDay && analytics.peakDay.sales > 0 && (
+              {canViewTotalSales ? (
                 <>
-                  <span className="text-slate-600 mx-1.5">•</span>
-                  Peak: <span className="text-sky-300 font-semibold tabular-nums">{analytics.peakDay.dateLabel} ({formatMoney(analytics.peakDay.sales)})</span>
+                  Avg: <span className="text-slate-200 font-semibold tabular-nums">{formatMoney(Math.round(analytics.periodAvgDailySales))}/day</span>
+                  {analytics.peakDay && analytics.peakDay.sales > 0 && (
+                    <>
+                      <span className="text-slate-600 mx-1.5">•</span>
+                      Peak: <span className="text-sky-300 font-semibold tabular-nums">{analytics.peakDay.dateLabel} ({formatMoney(analytics.peakDay.sales)})</span>
+                    </>
+                  )}
                 </>
+              ) : (
+                <span>Sales totals hidden for this account</span>
               )}
             </p>
           </div>
           <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
-            {trendWindowDays}D Total: <span className="text-white">{formatMoney(analytics.periodTotalSales)}</span>
+            {trendWindowDays}D Total: <span className="text-white">{canViewTotalSales ? formatMoney(analytics.periodTotalSales) : 'Hidden'}</span>
           </span>
         </div>
 
         <div className="h-24 w-full min-w-0">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart
-              data={analytics.dailyTrendData}
-              margin={{ top: 6, right: 6, left: 6, bottom: 0 }}
-            >
-              <defs>
-                <linearGradient id="daily-sales-trend-main-grad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.4} />
-                  <stop offset="95%" stopColor="#38bdf8" stopOpacity={0.02} />
-                </linearGradient>
-              </defs>
-              <XAxis
-                dataKey="dateLabel"
-                tick={{ fill: '#64748b', fontSize: 10 }}
-                axisLine={false}
-                tickLine={false}
-                minTickGap={18}
-              />
-              <YAxis hide domain={[0, 'auto']} />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: '#0f172a',
-                  borderColor: '#334155',
-                  borderRadius: '0.5rem',
-                  fontSize: '11px',
-                  color: '#f8fafc',
-                  padding: '6px 10px',
-                }}
-                labelStyle={{ color: '#94a3b8', fontWeight: 600, marginBottom: '2px' }}
-                formatter={(value: any) => [
-                  formatMoney(Number(value || 0)),
-                  'Daily Sales',
-                ]}
-              />
-              <Area
-                type="monotone"
-                dataKey="sales"
-                stroke="#38bdf8"
-                strokeWidth={2.25}
-                fill="url(#daily-sales-trend-main-grad)"
-                dot={{ r: 2, fill: '#38bdf8', strokeWidth: 0 }}
-                activeDot={{ r: 4, fill: '#38bdf8', stroke: '#0f172a', strokeWidth: 2 }}
-                isAnimationActive={false}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
+          {canViewTotalSales ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart
+                data={analytics.dailyTrendData}
+                margin={{ top: 6, right: 6, left: 6, bottom: 0 }}
+              >
+                <defs>
+                  <linearGradient id="daily-sales-trend-main-grad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.4} />
+                    <stop offset="95%" stopColor="#38bdf8" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <XAxis
+                  dataKey="dateLabel"
+                  tick={{ fill: '#64748b', fontSize: 10 }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={18}
+                />
+                <YAxis hide domain={[0, 'auto']} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#0f172a',
+                    borderColor: '#334155',
+                    borderRadius: '0.5rem',
+                    fontSize: '11px',
+                    color: '#f8fafc',
+                    padding: '6px 10px',
+                  }}
+                  labelStyle={{ color: '#94a3b8', fontWeight: 600, marginBottom: '2px' }}
+                  formatter={(value: any) => [
+                    formatMoney(Number(value || 0)),
+                    'Daily Sales',
+                  ]}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="sales"
+                  stroke="#38bdf8"
+                  strokeWidth={2.25}
+                  fill="url(#daily-sales-trend-main-grad)"
+                  dot={{ r: 2, fill: '#38bdf8', strokeWidth: 0 }}
+                  activeDot={{ r: 4, fill: '#38bdf8', stroke: '#0f172a', strokeWidth: 2 }}
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="h-full rounded-lg bg-slate-900/70 border border-slate-800/80 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-400">
+              <Lock className="w-4 h-4 text-slate-500" />
+              <span>Daily sales totals require View total sales amount permission</span>
+            </div>
+          )}
         </div>
       </div>
 

@@ -217,3 +217,157 @@ export function captureResizedVideoFrame(
   canvas.height = 0;
   return dataUrl;
 }
+
+export const MAX_CLOUD_PRODUCT_IMAGE_CHARS = 140000;
+
+/**
+ * Ensures any product data-URL image is compressed cleanly to <= 140 KB (~105 KB binary)
+ * so it uploads reliably to Cloud Firestore (well below the 1 MB document limit) and renders fast on mobile.
+ */
+export async function compressImageDataUrlForCloud(
+  dataUrl: string,
+  maxStringLength = MAX_CLOUD_PRODUCT_IMAGE_CHARS
+): Promise<string> {
+  const trimmed = typeof dataUrl === 'string' ? dataUrl.trim() : '';
+  if (!trimmed) return '';
+  if (!trimmed.startsWith('data:image/')) return trimmed;
+  if (trimmed.length <= maxStringLength) return trimmed;
+
+  const presets: Array<[number, number]> = [
+    [480, 0.72],
+    [360, 0.62],
+    [280, 0.52],
+    [220, 0.44],
+  ];
+
+  let candidate = trimmed;
+  for (const [dim, quality] of presets) {
+    try {
+      const next = await optimizeImageDataUrl(candidate, dim, quality);
+      if (next && next.length > 0) {
+        candidate = next;
+        if (candidate.length <= maxStringLength) {
+          return candidate;
+        }
+      }
+    } catch {
+      break;
+    }
+  }
+  return candidate;
+}
+
+/**
+ * Compresses an uploaded/picked File or Blob directly into a cloud-syncable product photo.
+ */
+export async function optimizeProductPhotoForCloud(
+  file: File | Blob,
+  maxStringLength = MAX_CLOUD_PRODUCT_IMAGE_CHARS
+): Promise<string> {
+  const initial = await optimizeImageFile(file, 480, 0.72);
+  if (!initial || initial.length < 50) return '';
+  if (initial.length <= maxStringLength) return initial;
+  return compressImageDataUrlForCloud(initial, maxStringLength);
+}
+
+/**
+ * Synchronously captures a live camera video frame into a cloud-syncable JPEG data URL.
+ */
+export function compressVideoFrameForCloud(
+  video: HTMLVideoElement,
+  maxStringLength = MAX_CLOUD_PRODUCT_IMAGE_CHARS
+): string {
+  const presets: Array<[number, number]> = [
+    [480, 0.72],
+    [360, 0.60],
+    [280, 0.50],
+  ];
+  let best = '';
+  for (const [dim, quality] of presets) {
+    const snap = captureResizedVideoFrame(video, dim, quality);
+    if (!snap) continue;
+    best = snap;
+    if (snap.length <= maxStringLength) {
+      return snap;
+    }
+  }
+  return best;
+}
+
+
+export const MAX_CLOUD_PRODUCT_IMAGE_CHARS = 140000;
+
+/**
+ * Ensures any product data-URL image is compressed cleanly to <= 140 KB (~105 KB binary)
+ * so it uploads reliably to Cloud Firestore (well below the 1 MB document limit) and renders fast on mobile.
+ */
+export async function compressImageDataUrlForCloud(
+  dataUrl: string,
+  maxStringLength = MAX_CLOUD_PRODUCT_IMAGE_CHARS
+): Promise<string> {
+  const trimmed = typeof dataUrl === 'string' ? dataUrl.trim() : '';
+  if (!trimmed) return '';
+  if (!trimmed.startsWith('data:image/')) return trimmed;
+  if (trimmed.length <= maxStringLength) return trimmed;
+
+  const presets: Array<[number, number]> = [
+    [480, 0.72],
+    [360, 0.62],
+    [280, 0.52],
+    [220, 0.44],
+  ];
+
+  let candidate = trimmed;
+  for (const [dim, quality] of presets) {
+    try {
+      const next = await optimizeImageDataUrl(candidate, dim, quality);
+      if (next && next.length > 0) {
+        candidate = next;
+        if (candidate.length <= maxStringLength) {
+          return candidate;
+        }
+      }
+    } catch {
+      break;
+    }
+  }
+  return candidate;
+}
+
+/**
+ * Compresses an uploaded/picked File or Blob directly into a cloud-syncable product photo.
+ */
+export async function optimizeProductPhotoForCloud(
+  file: File | Blob,
+  maxStringLength = MAX_CLOUD_PRODUCT_IMAGE_CHARS
+): Promise<string> {
+  const initial = await optimizeImageFile(file, 480, 0.72);
+  if (!initial || initial.length < 50) return '';
+  if (initial.length <= maxStringLength) return initial;
+  return compressImageDataUrlForCloud(initial, maxStringLength);
+}
+
+/**
+ * Synchronously captures a live camera video frame into a cloud-syncable JPEG data URL.
+ */
+export function compressVideoFrameForCloud(
+  video: HTMLVideoElement,
+  maxStringLength = MAX_CLOUD_PRODUCT_IMAGE_CHARS
+): string {
+  const presets: Array<[number, number]> = [
+    [480, 0.72],
+    [360, 0.60],
+    [280, 0.50],
+  ];
+  let best = '';
+  for (const [dim, quality] of presets) {
+    const snap = captureResizedVideoFrame(video, dim, quality);
+    if (!snap) continue;
+    best = snap;
+    if (snap.length <= maxStringLength) {
+      return snap;
+    }
+  }
+  return best;
+}
+

@@ -129,6 +129,15 @@ export function normalizeProductRecord(raw: any): Product | null {
       ? raw.updatedAt.trim()
       : normalizedCreatedAt;
 
+  const resolvedImageUrl =
+    typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
+      ? raw.imageUrl.trim()
+      : typeof raw.photoUrl === 'string' && raw.photoUrl.trim()
+      ? raw.photoUrl.trim()
+      : typeof raw.thumbnail === 'string' && raw.thumbnail.trim()
+      ? raw.thumbnail.trim()
+      : '';
+
   return {
     ...raw,
     id,
@@ -151,7 +160,7 @@ export function normalizeProductRecord(raw: any): Product | null {
     unit: typeof raw.unit === 'string' && raw.unit.trim() ? raw.unit.trim() : 'pcs',
     supplierId: typeof raw.supplierId === 'string' ? raw.supplierId : '',
     supplierName: typeof raw.supplierName === 'string' ? raw.supplierName : '',
-    imageUrl: typeof raw.imageUrl === 'string' ? raw.imageUrl : '',
+    imageUrl: resolvedImageUrl,
     ...(normalizedStoreStock ? { storeStock: normalizedStoreStock } : {}),
     createdAt: normalizedCreatedAt,
     updatedAt: normalizedUpdatedAt,

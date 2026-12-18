@@ -3,6 +3,8 @@ import { Package, Plus, Star, AlertTriangle, Zap, Gem } from 'lucide-react';
 import { Product } from '../../types';
 import { ProductPerformanceInfo } from '../../utils/salesPerformance';
 import { useCurrency } from '../../utils/currency';
+import { getMemoryCachedImage } from '../../utils/imageStorage';
+import { getMemoryCachedImage } from '../../utils/imageStorage';
 
 interface POSProductItemProps {
   product: Product;
@@ -31,10 +33,16 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
   const [imgFailed, setImgFailed] = React.useState(false);
   const isWholesaleActive = priceMode === 'wholesale' && Number(p.wholesalePrice) > 0;
   const displayPrice = isWholesaleActive ? Number(p.wholesalePrice) : p.sellingPrice;
+  const resolvedImageUrl =
+    (typeof p.imageUrl === 'string' && p.imageUrl.trim()) ||
+    (typeof (p as any).photoUrl === 'string' && (p as any).photoUrl.trim()) ||
+    (typeof (p as any).thumbnail === 'string' && (p as any).thumbnail.trim()) ||
+    getMemoryCachedImage(p.id) ||
+    '';
 
   React.useEffect(() => {
     setImgFailed(false);
-  }, [p.imageUrl]);
+  }, [resolvedImageUrl]);
 
   const isLowStock = p.stockQuantity <= p.minStockAlert;
   const isOutOfStock = p.stockQuantity <= 0;
@@ -55,9 +63,9 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
         <div className="flex items-center gap-2.5 min-w-0">
           {showImages && (
             <div className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
-              {p.imageUrl && !imgFailed ? (
+              {resolvedImageUrl && !imgFailed ? (
                 <img
-                  src={p.imageUrl}
+                  src={resolvedImageUrl}
                   alt={p.name}
                   loading="lazy"
                   decoding="async"
@@ -192,10 +200,16 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
   const [imgFailed, setImgFailed] = React.useState(false);
   const isWholesaleActive = priceMode === 'wholesale' && Number(p.wholesalePrice) > 0;
   const displayPrice = isWholesaleActive ? Number(p.wholesalePrice) : p.sellingPrice;
+  const resolvedImageUrl =
+    (typeof p.imageUrl === 'string' && p.imageUrl.trim()) ||
+    (typeof (p as any).photoUrl === 'string' && (p as any).photoUrl.trim()) ||
+    (typeof (p as any).thumbnail === 'string' && (p as any).thumbnail.trim()) ||
+    getMemoryCachedImage(p.id) ||
+    '';
 
   React.useEffect(() => {
     setImgFailed(false);
-  }, [p.imageUrl]);
+  }, [resolvedImageUrl]);
 
   const isLowStock = p.stockQuantity <= p.minStockAlert;
   const isOutOfStock = p.stockQuantity <= 0;
@@ -253,9 +267,9 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
 
         {showImages && (
           <div className="w-full h-28 mb-2 rounded-lg overflow-hidden bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0">
-            {p.imageUrl && !imgFailed ? (
+            {resolvedImageUrl && !imgFailed ? (
               <img
-                src={p.imageUrl}
+                src={resolvedImageUrl}
                 alt={p.name}
                 loading="lazy"
                 decoding="async"

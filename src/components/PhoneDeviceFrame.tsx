@@ -19,7 +19,7 @@ import {
 import { StoreSubscriptionProfile, User } from '../types';
 import { TabKey, isShopOwnerRole, hasRole } from '../utils/permissions';
 import { OfflineSyncBanner } from './Network/OfflineSyncBanner';
-import { SyncRetryResult } from '../utils/offlineSync';
+import { SyncRetryResult, useNetworkStatus } from '../utils/offlineSync';
 import { isLegacyRofaniStoreBrand } from '../lib/cloudSync';
 import { getEffectiveBranchStatus } from '../utils/branchLicensing';
 import { useI18n } from '../utils/i18n';
@@ -57,7 +57,7 @@ interface PhoneDeviceFrameProps {
   activeBranchStoreId?: string;
   onSwitchBranch?: (targetStoreId: string) => void;
   onOpenMultiBranch?: () => void;
-  onManualRefresh?: () => Promise<void> | void;
+  onManualRefresh?: () => Promise<any> | void;
   isManualRefreshing?: boolean;
   onOpenInstallModal?: () => void;
 }
@@ -96,6 +96,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   onOpenInstallModal,
 }) => {
   const { dir, t } = useI18n();
+  const { pendingCount } = useNetworkStatus();
   const [showBranchMenu, setShowBranchMenu] = React.useState(false);
   const isLandscape = phoneOrientation === 'landscape';
   const isShopOwner = isShopOwnerRole(currentUser);
@@ -265,24 +266,19 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
 
             <PWAInstallButton compact onOpenInstallModal={onOpenInstallModal} />
 
-            {onManualRefresh && (
+            {(onOpenCloudSync || onManualRefresh || onTriggerSync) && (
               <button
                 type="button"
-                id="btn-mobile-manual-refresh"
-                onClick={() => onManualRefresh()}
-                disabled={isManualRefreshing}
-                className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-sky-400 hover:text-white transition flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-60"
-                title="Refresh Products & Sales from Cloud"
-                aria-label="Manual Refresh from Cloud"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
-              </button>
-            )}
-
-            {onOpenCloudSync && isShopOwner && (
-              <button
-                type="button"
-                onClick={onOpenCloudSync}
+                id="btn-mobile-cloud-status"
+                onClick={() => {
+                  if (isShopOwner && onOpenCloudSync) {
+                    onOpenCloudSync();
+                  } else if (onManualRefresh) {
+                    void onManualRefresh();
+                  } else if (onTriggerSync) {
+                    void onTriggerSync({ manual: true });
+                  }
+                }}
                 className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 cursor-pointer"
                 title={
                   cloudSyncStatus === 'quota_exceeded'
@@ -307,6 +303,41 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
                   }`}
                 />
                 <span className={`w-1.5 h-1.5 rounded-full absolute top-1 right-1 ${syncDotClass}`} />
+              </button>
+            )}
+
+            {(onManualRefresh || onTriggerSync) && (
+              <button
+                type="button"
+                id="btn-mobile-manual-refresh"
+                onClick={() => {
+                  if (onManualRefresh) {
+                    void onManualRefresh();
+                  } else if (onTriggerSync) {
+                    void onTriggerSync({ manual: true });
+                  }
+                }}
+                disabled={isManualRefreshing}
+                className={`h-7 px-2 rounded-xl border text-[11px] font-bold transition flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                  pendingCount > 0
+                    ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700/80 text-sky-300 hover:text-white'
+                }`}
+                title={
+                  pendingCount > 0
+                    ? `Sync ${pendingCount} queued offline record(s) and pull latest catalog, settings & photos`
+                    : 'Pull latest catalog, settings & photos from Cloud and sync offline queue'
+                }
+                aria-label={pendingCount > 0 ? `Sync Queue (${pendingCount})` : 'Sync Now'}
+              >
+                <RefreshCw className={`w-3 h-3 shrink-0 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+                <span>
+                  {isManualRefreshing
+                    ? 'Syncing...'
+                    : pendingCount > 0
+                    ? `Sync Queue (${pendingCount})`
+                    : 'Sync Now'}
+                </span>
               </button>
             )}
 

@@ -495,8 +495,13 @@ import {
 import {
   getAllProductImagesFromIndexedDB,
   saveProductImageToIndexedDB,
+  saveAllProductImagesToIndexedDB,
   deleteProductImageFromIndexedDB,
 } from './utils/imageStorage';
+import {
+  compressImageDataUrlForCloud,
+  MAX_CLOUD_PRODUCT_IMAGE_CHARS,
+} from './utils/imageOptimizer';
 import { OfflineSyncBanner } from './components/Network/OfflineSyncBanner';
 import { NetworkStatusBadge } from './components/Network/NetworkStatusBadge';
 import {
@@ -510,6 +515,7 @@ import {
   addSyncHistoryEntry,
   recordAutoSyncFailure,
   resetSyncBackoffState,
+  useNetworkStatus,
   SyncRetryResult,
 } from './utils/offlineSync';
 import {
@@ -563,7 +569,8 @@ function haveProductListsChanged(a: Product[], b: Product[]): boolean {
       p1.name !== p2.name ||
       p1.category !== p2.category ||
       p1.barcode !== p2.barcode ||
-      p1.sku !== p2.sku
+      p1.sku !== p2.sku ||
+      (p1.imageUrl || '') !== (p2.imageUrl || '')
     ) {
       return true;
     }
@@ -5534,6 +5541,8 @@ export default function App() {
                 resolvedFingerprints: resolvedConflictFingerprintsRef.current,
                 sourceLabel: 'Page-Open Cached Catalog Sync',
               });
+              void saveAllProductImagesToIndexedDB(merged);
+              void saveAllProductImagesToIndexedDB(merged);
               if (haveProductListsChanged(productsRef.current, merged)) {
                 productsRef.current = merged;
                 setProducts(merged);
@@ -6703,6 +6712,7 @@ export default function App() {
           sourceLabel: 'Manual Cloud Pull',
         });
         if (merged.length >= productsRef.current.length) {
+          void saveAllProductImagesToIndexedDB(merged);
           productsRef.current = merged;
           setProducts(merged);
           safeSetJSON('retail_pos_products', merged);
@@ -6944,6 +6954,8 @@ export default function App() {
             resolvedFingerprints: resolvedConflictFingerprintsRef.current,
             sourceLabel: 'Incremental Delta Sync',
           });
+          void saveAllProductImagesToIndexedDB(merged);
+          void saveAllProductImagesToIndexedDB(merged);
           if (haveProductListsChanged(productsRef.current, merged)) {
             productsRef.current = merged;
             setProducts(merged);
@@ -7027,30 +7039,97 @@ export default function App() {
   );
 
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const { pendingCount: pendingSyncBadgeCount } = useNetworkStatus();
 
   const handleManualCloudRefresh = useCallback(async () => {
     if (isManualRefreshing) return;
     if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       pushActivityAlert('warning', 'Offline Mode', 'No internet connection. Your local sales and items are safe.');
-      return;
+      return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
     }
     if (getIsQuotaExceeded()) {
       setIsCloudQuotaExceeded(true);
       setCloudSyncStatus('quota_exceeded');
       pushActivityAlert('warning', 'Cloud Quota Reached', 'Running safely from local cache until midnight UTC.');
-      return;
+      return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
     }
 
     setIsManualRefreshing(true);
     try {
+      const activePinSession = getStaffPinSession();
+      if (!isAuthorizedCloudUser(auth.currentUser) && activePinSession?.storeId) {
+        await registerPinStaffSessionInCloud(
+          activePinSession.storeId,
+          activePinSession,
+          { signedInAt: activePinSession.signedInAt }
+        ).catch(() => null);
+      }
+
       await resumeFirestoreNetwork();
       const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
-      const [deltaResult] = await Promise.all([
-        handleSyncDeltaFromCloud(true),
-        syncPendingQueueToCloud({ manual: true }),
-      ]);
-      // Explicit user tap on Manual Refresh fetches fresh products & resets the 2-hour IndexedDB cache window
-      const refreshedProducts = await fetchProductsFromCloud(targetSid, { forceRefresh: true }).catch(() => []);
+      const hasValidStore = Boolean(targetSid && targetSid !== UNAUTHENTICATED_SCOPE_ID);
+
+      const [queueRes, deltaResult, pulledProfile, pulledSettingsBundle, refreshedProducts] =
+        await Promise.all([
+          syncPendingQueueToCloud({ manual: true }),
+          handleSyncDeltaFromCloud(true),
+          hasValidStore
+            ? fetchStoreProfile(targetSid, { forceRefresh: true }).catch(() => null)
+            : Promise.resolve(null),
+          hasValidStore
+            ? fetchStoreSettingsBundleFromCloud(targetSid, { forceRefresh: true }).catch(() => null)
+            : Promise.resolve(null),
+          hasValidStore
+            ? fetchProductsFromCloud(targetSid, { forceRefresh: true }).catch(() => [] as Product[])
+            : Promise.resolve([] as Product[]),
+        ]);
+
+      if (pulledSettingsBundle && targetSid) {
+        applySettingsBundleIncremental(pulledSettingsBundle, targetSid);
+      }
+
+      if (pulledProfile && targetSid) {
+        const existingRef = storeProfileRef.current;
+        const nextProfile =
+          existingRef && existingRef.id === pulledProfile.id
+            ? mergeStoreProfilesNonEmpty(existingRef, pulledProfile)
+            : pulledProfile;
+        const hydratedSettings = loadUnifiedStoreSettings(nextProfile.id, nextProfile);
+        const resolvedFeatures =
+          hydratedSettings.features || nextProfile.features || loadShopFeatures(nextProfile.id);
+        const cleanStoreName = hydratedSettings.storeName
+          ? isLegacyRofaniStoreBrand(hydratedSettings.storeName)
+            ? 'Rofani POS'
+            : hydratedSettings.storeName
+          : isLegacyRofaniStoreBrand(nextProfile.storeName)
+          ? 'Rofani POS'
+          : nextProfile.storeName || 'Rofani POS';
+        const mergedProfile: StoreSubscriptionProfile = {
+          ...nextProfile,
+          storeName: cleanStoreName,
+          ...(resolvedFeatures ? { features: resolvedFeatures } : {}),
+          storeSettings: {
+            ...hydratedSettings,
+            storeName: cleanStoreName,
+          },
+        };
+        setStoreProfile(mergedProfile);
+        safeSetJSON('rofani_pos_store_profile', mergedProfile);
+        void saveToIDB(`rofani_idb_store_profile_${mergedProfile.id}`, mergedProfile);
+        void saveToIDB(
+          resolveTenantStorageKey('rofani_pos_store_profile', getActiveTenantStoreId()),
+          mergedProfile
+        );
+        saveUnifiedStoreSettingsLocal(mergedProfile.id, {
+          ...hydratedSettings,
+          storeName: cleanStoreName,
+        });
+        if (resolvedFeatures) {
+          syncShopFeaturesToModuleSettings(resolvedFeatures, mergedProfile.id);
+        }
+      }
+
+      // Explicit user tap on Sync Now fetches fresh products & photos and resets the 2-hour IndexedDB cache window
       if (refreshedProducts.length > 0) {
         const { merged } = mergeRecordsWithConflictDetection<Product>({
           recordType: 'product',
@@ -7061,6 +7140,7 @@ export default function App() {
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
           sourceLabel: 'Manual Refresh Sync',
         });
+        void saveAllProductImagesToIndexedDB(merged);
         if (haveProductListsChanged(productsRef.current, merged)) {
           productsRef.current = merged;
           setProducts(merged);
@@ -7069,20 +7149,41 @@ export default function App() {
           } catch {}
         }
       }
+
       setLastSyncedTime(new Date().toLocaleTimeString());
-      pushActivityAlert(
-        'info',
-        'Store Synced',
-        deltaResult.syncedDocsCount > 0
+      const uploadedText =
+        queueRes.syncedCount > 0 ? `Uploaded ${queueRes.syncedCount} pending record(s). ` : '';
+      const remainingText =
+        queueRes.remainingCount > 0 ? `${queueRes.remainingCount} record(s) still queued. ` : '';
+      const catalogText =
+        refreshedProducts.length > 0
+          ? `Refreshed ${refreshedProducts.length} catalog item(s), settings & photos.`
+          : deltaResult.syncedDocsCount > 0
           ? `Updated ${deltaResult.syncedDocsCount} record(s) from Cloud.`
-          : 'Your store data is up to date.'
+          : 'Your store catalog & settings are up to date.';
+      pushActivityAlert(
+        queueRes.remainingCount > 0 ? 'warning' : 'info',
+        'Store Synced',
+        `${uploadedText}${remainingText}${catalogText}`.trim()
       );
+      return {
+        syncedCount: queueRes.syncedCount,
+        remainingCount: queueRes.remainingCount,
+        productsCount: refreshedProducts.length,
+      };
     } catch {
       pushActivityAlert('warning', 'Refresh Incomplete', 'Could not reach Cloud right now. Local data is safe.');
+      return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
     } finally {
       setIsManualRefreshing(false);
     }
-  }, [isManualRefreshing, effectiveCloudStoreId, handleSyncDeltaFromCloud, syncPendingQueueToCloud]);
+  }, [
+    isManualRefreshing,
+    effectiveCloudStoreId,
+    handleSyncDeltaFromCloud,
+    syncPendingQueueToCloud,
+    applySettingsBundleIncremental,
+  ]);
 
   // Scoped date-range loader for historical ReportsView presets/custom ranges
   const handleSyncReportDateRange = useCallback(
@@ -10387,47 +10488,56 @@ export default function App() {
       }
     }
 
-    const performSave = (authorizingRole?: Role, reason?: string) => {
-      unmarkProductDeletedLocally(stampedProd.id);
-      if (stampedProd.imageUrl && stampedProd.imageUrl.trim() !== '') {
-        saveProductImageToIndexedDB(stampedProd.id, stampedProd.imageUrl);
+    const performSave = async (authorizingRole?: Role, reason?: string) => {
+      let finalStampedProd = stampedProd;
+      if (
+        typeof finalStampedProd.imageUrl === 'string' &&
+        finalStampedProd.imageUrl.startsWith('data:image/') &&
+        finalStampedProd.imageUrl.length > MAX_CLOUD_PRODUCT_IMAGE_CHARS
+      ) {
+        const compressed = await compressImageDataUrlForCloud(finalStampedProd.imageUrl).catch(
+          () => finalStampedProd.imageUrl || ''
+        );
+        if (compressed) {
+          finalStampedProd = { ...finalStampedProd, imageUrl: compressed };
+        }
+      }
+
+      unmarkProductDeletedLocally(finalStampedProd.id);
+      if (finalStampedProd.imageUrl && finalStampedProd.imageUrl.trim() !== '') {
+        saveProductImageToIndexedDB(finalStampedProd.id, finalStampedProd.imageUrl);
       } else {
-        deleteProductImageFromIndexedDB(stampedProd.id);
+        deleteProductImageFromIndexedDB(finalStampedProd.id);
       }
       setProducts((prev) => {
-        const idx = prev.findIndex((p) => p.id === stampedProd.id);
+        const idx = prev.findIndex((p) => p.id === finalStampedProd.id);
         if (idx > -1) {
           const copy = [...prev];
-          copy[idx] = stampedProd;
+          copy[idx] = finalStampedProd;
           return copy;
         }
-        if (findDuplicateProduct(stampedProd, prev, stampedProd.id)) {
+        if (findDuplicateProduct(finalStampedProd, prev, finalStampedProd.id)) {
           return prev;
         }
-        return [stampedProd, ...prev];
+        return [finalStampedProd, ...prev];
       });
 
-      const queuedSyncProd: Product =
-        typeof stampedProd.imageUrl === 'string' &&
-        stampedProd.imageUrl.startsWith('data:image/') &&
-        stampedProd.imageUrl.length > 12000
-          ? { ...stampedProd, imageUrl: '' }
-          : stampedProd;
+      const queuedSyncProd: Product = finalStampedProd;
 
-      // Real-Time Cloud Sync to Firestore (with pending queue safety so snapshots never revert unsynced edits)
+      // Real-Time Cloud Sync to Firestore (with compressed photo preserved so all worker/owner devices show item images)
       if (!canAutoSyncCloud()) {
         addPendingSyncItem({
           type: 'product',
           storeId: meta.storeId,
-          description: `Product: ${stampedProd.name} (${stampedProd.stockQuantity} ${stampedProd.unit})`,
+          description: `Product: ${finalStampedProd.name} (${finalStampedProd.stockQuantity} ${finalStampedProd.unit})`,
           data: queuedSyncProd,
         });
       } else {
-        saveProductToCloud(stampedProd, meta.storeId).catch(() => {
+        saveProductToCloud(finalStampedProd, meta.storeId).catch(() => {
           addPendingSyncItem({
             type: 'product',
             storeId: meta.storeId,
-            description: `Product: ${stampedProd.name} (${stampedProd.stockQuantity} ${stampedProd.unit})`,
+            description: `Product: ${finalStampedProd.name} (${finalStampedProd.stockQuantity} ${finalStampedProd.unit})`,
             data: queuedSyncProd,
           });
         });
@@ -10619,6 +10729,7 @@ export default function App() {
       };
     });
 
+    void saveAllProductImagesToIndexedDB(stampedUpdates);
     const updatedMap = new Map(stampedUpdates.map((p) => [p.id, p]));
     setProducts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
 
@@ -15723,6 +15834,8 @@ export default function App() {
           onOpenAiAssistant={() => setShowAiAssistantModal(true)}
           onOpenBarcodePrinter={() => setShowPrintBarcodesModal(true)}
           onTriggerSync={syncPendingQueueToCloud}
+          onManualRefresh={handleManualCloudRefresh}
+          isManualRefreshing={isManualRefreshing}
           onSwitchToComputer={() => setDeviceFormat('computer')}
           lowStockCount={lowStockCount}
           storeName={displayedStoreName}
@@ -18262,7 +18375,13 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
             {/* Real-Time Network & Offline Status Indicator */}
-            <NetworkStatusBadge onClick={isShopOwner ? () => setShowCloudSyncModal(true) : undefined} />
+            <NetworkStatusBadge
+              onClick={
+                isShopOwner
+                  ? () => setShowCloudSyncModal(true)
+                  : () => void handleManualCloudRefresh()
+              }
+            />
 
             {/* Stock Alert & Daily Digest Bell Button */}
             <button
@@ -18295,75 +18414,82 @@ export default function App() {
               <span>{t('header.newSale')}</span>
             </button>
 
-            {/* Cloud Sync & Share Across Mobile Phones Button in Top Header */}
-            {isShopOwner && (
-              <button
-                onClick={() => setShowCloudSyncModal(true)}
+            {/* Cloud Sync & Share Across Mobile Phones Button in Top Header (visible for both owners & workers) */}
+            <button
+              id="btn-desktop-cloud-status"
+              onClick={() => {
+                if (isShopOwner) {
+                  setShowCloudSyncModal(true);
+                } else {
+                  void handleManualCloudRefresh();
+                }
+              }}
+              title={
+                cloudSyncStatus === 'quota_exceeded'
+                  ? 'Firestore Daily Quota Reached: Operating smoothly in Local Cache Mode'
+                  : cloudSyncStatus === 'offline'
+                  ? 'Offline Local Cache Mode: Changes stay saved locally until cloud sync resumes'
+                  : cloudSyncStatus === 'error'
+                  ? 'Last cloud sync had an error — click to retry'
+                  : lastSyncedTime
+                  ? `Live Cloud Sync Active (Last synced: ${lastSyncedTime})`
+                  : isShopOwner
+                  ? 'Live Cloud Synchronization & Share with Worker Mobile Phones'
+                  : 'Cloud Sync Status — click to pull latest catalog & sync queued sales'
+              }
+              className={`px-3 py-2 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer ${
+                cloudSyncStatus === 'quota_exceeded'
+                  ? 'bg-amber-950/70 hover:bg-amber-900/70 text-amber-200 border-amber-500/50'
+                  : cloudSyncStatus === 'offline'
+                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-600'
+                  : cloudSyncStatus === 'error'
+                  ? 'bg-rose-950/70 hover:bg-rose-900/70 text-rose-200 border-rose-500/50'
+                  : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-slate-700'
+              }`}
+            >
+              <Cloud className={`w-4 h-4 ${
+                cloudSyncStatus === 'quota_exceeded'
+                  ? 'text-amber-400'
+                  : cloudSyncStatus === 'offline'
+                  ? 'text-slate-400'
+                  : cloudSyncStatus === 'error'
+                  ? 'text-rose-400'
+                  : 'text-sky-400'
+              }`} />
+              <span className="inline">
+                {cloudSyncStatus === 'quota_exceeded'
+                  ? 'Local Cache'
+                  : cloudSyncStatus === 'offline'
+                  ? 'Local Mode'
+                  : cloudSyncStatus === 'error'
+                  ? 'Sync Issue'
+                  : cloudSyncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : 'Live Sync'}
+              </span>
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  cloudSyncStatus === 'quota_exceeded'
+                    ? 'bg-amber-500'
+                    : cloudSyncStatus === 'offline'
+                    ? 'bg-slate-400'
+                    : cloudSyncStatus === 'error'
+                    ? 'bg-rose-500'
+                    : cloudSyncStatus === 'syncing'
+                    ? 'bg-sky-500 animate-pulse'
+                    : 'bg-emerald-500'
+                }`}
                 title={
                   cloudSyncStatus === 'quota_exceeded'
-                    ? 'Firestore Daily Quota Reached: Operating smoothly in Local Cache Mode'
+                    ? 'Local Cache Mode (Cloud Quota Reached)'
                     : cloudSyncStatus === 'offline'
-                    ? 'Offline Local Cache Mode: Changes stay saved locally until cloud sync resumes'
+                    ? 'Local Cache Mode (Offline)'
                     : cloudSyncStatus === 'error'
-                    ? 'Last cloud sync had an error — click to view details & retry'
-                    : lastSyncedTime
-                    ? `Live Cloud Sync Active (Last synced: ${lastSyncedTime})`
-                    : 'Live Cloud Synchronization & Share with Worker Mobile Phones'
+                    ? 'Sync error — click to retry'
+                    : 'Live Cloud Sync active'
                 }
-                className={`px-3 py-2 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm shrink-0 cursor-pointer ${
-                  cloudSyncStatus === 'quota_exceeded'
-                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
-                    : cloudSyncStatus === 'offline'
-                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
-                    : cloudSyncStatus === 'error'
-                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-900 border-rose-300'
-                    : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
-                }`}
-              >
-                <Cloud className={`w-4 h-4 ${
-                  cloudSyncStatus === 'quota_exceeded'
-                    ? 'text-amber-600'
-                    : cloudSyncStatus === 'offline'
-                    ? 'text-slate-600'
-                    : cloudSyncStatus === 'error'
-                    ? 'text-rose-600'
-                    : 'text-sky-600'
-                }`} />
-                <span className="inline">
-                  {cloudSyncStatus === 'quota_exceeded'
-                    ? 'Local Cache'
-                    : cloudSyncStatus === 'offline'
-                    ? 'Local Mode'
-                    : cloudSyncStatus === 'error'
-                    ? 'Sync Issue'
-                    : cloudSyncStatus === 'syncing'
-                    ? 'Syncing...'
-                    : 'Live Sync'}
-                </span>
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    cloudSyncStatus === 'quota_exceeded'
-                      ? 'bg-amber-500'
-                      : cloudSyncStatus === 'offline'
-                      ? 'bg-slate-400'
-                      : cloudSyncStatus === 'error'
-                      ? 'bg-rose-500'
-                      : cloudSyncStatus === 'syncing'
-                      ? 'bg-sky-500 animate-pulse'
-                      : 'bg-emerald-500'
-                  }`}
-                  title={
-                    cloudSyncStatus === 'quota_exceeded'
-                      ? 'Local Cache Mode (Cloud Quota Reached)'
-                      : cloudSyncStatus === 'offline'
-                      ? 'Local Cache Mode (Offline)'
-                      : cloudSyncStatus === 'error'
-                      ? 'Sync error — click to retry'
-                      : 'Live Cloud Sync active'
-                  }
-                />
-              </button>
-            )}
+              />
+            </button>
 
             {/* Daily Automatic Email Backup (Gmail) Button */}
             {isShopOwner && (
@@ -18559,16 +18685,31 @@ export default function App() {
               <span>Full View</span>
             </button>
 
-            {/* Manual Cloud Refresh Button */}
+            {/* Manual Sync Now / Sync Queue (N) Button */}
             <button
               type="button"
+              id="btn-desktop-manual-sync-now"
               onClick={() => void handleManualCloudRefresh()}
               disabled={isManualRefreshing}
-              title="Manually refresh store data from Cloud"
-              className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-sky-300 px-3 py-2 rounded-xl text-xs font-bold transition border border-slate-700 shadow-sm cursor-pointer disabled:opacity-60"
+              title={
+                pendingSyncBadgeCount > 0
+                  ? `Retry ${pendingSyncBadgeCount} pending offline sale(s) and pull latest catalog, settings & photos`
+                  : 'Force-pull latest catalog, settings & photos from Cloud and retry pending sales'
+              }
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition border shadow-sm cursor-pointer disabled:opacity-60 ${
+                pendingSyncBadgeCount > 0
+                  ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/60'
+                  : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-slate-700'
+              }`}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
-              <span className="hidden xl:inline">{isManualRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+              <span>
+                {isManualRefreshing
+                  ? 'Syncing...'
+                  : pendingSyncBadgeCount > 0
+                  ? `Sync Queue (${pendingSyncBadgeCount})`
+                  : 'Sync Now'}
+              </span>
             </button>
 
             {/* Install App on Mobile Phone Button (hides when already installed in standalone mode) */}

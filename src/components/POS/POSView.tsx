@@ -91,6 +91,7 @@ import { safeGetJSON, safeSetJSON, safeRemove } from '../../utils/safeStorage';
 import { getSharedAudioContext } from '../../utils/uiFeedback';
 import { findDuplicateProduct, findDuplicateCustomer } from '../../utils/deduplicate';
 import { refreshFirestoreConnection } from '../../lib/firebase';
+import { getMemoryCachedImage } from '../../utils/imageStorage';
 import { POSProductListRow, POSProductGridCard } from './POSProductItem';
 import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
 import {
@@ -5350,23 +5351,31 @@ export const POSView: React.FC<POSViewProps> = ({
 
                               {/* Middle: Thumbnail & Product Name */}
                               <div className="flex items-center gap-2 my-1 min-w-0">
-                                {showProductImages && (
-                                  <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
-                                    {p.imageUrl ? (
-                                      <img
-                                        src={p.imageUrl}
-                                        alt={p.name}
-                                        loading="lazy"
-                                        decoding="async"
-                                        referrerPolicy="no-referrer"
-                                        className="w-full h-full object-cover block"
-                                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                                      />
-                                    ) : (
-                                      <Package className="w-4 h-4 text-slate-500" />
-                                    )}
-                                  </div>
-                                )}
+                                {showProductImages && (() => {
+                                  const favImg =
+                                    (typeof p.imageUrl === 'string' && p.imageUrl.trim()) ||
+                                    (typeof (p as any).photoUrl === 'string' && (p as any).photoUrl.trim()) ||
+                                    (typeof (p as any).thumbnail === 'string' && (p as any).thumbnail.trim()) ||
+                                    getMemoryCachedImage(p.id) ||
+                                    '';
+                                  return (
+                                    <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                                      {favImg ? (
+                                        <img
+                                          src={favImg}
+                                          alt={p.name}
+                                          loading="lazy"
+                                          decoding="async"
+                                          referrerPolicy="no-referrer"
+                                          className="w-full h-full object-cover block"
+                                          onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                        />
+                                      ) : (
+                                        <Package className="w-4 h-4 text-slate-500" />
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                                 <div className="min-w-0 flex-1">
                                   <p className="font-bold text-white text-[11px] truncate leading-tight group-hover:text-amber-300">
                                     {p.name}
@@ -5468,23 +5477,31 @@ export const POSView: React.FC<POSViewProps> = ({
 
                               {/* Middle: Thumbnail & Product Name */}
                               <div className="flex items-center gap-2 my-1 min-w-0">
-                                {showProductImages && (
-                                  <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
-                                    {p.imageUrl ? (
-                                      <img
-                                        src={p.imageUrl}
-                                        alt={p.name}
-                                        loading="lazy"
-                                        decoding="async"
-                                        referrerPolicy="no-referrer"
-                                        className="w-full h-full object-cover block"
-                                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                                      />
-                                    ) : (
-                                      <Package className="w-4 h-4 text-slate-500" />
-                                    )}
-                                  </div>
-                                )}
+                                {showProductImages && (() => {
+                                  const recentImg =
+                                    (typeof p.imageUrl === 'string' && p.imageUrl.trim()) ||
+                                    (typeof (p as any).photoUrl === 'string' && (p as any).photoUrl.trim()) ||
+                                    (typeof (p as any).thumbnail === 'string' && (p as any).thumbnail.trim()) ||
+                                    getMemoryCachedImage(p.id) ||
+                                    '';
+                                  return (
+                                    <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                                      {recentImg ? (
+                                        <img
+                                          src={recentImg}
+                                          alt={p.name}
+                                          loading="lazy"
+                                          decoding="async"
+                                          referrerPolicy="no-referrer"
+                                          className="w-full h-full object-cover block"
+                                          onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                        />
+                                      ) : (
+                                        <Package className="w-4 h-4 text-slate-500" />
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                                 <div className="min-w-0 flex-1">
                                   <p className="font-bold text-white text-[11px] truncate leading-tight group-hover:text-sky-300">
                                     {p.name}

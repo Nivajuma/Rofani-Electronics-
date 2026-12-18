@@ -106,7 +106,12 @@ import {
   mergeProductGroup,
   DuplicateGroup,
 } from '../../utils/deduplicate';
-import { optimizeImageFile, captureResizedVideoFrame } from '../../utils/imageOptimizer';
+import {
+  optimizeImageFile,
+  optimizeProductPhotoForCloud,
+  compressVideoFrameForCloud,
+  compressImageDataUrlForCloud,
+} from '../../utils/imageOptimizer';
 import {
   formatFriendlyAiError,
   isRateLimitTextOrStatus,
@@ -1465,7 +1470,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const captureLiveCameraSnap = () => {
     if (!videoRef.current) return;
-    const dataUrl = captureResizedVideoFrame(videoRef.current, 1024, 0.75);
+    const dataUrl = compressVideoFrameForCloud(videoRef.current);
     if (!dataUrl) {
       setAiIdentifyError('Camera is still focusing/loading. Please wait a second and tap snap again.');
       return;
@@ -1628,7 +1633,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         costPrice: Number.isFinite(parsedCost) && parsedCost > 0 ? String(Math.round(parsedCost)) : '',
         sellingPrice: Number.isFinite(parsedPrice) && parsedPrice > 0 ? String(Math.round(parsedPrice)) : '',
         notes: String(data.suggestedNotes || data.description || '').trim(),
-        attachThumbnail: Boolean(thumbnailDataUrl && thumbnailDataUrl.length < 95000),
+        attachThumbnail: Boolean(thumbnailDataUrl && thumbnailDataUrl.length < 350000),
         thumbnailDataUrl: thumbnailDataUrl || '',
         clarityWarning: data.isUnclearImage
           ? String(data.clarityMessage || '').trim() ||
@@ -2002,9 +2007,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setAiIdentifyError(null);
 
     try {
-      // 1. Optimize directly for crisp OCR/packaging recognition within compact payload size
-      const compressedDataUrl = await optimizeImageFile(file, 1024, 0.75);
-      const thumbnailDataUrl = await optimizeImageFile(file, 320, 0.62);
+      // 1. Optimize directly for crisp OCR/packaging recognition AND compact cloud-syncable thumbnail
+      const [compressedDataUrl, thumbnailDataUrl] = await Promise.all([
+        optimizeImageFile(file, 1024, 0.75),
+        optimizeProductPhotoForCloud(file),
+      ]);
 
       if (!compressedDataUrl || compressedDataUrl.length < 50) {
         throw new Error('Image could not be compressed');
@@ -2157,6 +2164,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           ? String(data.suggestedBarcode).replace(/[^0-9A-Za-z\-]/g, '').trim()
           : '';
 
+        const cloudThumbDataUrl = await compressImageDataUrlForCloud(compressedDataUrl);
         const autoProduct: Product = {
           id: `prod-draft-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           name: finalName,
@@ -2173,7 +2181,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           unit: data.unit ? String(data.unit).trim() : 'pcs',
           supplierId: activeSupplier?.id || '',
           supplierName: activeSupplier?.name || 'Direct Wholesale',
-          imageUrl: compressedDataUrl,
+          imageUrl: cloudThumbDataUrl || compressedDataUrl,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };

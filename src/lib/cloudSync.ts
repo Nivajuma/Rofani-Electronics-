@@ -56,6 +56,7 @@ import {
 } from '../utils/tenantScope';
 import { safeSetRawItem } from '../utils/safeStorage';
 import { getFromIDB, saveToIDB } from '../utils/idbStorage';
+import { saveAllProductImagesToIndexedDB } from '../utils/imageStorage';
 import { addPendingSyncItem, getIsOnline } from '../utils/offlineSync';
 import { isPlaceholderStoreName, mergeStoreSettingsNonEmpty } from '../utils/storeSettings';
 import { TRANSACTION_SETTINGS_DEFAULT } from '../utils/transactionSettings';
@@ -1055,10 +1056,16 @@ export function subscribeToProducts(
 }
 
 // Helper to sanitize product document before uploading to Cloud Firestore.
-// Strips raw oversized base64 images (>12KB) because full media is persisted in local IndexedDB.
+// Preserves compressed/syncable product photos (<= 450KB) so all worker/owner devices see item images,
+// only dropping extreme unoptimized payloads (> 450KB) that would approach Firestore's 1MB doc limit.
 export function cleanProductForFirestore(product: Product): any {
-  let cleanedImageUrl = product.imageUrl || '';
-  if (typeof cleanedImageUrl === 'string' && cleanedImageUrl.startsWith('data:image/') && cleanedImageUrl.length > 12000) {
+  const rawImg =
+    (typeof product.imageUrl === 'string' && product.imageUrl.trim()) ||
+    (typeof (product as any).photoUrl === 'string' && (product as any).photoUrl.trim()) ||
+    (typeof (product as any).thumbnail === 'string' && (product as any).thumbnail.trim()) ||
+    '';
+  let cleanedImageUrl = rawImg;
+  if (typeof cleanedImageUrl === 'string' && cleanedImageUrl.startsWith('data:image/') && cleanedImageUrl.length > 450000) {
     cleanedImageUrl = '';
   }
   return cleanForFirestore({
@@ -1512,6 +1519,7 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   markLocalCachePresent(sid, subCollectionName);
   markCollectionSynced(sid, subCollectionName);
   if (subCollectionName === 'products') {
+    saveAllProductImagesToIndexedDB(finalList as any[]).catch(() => {});
     for (const scope of resolveLocalStorageScopesForCloud(sid)) {
       saveToIDB(resolveTenantStorageKey(localStorageKey, scope), finalList).catch(() => {});
     }
@@ -4351,6 +4359,9 @@ export function cacheTenantArrayLocally<T extends { id?: string }>(
   const cleanItems = Array.isArray(items) ? items : [];
   try {
     saveToIDB(resolvedKey, cleanItems);
+    if (baseKey === 'retail_pos_products') {
+      saveAllProductImagesToIndexedDB(cleanItems as any[]).catch(() => {});
+    }
   } catch {}
   try {
     let forLocalStorage: any[] = cleanItems;

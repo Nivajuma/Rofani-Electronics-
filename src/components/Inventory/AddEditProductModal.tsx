@@ -31,7 +31,12 @@ import { DEFAULT_BUSINESS_TYPE, getCombinedBusinessTypeExperience } from '../../
 import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
 import { hasWorkerPermission, canViewGrossProfit, canEditCostPrices } from '../../utils/permissions';
 import { ImageGeneratorModal } from './ImageGeneratorModal';
-import { optimizeImageFile, captureResizedVideoFrame } from '../../utils/imageOptimizer';
+import {
+  optimizeImageFile,
+  optimizeProductPhotoForCloud,
+  compressVideoFrameForCloud,
+  compressImageDataUrlForCloud,
+} from '../../utils/imageOptimizer';
 import {
   formatFriendlyAiError,
   isRateLimitTextOrStatus,
@@ -705,7 +710,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         costPrice: Number.isFinite(parsedCost) && parsedCost > 0 ? String(Math.round(parsedCost)) : '',
         sellingPrice: Number.isFinite(parsedPrice) && parsedPrice > 0 ? String(Math.round(parsedPrice)) : '',
         notes: String(data.suggestedNotes || data.description || '').trim(),
-        attachThumbnail: Boolean(thumbnailDataUrl && thumbnailDataUrl.length < 95000),
+        attachThumbnail: Boolean(thumbnailDataUrl && thumbnailDataUrl.length < 350000),
         thumbnailDataUrl: thumbnailDataUrl || '',
         clarityWarning: data.isUnclearImage
           ? String(data.clarityMessage || '').trim() ||
@@ -774,9 +779,10 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     setPhotoNotice(null);
 
     try {
-      let localDataUrl = await optimizeImageFile(file, 960, 0.78);
+      let localDataUrl = await optimizeProductPhotoForCloud(file);
       if ((!localDataUrl || localDataUrl.length < 50) && file.size <= 900 * 1024) {
-        localDataUrl = await readFileAsDataUrlFallback(file);
+        const rawFallback = await readFileAsDataUrlFallback(file);
+        localDataUrl = await compressImageDataUrlForCloud(rawFallback);
       }
 
       if (!localDataUrl || localDataUrl.length < 50) {
@@ -785,7 +791,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
       setEditingProduct((prev) => (prev ? { ...prev, imageUrl: localDataUrl } : prev));
       setIsUploadingPhoto(false);
-      setPhotoNotice('Photo attached locally — tap Save Item to keep it (works offline).');
+      setPhotoNotice('Photo attached — syncs across devices when you tap Save Item.');
     } catch {
       setIsUploadingPhoto(false);
       setPhotoError('Could not read this image file. Please choose a JPG, PNG, or WEBP photo.');
@@ -857,7 +863,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
   const captureLiveCameraSnap = () => {
     if (!videoRef.current) return;
-    const dataUrl = captureResizedVideoFrame(videoRef.current, 1024, 0.78);
+    const dataUrl = compressVideoFrameForCloud(videoRef.current);
     if (!dataUrl) {
       setCameraStreamError('Camera is still focusing/loading. Please wait a second and tap capture again.');
       return;
@@ -871,7 +877,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       } else {
         setEditingProduct((prev) => (prev ? { ...prev, imageUrl: dataUrl } : prev));
         setPhotoError(null);
-        setPhotoNotice('Live camera photo attached locally — tap Save Item to keep it (works offline).');
+        setPhotoNotice('Live camera photo attached — syncs across devices when you tap Save Item.');
       }
     }
   };
@@ -3165,10 +3171,9 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
           onClose={() => setShowImageStudioModal(false)}
           product={editingProduct as Product}
           allProducts={products}
-          onApplyImage={(_, imgUrl) => {
-            if (editingProduct) {
-              setEditingProduct({ ...editingProduct, imageUrl: imgUrl });
-            }
+          onApplyImage={async (_, imgUrl) => {
+            const compact = await compressImageDataUrlForCloud(imgUrl).catch(() => imgUrl);
+            setEditingProduct((prev) => (prev ? { ...prev, imageUrl: compact } : prev));
           }}
           onBulkApplyImages={(imageMap) => {
             products.forEach((p) => {

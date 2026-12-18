@@ -125,6 +125,8 @@ import {
 } from './MenuSafetyUtilitiesModals';
 import { CalculatorConverterSuiteModal } from '../Tools/CalculatorConverterSuiteModal';
 import { StorageAnalyzerTab } from '../Settings/StorageAnalyzerTab';
+import { useNetworkStatus } from '../../utils/offlineSync';
+import { useNetworkStatus } from '../../utils/offlineSync';
 
 export interface AppMenuViewProps {
   onSelectTab: (tab: TabKey) => void;
@@ -144,6 +146,8 @@ export interface AppMenuViewProps {
   onOpenAiAssistant?: () => void;
   onOpenBarcodePrinter?: () => void;
   onTriggerSync?: (options?: { manual?: boolean }) => Promise<any> | void;
+  onManualRefresh?: () => Promise<any> | void;
+  isManualRefreshing?: boolean;
   onSwitchToComputer?: () => void;
   lowStockCount: number;
   storeName?: string;
@@ -230,6 +234,8 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onOpenAiAssistant,
   onOpenBarcodePrinter,
   onTriggerSync,
+  onManualRefresh,
+  isManualRefreshing = false,
   lowStockCount,
   storeName = 'Rofani POS',
   activeStoreId = '',
@@ -300,6 +306,10 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const [activeModal, setActiveModal] = useState<InfoModalType>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const { pendingCount, isOnline } = useNetworkStatus();
+  const isSyncBusy = Boolean(isManualSyncing || isManualRefreshing);
+  const { pendingCount, isOnline } = useNetworkStatus();
+  const isSyncBusy = Boolean(isManualSyncing || isManualRefreshing);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
   const [ratingStars, setRatingStars] = useState(5);
   const [ratingComment, setRatingComment] = useState('');
@@ -433,17 +443,37 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   };
 
   const handleManualSync = async () => {
+    if (isSyncBusy) return;
+    if (onManualRefresh) {
+      try {
+        setIsManualSyncing(true);
+        const result = await onManualRefresh();
+        if (result && typeof result === 'object' && typeof result.remainingCount === 'number' && result.remainingCount > 0) {
+          showToast(
+            `Synced catalog & ${result.syncedCount || 0} queued sale(s); ${result.remainingCount} queued record(s) still waiting.`
+          );
+        } else {
+          showToast('Store synced — latest catalog, settings & photos loaded and offline sales retried.');
+        }
+      } catch {
+        if (isShopOwner && onOpenCloudSync) onOpenCloudSync();
+        else showToast('Could not complete cloud sync right now. Offline records stay safe on this device.');
+      } finally {
+        setIsManualSyncing(false);
+      }
+      return;
+    }
     if (onTriggerSync) {
       try {
         setIsManualSyncing(true);
         await onTriggerSync({ manual: true });
         showToast('Cloud sync complete. All device records are up to date.');
       } catch {
-        if (onOpenCloudSync) onOpenCloudSync();
+        if (isShopOwner && onOpenCloudSync) onOpenCloudSync();
       } finally {
         setIsManualSyncing(false);
       }
-    } else if (onOpenCloudSync) {
+    } else if (isShopOwner && onOpenCloudSync) {
       onOpenCloudSync();
     }
   };
@@ -609,40 +639,56 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </h1>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 flex-nowrap pr-0.5">
-            {isShopOwner && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (onOpenCloudSync) onOpenCloudSync();
-                  else handleManualSync();
-                }}
-                className="w-8 h-8 rounded-xl bg-[#1e293b] hover:bg-slate-800 border border-slate-700/70 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 cursor-pointer"
-                title={
+          <div className="flex items-center gap-1.5 shrink-0 flex-nowrap pr-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (isShopOwner && onOpenCloudSync) onOpenCloudSync();
+                else void handleManualSync();
+              }}
+              className="w-8 h-8 rounded-xl bg-[#1e293b] hover:bg-slate-800 border border-slate-700/70 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 cursor-pointer"
+              title={
+                cloudSyncStatus === 'quota_exceeded'
+                  ? 'Local Cache Mode (Daily Cloud Quota Reached)'
+                  : cloudSyncStatus === 'offline'
+                  ? 'Local Cache Mode (Offline)'
+                  : cloudSyncStatus === 'error'
+                  ? 'Sync Issue — Tap to retry'
+                  : 'Live Cloud Sync Active'
+              }
+              aria-label="Cloud Sync Status"
+            >
+              <Cloud
+                className={`w-4 h-4 ${
                   cloudSyncStatus === 'quota_exceeded'
-                    ? 'Local Cache Mode (Daily Cloud Quota Reached)'
+                    ? 'text-amber-400'
                     : cloudSyncStatus === 'offline'
-                    ? 'Local Cache Mode (Offline)'
+                    ? 'text-slate-400'
                     : cloudSyncStatus === 'error'
-                    ? 'Sync Issue — Tap to retry'
-                    : 'Live Cloud Sync Active'
-                }
-                aria-label="Cloud Sync Status"
-              >
-                <Cloud
-                  className={`w-4 h-4 ${
-                    cloudSyncStatus === 'quota_exceeded'
-                      ? 'text-amber-400'
-                      : cloudSyncStatus === 'offline'
-                      ? 'text-slate-400'
-                      : cloudSyncStatus === 'error'
-                      ? 'text-rose-400'
-                      : 'text-sky-400'
-                  }`}
-                />
-                <span className={`w-2 h-2 rounded-full absolute top-1 right-1 ${syncDotClass}`} />
-              </button>
-            )}
+                    ? 'text-rose-400'
+                    : 'text-sky-400'
+                }`}
+              />
+              <span className={`w-2 h-2 rounded-full absolute top-1 right-1 ${syncDotClass}`} />
+            </button>
+
+            <button
+              type="button"
+              id="btn-menu-header-sync-now"
+              onClick={() => void handleManualSync()}
+              disabled={isSyncBusy}
+              className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition disabled:opacity-60 ${
+                pendingCount > 0
+                  ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
+                  : 'bg-[#1e293b] hover:bg-slate-800 border-slate-700/80 text-sky-300 hover:text-white'
+              }`}
+              title="Force-pull latest catalog, settings & photos and retry pending offline sales"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncBusy ? 'animate-spin text-emerald-400' : ''}`} />
+              <span>
+                {isSyncBusy ? 'Syncing...' : pendingCount > 0 ? `Sync Queue (${pendingCount})` : 'Sync Now'}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -742,6 +788,110 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 </button>
               )}
             </div>
+          </div>
+
+          <div className="bg-[#0f172a]/90 border border-slate-700/80 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="relative w-8 h-8 rounded-xl bg-[#1e293b] border border-slate-700 flex items-center justify-center shrink-0">
+                <Cloud
+                  className={`w-4 h-4 ${
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'text-amber-400'
+                      : cloudSyncStatus === 'offline' || !isOnline
+                      ? 'text-slate-400'
+                      : cloudSyncStatus === 'error'
+                      ? 'text-rose-400'
+                      : 'text-sky-400'
+                  }`}
+                />
+                <span className={`w-2 h-2 rounded-full absolute top-1 right-1 ${syncDotClass}`} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-slate-400 font-semibold uppercase tracking-wide flex items-center gap-1.5">
+                  <span>Cloud Sync</span>
+                  {pendingCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 font-mono text-[9px] font-bold">
+                      {pendingCount} Queued
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] font-bold text-slate-200 truncate">
+                  {pendingCount > 0
+                    ? `${pendingCount} offline sale / record(s) waiting to sync`
+                    : !isOnline
+                    ? 'Offline — queued sales saved locally'
+                    : 'Pull catalog, settings & photos + retry queue'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              id="btn-menu-sync-now"
+              onClick={() => void handleManualSync()}
+              disabled={isSyncBusy}
+              className={`px-3.5 py-2 rounded-xl font-extrabold text-[11px] inline-flex items-center gap-1.5 shrink-0 shadow-sm cursor-pointer transition active:scale-95 disabled:opacity-60 ${
+                pendingCount > 0
+                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                  : 'bg-sky-600 hover:bg-sky-500 text-white'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncBusy ? 'animate-spin' : ''}`} />
+              <span>
+                {isSyncBusy ? 'Syncing...' : pendingCount > 0 ? `Sync Queue (${pendingCount})` : 'Sync Now'}
+              </span>
+            </button>
+          </div>
+
+          <div className="bg-[#0f172a]/90 border border-slate-700/80 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="relative w-8 h-8 rounded-xl bg-[#1e293b] border border-slate-700 flex items-center justify-center shrink-0">
+                <Cloud
+                  className={`w-4 h-4 ${
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'text-amber-400'
+                      : cloudSyncStatus === 'offline' || !isOnline
+                      ? 'text-slate-400'
+                      : cloudSyncStatus === 'error'
+                      ? 'text-rose-400'
+                      : 'text-sky-400'
+                  }`}
+                />
+                <span className={`w-2 h-2 rounded-full absolute top-1 right-1 ${syncDotClass}`} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-slate-400 font-semibold uppercase tracking-wide flex items-center gap-1.5">
+                  <span>Cloud Sync</span>
+                  {pendingCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 font-mono text-[9px] font-bold">
+                      {pendingCount} Queued
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] font-bold text-slate-200 truncate">
+                  {pendingCount > 0
+                    ? `${pendingCount} offline sale / record(s) waiting to sync`
+                    : !isOnline
+                    ? 'Offline — queued sales saved locally'
+                    : 'Pull catalog, settings & photos + retry queue'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              id="btn-menu-sync-now"
+              onClick={() => void handleManualSync()}
+              disabled={isSyncBusy}
+              className={`px-3.5 py-2 rounded-xl font-extrabold text-[11px] inline-flex items-center gap-1.5 shrink-0 shadow-sm cursor-pointer transition active:scale-95 disabled:opacity-60 ${
+                pendingCount > 0
+                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                  : 'bg-sky-600 hover:bg-sky-500 text-white'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncBusy ? 'animate-spin' : ''}`} />
+              <span>
+                {isSyncBusy ? 'Syncing...' : pendingCount > 0 ? `Sync Queue (${pendingCount})` : 'Sync Now'}
+              </span>
+            </button>
           </div>
 
           {isShopOwner && (
@@ -1588,12 +1738,13 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={handleManualSync}
-                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                  onClick={() => void handleManualSync()}
+                  disabled={isSyncBusy}
+                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer disabled:opacity-60"
                 >
                   <span className="font-medium flex items-center gap-2">
-                    <Cloud className={`w-3.5 h-3.5 text-sky-400 ${isManualSyncing ? 'animate-spin' : ''}`} />
-                    Cloud Firestore Sync
+                    <Cloud className={`w-3.5 h-3.5 text-sky-400 ${isSyncBusy ? 'animate-spin' : ''}`} />
+                    {isSyncBusy ? 'Syncing Store...' : pendingCount > 0 ? `Sync Queue (${pendingCount})` : 'Sync Now (Cloud Firestore)'}
                   </span>
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>

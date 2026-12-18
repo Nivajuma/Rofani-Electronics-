@@ -48,6 +48,7 @@ interface HomepageSummaryStripProps {
   cashTransactions?: CashTransaction[];
   canViewProfit: boolean;
   canViewTotalSales?: boolean;
+  isShopOwner?: boolean;
   onCardClick?: (cardKey: HomepageSummaryCardKey) => void;
 }
 
@@ -81,6 +82,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
   cashTransactions = [],
   canViewProfit,
   canViewTotalSales = true,
+  isShopOwner = false,
   onCardClick,
 }) => {
   const { formatMoney } = useCurrency();
@@ -166,7 +168,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
   }, [transactions, customers, suppliers, expenses, restockRecords, onlineOrders, purchaseOrders, cashTransactions]);
 
   const visibleCards = [
-    toggles.cashInHand && {
+    isShopOwner && toggles.cashInHand && {
       key: 'cashInHand',
       label: 'Cash in Hand',
       value: formatMoney(metrics.cashInHand),
@@ -193,7 +195,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: 'text-rose-400',
       border: 'border-rose-500/25',
     },
-    toggles.todaysSales && {
+    isShopOwner && toggles.todaysSales && {
       key: 'todaysSales',
       label: "Today's Sales",
       value: canViewTotalSales ? formatMoney(metrics.todaysSales) : 'Hidden',
@@ -213,7 +215,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: 'text-indigo-400',
       border: 'border-indigo-500/25',
     },
-    toggles.todaysProfit && canViewProfit && {
+    isShopOwner && toggles.todaysProfit && canViewProfit && {
       key: 'todaysProfit',
       label: "Today's Profit",
       value: formatMoney(metrics.todaysProfit),
@@ -222,7 +224,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: metrics.todaysProfit >= 0 ? 'text-emerald-400' : 'text-rose-400',
       border: metrics.todaysProfit >= 0 ? 'border-emerald-500/25' : 'border-rose-500/25',
     },
-    toggles.expenses && {
+    isShopOwner && toggles.expenses && {
       key: 'expenses',
       label: 'Expenses',
       value: formatMoney(metrics.todaysExpenses),

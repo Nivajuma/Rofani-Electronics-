@@ -55,6 +55,7 @@ import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal
 import { AddEditProductModal } from './AddEditProductModal';
 import { BarcodeScannerModal } from '../POS/BarcodeScannerModal';
 import { DeliverySignaturePad, convertSignatureForWhitePaperPdf } from './DeliverySignaturePad';
+import { isShopOwnerRole } from '../../utils/permissions';
 
 type PurchasingSubTab = 'pos_list' | 'purchase_bills' | 'payment_out' | 'purchase_returns' | 'suppliers';
 
@@ -129,6 +130,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   navIntent,
 }) => {
   const { symbol, formatMoney } = useCurrency();
+  const isShopOwner = isShopOwnerRole(currentUser);
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [downloadModalTarget, setDownloadModalTarget] = useState<'list' | 'po_details' | 'return_details' | null>(null);
   const [itemSettings] = useItemSettings(activeStoreId);
@@ -1661,10 +1663,12 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <HeaderDownloadButton
-            onClick={() => setDownloadModalTarget('list')}
-            isBusy={isExportBusy}
-          />
+          {isShopOwner && (
+            <HeaderDownloadButton
+              onClick={() => setDownloadModalTarget('list')}
+              isBusy={isExportBusy}
+            />
+          )}
           <button
             type="button"
             onClick={() => openCreateModal('bill')}
@@ -4039,10 +4043,12 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                   <Printer className="w-4 h-4" />
                   <span className="hidden sm:inline">Print Receipt</span>
                 </button>
-                <HeaderDownloadButton
-                  onClick={() => setDownloadModalTarget('po_details')}
-                  isBusy={isExportBusy}
-                />
+                {isShopOwner && (
+                  <HeaderDownloadButton
+                    onClick={() => setDownloadModalTarget('po_details')}
+                    isBusy={isExportBusy}
+                  />
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedPoDetails(null)}
@@ -4245,10 +4251,12 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 <h3 className="text-lg font-bold text-white">{selectedReturnDetails.supplierName}</h3>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <HeaderDownloadButton
-                  onClick={() => setDownloadModalTarget('return_details')}
-                  isBusy={isExportBusy}
-                />
+                {isShopOwner && (
+                  <HeaderDownloadButton
+                    onClick={() => setDownloadModalTarget('return_details')}
+                    isBusy={isExportBusy}
+                  />
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedReturnDetails(null)}
@@ -4320,7 +4328,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       )}
 
       <DownloadAsModal
-        isOpen={downloadModalTarget !== null}
+        isOpen={isShopOwner && downloadModalTarget !== null}
         onClose={() => setDownloadModalTarget(null)}
         subtitle={
           downloadModalTarget === 'po_details' && selectedPoDetails

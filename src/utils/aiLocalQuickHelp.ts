@@ -104,12 +104,23 @@ export function matchLocalQuickHelp(
   if (!q) return null;
 
   const normalized = q.replace(/['’]/g, '').replace(/\s+/g, ' ');
-  const isOwnerOrManager = /owner|admin|manager/i.test(ctx.workerRole || '');
+  const isOwnerOrAdmin = /\b(owner|admin)\b/i.test(ctx.workerRole || '');
 
   // 1. Receipt / Reprint / Print / Share Receipt
   if (
     /\b(reprint|receipt|receipts|invoice|print bill|whatsapp receipt|duplicate receipt)\b/.test(normalized)
   ) {
+    if (!isOwnerOrAdmin) {
+      return {
+        matchedTopic: 'receipt',
+        reply: [
+          '### Printing or Sharing a Checkout Receipt',
+          '1. For a sale you just completed, tap **Print Receipt**, **Download PDF**, or **Share on WhatsApp** directly on the Checkout Success screen.',
+          '2. Historical sales reports and past transaction reprinting require **Owner / Admin** access.',
+        ].join('\n'),
+        actions: [{ id: 'open_pos', label: 'Open POS', primary: true }],
+      };
+    }
     return {
       matchedTopic: 'receipt',
       reply: [
@@ -133,6 +144,17 @@ export function matchLocalQuickHelp(
       normalized
     )
   ) {
+    if (!isOwnerOrAdmin) {
+      return {
+        matchedTopic: 'today_sales',
+        reply: [
+          '### Owner / Admin Access Required',
+          '- Financial reports, daily sales totals, and profit analytics are restricted to **Store Owner / Admin** accounts.',
+          '- You can continue processing sales, scanning items, and syncing offline sales from the **POS** screen.',
+        ].join('\n'),
+        actions: [{ id: 'open_pos', label: 'Open POS', primary: true }],
+      };
+    }
     const stats = computeTodayStats(ctx.transactions, ctx.totalSalesToday);
     const breakdownLine =
       stats.count > 0
@@ -166,6 +188,20 @@ export function matchLocalQuickHelp(
     ) ||
     (options?.isFallbackOnNetworkError && /\bsales?\b/.test(normalized))
   ) {
+    if (!isOwnerOrAdmin) {
+      return {
+        matchedTopic: 'sales_record',
+        reply: [
+          '### Owner / Admin Access Required',
+          '- Historical sales reports, analytics, and exported transaction logs are restricted to **Store Owner / Admin** accounts.',
+          '- Completed POS sales on your device are safely queued and uploaded via **Sync Now**.',
+        ].join('\n'),
+        actions: [
+          { id: 'open_pos', label: 'Open POS', primary: true },
+          { id: 'open_cloud_sync', label: 'Open Cloud Sync' },
+        ],
+      };
+    }
     const totalCount = ctx.transactions?.length ?? 0;
     return {
       matchedTopic: 'sales_record',
@@ -198,14 +234,18 @@ export function matchLocalQuickHelp(
         '1. Add items to the cart on the **POS** screen and tap **Complete Sale**.',
         '2. In the **Mode of Payment** dropdown, choose **M-Pesa** (or **Split Cash + M-Pesa** if the customer pays partially in cash).',
         '3. Enter the customer phone number for **STK Push** (if enabled) or record the M-Pesa confirmation code after checking the customer SMS/Till alert.',
-        isOwnerOrManager
+        isOwnerOrAdmin
           ? '4. To update your shop **M-Pesa Till / Paybill Number**, go to **Store Settings → Business & Payment Info**.'
           : '4. Your shop **M-Pesa Till / Paybill** details are managed securely by the Store Owner in **Store Settings**.',
       ].join('\n'),
       actions: [
         { id: 'open_pos', label: 'Open POS Checkout', primary: true },
-        { id: 'open_sales_history', label: 'Open Sales History' },
-        ...(isOwnerOrManager ? [{ id: 'open_settings' as const, label: 'Open Store Settings' }] : []),
+        ...(isOwnerOrAdmin
+          ? [
+              { id: 'open_sales_history' as const, label: 'Open Sales History' },
+              { id: 'open_settings' as const, label: 'Open Store Settings' },
+            ]
+          : []),
       ],
     };
   }
@@ -230,7 +270,9 @@ export function matchLocalQuickHelp(
       ].join('\n'),
       actions: [
         { id: 'open_cloud_sync', label: 'Open Cloud Sync', primary: true },
-        { id: 'open_todays_sales', label: "Open Today's Sales" },
+        ...(isOwnerOrAdmin
+          ? [{ id: 'open_todays_sales' as const, label: "Open Today's Sales" }]
+          : [{ id: 'open_pos' as const, label: 'Open POS' }]),
       ],
     };
   }
@@ -263,6 +305,16 @@ export function matchLocalQuickHelp(
 
   // 7. Cash In-Hand / Drawer Balance / Bank Transfer
   if (/\b(cash\s*in\s*hand|cash\s*drawer|cashbook|bank\s*transfer|adjust\s*cash|vault)\b/.test(normalized)) {
+    if (!isOwnerOrAdmin) {
+      return {
+        matchedTopic: 'cash_in_hand',
+        reply: [
+          '### Owner / Admin Access Required',
+          '- **Cash In-Hand** balances, cashbooks, and vault/bank adjustments are restricted to **Store Owner / Admin** accounts.',
+        ].join('\n'),
+        actions: [{ id: 'open_pos', label: 'Open POS', primary: true }],
+      };
+    }
     return {
       matchedTopic: 'cash_in_hand',
       reply: [
@@ -300,14 +352,22 @@ export function matchLocalQuickHelp(
       matchedTopic: 'offline_general',
       reply: [
         '### Offline Quick Help Ready',
-        'Your internet connection is currently too slow or offline to reach Gemini AI, but your POS works 100% offline. Use these instant shortcuts or ask about **today sales**, **sales record**, **receipt**, **mpesa**, **sync**, or **stock**:',
+        isOwnerOrAdmin
+          ? 'Your internet connection is currently too slow or offline to reach Gemini AI, but your POS works 100% offline. Use these instant shortcuts or ask about **today sales**, **sales record**, **receipt**, **mpesa**, **sync**, or **stock**:'
+          : 'Your internet connection is currently too slow or offline to reach Gemini AI, but your POS works 100% offline. Use these instant shortcuts or ask about **mpesa**, **sync**, **stock**, or **credit**:',
       ].join('\n'),
-      actions: [
-        { id: 'open_todays_sales', label: "Open Today's Sales", primary: true },
-        { id: 'open_sales_history', label: 'Open Sales History' },
-        { id: 'open_inventory', label: 'Open Inventory' },
-        { id: 'open_cloud_sync', label: 'Open Cloud Sync' },
-      ],
+      actions: isOwnerOrAdmin
+        ? [
+            { id: 'open_todays_sales', label: "Open Today's Sales", primary: true },
+            { id: 'open_sales_history', label: 'Open Sales History' },
+            { id: 'open_inventory', label: 'Open Inventory' },
+            { id: 'open_cloud_sync', label: 'Open Cloud Sync' },
+          ]
+        : [
+            { id: 'open_pos', label: 'Open POS', primary: true },
+            { id: 'open_inventory', label: 'Open Inventory' },
+            { id: 'open_cloud_sync', label: 'Open Cloud Sync' },
+          ],
     };
   }
 

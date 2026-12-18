@@ -40,6 +40,7 @@ import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { isShopOwnerRole } from '../../utils/permissions';
 
 export interface BarcodeScanHistoryProps {
   isOpen?: boolean;
@@ -613,23 +614,25 @@ export const BarcodeScanHistoryContent: React.FC<BarcodeScanHistoryProps> = ({
               <span>{showLiveScanner ? 'Close Scanner' : 'Scan Item Now'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportCSV}
-              disabled={filteredLogs.length === 0 || isExportBusy}
-              aria-busy={isActionActive('excel')}
-              title="Export filtered scans to CSV"
-              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
-            >
-              {isActionActive('excel') ? (
-                <DownProgressLabel text="Excel..." />
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="hidden sm:inline">Export CSV</span>
-                </>
-              )}
-            </button>
+            {isShopOwnerRole(currentUser) && (
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                disabled={filteredLogs.length === 0 || isExportBusy}
+                aria-busy={isActionActive('excel')}
+                title="Export filtered scans to CSV"
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+              >
+                {isActionActive('excel') ? (
+                  <DownProgressLabel text="Excel..." />
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5 text-sky-400" />
+                    <span className="hidden sm:inline">Export CSV</span>
+                  </>
+                )}
+              </button>
+            )}
 
             <button
               onClick={handlePrintReport}

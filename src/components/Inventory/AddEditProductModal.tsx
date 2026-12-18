@@ -29,7 +29,7 @@ import {
 import { Product, Supplier, User, BusinessTypeId } from '../../types';
 import { DEFAULT_BUSINESS_TYPE, getCombinedBusinessTypeExperience } from '../../utils/businessTypes';
 import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
-import { hasWorkerPermission, canViewGrossProfit, canEditCostPrices } from '../../utils/permissions';
+import { hasWorkerPermission, canViewGrossProfit, canEditCostPrices, isShopOwnerRole } from '../../utils/permissions';
 import { ImageGeneratorModal } from './ImageGeneratorModal';
 import {
   optimizeImageFile,
@@ -2163,8 +2163,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   </div>
                 )}
 
-                {/* Cost Price (shown only for roles with cost/profit permission) */}
-                {(!currentUser || canViewGrossProfit(currentUser) || canEditCostPrices(currentUser)) && (
+                {/* Cost Price (shown only for Owner/Super-Admin roles) */}
+                {Boolean(currentUser && isShopOwnerRole(currentUser) && (canViewGrossProfit(currentUser) || canEditCostPrices(currentUser))) && (
                 <div>
                   <label className="block text-slate-300 font-semibold mb-1">Cost Price ({symbol})</label>
                   <input
@@ -2262,8 +2262,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                 </div>
                 )}
 
-                {/* Profit Margin (%) Calculator Widget (shown only for roles allowed to view profit) */}
-                {(!currentUser || canViewGrossProfit(currentUser)) && (
+                {/* Profit Margin (%) Calculator Widget (shown only for Owner/Super-Admin roles) */}
+                {Boolean(currentUser && isShopOwnerRole(currentUser) && canViewGrossProfit(currentUser)) && (
                 <div className="sm:col-span-2 bg-slate-950/80 border border-slate-800 p-3.5 rounded-2xl space-y-3">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
@@ -2450,7 +2450,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                   </div>
                 )}
 
-                {(!currentUser || canViewGrossProfit(currentUser)) && (() => {
+                {Boolean(currentUser && isShopOwnerRole(currentUser) && canViewGrossProfit(currentUser)) && (() => {
                   const previewCost = parseFloat(String(editingProduct.costPrice)) || 0;
                   const previewSell = parseFloat(String(editingProduct.sellingPrice)) || 0;
                   return (

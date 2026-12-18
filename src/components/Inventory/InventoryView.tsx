@@ -89,6 +89,7 @@ import {
   hasWorkerPermission,
   canViewGrossProfit,
   canEditCostPrices,
+  isShopOwnerRole,
 } from '../../utils/permissions';
 import { SpreadsheetImportModal } from './SpreadsheetImportModal';
 import { ExcelSpreadsheetView } from './ExcelSpreadsheetView';
@@ -279,8 +280,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const canManageOffers = hasWorkerPermission(currentUser, 'canCreateOffers');
   const canDoStockCounts = hasWorkerPermission(currentUser, 'canCountUpdateStockBalance');
   const canRecordBadStock = hasWorkerPermission(currentUser, 'canAddBadStock');
-  const canViewProfit = !currentUser || canViewGrossProfit(currentUser);
-  const canSeeCost = !currentUser || canViewGrossProfit(currentUser) || canEditCostPrices(currentUser);
+  const isShopOwner = Boolean(currentUser && isShopOwnerRole(currentUser));
+  const canViewProfit = isShopOwner && canViewGrossProfit(currentUser);
+  const canSeeCost = isShopOwner && (canViewGrossProfit(currentUser) || canEditCostPrices(currentUser));
   const [activeInventoryTab, setActiveInventoryTab] = useState<'stock' | 'offers' | 'stock_counts' | 'bad_stock'>('stock');
   const [showExpiringOnly, setShowExpiringOnly] = useState(false);
 
@@ -408,9 +410,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setShowOutOfStockOnly(navIntent.filter === 'out_of_stock');
     setShowDeadStockOnly(navIntent.filter === 'dead_stock');
     setStockSortMode(
-      navIntent.filter === 'stock_value'
+      canViewProfit && navIntent.filter === 'stock_value'
         ? 'stock_value'
-        : navIntent.filter === 'profit_estimate'
+        : canViewProfit && navIntent.filter === 'profit_estimate'
         ? 'profit_estimate'
         : 'default'
     );
@@ -2466,21 +2468,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       }
 
       let matchesPerf = true;
-      const perf = performanceMap[p.id];
-      if (performanceFilter === 'high_sales_high_profit') {
-        matchesPerf = perf?.tier === 'high_sales_high_profit';
-      } else if (performanceFilter === 'low_sales') {
-        matchesPerf = perf?.tier === 'low_sales_low_profit' || perf?.tier === 'low_sales_high_profit';
-      } else if (performanceFilter === 'high_sales_low_profit') {
-        matchesPerf = perf?.tier === 'high_sales_low_profit';
-      } else if (performanceFilter === 'low_sales_high_profit') {
-        matchesPerf = perf?.tier === 'low_sales_high_profit';
-      } else if (performanceFilter === 'unranked_no_sales') {
-        matchesPerf = perf?.tier === 'unranked_no_sales';
+      if (canViewProfit) {
+        const perf = performanceMap[p.id];
+        if (performanceFilter === 'high_sales_high_profit') {
+          matchesPerf = perf?.tier === 'high_sales_high_profit';
+        } else if (performanceFilter === 'low_sales') {
+          matchesPerf = perf?.tier === 'low_sales_low_profit' || perf?.tier === 'low_sales_high_profit';
+        } else if (performanceFilter === 'high_sales_low_profit') {
+          matchesPerf = perf?.tier === 'high_sales_low_profit';
+        } else if (performanceFilter === 'low_sales_high_profit') {
+          matchesPerf = perf?.tier === 'low_sales_high_profit';
+        } else if (performanceFilter === 'unranked_no_sales') {
+          matchesPerf = perf?.tier === 'unranked_no_sales';
+        }
       }
 
       const matchesSortModeStock =
-        (stockSortMode !== 'stock_value' && stockSortMode !== 'profit_estimate') || qtyVal > 0;
+        !canViewProfit ||
+        (stockSortMode !== 'stock_value' && stockSortMode !== 'profit_estimate') ||
+        qtyVal > 0;
 
       if (
         matchesCat &&
@@ -2958,7 +2964,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </button>
           )}
 
-          {canViewProfit ? (
+          {canViewProfit && (
             <button
               type="button"
               id="btn-inventory-stat-profit"
@@ -2987,18 +2993,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 {formatMoney(inventoryStockCounts.profitEstimateTotal)}
               </span>
             </button>
-          ) : (
-            <div
-              id="btn-inventory-stat-profit-locked"
-              className="px-2.5 py-2 rounded-xl border bg-slate-950/60 border-slate-800 text-slate-500 flex flex-col justify-between gap-1"
-              title="Profit estimate is restricted to Store Owner & Manager roles"
-            >
-              <div className="flex items-center justify-between gap-1 w-full">
-                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider truncate">Profit Est.</span>
-                <Lock className="w-3 h-3 text-amber-400 shrink-0" />
-              </div>
-              <span className="text-[11px] font-bold text-amber-300/90 truncate">Owner Only</span>
-            </div>
           )}
 
           <button
@@ -3385,7 +3379,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             {/* Extra View Switchers */}
             <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80 text-[11px]">
               <span className="text-slate-400 font-semibold mr-1">Views:</span>
-              {showAdvancedTools && (
+              {showAdvancedTools && canViewProfit && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3435,7 +3429,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <span>QR Scan History</span>
                 </button>
               )}
-              {showAdvancedTools && (
+              {showAdvancedTools && canViewProfit && (
                 <button
                   type="button"
                   id="btn-inventory-tab-heatmap"
@@ -3967,7 +3961,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               ) : null}
             </div>
 
-            {/* Sales Performance Cards (Top Performer, Lower Sold, Volume Driver, High Margin, Unranked) */}
+            {/* Sales Performance Cards (Top Performer, Lower Sold, Volume Driver, High Margin, Unranked; Owner/Admin only) */}
+            {canViewProfit && (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -4121,6 +4116,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </button>
               </div>
             </div>
+            )}
 
             {/* Low Stock Trends Visual Dashboard (inside collapsed Insights drawer) */}
             <LowStockTrendsCard
@@ -4161,7 +4157,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         );
       })()}
 
-      {inventoryViewMode === 'excel' ? (
+      {canViewProfit && inventoryViewMode === 'excel' ? (
         <ExcelSpreadsheetView
           products={products}
           categories={categories}
@@ -4189,7 +4185,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             handleOpenEditModal(prod);
           }}
         />
-      ) : inventoryViewMode === 'heatmap' ? (
+      ) : canViewProfit && inventoryViewMode === 'heatmap' ? (
         <StockDensityHeatmap
           products={products}
           categories={consolidatedCategories}
@@ -4470,11 +4466,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             Total Items: <strong className="text-slate-200">{allCatProducts.length}</strong> • Stock:{' '}
                             <strong className="text-emerald-400">
                               {canViewStockQty ? `${totalCatStock.toLocaleString()} units` : 'Hidden'}
-                            </strong>{' '}
-                            • Value:{' '}
-                            <strong className="text-sky-300">
-                              {canViewStockQty ? formatMoney(totalCatValue) : 'Hidden'}
                             </strong>
+                            {canSeeCost && (
+                              <>
+                                {' '}• Value:{' '}
+                                <strong className="text-sky-300">
+                                  {canViewStockQty ? formatMoney(totalCatValue) : 'Hidden'}
+                                </strong>
+                              </>
+                            )}
                           </p>
                         </div>
                       </div>

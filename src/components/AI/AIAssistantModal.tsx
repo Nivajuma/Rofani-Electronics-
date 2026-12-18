@@ -338,7 +338,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
 
   if (!isOpen) return null;
 
-  const isAdminRole = /admin|owner/i.test(workerRole || '');
+  const isAdminRole = /\b(admin|owner)\b/i.test(workerRole || '');
   const userQuestionLabel = isAdminRole ? 'ADMIN QUESTION' : 'WORKER QUESTION';
 
   const triggerAction = (actionId: AiQuickActionId) => {
@@ -390,10 +390,10 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
       workerRole,
       lowStockCount,
       totalProductsCount,
-      totalSalesToday,
+      totalSalesToday: isAdminRole ? totalSalesToday : 0,
       pendingSyncCount,
       products,
-      transactions,
+      transactions: isAdminRole ? transactions : [],
       formatMoney,
     };
 
@@ -457,7 +457,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
           lowStockCount,
           outOfStockCount: lightweightStoreSummary?.outOfStockCount ?? 0,
           totalProducts: totalProductsCount,
-          totalSalesToday,
+          totalSalesToday: isAdminRole ? totalSalesToday : 0,
           topLowStockText: lightweightStoreSummary?.lowItemsPreview || '',
         },
       });
@@ -633,10 +633,14 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             <span className="text-slate-400 shrink-0 whitespace-nowrap text-[11px]">
               Role: <strong className="text-slate-200">{workerRole}</strong>
             </span>
-            <span className="hidden sm:inline text-slate-600 shrink-0">•</span>
-            <span className="hidden sm:inline text-slate-400 shrink-0 whitespace-nowrap text-[11px]">
-              Today: <strong className="text-emerald-400 font-mono">{formatMoney(totalSalesToday)}</strong>
-            </span>
+            {isAdminRole && (
+              <>
+                <span className="hidden sm:inline text-slate-600 shrink-0">•</span>
+                <span className="hidden sm:inline text-slate-400 shrink-0 whitespace-nowrap text-[11px]">
+                  Today: <strong className="text-emerald-400 font-mono">{formatMoney(totalSalesToday)}</strong>
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -671,7 +675,7 @@ export const AIAssistantModal: React.FC<AIAssistantModalProps> = ({
             <Lightbulb className="w-3 h-3 text-amber-400 shrink-0" />
             <span>{t('ai.topics')}</span>
           </span>
-          {QUICK_QUESTIONS.map((q, idx) => {
+          {QUICK_QUESTIONS.filter((q) => isAdminRole || q.label !== "Today's Sales").map((q, idx) => {
             const Icon = q.icon;
             return (
               <button

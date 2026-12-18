@@ -68,7 +68,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
   currentUser,
 }) => {
   const isShopOwner = isShopOwnerRole(currentUser);
-  const canManageBranches = isShopOwner || hasRole(currentUser, 'Manager');
+  const canManageBranches = isShopOwner;
   const allowTab = (tab: TabKey) => !currentUser || hasTabPermission(currentUser, tab);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isCalculatorSuiteOpen, setIsCalculatorSuiteOpen] = useState(false);
@@ -109,7 +109,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Home',
       icon: <Home className="w-5 h-5" />,
       accentClass: 'text-blue-400',
-      visible: allowTab('reports'),
+      visible: isShopOwner && allowTab('reports'),
       onClick: () => handleShortcutNavigate('reports'),
     },
     {
@@ -137,7 +137,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Expenses',
       icon: <Receipt className="w-5 h-5" />,
       accentClass: 'text-rose-400',
-      visible: allowTab('expenses'),
+      visible: isShopOwner && allowTab('expenses'),
       onClick: () => handleShortcutNavigate('expenses'),
     },
     {
@@ -145,7 +145,7 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
       label: 'Sales Manager',
       icon: <ClipboardList className="w-5 h-5" />,
       accentClass: 'text-sky-400',
-      visible: allowTab('reports'),
+      visible: isShopOwner && allowTab('reports'),
       onClick: () => handleShortcutNavigate('reports'),
     },
     {

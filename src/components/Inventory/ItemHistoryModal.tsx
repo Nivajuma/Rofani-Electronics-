@@ -43,6 +43,7 @@ import { useCurrency } from '../../utils/currency';
 import { calculateProfitMargin } from '../../utils/margin';
 import { useItemSettings } from '../../utils/itemSettings';
 import { computeProductHistoryAnalysis } from '../../utils/productHistory';
+import { isShopOwnerRole } from '../../utils/permissions';
 
 export interface ItemHistoryModalProps {
   isOpen: boolean;
@@ -100,6 +101,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
   restockRecords = [],
   transactions = [],
   suppliers = [],
+  currentUser,
   onAddRestock,
   activeStoreId,
   purchaseOrders = [],
@@ -109,13 +111,17 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
   storeName = 'Rofani POS',
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const isShopOwner = isShopOwnerRole(currentUser);
   const [itemSettings] = useItemSettings(activeStoreId);
   const currentYear = new Date().getFullYear();
 
   const [selectedYear, setSelectedYear] = useState<number | 'all'>(currentYear);
   const [activeTab, setActiveTab] = useState<HistoryTab>('status');
   const [chartMode, setChartMode] = useState<ChartMode>('bar');
-  const [chartMetric, setChartMetric] = useState<ChartMetric>('revenue');
+  const [chartMetric, setChartMetric] = useState<ChartMetric>(() =>
+    isShopOwner ? 'revenue' : 'qtySold'
+  );
+  const effectiveChartMetric: ChartMetric = isShopOwner ? chartMetric : 'qtySold';
 
   // Optional inline Quick Restock state under IN tab
   const [showAddRestockForm, setShowAddRestockForm] = useState(false);
@@ -271,7 +277,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
 
   const chartSeriesData = analysis.monthlySales.map((m) => ({
     month: m.month,
-    value: chartMetric === 'revenue' ? m.revenue : chartMetric === 'profit' ? m.profit : m.qtySold,
+    value: effectiveChartMetric === 'revenue' ? m.revenue : effectiveChartMetric === 'profit' ? m.profit : m.qtySold,
     revenue: m.revenue,
     profit: m.profit,
     qtySold: m.qtySold,
@@ -319,8 +325,12 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                 <span>{product.sku || 'No SKU'}</span>
                 <span aria-hidden="true">·</span>
                 <span className="truncate">{product.category || 'General'}</span>
-                <span aria-hidden="true">·</span>
-                <span>BP {formatMoney(costPrice)}</span>
+                {isShopOwner && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>BP {formatMoney(costPrice)}</span>
+                  </>
+                )}
                 <span aria-hidden="true">·</span>
                 <span className="text-emerald-400 font-semibold">SP {formatMoney(sellingPrice)}</span>
               </div>
@@ -347,15 +357,17 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-              title="Export Product History CSV"
-            >
-              <Download className="w-4 h-4 text-sky-400" />
-              <span className="hidden sm:inline">Export</span>
-            </button>
+            {isShopOwnerRole(currentUser) && (
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                title="Export Product History CSV"
+              >
+                <Download className="w-4 h-4 text-sky-400" />
+                <span className="hidden sm:inline">Export</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -480,42 +492,44 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                   </div>
                 </div>
 
-                {/* Highlighted Profit On Sales Card */}
-                <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 flex flex-col justify-between space-y-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <span className="text-xs font-medium text-emerald-400">
-                        Profit On Sales · {yearLabel}
-                      </span>
-                      <div className="mt-1">
-                        <span
-                          className={`text-3xl sm:text-4xl font-extrabold font-mono tabular-nums ${
-                            analysis.totalSalesProfit < 0 ? 'text-rose-400' : 'text-emerald-400'
-                          }`}
-                        >
-                          {formatMoney(analysis.totalSalesProfit)}
+                {/* Highlighted Profit On Sales Card (Owner/Admin only) */}
+                {isShopOwner && (
+                  <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 flex flex-col justify-between space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <span className="text-xs font-medium text-emerald-400">
+                          Profit On Sales · {yearLabel}
                         </span>
+                        <div className="mt-1">
+                          <span
+                            className={`text-3xl sm:text-4xl font-extrabold font-mono tabular-nums ${
+                              analysis.totalSalesProfit < 0 ? 'text-rose-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {formatMoney(analysis.totalSalesProfit)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                        <TrendingUp className="w-5 h-5" />
                       </div>
                     </div>
-                    <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-                      <TrendingUp className="w-5 h-5" />
+
+                    <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-400 font-mono tabular-nums">
+                      <span>
+                        Revenue: <strong className="text-slate-100">{formatMoney(analysis.totalSalesRevenue)}</strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Margin: <strong className="text-sky-400">{marginInfo.marginPercent.toFixed(1)}%</strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Receipts: <strong className="text-slate-100">{analysis.yearSales.length}</strong>
+                      </span>
                     </div>
                   </div>
-
-                  <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-400 font-mono tabular-nums">
-                    <span>
-                      Revenue: <strong className="text-slate-100">{formatMoney(analysis.totalSalesRevenue)}</strong>
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      Margin: <strong className="text-sky-400">{marginInfo.marginPercent.toFixed(1)}%</strong>
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      Receipts: <strong className="text-slate-100">{analysis.yearSales.length}</strong>
-                    </span>
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* Charts Row: Product Status Donut + Monthly Sales History */}
@@ -604,12 +618,12 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                     <div className="flex items-center gap-2 flex-wrap">
                       <select
                         aria-label="Chart Metric"
-                        value={chartMetric}
+                        value={effectiveChartMetric}
                         onChange={(e) => setChartMetric(e.target.value as ChartMetric)}
                         className="min-h-[36px] bg-slate-800 border border-slate-700 text-slate-100 text-xs font-semibold rounded-lg px-2.5 py-1 focus:outline-none focus:border-sky-500 cursor-pointer"
                       >
-                        <option value="revenue">Sales ({symbol})</option>
-                        <option value="profit">Profit ({symbol})</option>
+                        {isShopOwner && <option value="revenue">Sales ({symbol})</option>}
+                        {isShopOwner && <option value="profit">Profit ({symbol})</option>}
                         <option value="qtySold">Units Sold</option>
                       </select>
 
@@ -668,8 +682,8 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                             <tr>
                               <th className="px-3 py-2 font-semibold">Month</th>
                               <th className="px-3 py-2 font-semibold text-right">Qty</th>
-                              <th className="px-3 py-2 font-semibold text-right">Sales</th>
-                              <th className="px-3 py-2 font-semibold text-right">Profit</th>
+                              {isShopOwner && <th className="px-3 py-2 font-semibold text-right">Sales</th>}
+                              {isShopOwner && <th className="px-3 py-2 font-semibold text-right">Profit</th>}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-800/70 font-mono tabular-nums">
@@ -677,10 +691,14 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                               <tr key={m.month} className="hover:bg-slate-900/60">
                                 <td className="px-3 py-2 font-sans font-medium text-slate-200">{m.month}</td>
                                 <td className="px-3 py-2 text-right text-slate-300">{m.qtySold}</td>
-                                <td className="px-3 py-2 text-right text-sky-400">{formatMoney(m.revenue)}</td>
-                                <td className="px-3 py-2 text-right text-emerald-400 font-semibold">
-                                  {formatMoney(m.profit)}
-                                </td>
+                                {isShopOwner && (
+                                  <td className="px-3 py-2 text-right text-sky-400">{formatMoney(m.revenue)}</td>
+                                )}
+                                {isShopOwner && (
+                                  <td className="px-3 py-2 text-right text-emerald-400 font-semibold">
+                                    {formatMoney(m.profit)}
+                                  </td>
+                                )}
                               </tr>
                             ))}
                           </tbody>
@@ -716,14 +734,14 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                                 fontSize: '12px',
                               }}
                               formatter={(val: any) =>
-                                chartMetric === 'qtySold'
+                                effectiveChartMetric === 'qtySold'
                                   ? [`${Number(val || 0)} ${product.unit || 'pcs'}`, 'Units Sold']
-                                  : [formatMoney(Number(val || 0)), chartMetric === 'profit' ? 'Profit' : 'Sales']
+                                  : [formatMoney(Number(val || 0)), effectiveChartMetric === 'profit' ? 'Profit' : 'Sales']
                               }
                             />
                             <Bar
                               dataKey="value"
-                              fill={chartMetric === 'profit' ? '#10b981' : '#38bdf8'}
+                              fill={effectiveChartMetric === 'profit' ? '#10b981' : '#38bdf8'}
                               radius={[6, 6, 0, 0]}
                               maxBarSize={28}
                             />
@@ -754,17 +772,17 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                                 fontSize: '12px',
                               }}
                               formatter={(val: any) =>
-                                chartMetric === 'qtySold'
+                                effectiveChartMetric === 'qtySold'
                                   ? [`${Number(val || 0)} ${product.unit || 'pcs'}`, 'Units Sold']
-                                  : [formatMoney(Number(val || 0)), chartMetric === 'profit' ? 'Profit' : 'Sales']
+                                  : [formatMoney(Number(val || 0)), effectiveChartMetric === 'profit' ? 'Profit' : 'Sales']
                               }
                             />
                             <Line
                               type="monotone"
                               dataKey="value"
-                              stroke={chartMetric === 'profit' ? '#10b981' : '#38bdf8'}
+                              stroke={effectiveChartMetric === 'profit' ? '#10b981' : '#38bdf8'}
                               strokeWidth={2.5}
-                              dot={{ r: 3, fill: chartMetric === 'profit' ? '#10b981' : '#38bdf8' }}
+                              dot={{ r: 3, fill: effectiveChartMetric === 'profit' ? '#10b981' : '#38bdf8' }}
                               activeDot={{ r: 5 }}
                             />
                           </LineChart>
@@ -780,25 +798,29 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
           {/* TAB 2: SALES DRILL-DOWN */}
           {activeTab === 'sales' && (
             <div className="space-y-4">
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 grid grid-cols-3 gap-3 text-xs">
+              <div className={`bg-slate-900 border border-slate-800 rounded-2xl p-4 grid ${isShopOwner ? 'grid-cols-3' : 'grid-cols-1'} gap-3 text-xs`}>
                 <div>
                   <span className="text-slate-400 block">Units Sold ({yearLabel})</span>
                   <strong className="text-base font-bold text-white font-mono tabular-nums">
                     {analysis.totalSoldQty} {product.unit || 'pcs'}
                   </strong>
                 </div>
-                <div>
-                  <span className="text-slate-400 block">Sales Total</span>
-                  <strong className="text-base font-bold text-sky-400 font-mono tabular-nums">
-                    {formatMoney(analysis.totalSalesRevenue)}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-slate-400 block">Profit Earned</span>
-                  <strong className="text-base font-bold text-emerald-400 font-mono tabular-nums">
-                    {formatMoney(analysis.totalSalesProfit)}
-                  </strong>
-                </div>
+                {isShopOwner && (
+                  <>
+                    <div>
+                      <span className="text-slate-400 block">Sales Total</span>
+                      <strong className="text-base font-bold text-sky-400 font-mono tabular-nums">
+                        {formatMoney(analysis.totalSalesRevenue)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block">Profit Earned</span>
+                      <strong className="text-base font-bold text-emerald-400 font-mono tabular-nums">
+                        {formatMoney(analysis.totalSalesProfit)}
+                      </strong>
+                    </div>
+                  </>
+                )}
               </div>
 
               {analysis.yearSales.length === 0 ? (

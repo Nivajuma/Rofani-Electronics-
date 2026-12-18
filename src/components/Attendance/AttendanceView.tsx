@@ -22,6 +22,7 @@ import {
 } from '../../utils/staffInvite';
 import { syncAllWorkersToCloudAccess } from '../../lib/cloudSync';
 import { isClientDemoScope, isUnauthenticatedScope } from '../../utils/tenantScope';
+import { isShopOwnerRole } from '../../utils/permissions';
 
 interface AttendanceViewProps {
   attendanceRecords: AttendanceRecord[];
@@ -80,20 +81,26 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   storeName,
   activeStoreId,
 }) => {
+  const isShopOwner = isShopOwnerRole(currentUser);
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const [copiedWorkerInvite, setCopiedWorkerInvite] = useState(false);
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const VALID_ATTENDANCE_TABS = ['attendance', 'performance', 'workers', 'commission', 'payroll', 'wages_commissions', 'loans'] as const;
   type AttendanceTab = (typeof VALID_ATTENDANCE_TABS)[number];
 
-  const [activeTab, setActiveTab] = useState<AttendanceTab>(() =>
-    safeGetJSON<AttendanceTab>('retail_pos_attendance_tab', 'attendance', (val) =>
+  const [activeTab, setActiveTab] = useState<AttendanceTab>(() => {
+    const saved = safeGetJSON<AttendanceTab>('retail_pos_attendance_tab', 'attendance', (val) =>
       VALID_ATTENDANCE_TABS.includes(val)
-    )
-  );
+    );
+    return isShopOwner ? saved : 'attendance';
+  });
   useEffect(() => {
+    if (!isShopOwner && activeTab !== 'attendance') {
+      setActiveTab('attendance');
+      return;
+    }
     safeSetJSON('retail_pos_attendance_tab', activeTab);
-  }, [activeTab]);
+  }, [activeTab, isShopOwner]);
 
   const [selectedDate, setSelectedDate] = useState(() =>
     safeGetJSON<string>('retail_pos_attendance_date', new Date().toISOString().slice(0, 10), (val) => typeof val === 'string')
@@ -193,86 +200,90 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           <span>Shift Register & Clock-Ins</span>
         </button>
 
-        <button
-          onClick={() => setActiveTab('performance')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            activeTab === 'performance'
-              ? 'bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-lg shadow-sky-600/30 ring-1 ring-sky-400'
-              : 'text-slate-400 hover:text-white hover:bg-slate-800'
-          }`}
-        >
-          <BarChart3 className="w-4 h-4 text-sky-400" />
-          <span>Staff Performance Dashboard</span>
-          <span className="bg-sky-950 text-sky-300 border border-sky-800 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold">
-            Charts
-          </span>
-        </button>
+        {isShopOwner && (
+          <>
+            <button
+              onClick={() => setActiveTab('performance')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                activeTab === 'performance'
+                  ? 'bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-lg shadow-sky-600/30 ring-1 ring-sky-400'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4 text-sky-400" />
+              <span>Staff Performance Dashboard</span>
+              <span className="bg-sky-950 text-sky-300 border border-sky-800 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold">
+                Charts
+              </span>
+            </button>
 
-        <button
-          onClick={() => setActiveTab('commission')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            activeTab === 'commission'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-              : 'text-slate-400 hover:text-white hover:bg-slate-800'
-          }`}
-        >
-          <Award className="w-4 h-4 text-amber-400" />
-          <span>Worker Daily Sales Commission (% Pay)</span>
-        </button>
+            <button
+              onClick={() => setActiveTab('commission')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                activeTab === 'commission'
+                  ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <Award className="w-4 h-4 text-amber-400" />
+              <span>Worker Daily Sales Commission (% Pay)</span>
+            </button>
 
-        <button
-          onClick={() => setActiveTab('payroll')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            activeTab === 'payroll'
-              ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30'
-              : 'text-slate-400 hover:text-white hover:bg-slate-800'
-          }`}
-        >
-          <Wallet className="w-4 h-4 text-emerald-300" />
-          <span>Salaries &amp; Wages Payroll</span>
-        </button>
+            <button
+              onClick={() => setActiveTab('payroll')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                activeTab === 'payroll'
+                  ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <Wallet className="w-4 h-4 text-emerald-300" />
+              <span>Salaries &amp; Wages Payroll</span>
+            </button>
 
-        <button
-          onClick={() => setActiveTab('wages_commissions')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            activeTab === 'wages_commissions'
-              ? 'bg-sky-600 text-white shadow-lg shadow-sky-600/30'
-              : 'text-slate-400 hover:text-white hover:bg-slate-800'
-          }`}
-        >
-          <FileSpreadsheet className="w-4 h-4 text-sky-300" />
-          <span>Wages &amp; Commissions Report</span>
-        </button>
+            <button
+              onClick={() => setActiveTab('wages_commissions')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                activeTab === 'wages_commissions'
+                  ? 'bg-sky-600 text-white shadow-lg shadow-sky-600/30'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <FileSpreadsheet className="w-4 h-4 text-sky-300" />
+              <span>Wages &amp; Commissions Report</span>
+            </button>
 
-        <button
-          onClick={() => setActiveTab('loans')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            activeTab === 'loans'
-              ? 'bg-emerald-600 text-slate-950 font-extrabold shadow-lg shadow-emerald-600/30'
-              : 'text-slate-400 hover:text-white hover:bg-slate-800'
-          }`}
-        >
-          <CreditCard className="w-4 h-4 text-emerald-400" />
-          <span>Worker Loans & Advances 💳</span>
-        </button>
+            <button
+              onClick={() => setActiveTab('loans')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                activeTab === 'loans'
+                  ? 'bg-emerald-600 text-slate-950 font-extrabold shadow-lg shadow-emerald-600/30'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <CreditCard className="w-4 h-4 text-emerald-400" />
+              <span>Worker Loans & Advances 💳</span>
+            </button>
 
-        <button
-          onClick={() => setActiveTab('workers')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            activeTab === 'workers'
-              ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30'
-              : 'text-slate-400 hover:text-white hover:bg-slate-800'
-          }`}
-        >
-          <Users className="w-4 h-4 text-purple-300" />
-          <span>Worker Directory & Manage</span>
-          <span className="bg-purple-950 text-purple-300 border border-purple-800 text-[10px] px-1.5 py-0.2 rounded-full font-mono">
-            {allUsers.length}
-          </span>
-        </button>
+            <button
+              onClick={() => setActiveTab('workers')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                activeTab === 'workers'
+                  ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <Users className="w-4 h-4 text-purple-300" />
+              <span>Worker Directory & Manage</span>
+              <span className="bg-purple-950 text-purple-300 border border-purple-800 text-[10px] px-1.5 py-0.2 rounded-full font-mono">
+                {allUsers.length}
+              </span>
+            </button>
+          </>
+        )}
       </div>
 
-      {(() => {
+      {isShopOwner && (() => {
         const cleanStoreId = (activeStoreId || '').trim();
         const canShareStoreWorkerLink =
           Boolean(cleanStoreId) &&
@@ -350,7 +361,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         );
       })()}
 
-      {activeTab === 'performance' ? (
+      {isShopOwner && activeTab === 'performance' ? (
         <StaffPerformanceDashboard
           allUsers={allUsers}
           transactions={transactions}
@@ -359,7 +370,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           currentUser={currentUser}
           onNavigateToTab={(tab) => setActiveTab(tab)}
         />
-      ) : activeTab === 'workers' ? (
+      ) : isShopOwner && activeTab === 'workers' ? (
         <WorkerDirectoryView
           allUsers={allUsers}
           currentUser={currentUser}
@@ -373,7 +384,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           storeName={storeName}
           activeStoreId={activeStoreId}
         />
-      ) : activeTab === 'loans' ? (
+      ) : isShopOwner && activeTab === 'loans' ? (
         <WorkerLoansView
           loans={workerLoans}
           allUsers={allUsers}
@@ -382,7 +393,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           onRepayLoan={onRepayLoan}
           onUpdateLoanStatus={onUpdateLoanStatus}
         />
-      ) : activeTab === 'payroll' ? (
+      ) : isShopOwner && activeTab === 'payroll' ? (
         <WorkerPayrollView
           allUsers={allUsers}
           currentUser={currentUser}
@@ -392,7 +403,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           onPaySalary={(payout) => onPaySalary?.(payout)}
           onUpdateUserSalarySettings={onUpdateUserSalarySettings || onUpdateUserCommissionSettings}
         />
-      ) : activeTab === 'wages_commissions' ? (
+      ) : isShopOwner && activeTab === 'wages_commissions' ? (
         <WorkersWagesCommissionsReport
           allUsers={allUsers}
           transactions={transactions}
@@ -403,7 +414,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           activeStoreId={activeStoreId}
           onAddExpense={onAddExpense}
         />
-      ) : activeTab === 'commission' ? (
+      ) : isShopOwner && activeTab === 'commission' ? (
         <StaffCommissionView
           transactions={transactions}
           allUsers={allUsers}
@@ -464,30 +475,32 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       </div>
 
-      {/* Quick Jump Callout to Staff Performance Dashboard */}
-      <div className="bg-gradient-to-r from-slate-900 via-sky-950/30 to-indigo-950/30 border border-sky-900/40 p-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 bg-sky-500/20 text-sky-400 rounded-xl border border-sky-500/30">
-            <BarChart3 className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
-              <span>Staff Performance Dashboard</span>
-              <span className="text-[10px] bg-sky-950 text-sky-300 border border-sky-800 px-1.5 py-0.2 rounded font-mono font-bold">Bar Charts</span>
+      {/* Quick Jump Callout to Staff Performance Dashboard (Owner/Admin only) */}
+      {isShopOwner && (
+        <div className="bg-gradient-to-r from-slate-900 via-sky-950/30 to-indigo-950/30 border border-sky-900/40 p-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-sky-500/20 text-sky-400 rounded-xl border border-sky-500/30">
+              <BarChart3 className="w-4 h-4" />
             </div>
-            <p className="text-[11px] text-slate-400">
-              Visualize sales volume generated, commissions earned, and shift attendance reliability for each worker side-by-side.
-            </p>
+            <div>
+              <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                <span>Staff Performance Dashboard</span>
+                <span className="text-[10px] bg-sky-950 text-sky-300 border border-sky-800 px-1.5 py-0.2 rounded font-mono font-bold">Bar Charts</span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Visualize sales volume generated, commissions earned, and shift attendance reliability for each worker side-by-side.
+              </p>
+            </div>
           </div>
+          <button
+            onClick={() => setActiveTab('performance')}
+            className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-md shadow-sky-600/25 shrink-0 cursor-pointer"
+          >
+            <span>View Performance Charts</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
         </div>
-        <button
-          onClick={() => setActiveTab('performance')}
-          className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-md shadow-sky-600/25 shrink-0 cursor-pointer"
-        >
-          <span>View Performance Charts</span>
-          <ArrowUpRight className="w-3.5 h-3.5" />
-        </button>
-      </div>
+      )}
 
       {/* Date Filter & Log Manual Attendance Button */}
       <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
@@ -516,10 +529,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           <span className="font-bold text-sm text-slate-200">
             Attendance Log for {selectedDate}
           </span>
-          <HeaderDownloadButton
-            onClick={() => setIsDownloadModalOpen(true)}
-            isBusy={isExportBusy}
-          />
+          {isShopOwner && (
+            <HeaderDownloadButton
+              onClick={() => setIsDownloadModalOpen(true)}
+              isBusy={isExportBusy}
+            />
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -671,7 +686,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       )}
 
       <DownloadAsModal
-        isOpen={isDownloadModalOpen}
+        isOpen={isShopOwner && isDownloadModalOpen}
         onClose={() => setIsDownloadModalOpen(false)}
         subtitle={`Attendance Log • ${selectedDate}`}
         activeAction={exportAction}

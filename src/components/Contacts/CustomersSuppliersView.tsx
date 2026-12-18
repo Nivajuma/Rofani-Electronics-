@@ -89,6 +89,7 @@ import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPicke
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { OfferDeal } from '../../types';
 import { getDueDateStatus, resolveCustomerCreditDueInfo } from '../../utils/creditDueDate';
+import { isShopOwnerRole } from '../../utils/permissions';
 
 interface CustomersSuppliersViewProps {
   customers: Customer[];
@@ -191,6 +192,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   navIntent,
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const isShopOwner = isShopOwnerRole(currentUser);
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [isHeaderDownloadOpen, setIsHeaderDownloadOpen] = useState(false);
   // Main Tab: 'customers', 'suppliers', or 'whatsapp'
@@ -1197,18 +1199,22 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               <span>📱 Import from Phone Book</span>
             </button>
 
-            <button
-              onClick={() => setIsImportExportOpen(true)}
-              className="px-3.5 py-2.5 bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-slate-300 rounded-2xl text-xs font-semibold transition flex items-center gap-1.5"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-sky-400" />
-              <span>Import / Export CSV</span>
-            </button>
+            {isShopOwner && (
+              <>
+                <button
+                  onClick={() => setIsImportExportOpen(true)}
+                  className="px-3.5 py-2.5 bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-slate-300 rounded-2xl text-xs font-semibold transition flex items-center gap-1.5"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-sky-400" />
+                  <span>Import / Export CSV</span>
+                </button>
 
-            <HeaderDownloadButton
-              onClick={() => setIsHeaderDownloadOpen(true)}
-              isBusy={isExportBusy}
-            />
+                <HeaderDownloadButton
+                  onClick={() => setIsHeaderDownloadOpen(true)}
+                  isBusy={isExportBusy}
+                />
+              </>
+            )}
 
             {activeTab === 'customers' && (
               <>
@@ -1527,37 +1533,41 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               <span>💬 Send WhatsApp Blast ({selectedCustomerIds.size.toLocaleString()})</span>
             </button>
 
-            <button
-              type="button"
-              disabled={isExportBusy}
-              onClick={handleExportSelectedCSV}
-              className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-semibold transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
-            >
-              {exportAction === 'bulk-excel' ? (
-                <DownProgressLabel text="Excel..." />
-              ) : (
-                <>
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Export CSV</span>
-                </>
-              )}
-            </button>
+            {isShopOwner && (
+              <>
+                <button
+                  type="button"
+                  disabled={isExportBusy}
+                  onClick={handleExportSelectedCSV}
+                  className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-semibold transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {exportAction === 'bulk-excel' ? (
+                    <DownProgressLabel text="Excel..." />
+                  ) : (
+                    <>
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Export CSV</span>
+                    </>
+                  )}
+                </button>
 
-            <button
-              type="button"
-              disabled={isExportBusy}
-              onClick={handleExportSelectedPDF}
-              className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-semibold transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
-            >
-              {exportAction === 'bulk-pdf' ? (
-                <DownProgressLabel text="PDF..." />
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Export PDF</span>
-                </>
-              )}
-            </button>
+                <button
+                  type="button"
+                  disabled={isExportBusy}
+                  onClick={handleExportSelectedPDF}
+                  className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-semibold transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {exportAction === 'bulk-pdf' ? (
+                    <DownProgressLabel text="PDF..." />
+                  ) : (
+                    <>
+                      <Download className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Export PDF</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -3351,7 +3361,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
       )}
 
       <DownloadAsModal
-        isOpen={isHeaderDownloadOpen}
+        isOpen={isShopOwner && isHeaderDownloadOpen}
         onClose={() => setIsHeaderDownloadOpen(false)}
         subtitle={
           activeTab === 'suppliers'

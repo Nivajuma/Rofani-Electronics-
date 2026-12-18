@@ -182,7 +182,11 @@ interface ReportsViewProps {
   inPhoneFrame?: boolean;
   groupBranches?: StoreSubscriptionProfile[];
   onOpenMultiBranch?: () => void;
-  onSyncDateRangeFromCloud?: (startIso: string, endIso: string) => Promise<{ salesCount: number; expensesCount: number }>;
+  onSyncDateRangeFromCloud?: (
+    startIso: string,
+    endIso: string,
+    options?: { forceRefresh?: boolean }
+  ) => Promise<{ salesCount: number; expensesCount: number }>;
   navIntent?: {
     nonce: number;
     reportId?: string;
@@ -375,22 +379,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return { startIso: today, endIso: today };
   };
 
+  const lastAutoSyncedRangeKeyRef = useRef<string>('');
+  const lastManualRangeSyncAtRef = useRef<number>(0);
+
   const handleSyncSelectedRange = async () => {
     if (isSyncingRange) return;
     if (getIsQuotaExceeded() || !canAttemptCloudRead()) {
       triggerToast('Serving from Local Cache Mode (cloud sync paused while offline or quota-capped).');
       return;
     }
+    const nowMs = Date.now();
+    const elapsedMs = nowMs - lastManualRangeSyncAtRef.current;
+    if (lastManualRangeSyncAtRef.current > 0 && elapsedMs < 6000) {
+      const waitSec = Math.max(1, Math.ceil((6000 - elapsedMs) / 1000));
+      triggerToast(`Recently synced — please wait ${waitSec}s before re-syncing this range.`);
+      return;
+    }
     const { startIso, endIso } = getSelectedRangeIso();
+    lastManualRangeSyncAtRef.current = nowMs;
     setIsSyncingRange(true);
     try {
       if (onSyncDateRangeFromCloud) {
-        const res = await onSyncDateRangeFromCloud(startIso, endIso);
+        const res = await onSyncDateRangeFromCloud(startIso, endIso, { forceRefresh: true });
         triggerToast(`Synced ${res.salesCount} sale(s) & ${res.expensesCount} expense(s) for ${startIso} – ${endIso}.`);
       } else {
         const [s, e] = await Promise.all([
-          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso),
-          fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso),
+          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso, { forceRefresh: true }),
+          fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso, { forceRefresh: true }),
         ]);
         triggerToast(`Loaded ${s.length} sale(s) & ${e.length} expense(s) for ${startIso} – ${endIso}.`);
       }
@@ -400,6 +415,46 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       setIsSyncingRange(false);
     }
   };
+
+  // Load older historical sales & expenses strictly on demand when opening a report or switching past-date range
+  React.useEffect(() => {
+    if (!selectedReport) return;
+    if (
+      selectedReport.id === 'workers_wages_commissions' ||
+      selectedReport.id === 'multi_branch_combined' ||
+      selectedReport.id === 'kra_etims_report'
+    ) {
+      return;
+    }
+    // Today's sales already stream live via subscribeToLiveTodaySales; skip redundant Firestore reads
+    if (datePreset === 'today') return;
+    if (datePreset === 'custom' && (!customStartDate || !customEndDate || customStartDate > customEndDate)) {
+      return;
+    }
+    if (getIsQuotaExceeded() || !canAttemptCloudRead()) return;
+
+    const { startIso, endIso } = getSelectedRangeIso();
+    const rangeKey = `${activeStoreId || 'local'}::${startIso}::${endIso}`;
+    if (lastAutoSyncedRangeKeyRef.current === rangeKey) return;
+    lastAutoSyncedRangeKeyRef.current = rangeKey;
+
+    let cancelled = false;
+    setIsSyncingRange(true);
+    const task = onSyncDateRangeFromCloud
+      ? onSyncDateRangeFromCloud(startIso, endIso)
+      : Promise.all([
+          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso),
+          fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso),
+        ]);
+    Promise.resolve(task)
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsSyncingRange(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedReport?.id, datePreset, customStartDate, customEndDate, activeStoreId, onSyncDateRangeFromCloud]);
 
   const loadMultiBranchReport = async () => {
     if (!groupBranches || groupBranches.length === 0) return;
@@ -471,7 +526,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       return {
         ...p,
         stockQuantity: p.stockQuantity + match.quantity + (match.freeQuantity || 0),
-        updatedAt: new Date().toISOString().slice(0, 10),
+        updatedAt: new Date().toISOString(),
       };
     });
     if (onDeleteTransaction) {

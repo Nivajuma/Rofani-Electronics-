@@ -445,7 +445,11 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       try {
         setIsManualSyncing(true);
         const result = await onManualRefresh();
-        if (result && typeof result === 'object' && typeof result.remainingCount === 'number' && result.remainingCount > 0) {
+        if (result && typeof result === 'object' && typeof result.cooldownRemainingSec === 'number') {
+          showToast(
+            `Recently synced — please wait ${result.cooldownRemainingSec}s before running another manual sync.`
+          );
+        } else if (result && typeof result === 'object' && typeof result.remainingCount === 'number' && result.remainingCount > 0) {
           showToast(
             `Synced catalog & ${result.syncedCount || 0} queued sale(s); ${result.remainingCount} queued record(s) still waiting.`
           );
@@ -553,22 +557,21 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const isShopOwner = isShopOwnerRole(currentUser);
   const isSuperAdmin = Boolean(isOwnerAccount && isShopOwner);
   const canManageBranches = Boolean(
-    (onOpenMultiBranch || onOpenStoreManager) &&
-      (isShopOwner || (currentUser ? hasRole(currentUser, 'Manager') : false))
+    (onOpenMultiBranch || onOpenStoreManager) && isShopOwner
   );
   const allowTab = (tab: TabKey) => !currentUser || hasTabPermission(currentUser, tab);
   const canInventoryRow = allowTab('inventory');
   const canStocktakeRow = allowTab('stocktake');
   const canOnlineOrdersRow = allowTab('onlineorders');
-  const canSaleSection = allowTab('pos') || allowTab('reports');
+  const canSaleSection = allowTab('pos') || (isShopOwner && allowTab('reports'));
   const canPurchaseSection = allowTab('purchasing');
-  const canExpensesRow = allowTab('expenses');
+  const canExpensesRow = isShopOwner && allowTab('expenses');
   const canOnlineStoreRow = allowTab('onlinestore');
-  const canReportsRow = allowTab('reports');
+  const canReportsRow = isShopOwner && allowTab('reports');
   const canWorkersLoansRow =
     allowTab('attendance') || (currentUser ? canManageStaff(currentUser) : false);
   const canContactsRow = allowTab('contacts');
-  const canAuditLogsRow = allowTab('auditlogs');
+  const canAuditLogsRow = isShopOwner && allowTab('auditlogs');
   const canSettingsRow = isShopOwner && allowTab('settings');
   const canPrintQrLabels =
     isShopOwner || (currentUser ? hasWorkerPermission(currentUser, 'canGenerateBarcode') : false);
@@ -580,7 +583,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     canOnlineOrdersRow ||
     canExpensesRow ||
     canOnlineStoreRow;
-  const canCashBankSection = allowTab('cashmanagement');
+  const canCashBankSection = isShopOwner && allowTab('cashmanagement');
   const hasFinanceStaffSection =
     canCashBankSection ||
     canExpensesRow ||
@@ -1025,7 +1028,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </button>
             {accordions.sale && (
               <div className="bg-[#0f172a]/70 border-t border-slate-700/60 divide-y divide-slate-800/80 pl-11 pr-4">
-                {allowTab('reports') && (
+                {isShopOwner && allowTab('reports') && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1840,27 +1843,29 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                       <ChevronRight className="w-4 h-4 text-slate-500" />
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const curr = getActiveStoreCurrency();
-                        const csv = buildProductsCatalogCSV({
-                          products,
-                          suppliers,
-                          currency: curr,
-                        });
-                        const fileName = `Rofani_Items_${new Date().toISOString().slice(0, 10)}.csv`;
-                        triggerBrowserDownload(csv, fileName, 'text/csv;charset=utf-8');
-                        showToast(`Exported ${products.length} item(s) to ${fileName}.`);
-                      }}
-                      className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
-                    >
-                      <span className="font-medium flex items-center gap-2">
-                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-                        Export Items (CSV)
-                      </span>
-                      <ChevronRight className="w-4 h-4 text-slate-500" />
-                    </button>
+                    {isShopOwner && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const curr = getActiveStoreCurrency();
+                          const csv = buildProductsCatalogCSV({
+                            products,
+                            suppliers,
+                            currency: curr,
+                          });
+                          const fileName = `Rofani_Items_${new Date().toISOString().slice(0, 10)}.csv`;
+                          triggerBrowserDownload(csv, fileName, 'text/csv;charset=utf-8');
+                          showToast(`Exported ${products.length} item(s) to ${fileName}.`);
+                        }}
+                        className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
+                      >
+                        <span className="font-medium flex items-center gap-2">
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                          Export Items (CSV)
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-slate-500" />
+                      </button>
+                    )}
                   </>
                 )}
 

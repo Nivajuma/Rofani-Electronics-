@@ -1185,6 +1185,8 @@ export interface StoreSubscriptionProfile {
   storeSettings?: StoreSettingsData;
   masterPin?: string;
   masterPinUpdatedAt?: string;
+  workers?: User[];
+  workersUpdatedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

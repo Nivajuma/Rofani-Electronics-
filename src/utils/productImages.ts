@@ -347,7 +347,7 @@ export function resolveRepeatedCatalogPhotos(products: Product[]): {
       updatedProductsMap.set(dupItem.id, {
         ...dupItem,
         imageUrl: newPhoto,
-        updatedAt: new Date().toISOString().slice(0, 10),
+        updatedAt: new Date().toISOString(),
       });
       fixedCount++;
     });

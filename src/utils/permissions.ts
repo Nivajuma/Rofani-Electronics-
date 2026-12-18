@@ -19,6 +19,18 @@ export type TabKey =
   | 'menu'
   | 'about';
 
+export const OWNER_ONLY_FINANCIAL_TABS = new Set<TabKey>([
+  'reports',
+  'cashinhand',
+  'cashmanagement',
+  'bankaccounts',
+  'expenses',
+]);
+
+export function isOwnerOnlyFinancialTab(tab: TabKey | string): boolean {
+  return OWNER_ONLY_FINANCIAL_TABS.has(tab as TabKey);
+}
+
 export interface PermissionDefinition {
   key: keyof WorkerPermissions;
   label: string;
@@ -246,9 +258,9 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canMakeSales: true,
     canManageCustomerOrders: true,
     canUpdateSalesOrderStatus: true,
-    canViewTotalSalesAmount: true,
+    canViewTotalSalesAmount: false,
     canViewManageCustomers: true,
-    canReprintReceipt: true,
+    canReprintReceipt: false,
     canEnableSalesCommission: true,
     canAddStockIn: true,
     canManageSupplierOrders: true,
@@ -259,7 +271,7 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canViewStockBalance: true,
     canViewOutOfStock: true,
     canCountUpdateStockBalance: true,
-    canAddExpenses: true,
+    canAddExpenses: false,
     canGiveDiscounts: true,
     canGiveUnlimitedDiscounts: true,
     canEditDailyEntries: true,
@@ -273,9 +285,9 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canMakeSales: true,
     canManageCustomerOrders: true,
     canUpdateSalesOrderStatus: true,
-    canViewTotalSalesAmount: true,
+    canViewTotalSalesAmount: false,
     canViewManageCustomers: true,
-    canReprintReceipt: true,
+    canReprintReceipt: false,
     canEnableSalesCommission: true,
     canAddStockIn: true,
     canManageSupplierOrders: true,
@@ -286,7 +298,7 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canViewStockBalance: true,
     canViewOutOfStock: true,
     canCountUpdateStockBalance: true,
-    canAddExpenses: true,
+    canAddExpenses: false,
     canGiveDiscounts: true,
     canGiveUnlimitedDiscounts: true,
     canEditDailyEntries: true,
@@ -641,54 +653,44 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
   },
   Manager: {
     label: 'Branch Manager',
-    description: 'Oversees daily sales operations, inventory restocking, expenses, and staff attendance without root configuration access.',
+    description: 'Oversees daily sales operations, inventory restocking, and staff attendance without financial report or root configuration access.',
     allowedTabs: [
       'pos',
       'inventory',
       'purchasing',
       'stocktake',
       'contacts',
-      'cashmanagement',
-      'cashinhand',
-      'expenses',
       'attendance',
-      'reports',
       'onlinestore',
       'onlineorders',
-      'auditlogs',
     ],
     canManageStaff: false,
     canViewStaffPins: false,
-    canViewGrossProfit: true,
+    canViewGrossProfit: false,
     canManageSettings: false,
     canDeleteInventory: true,
-    canEditCostPrices: true,
+    canEditCostPrices: false,
     canAuthorizeDiscounts: true,
   },
   'Branch Manager': {
     label: 'Branch Manager',
-    description: 'Oversees daily sales operations, inventory restocking, expenses, and staff attendance without root configuration access.',
+    description: 'Oversees daily sales operations, inventory restocking, and staff attendance without financial report or root configuration access.',
     allowedTabs: [
       'pos',
       'inventory',
       'purchasing',
       'stocktake',
       'contacts',
-      'cashmanagement',
-      'cashinhand',
-      'expenses',
       'attendance',
-      'reports',
       'onlinestore',
       'onlineorders',
-      'auditlogs',
     ],
     canManageStaff: false,
     canViewStaffPins: false,
-    canViewGrossProfit: true,
+    canViewGrossProfit: false,
     canManageSettings: false,
     canDeleteInventory: true,
-    canEditCostPrices: true,
+    canEditCostPrices: false,
     canAuthorizeDiscounts: true,
   },
   Cashier: {
@@ -736,7 +738,7 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
     canViewGrossProfit: false,
     canManageSettings: false,
     canDeleteInventory: false,
-    canEditCostPrices: true,
+    canEditCostPrices: false,
     canAuthorizeDiscounts: false,
   },
   Storekeeper: {
@@ -748,7 +750,7 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
     canViewGrossProfit: false,
     canManageSettings: false,
     canDeleteInventory: false,
-    canEditCostPrices: true,
+    canEditCostPrices: false,
     canAuthorizeDiscounts: false,
   },
   'Sales Role': {
@@ -772,7 +774,7 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
     canViewGrossProfit: false,
     canManageSettings: false,
     canDeleteInventory: false,
-    canEditCostPrices: true,
+    canEditCostPrices: false,
     canAuthorizeDiscounts: false,
   },
   'Stock Setup Role': {
@@ -788,9 +790,9 @@ export const ROLE_CONFIGURATIONS: Record<string, RoleConfiguration> = {
     canAuthorizeDiscounts: false,
   },
   'Expenses Role': {
-    label: 'Expenses Role (Expense Tracker)',
-    description: 'Can add expenses, log daily payouts, and edit daily expense entries.',
-    allowedTabs: ['expenses', 'cashmanagement'],
+    label: 'Expenses Role (Restricted Operations)',
+    description: 'Legacy role constrained to operational POS/inventory tasks; financial expense reports are restricted to Owner/Admin.',
+    allowedTabs: ['pos'],
     canManageStaff: false,
     canViewStaffPins: false,
     canViewGrossProfit: false,
@@ -1478,8 +1480,9 @@ export function hasWorkerPermission(
 export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean {
   if (tab === 'about' || tab === 'menu') return true;
   if (typeof roleOrUser === 'string') {
-    if (tab === 'bankaccounts') {
-      return roleOrUser === 'Admin' || roleOrUser === 'Owner';
+    const norm = roleOrUser.toString().trim().toLowerCase();
+    if (isOwnerOnlyFinancialTab(tab)) {
+      return norm === 'admin' || norm === 'owner';
     }
     const config = ROLE_CONFIGURATIONS[roleOrUser];
     if (!config) return false;
@@ -1487,7 +1490,7 @@ export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean 
   }
 
   const user = roleOrUser;
-  if (tab === 'bankaccounts') {
+  if (isOwnerOnlyFinancialTab(tab)) {
     return isShopOwnerRole(user);
   }
   if (hasRole(user, 'Admin') || isShopOwnerRole(user)) return true;
@@ -1520,15 +1523,15 @@ export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean 
     case 'contacts':
       return perms.canViewManageCustomers || perms.canViewManageSupplies || perms.canManageSupplierOrders;
     case 'expenses':
-      return perms.canAddExpenses;
+      return false;
     case 'onlineorders':
       return perms.canManageCustomerOrders || perms.canUpdateSalesOrderStatus;
     case 'attendance':
       return perms.canEnableSalesCommission;
     case 'reports':
-      return perms.canViewTotalSalesAmount || perms.canReprintReceipt || hasRole(user, 'Manager');
+      return false;
     case 'auditlogs':
-      return hasRole(user, 'Admin') || hasRole(user, 'Manager') || perms.canDeleteDailyEntries || perms.canEditDailyEntries;
+      return isShopOwnerRole(user);
     case 'settings':
       return isShopOwnerRole(user) || canManageSettings(user);
     default:
@@ -1563,10 +1566,10 @@ export function canViewStaffPins(roleOrUser: Role | User): boolean {
  */
 export function canViewGrossProfit(roleOrUser: Role | User): boolean {
   if (typeof roleOrUser === 'object') {
-    if (hasRole(roleOrUser, 'Admin') || hasRole(roleOrUser, 'Manager')) return true;
-    return getUserRoles(roleOrUser).some((r) => ROLE_CONFIGURATIONS[r]?.canViewGrossProfit);
+    return isShopOwnerRole(roleOrUser);
   }
-  return ROLE_CONFIGURATIONS[roleOrUser]?.canViewGrossProfit ?? false;
+  const norm = roleOrUser.toString().trim().toLowerCase();
+  return norm === 'admin' || norm === 'owner';
 }
 
 /**
@@ -1616,10 +1619,10 @@ export function canEditInventory(roleOrUser: Role | User): boolean {
  */
 export function canEditCostPrices(roleOrUser: Role | User): boolean {
   if (typeof roleOrUser === 'object') {
-    if (hasRole(roleOrUser, 'Admin')) return true;
-    return getUserRoles(roleOrUser).some((r) => ROLE_CONFIGURATIONS[r]?.canEditCostPrices);
+    return isShopOwnerRole(roleOrUser);
   }
-  return ROLE_CONFIGURATIONS[roleOrUser]?.canEditCostPrices ?? false;
+  const norm = roleOrUser.toString().trim().toLowerCase();
+  return norm === 'admin' || norm === 'owner';
 }
 
 /**

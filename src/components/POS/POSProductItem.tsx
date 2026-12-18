@@ -15,6 +15,7 @@ interface POSProductItemProps {
   showBarcode?: boolean;
   priceMode?: 'retail' | 'wholesale';
   hideStockBalance?: boolean;
+  hideProfitPerf?: boolean;
 }
 
 const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
@@ -27,6 +28,7 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
   showBarcode = true,
   priceMode = 'retail',
   hideStockBalance = false,
+  hideProfitPerf = false,
 }) => {
   const { formatMoney } = useCurrency();
   const [imgFailed, setImgFailed] = React.useState(false);
@@ -56,7 +58,7 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
           : isInCart
           ? 'bg-slate-800 border-l-4 border-l-emerald-500'
           : 'hover:bg-slate-800/70'
-      } ${perf && !isSelected && !isInCart ? perf.accentBorderLeft : ''} ${perf && !isSelected && !isInCart ? perf.tableRowHighlight : ''}`}
+      } ${!hideProfitPerf && perf && !isSelected && !isInCart ? perf.accentBorderLeft : ''} ${!hideProfitPerf && perf && !isSelected && !isInCart ? perf.tableRowHighlight : ''}`}
     >
       <td className="p-3">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -98,7 +100,7 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
                 </span>
               )}
 
-              {perf && perf.tier !== 'unranked_no_sales' && (
+              {!hideProfitPerf && perf && perf.tier !== 'unranked_no_sales' && (
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black border ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}
                   title={perf.description}
@@ -117,7 +119,7 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
                   </span>
                 </span>
               )}
-              {perf && perf.tier === 'unranked_no_sales' && (
+              {!hideProfitPerf && perf && perf.tier === 'unranked_no_sales' && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] bg-slate-800 text-slate-400 border border-slate-700">
                   0 sold
                 </span>
@@ -194,6 +196,7 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
   showImages = true,
   priceMode = 'retail',
   hideStockBalance = false,
+  hideProfitPerf = false,
 }) => {
   const { formatMoney } = useCurrency();
   const [imgFailed, setImgFailed] = React.useState(false);
@@ -224,7 +227,7 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
           ? 'bg-slate-800 border-emerald-500'
           : isOutOfStock
           ? 'bg-slate-900 border-slate-800 opacity-60'
-          : `bg-slate-800 hover:bg-slate-700 ${perf ? perf.cardBorder : 'border-slate-700 hover:border-slate-600'}`
+          : `bg-slate-800 hover:bg-slate-700 ${!hideProfitPerf && perf ? perf.cardBorder : 'border-slate-700 hover:border-slate-600'}`
       }`}
     >
       {isSelected ? (
@@ -242,7 +245,7 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
       ) : null}
 
       <div className="min-w-0">
-        {perf && !isInCart && (
+        {!hideProfitPerf && perf && !isInCart && (
           <div className="flex items-center justify-between gap-1 mb-2 min-w-0">
             <span
               className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-bold border truncate min-w-0 ${perf.badgeBg} ${perf.badgeText} ${perf.badgeBorder}`}

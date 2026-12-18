@@ -84,7 +84,7 @@ import { KraTotComplianceCenter } from '../Reports/KraTotComplianceCenter';
 import { HomepageSummaryStrip } from './HomepageSummaryStrip';
 import { isAutoSmsEnabled, setAutoSmsEnabled, sendTransactionSummarySms } from '../../utils/smsService';
 import { computeProductsPerformance, ProductPerformanceInfo } from '../../utils/salesPerformance';
-import { hasWorkerPermission } from '../../utils/permissions';
+import { hasWorkerPermission, isShopOwnerRole } from '../../utils/permissions';
 import { isContactPickerSupported, pickFromDevicePhonebook, parseContactFile } from '../../utils/phoneContacts';
 import { useNetworkStatus } from '../../utils/offlineSync';
 import { safeGetJSON, safeSetJSON, safeRemove } from '../../utils/safeStorage';
@@ -326,10 +326,9 @@ export const POSView: React.FC<POSViewProps> = ({
       : 0;
   const enableExpiryTracking = shopFeatures.enableExpiryManagement;
   const expiryAlertDays = itemSettings.expiryAlertDays;
-  const isNonAdminCashierLocked =
-    currentUser.role !== 'Admin' && (requirePinOnStartup || currentUser.role === 'Cashier');
-  const canViewCostAndProfit = !isNonAdminCashierLocked;
-  const canViewTotalSales = hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
+  const isShopOwner = isShopOwnerRole(currentUser);
+  const canViewCostAndProfit = isShopOwner;
+  const canViewTotalSales = isShopOwner && hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
   const canViewStockQty = hasWorkerPermission(currentUser, 'canViewStockBalance');
   const canGiveUnlimitedDiscounts = hasWorkerPermission(currentUser, 'canGiveUnlimitedDiscounts');
 
@@ -2858,7 +2857,7 @@ export const POSView: React.FC<POSViewProps> = ({
         return {
           ...prod,
           stockQuantity: Math.max(0, prod.stockQuantity - totalDeducted),
-          updatedAt: new Date().toISOString().slice(0, 10),
+          updatedAt: new Date().toISOString(),
         };
       }
       return prod;
@@ -3344,7 +3343,7 @@ export const POSView: React.FC<POSViewProps> = ({
         return {
           ...prod,
           stockQuantity: Math.max(0, prod.stockQuantity - totalDeducted),
-          updatedAt: new Date().toISOString().slice(0, 10)
+          updatedAt: new Date().toISOString()
         };
       }
       return prod;
@@ -4634,6 +4633,7 @@ export const POSView: React.FC<POSViewProps> = ({
           cashTransactions={cashTransactions}
           canViewProfit={canViewCostAndProfit}
           canViewTotalSales={canViewTotalSales}
+          isShopOwner={isShopOwner}
           onCardClick={onSummaryCardDrillDown}
         />
       )}
@@ -5055,7 +5055,8 @@ export const POSView: React.FC<POSViewProps> = ({
               isMobileSearchActive ? (inPhoneFrame ? 'hidden' : 'hidden lg:block') : ''
             }`}
           >
-          {/* Sales & Profit Velocity Performance Filter Pills */}
+          {/* Sales & Profit Velocity Performance Filter Pills (Owner/Admin only) */}
+          {canViewCostAndProfit && (
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-xs">
             <span className="text-[11px] font-bold text-slate-400 mr-1 shrink-0 flex items-center gap-1 whitespace-nowrap">
               <TrendingUp className="w-3.5 h-3.5 text-slate-400" /> Sales &amp; Profit:
@@ -5124,6 +5125,7 @@ export const POSView: React.FC<POSViewProps> = ({
               </button>
             )}
           </div>
+          )}
 
           {/* Category Filter Pills */}
           <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar text-xs">
@@ -5644,7 +5646,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       <POSProductListRow
                         key={p.id}
                         product={p}
-                        perf={performanceMap[p.id]}
+                        perf={canViewCostAndProfit ? performanceMap[p.id] : undefined}
                         inCartQty={cartQtyMap.get(p.id) || 0}
                         isSelected={selectedCartItemId === p.id}
                         onAddToCart={handleAddToCart}
@@ -5652,6 +5654,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         showBarcode={enableBarcode}
                         priceMode={priceMode}
                         hideStockBalance={!canViewStockQty}
+                        hideProfitPerf={!canViewCostAndProfit}
                       />
                     ))
                   )}
@@ -5723,7 +5726,7 @@ export const POSView: React.FC<POSViewProps> = ({
                     <POSProductGridCard
                       key={p.id}
                       product={p}
-                      perf={performanceMap[p.id]}
+                      perf={canViewCostAndProfit ? performanceMap[p.id] : undefined}
                       inCartQty={cartQtyMap.get(p.id) || 0}
                       isSelected={selectedCartItemId === p.id}
                       onAddToCart={handleAddToCart}
@@ -5731,6 +5734,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       showBarcode={enableBarcode}
                       priceMode={priceMode}
                       hideStockBalance={!canViewStockQty}
+                      hideProfitPerf={!canViewCostAndProfit}
                     />
                   ))}
 

@@ -100,7 +100,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   const [showBranchMenu, setShowBranchMenu] = React.useState(false);
   const isLandscape = phoneOrientation === 'landscape';
   const isShopOwner = isShopOwnerRole(currentUser);
-  const canManageBranches = isShopOwner || hasRole(currentUser, 'Manager');
+  const canManageBranches = isShopOwner;
 
   const getFrameDimensions = () => {
     if (phoneModel === 'galaxyS24') {
@@ -455,7 +455,9 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
         <nav
           dir="ltr"
           aria-label="Mobile Bottom Navigation"
-          className="print:hidden absolute bottom-0 left-0 right-0 z-50 min-h-16 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 px-1 pt-1 pb-safe grid grid-cols-5 items-center shrink-0"
+          className={`print:hidden absolute bottom-0 left-0 right-0 z-50 min-h-16 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 px-1 pt-1 pb-safe grid ${
+            isShopOwner ? 'grid-cols-5' : 'grid-cols-4'
+          } items-center shrink-0`}
         >
           <button
             type="button"
@@ -468,16 +470,18 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
             <span className="text-[9px] font-bold tracking-tight whitespace-nowrap truncate max-w-full px-0.5">{t('nav.home')}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectTab('reports')}
-            className={`min-h-[44px] flex flex-col items-center justify-center py-1 rounded-xl transition cursor-pointer ${
-              activeTab === 'reports' ? 'text-[#38bdf8] font-bold' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <LayoutDashboard className="w-5 h-5 mb-0.5" />
-            <span className="text-[9px] font-bold tracking-tight whitespace-nowrap truncate max-w-full px-0.5">{t('nav.dashboard')}</span>
-          </button>
+          {isShopOwner && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('reports')}
+              className={`min-h-[44px] flex flex-col items-center justify-center py-1 rounded-xl transition cursor-pointer ${
+                activeTab === 'reports' ? 'text-[#38bdf8] font-bold' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <LayoutDashboard className="w-5 h-5 mb-0.5" />
+              <span className="text-[9px] font-bold tracking-tight whitespace-nowrap truncate max-w-full px-0.5">{t('nav.dashboard')}</span>
+            </button>
+          )}
 
           <button
             type="button"

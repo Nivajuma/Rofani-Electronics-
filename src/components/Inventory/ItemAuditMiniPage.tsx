@@ -35,6 +35,7 @@ import { exportItemAuditReportPDF } from '../../utils/pdfGenerator';
 import { useItemSettings } from '../../utils/itemSettings';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { isShopOwnerRole, canViewGrossProfit } from '../../utils/permissions';
 import QRCode from 'qrcode';
 import {
   ResponsiveContainer,
@@ -77,6 +78,8 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
   activeStoreId,
 }) => {
   const { symbol } = useCurrency();
+  const isShopOwner = Boolean(currentUser && isShopOwnerRole(currentUser));
+  const canSeeValuation = isShopOwner && canViewGrossProfit(currentUser);
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [itemSettings] = useItemSettings(activeStoreId);
   const showImageUI = itemSettings.enableProductImages;
@@ -582,31 +585,37 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
 
               <div className="text-xs text-slate-400 flex items-center gap-3 pt-1">
                 <span>Minimum Alert Threshold: <strong className="text-slate-200 font-mono">{product.minStockAlert} {product.unit}</strong></span>
-                <span>•</span>
-                <span>Shelf Valuation: <strong className="text-sky-300 font-mono">{formatKSh(product.stockQuantity * product.costPrice)}</strong> (at cost)</span>
+                {canSeeValuation && (
+                  <>
+                    <span>•</span>
+                    <span>Shelf Valuation: <strong className="text-sky-300 font-mono">{formatKSh(product.stockQuantity * product.costPrice)}</strong> (at cost)</span>
+                  </>
+                )}
               </div>
             </div>
 
             {/* Quick Manager Stock Adjust & Report Buttons */}
             <div className="flex flex-col sm:flex-row gap-2 shrink-0 flex-wrap">
-              <button
-                type="button"
-                id="btn-print-audit-report-hero"
-                onClick={handlePrintAuditReport}
-                disabled={isExportBusy}
-                aria-busy={isActionActive('pdf')}
-                className="px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-2xl text-xs font-black transition flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 cursor-pointer disabled:cursor-not-allowed active:scale-95 group"
-                title="Print Audit Report (PDF Summary of stock, batches, and sales history)"
-              >
-                {isActionActive('pdf') ? (
-                  <DownProgressLabel text="PDF..." />
-                ) : (
-                  <>
-                    <FileText className="w-4 h-4 text-white group-hover:scale-110 transition-transform" />
-                    <span>Print Audit Report</span>
-                  </>
-                )}
-              </button>
+              {isShopOwner && (
+                <button
+                  type="button"
+                  id="btn-print-audit-report-hero"
+                  onClick={handlePrintAuditReport}
+                  disabled={isExportBusy}
+                  aria-busy={isActionActive('pdf')}
+                  className="px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-2xl text-xs font-black transition flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 cursor-pointer disabled:cursor-not-allowed active:scale-95 group"
+                  title="Print Audit Report (PDF Summary of stock, batches, and sales history)"
+                >
+                  {isActionActive('pdf') ? (
+                    <DownProgressLabel text="PDF..." />
+                  ) : (
+                    <>
+                      <FileText className="w-4 h-4 text-white group-hover:scale-110 transition-transform" />
+                      <span>Print Audit Report</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"

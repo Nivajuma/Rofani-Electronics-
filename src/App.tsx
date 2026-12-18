@@ -215,6 +215,7 @@ import {
   canViewGrossProfit,
   canManageSettings,
   isShopOwnerRole,
+  isOwnerOnlyFinancialTab,
   isProtectedOwnerAccount,
   getRoleBadgeStyle,
   ROLE_CONFIGURATIONS,
@@ -350,6 +351,9 @@ import {
   revokePinStaffSessionInCloud,
   cacheTenantArrayLocally,
   tearDownAllCloudListeners,
+  subscribeToLiveTodaySales,
+  subscribeToLiveStoreSummaryDoc,
+  recordLastCatalogSync,
   isProductsCacheFreshAsync,
   isStoreChannelCacheFresh,
   hydrateSyncMetaFromIDB,
@@ -874,9 +878,56 @@ export default function App() {
 
   type AppTab = (typeof VALID_TABS)[number];
 
-  const [activeTab, setRawActiveTab] = useState<AppTab>(() =>
-    safeGetJSON<AppTab>('retail_pos_active_tab', 'pos', (val) => VALID_TABS.includes(val))
-  );
+  const getAllowedWorkerHomeTab = useCallback((user?: User | null): AppTab => {
+    if (
+      user &&
+      (hasRole(user, 'Inventory Staff') ||
+        hasRole(user, 'Stock Ins Role') ||
+        hasRole(user, 'Stock Setup Role')) &&
+      hasTabPermission(user, 'inventory')
+    ) {
+      return 'inventory';
+    }
+    return 'pos';
+  }, []);
+
+  const isShopOwnerRef = useRef<boolean>(false);
+  const pushActivityAlertRef = useRef<
+    ((severity: 'info' | 'warning' | 'danger', title: string, message: string) => void) | null
+  >(null);
+
+  const notifyOwnerAccessRequired = useCallback(() => {
+    pushActivityAlertRef.current?.(
+      'warning',
+      'Owner/Admin Access Required',
+      'Owner/Admin access required to view financial reports, cash balances, or expenses.'
+    );
+  }, []);
+
+  const [activeTab, setRawActiveTab] = useState<AppTab>(() => {
+    const savedTab = safeGetJSON<AppTab>('retail_pos_active_tab', 'pos', (val) => VALID_TABS.includes(val));
+    if (isOwnerOnlyFinancialTab(savedTab)) {
+      const hasStaffInit = Boolean(
+        getStaffPinSession() || getStaffInviteLockStoreId() || parseStaffInviteFromUrl()
+      );
+      const savedRawUser = safeGetJSON<User | null>('retail_pos_active_user', null);
+      const initIsOwner =
+        !hasStaffInit && (!savedRawUser || isShopOwnerRole(savedRawUser));
+      if (!initIsOwner) {
+        if (
+          savedRawUser &&
+          (hasRole(savedRawUser, 'Inventory Staff') ||
+            hasRole(savedRawUser, 'Stock Ins Role') ||
+            hasRole(savedRawUser, 'Stock Setup Role')) &&
+          hasTabPermission(savedRawUser, 'inventory')
+        ) {
+          return 'inventory';
+        }
+        return 'pos';
+      }
+    }
+    return savedTab;
+  });
   const [workspaceRecoveryNonce, setWorkspaceRecoveryNonce] = useState(0);
   const workspaceErrorActiveRef = useRef(false);
   const resetTransientSubViewsAndModalsRef = useRef<((options?: { goHome?: boolean }) => void) | null>(null);
@@ -893,22 +944,32 @@ export default function App() {
     viewHistoryRef.current = viewHistory;
   }, [viewHistory]);
 
-  const setActiveTab = useCallback((nextOrUpdater: AppTab | ((prev: AppTab) => AppTab)) => {
-    const prevTab = activeTabRef.current;
-    const nextTab = typeof nextOrUpdater === 'function' ? nextOrUpdater(prevTab) : nextOrUpdater;
-    if (!VALID_TABS.includes(nextTab)) return;
-    if (workspaceErrorActiveRef.current) {
-      resetTransientSubViewsAndModalsRef.current?.();
-    }
-    if (nextTab !== prevTab) {
-      setViewHistory((prev) => {
-        const nextHistory = prev[prev.length - 1] === prevTab ? prev : [...prev, prevTab];
-        return nextHistory.slice(-20);
-      });
-      activeTabRef.current = nextTab;
-      setRawActiveTab(nextTab);
-    }
-  }, []);
+  const setActiveTab = useCallback(
+    (nextOrUpdater: AppTab | ((prev: AppTab) => AppTab)) => {
+      const prevTab = activeTabRef.current;
+      const requestedTab = typeof nextOrUpdater === 'function' ? nextOrUpdater(prevTab) : nextOrUpdater;
+      if (!VALID_TABS.includes(requestedTab)) return;
+      let nextTab = requestedTab;
+      if (!isShopOwnerRef.current && isOwnerOnlyFinancialTab(requestedTab)) {
+        setReportsNavIntent(null);
+        setCashbookNavIntent(null);
+        notifyOwnerAccessRequired();
+        nextTab = getAllowedWorkerHomeTab(currentUserRef.current);
+      }
+      if (workspaceErrorActiveRef.current) {
+        resetTransientSubViewsAndModalsRef.current?.();
+      }
+      if (nextTab !== prevTab) {
+        setViewHistory((prev) => {
+          const nextHistory = prev[prev.length - 1] === prevTab ? prev : [...prev, prevTab];
+          return nextHistory.slice(-20);
+        });
+        activeTabRef.current = nextTab;
+        setRawActiveTab(nextTab);
+      }
+    },
+    [getAllowedWorkerHomeTab, notifyOwnerAccessRequired]
+  );
 
   const navigateBack = useCallback(() => {
     if (workspaceErrorActiveRef.current) {
@@ -916,23 +977,43 @@ export default function App() {
     }
     const history = viewHistoryRef.current;
     if (history.length > 0) {
-      const targetTab = history[history.length - 1];
-      const nextHistory = history.slice(0, -1);
-      viewHistoryRef.current = nextHistory;
-      setViewHistory(nextHistory);
-      activeTabRef.current = targetTab;
-      setRawActiveTab(targetTab);
-      return;
+      let idx = history.length - 1;
+      while (idx >= 0 && !isShopOwnerRef.current && isOwnerOnlyFinancialTab(history[idx])) {
+        idx -= 1;
+      }
+      if (idx >= 0) {
+        const targetTab = history[idx];
+        const nextHistory = history.slice(0, idx);
+        viewHistoryRef.current = nextHistory;
+        setViewHistory(nextHistory);
+        activeTabRef.current = targetTab;
+        setRawActiveTab(targetTab);
+        return;
+      }
+      viewHistoryRef.current = [];
+      setViewHistory([]);
     }
-    if (activeTabRef.current !== 'pos') {
-      activeTabRef.current = 'pos';
-      setRawActiveTab('pos');
+    const fallbackHome = isShopOwnerRef.current ? 'pos' : getAllowedWorkerHomeTab(currentUserRef.current);
+    if (activeTabRef.current !== fallbackHome) {
+      activeTabRef.current = fallbackHome;
+      setRawActiveTab(fallbackHome);
     }
-  }, []);
+  }, [getAllowedWorkerHomeTab]);
 
   const handleAiQuickNavigate = useCallback(
     (actionId: AiQuickActionId) => {
       const nonce = Date.now();
+      if (
+        !isShopOwnerRef.current &&
+        (actionId === 'open_todays_sales' ||
+          actionId === 'open_sales_history' ||
+          actionId === 'open_cash_in_hand' ||
+          actionId === 'open_settings')
+      ) {
+        notifyOwnerAccessRequired();
+        setActiveTab(getAllowedWorkerHomeTab(currentUserRef.current));
+        return;
+      }
       if (actionId === 'open_todays_sales') {
         setReportsNavIntent({ nonce, reportId: 'sale_report', datePreset: 'today' });
         setActiveTab('reports');
@@ -957,7 +1038,7 @@ export default function App() {
         setActiveTab('contacts');
       }
     },
-    [setActiveTab]
+    [setActiveTab, getAllowedWorkerHomeTab, notifyOwnerAccessRequired]
   );
 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() =>
@@ -1522,8 +1603,31 @@ export default function App() {
       (!hasAuthSettledFromFirebase && Boolean(cachedCloudSession?.isOwner)) ||
       (allowOfflineOwnerMode && typeof window !== 'undefined' && localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1'));
   const isShopOwner = !isStaffInviteModeActive && isShopOwnerRole(currentUser);
+  isShopOwnerRef.current = isShopOwner;
   const isSuperAdmin = Boolean(isOwnerAccount && isShopOwner);
-  const canManageBranches = !isStaffInviteModeActive && (isShopOwner || hasRole(currentUser, 'Manager'));
+  const canManageBranches = !isStaffInviteModeActive && isShopOwner;
+
+  useEffect(() => {
+    if (!isShopOwner && isOwnerOnlyFinancialTab(activeTab)) {
+      const allowedHome = getAllowedWorkerHomeTab(currentUser);
+      setReportsNavIntent(null);
+      setCashbookNavIntent(null);
+      setShow9PmSummaryModal(false);
+      setViewHistory((prev) => prev.filter((t) => !isOwnerOnlyFinancialTab(t)));
+      if (activeTab !== allowedHome) {
+        activeTabRef.current = allowedHome;
+        setRawActiveTab(allowedHome);
+      }
+      notifyOwnerAccessRequired();
+    }
+  }, [
+    activeTab,
+    isShopOwner,
+    currentUser,
+    isStaffInviteModeActive,
+    getAllowedWorkerHomeTab,
+    notifyOwnerAccessRequired,
+  ]);
   const primaryCloudStoreId = isClientDemoMode
     ? CLIENT_DEMO_STORE_ID
     : staffPinSession?.storeId ||
@@ -5461,13 +5565,19 @@ export default function App() {
     activeMasterPinSyncStoreId,
   ]);
 
-  // Pause all Firestore connections immediately when tab is hidden or phone is locked (visibilitychange / pagehide)
+  const [isPageVisibleForListeners, setIsPageVisibleForListeners] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.visibilityState !== 'hidden' : true
+  );
+
+  // Pause all Firestore connections & scoped listeners immediately when tab is hidden or phone is locked (visibilitychange / pagehide)
   useEffect(() => {
     const handleVisibilityOrHide = () => {
       if (document.visibilityState === 'hidden') {
+        setIsPageVisibleForListeners(false);
         tearDownAllCloudListeners();
         void pauseFirestoreNetwork();
       } else if (document.visibilityState === 'visible') {
+        setIsPageVisibleForListeners(true);
         if (isNetworkOnlineForListeners && !getIsQuotaExceeded()) {
           void resumeFirestoreNetwork();
         }
@@ -5475,12 +5585,14 @@ export default function App() {
     };
 
     const handlePageHide = () => {
+      setIsPageVisibleForListeners(false);
       tearDownAllCloudListeners();
       void pauseFirestoreNetwork();
     };
 
     // Apply initial visibility state on boot
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      setIsPageVisibleForListeners(false);
       tearDownAllCloudListeners();
       void pauseFirestoreNetwork();
     }
@@ -5493,7 +5605,134 @@ export default function App() {
     };
   }, [isNetworkOnlineForListeners]);
 
-  // One-time get() on page open (activeTab) with strict 2-hour IndexedDB/local cache (zero onSnapshot listeners)
+  // Top-level scoped real-time listeners (mounted ONCE per active storeId, paused when hidden/offline):
+  // 1. Single stores/{storeId} summary document
+  // 2. Strictly today's active sales (where('date', '>=', todayStart) && where('date', '<=', todayEnd))
+  useEffect(() => {
+    const storeId = topLevelCloudListenerStoreId;
+    if (!storeId || !isNetworkOnlineForListeners || !isPageVisibleForListeners || getIsQuotaExceeded()) {
+      return;
+    }
+    if (!canAttemptCloudRead()) {
+      return;
+    }
+
+    const handleScopedQuotaOrWarn = (err: any) => {
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
+        recordAutoSyncFailure('quota', 'Cloud Firestore daily free quota limit reached.');
+        setIsCloudQuotaExceeded(true);
+        setCloudSyncStatus('quota_exceeded');
+        tearDownAllCloudListeners();
+      }
+    };
+
+    const unsubStoreSummary = subscribeToLiveStoreSummaryDoc(
+      storeId,
+      (liveProf) => {
+        if (!liveProf) return;
+        const existingRef = storeProfileRef.current;
+        const nextProfile =
+          existingRef && existingRef.id === liveProf.id
+            ? mergeStoreProfilesNonEmpty(existingRef, liveProf)
+            : liveProf;
+        const hydratedSettings = loadUnifiedStoreSettings(nextProfile.id, nextProfile);
+        const resolvedFeatures =
+          hydratedSettings.features || nextProfile.features || loadShopFeatures(nextProfile.id);
+        const cleanStoreName = hydratedSettings.storeName
+          ? isLegacyRofaniStoreBrand(hydratedSettings.storeName)
+            ? 'Rofani POS'
+            : hydratedSettings.storeName
+          : isLegacyRofaniStoreBrand(nextProfile.storeName)
+          ? 'Rofani POS'
+          : nextProfile.storeName || 'Rofani POS';
+        const mergedProfile: StoreSubscriptionProfile = {
+          ...nextProfile,
+          storeName: cleanStoreName,
+          ...(resolvedFeatures ? { features: resolvedFeatures } : {}),
+          storeSettings: {
+            ...hydratedSettings,
+            storeName: cleanStoreName,
+          },
+        };
+        setStoreProfile((prev) => {
+          if (
+            prev &&
+            prev.id === mergedProfile.id &&
+            prev.updatedAt === mergedProfile.updatedAt &&
+            prev.storeName === mergedProfile.storeName &&
+            prev.masterPin === mergedProfile.masterPin &&
+            prev.workersUpdatedAt === mergedProfile.workersUpdatedAt
+          ) {
+            return prev;
+          }
+          safeSetJSON('rofani_pos_store_profile', mergedProfile);
+          void saveToIDB(`rofani_idb_store_profile_${mergedProfile.id}`, mergedProfile);
+          return mergedProfile;
+        });
+        if (typeof liveProf.masterPin === 'string' && liveProf.masterPin.trim().length >= 4) {
+          const cleanPin = liveProf.masterPin.trim();
+          setMasterPin((curr) => (curr === cleanPin ? curr : cleanPin));
+          safeSetJSON('retail_pos_master_pin', cleanPin);
+          safeSetJSON('rofani_app_pin', cleanPin);
+        }
+        if (Array.isArray(liveProf.workers) && liveProf.workers.length > 0) {
+          const { merged: mergedWorkers } = mergeRecordsWithConflictDetection<User>({
+            recordType: 'user',
+            localRecords: allUsersRef.current,
+            incomingRecords: liveProf.workers,
+            pendingMap: getPendingRecordMap<User>('user'),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Live Store Summary Workers Sync',
+          });
+          if (haveUserListsChanged(allUsersRef.current, mergedWorkers)) {
+            allUsersRef.current = mergedWorkers;
+            setAllUsers(mergedWorkers);
+            cacheTenantArrayLocally('retail_pos_users', storeId, mergedWorkers, 'users');
+          }
+          reconcileActiveWorkerWithRosterRef.current(mergedWorkers);
+        }
+      },
+      handleScopedQuotaOrWarn
+    );
+
+    const unsubTodaySales = isShopOwner
+      ? subscribeToLiveTodaySales(
+          storeId,
+          (liveTodaySales) => {
+            if (!liveTodaySales || liveTodaySales.length === 0) return;
+            const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+              recordType: 'transaction',
+              localRecords: transactionsRef.current,
+              incomingRecords: liveTodaySales,
+              pendingMap: getPendingRecordMap<Transaction>('sale'),
+              resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+              sourceLabel: 'Live Today Sales Sync',
+            });
+            merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+            if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+              transactionsRef.current = merged;
+              setTransactions(merged);
+              safeSetJSON('retail_pos_transactions', merged);
+              safeSetJSON('pos_store_sales', merged);
+            }
+            if (conflicts.length > 0) {
+              enqueueSyncConflicts(conflicts, false);
+            }
+            setCloudSyncStatus('synced');
+            setLastSyncedTime(new Date().toLocaleTimeString());
+          },
+          handleScopedQuotaOrWarn
+        )
+      : () => {};
+
+    return () => {
+      unsubStoreSummary();
+      unsubTodaySales();
+    };
+  }, [topLevelCloudListenerStoreId, isNetworkOnlineForListeners, isPageVisibleForListeners, isShopOwner]);
+
+  // One-time get() on page open (activeTab) with strict 2-hour IndexedDB/local cache + lastCatalogSync incremental delta
   useEffect(() => {
     const storeId = topLevelCloudListenerStoreId;
     if (!storeId || !isNetworkOnlineForListeners || getIsQuotaExceeded() || !isIdbProductsHydrated) {
@@ -5518,6 +5757,9 @@ export default function App() {
     };
 
     const runPageOpenLoad = async () => {
+      if (!isShopOwner && isOwnerOnlyFinancialTab(activeTab)) {
+        return;
+      }
       await hydrateSyncMetaFromIDB(storeId);
       if (cancelled || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
         return;
@@ -5525,8 +5767,9 @@ export default function App() {
 
       if (activeTab === 'pos' || activeTab === 'inventory' || activeTab === 'stocktake') {
         const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
+        const alreadyFetchedProductsThisSession = hasFetchedThisSession(storeId, 'products');
         const freshProducts = await isProductsCacheFreshAsync(storeId, TWO_HOURS_CACHE_TTL_MS);
-        if (!isBlankMode && !freshProducts && !cancelled) {
+        if (!isBlankMode && !alreadyFetchedProductsThisSession && !freshProducts && !cancelled) {
           fetchProductsFromCloud(storeId)
             .then((cloudProducts) => {
               if (cancelled || !cloudProducts || cloudProducts.length === 0) return;
@@ -5539,9 +5782,10 @@ export default function App() {
                 deletedIds,
                 pendingMap,
                 resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-                sourceLabel: 'Page-Open Cached Catalog Sync',
+                sourceLabel: 'Incremental Catalog Sync',
               });
               void saveAllProductImagesToIndexedDB(merged);
+              recordLastCatalogSync(storeId, merged);
               if (haveProductListsChanged(productsRef.current, merged)) {
                 productsRef.current = merged;
                 setProducts(merged);
@@ -5614,8 +5858,15 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-      } else if (activeTab === 'reports' || activeTab === 'cashmanagement') {
-        if (!isStoreChannelCacheFresh('transactions', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+      } else if (isShopOwner && (activeTab === 'reports' || activeTab === 'cashmanagement')) {
+        // Note: Today's active sales stream live via subscribeToLiveTodaySales.
+        // Historical reports & ranges (7D/14D/30D) load strictly on-demand inside ReportsView via handleSyncReportDateRange.
+        if (
+          activeTab === 'cashmanagement' &&
+          !hasLocalCacheMarker(storeId, 'transactions') &&
+          !hasFetchedThisSession(storeId, 'transactions') &&
+          !isStoreChannelCacheFresh('transactions', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
           fetchTransactionsFromCloud(storeId)
             .then((cloudSales) => {
               if (cancelled || !cloudSales || cloudSales.length === 0) return;
@@ -5625,7 +5876,7 @@ export default function App() {
                 incomingRecords: cloudSales,
                 pendingMap: getPendingRecordMap<Transaction>('sale'),
                 resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-                sourceLabel: 'Page-Open Sales Sync',
+                sourceLabel: 'Page-Open Cashbook Sales Sync',
               });
               merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
               if (haveTransactionListsChanged(transactionsRef.current, merged)) {
@@ -5641,7 +5892,12 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-        if (!isStoreChannelCacheFresh('expenses', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+        if (
+          activeTab === 'cashmanagement' &&
+          !hasLocalCacheMarker(storeId, 'expenses') &&
+          !hasFetchedThisSession(storeId, 'expenses') &&
+          !isStoreChannelCacheFresh('expenses', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
           fetchExpensesFromCloud(storeId)
             .then((cloudExpenses) => {
               if (cancelled || !cloudExpenses || cloudExpenses.length === 0) return;
@@ -5662,7 +5918,7 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-      } else if (activeTab === 'cashinhand') {
+      } else if (isShopOwner && activeTab === 'cashinhand') {
         if (
           !hasLocalCacheMarker(storeId, 'cash_transactions') &&
           !hasFetchedThisSession(storeId, 'cash_transactions') &&
@@ -5677,7 +5933,7 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-      } else if (activeTab === 'bankaccounts') {
+      } else if (isShopOwner && activeTab === 'bankaccounts') {
         if (
           !hasLocalCacheMarker(storeId, 'bankAccounts') &&
           !hasFetchedThisSession(storeId, 'bankAccounts') &&
@@ -5692,8 +5948,11 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-      } else if (activeTab === 'expenses') {
-        if (!isStoreChannelCacheFresh('expenses', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+      } else if (isShopOwner && activeTab === 'expenses') {
+        if (
+          !hasFetchedThisSession(storeId, 'expenses') &&
+          !isStoreChannelCacheFresh('expenses', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
           fetchExpensesFromCloud(storeId)
             .then((cloudExpenses) => {
               if (cancelled || !cloudExpenses || cloudExpenses.length === 0) return;
@@ -5860,7 +6119,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, topLevelCloudListenerStoreId, isNetworkOnlineForListeners, isIdbProductsHydrated]);
+  }, [activeTab, topLevelCloudListenerStoreId, isNetworkOnlineForListeners, isIdbProductsHydrated, isShopOwner]);
 
   // One-shot startup/reload worker session permission refresh for active staff devices
   useEffect(() => {
@@ -5937,6 +6196,7 @@ export default function App() {
       setActivityAlertBanner((curr) => (curr?.id === id ? null : curr));
     }, severity === 'info' ? 5500 : 12000);
   };
+  pushActivityAlertRef.current = pushActivityAlert;
 
   // Inactivity Auto-Lock Listener (when enabled in Shop Controls)
   useEffect(() => {
@@ -5968,9 +6228,9 @@ export default function App() {
     allowOfflineOwnerMode,
   ]);
 
-  // 9:00 PM Daily Summary Auto-Prompt (triggers once per evening at/after 21:00 local time unless dismissed)
+  // 9:00 PM Daily Summary Auto-Prompt (triggers once per evening at/after 21:00 local time unless dismissed; Owner/Admin only)
   useEffect(() => {
-    if (!shopControls.enable9PmDailySummary || isTerminalLocked) return;
+    if (!isShopOwner || !shopControls.enable9PmDailySummary || isTerminalLocked) return;
     if (!isAuthorizedCloudUser(firebaseUser) && !allowOfflineOwnerMode) return;
 
     const checkEveningSummary = () => {
@@ -5995,6 +6255,7 @@ export default function App() {
     document.addEventListener('visibilitychange', handleEveningVisibility);
     return () => document.removeEventListener('visibilitychange', handleEveningVisibility);
   }, [
+    isShopOwner,
     shopControls.enable9PmDailySummary,
     isTerminalLocked,
     resolvedSettingsStoreId,
@@ -6490,6 +6751,7 @@ export default function App() {
         });
 
       const pullFetchOpts = { forceRefresh: true, bypassQuotaLock: true };
+      const allowFinancialPull = isShopOwnerRef.current;
       const [
         cloudProducts,
         cloudSales,
@@ -6507,13 +6769,17 @@ export default function App() {
         pulledClosedYears,
       ] = await Promise.all([
         trackFetch('products', fetchProductsFromCloud(targetPullStoreId, pullFetchOpts)),
-        trackFetch(
-          'transactions',
-          fetchTransactionsFromCloud(targetPullStoreId, { ...pullFetchOpts, fullHistory: true })
-        ),
+        allowFinancialPull
+          ? trackFetch(
+              'transactions',
+              fetchTransactionsFromCloud(targetPullStoreId, { ...pullFetchOpts, fullHistory: true })
+            )
+          : Promise.resolve([] as Transaction[]),
         trackFetch('customers', fetchCustomersFromCloud(targetPullStoreId, pullFetchOpts)),
         trackFetch('suppliers', fetchSuppliersFromCloud(targetPullStoreId, pullFetchOpts)),
-        trackFetch('expenses', fetchExpensesFromCloud(targetPullStoreId, pullFetchOpts)),
+        allowFinancialPull
+          ? trackFetch('expenses', fetchExpensesFromCloud(targetPullStoreId, pullFetchOpts))
+          : Promise.resolve([] as Expense[]),
         trackFetch('users', fetchUsersFromCloud(targetPullStoreId, pullFetchOpts)),
         fetchStoreSettingsBundleFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
           if (isQuotaExceededError(err)) quotaErrorHit = true;
@@ -6531,22 +6797,28 @@ export default function App() {
           if (isQuotaExceededError(err)) quotaErrorHit = true;
           return null;
         }),
-        fetchCashTransactionsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
-          if (isQuotaExceededError(err)) quotaErrorHit = true;
-          return null;
-        }),
-        fetchBankAccountsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
-          if (isQuotaExceededError(err)) quotaErrorHit = true;
-          return null;
-        }),
+        allowFinancialPull
+          ? fetchCashTransactionsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+              if (isQuotaExceededError(err)) quotaErrorHit = true;
+              return null;
+            })
+          : Promise.resolve(null),
+        allowFinancialPull
+          ? fetchBankAccountsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+              if (isQuotaExceededError(err)) quotaErrorHit = true;
+              return null;
+            })
+          : Promise.resolve(null),
         fetchRecycleBinFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
           if (isQuotaExceededError(err)) quotaErrorHit = true;
           return null;
         }),
-        fetchClosedFinancialYearsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
-          if (isQuotaExceededError(err)) quotaErrorHit = true;
-          return null;
-        }),
+        allowFinancialPull
+          ? fetchClosedFinancialYearsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+              if (isQuotaExceededError(err)) quotaErrorHit = true;
+              return null;
+            })
+          : Promise.resolve(null),
       ]);
 
       if (failedCollections === 6 && lastFetchError) {
@@ -6907,7 +7179,10 @@ export default function App() {
   );
 
   const handleSyncDeltaFromCloud = useCallback(
-    async (force = false): Promise<{ syncedDocsCount: number; skipped: boolean }> => {
+    async (
+      force = false,
+      extraOpts?: { skipProducts?: boolean }
+    ): Promise<{ syncedDocsCount: number; skipped: boolean }> => {
       if (getIsQuotaExceeded()) {
         setIsCloudQuotaExceeded(true);
         setCloudSyncStatus('quota_exceeded');
@@ -6923,8 +7198,11 @@ export default function App() {
 
       const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
       try {
+        const allowFinancialSync = isShopOwnerRef.current;
         const res = await syncStoreIncrementalDeltaFromCloud(effectiveCloudStoreId || undefined, {
           force,
+          skipProducts: extraOpts?.skipProducts,
+          skipFinancials: !allowFinancialSync,
           localCounts: {
             products: productsRef.current.length,
             transactions: transactionsRef.current.length,
@@ -6964,7 +7242,7 @@ export default function App() {
           deltaConflicts.push(...conflicts);
         }
 
-        if (res.transactions.length > 0) {
+        if (allowFinancialSync && res.transactions.length > 0) {
           const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
             recordType: 'transaction',
             localRecords: transactionsRef.current,
@@ -6981,7 +7259,7 @@ export default function App() {
           deltaConflicts.push(...conflicts);
         }
 
-        if (res.expenses.length > 0) {
+        if (allowFinancialSync && res.expenses.length > 0) {
           const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
             recordType: 'expense',
             localRecords: expensesRef.current,
@@ -7036,11 +7314,29 @@ export default function App() {
     [effectiveCloudStoreId, applySettingsBundleIncremental]
   );
 
+  const MANUAL_SYNC_COOLDOWN_MS = 8000;
+  const lastManualRefreshAtRef = useRef<number>(0);
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const { pendingCount: pendingSyncBadgeCount } = useNetworkStatus();
 
   const handleManualCloudRefresh = useCallback(async () => {
     if (isManualRefreshing) return;
+    const nowMs = Date.now();
+    const elapsedMs = nowMs - lastManualRefreshAtRef.current;
+    if (lastManualRefreshAtRef.current > 0 && elapsedMs < MANUAL_SYNC_COOLDOWN_MS) {
+      const remainingSec = Math.max(1, Math.ceil((MANUAL_SYNC_COOLDOWN_MS - elapsedMs) / 1000));
+      pushActivityAlert(
+        'info',
+        'Recently Synced',
+        `Please wait ${remainingSec}s before running another manual sync.`
+      );
+      return {
+        syncedCount: 0,
+        remainingCount: getPendingSyncCount(),
+        productsCount: 0,
+        cooldownRemainingSec: remainingSec,
+      };
+    }
     if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       pushActivityAlert('warning', 'Offline Mode', 'No internet connection. Your local sales and items are safe.');
       return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
@@ -7052,6 +7348,7 @@ export default function App() {
       return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
     }
 
+    lastManualRefreshAtRef.current = nowMs;
     setIsManualRefreshing(true);
     try {
       const activePinSession = getStaffPinSession();
@@ -7070,7 +7367,7 @@ export default function App() {
       const [queueRes, deltaResult, pulledProfile, pulledSettingsBundle, refreshedProducts] =
         await Promise.all([
           syncPendingQueueToCloud({ manual: true }),
-          handleSyncDeltaFromCloud(true),
+          handleSyncDeltaFromCloud(true, { skipProducts: hasValidStore }),
           hasValidStore
             ? fetchStoreProfile(targetSid, { forceRefresh: true }).catch(() => null)
             : Promise.resolve(null),
@@ -7127,7 +7424,7 @@ export default function App() {
         }
       }
 
-      // Explicit user tap on Sync Now fetches fresh products & photos and resets the 2-hour IndexedDB cache window
+      // Explicit user tap on Sync Now fetches fresh products & photos and resets lastCatalogSync & 2-hour cache window
       if (refreshedProducts.length > 0) {
         const { merged } = mergeRecordsWithConflictDetection<Product>({
           recordType: 'product',
@@ -7139,6 +7436,9 @@ export default function App() {
           sourceLabel: 'Manual Refresh Sync',
         });
         void saveAllProductImagesToIndexedDB(merged);
+        if (targetSid) {
+          recordLastCatalogSync(targetSid, merged);
+        }
         if (haveProductListsChanged(productsRef.current, merged)) {
           productsRef.current = merged;
           setProducts(merged);
@@ -7173,6 +7473,7 @@ export default function App() {
       pushActivityAlert('warning', 'Refresh Incomplete', 'Could not reach Cloud right now. Local data is safe.');
       return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
     } finally {
+      lastManualRefreshAtRef.current = Date.now();
       setIsManualRefreshing(false);
     }
   }, [
@@ -7185,15 +7486,23 @@ export default function App() {
 
   // Scoped date-range loader for historical ReportsView presets/custom ranges
   const handleSyncReportDateRange = useCallback(
-    async (startIso: string, endIso: string): Promise<{ salesCount: number; expensesCount: number }> => {
+    async (
+      startIso: string,
+      endIso: string,
+      options?: { forceRefresh?: boolean }
+    ): Promise<{ salesCount: number; expensesCount: number }> => {
+      if (!isShopOwnerRef.current) {
+        return { salesCount: 0, expensesCount: 0 };
+      }
       const sid = effectiveCloudStoreId || undefined;
       if (!canAttemptCloudRead()) {
         return { salesCount: 0, expensesCount: 0 };
       }
       try {
+        const fetchOpts = options?.forceRefresh ? { forceRefresh: true } : undefined;
         const [rangeSales, rangeExpenses] = await Promise.all([
-          fetchTransactionsByDateRangeFromCloud(sid, startIso, endIso),
-          fetchExpensesByDateRangeFromCloud(sid, startIso, endIso),
+          fetchTransactionsByDateRangeFromCloud(sid, startIso, endIso, fetchOpts),
+          fetchExpensesByDateRangeFromCloud(sid, startIso, endIso, fetchOpts),
         ]);
         const rangeConflicts: SyncConflict[] = [];
         if (rangeSales.length > 0) {
@@ -8161,14 +8470,12 @@ export default function App() {
     setPinModalTargetUser(null);
     setIsTerminalLocked(false);
     setTemporarilyUnlockedTabs(new Set());
-    if (!hasTabPermission(resolvedUser, activeTab as TabKey)) {
-      if (hasRole(resolvedUser, 'Inventory Staff') || hasRole(resolvedUser, 'Stock Ins Role') || hasRole(resolvedUser, 'Stock Setup Role')) {
-        setActiveTab('inventory');
-      } else if (hasRole(resolvedUser, 'Expenses Role')) {
-        setActiveTab('expenses');
-      } else {
-        setActiveTab('pos');
+    const resolvedIsOwner = !isStaffInviteModeActive && isShopOwnerRole(resolvedUser);
+    if (!hasTabPermission(resolvedUser, activeTab as TabKey) || (!resolvedIsOwner && isOwnerOnlyFinancialTab(activeTab as TabKey))) {
+      if (!resolvedIsOwner && isOwnerOnlyFinancialTab(activeTab as TabKey)) {
+        notifyOwnerAccessRequired();
       }
+      setActiveTab(getAllowedWorkerHomeTab(resolvedUser));
     }
   };
 
@@ -15036,6 +15343,10 @@ export default function App() {
 
   // Helper function to render active tab view content
   const renderActiveTabContent = () => {
+    if (!isShopOwner && isOwnerOnlyFinancialTab(activeTab as TabKey)) {
+      return null;
+    }
+
     const isTabPermitted =
       hasTabPermission(currentUser, activeTab as TabKey) ||
       temporarilyUnlockedTabs.has(activeTab as TabKey);
@@ -15155,6 +15466,16 @@ export default function App() {
           bankAccounts={bankAccounts}
           onOpenCustomerProfile={handleOpenCustomerProfile}
           onSummaryCardDrillDown={(cardKey) => {
+            if (
+              !isShopOwnerRef.current &&
+              (cardKey === 'cashInHand' ||
+                cardKey === 'todaysSales' ||
+                cardKey === 'todaysProfit' ||
+                cardKey === 'expenses')
+            ) {
+              notifyOwnerAccessRequired();
+              return;
+            }
             const nonce = Date.now();
             if (cardKey === 'cashInHand') {
               setActiveTab('cashinhand');
@@ -15718,7 +16039,13 @@ export default function App() {
           openZeroResetSignal={openZeroResetSignal}
           openStorageAnalyzerSignal={openStorageAnalyzerSignal}
           onOpenShopQrShare={() => setShowShopQrModal(true)}
-          onPreview9PmSummary={() => setShow9PmSummaryModal(true)}
+          onPreview9PmSummary={() => {
+            if (!isShopOwner) {
+              notifyOwnerAccessRequired();
+              return;
+            }
+            setShow9PmSummaryModal(true);
+          }}
           confirmedBackupEmail={
             (activeBranchProfile || storeProfile)?.backupEmail ||
             (activeBranchProfile || storeProfile)?.storeSettings?.backupEmail ||
@@ -16265,10 +16592,10 @@ export default function App() {
             activeTab={activeTab}
             lowStockCount={lowStockCount}
             totalProductsCount={products.length}
-            totalSalesToday={todaySales}
+            totalSalesToday={isShopOwner ? todaySales : 0}
             pendingSyncCount={getPendingSyncCount()}
             products={products}
-            transactions={transactions}
+            transactions={isShopOwner ? transactions : []}
             onOpenPredictiveRestock={() => setActiveTab('inventory')}
             onNavigateAction={handleAiQuickNavigate}
           />
@@ -16641,10 +16968,10 @@ export default function App() {
           activeTab={activeTab}
           lowStockCount={lowStockCount}
           totalProductsCount={products.length}
-          totalSalesToday={todaySales}
+          totalSalesToday={isShopOwner ? todaySales : 0}
           pendingSyncCount={getPendingSyncCount()}
           products={products}
-          transactions={transactions}
+          transactions={isShopOwner ? transactions : []}
           onOpenPredictiveRestock={() => {
             setActiveTab('inventory');
           }}
@@ -16734,7 +17061,7 @@ export default function App() {
         />
 
         <DailyEndOfDaySummaryModal
-          isOpen={show9PmSummaryModal}
+          isOpen={isShopOwner && show9PmSummaryModal}
           onClose={() => setShow9PmSummaryModal(false)}
           onDismissForToday={() => {
             const now = new Date();
@@ -16743,10 +17070,10 @@ export default function App() {
             setShow9PmSummaryModal(false);
           }}
           storeName={stores.find((s) => s.id === activeStoreId)?.name || storeProfile?.storeName || 'Rofani POS'}
-          transactions={transactions}
-          expenses={expenses}
+          transactions={isShopOwner ? transactions : []}
+          expenses={isShopOwner ? expenses : []}
           restockRecords={restockRecords}
-          canViewProfit={canViewGrossProfit(currentUser)}
+          canViewProfit={isShopOwner && canViewGrossProfit(currentUser)}
         />
 
         {/* Referral Reward / Welcome Toast (Phone Mode) */}
@@ -18428,7 +18755,7 @@ export default function App() {
               <span className="text-[10px] xl:text-[11px] text-slate-500 uppercase tracking-widest font-bold">
                 {t('header.todaysSales')}
               </span>
-              {hasWorkerPermission(currentUser, 'canViewTotalSalesAmount') ? (
+              {isShopOwner ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -18441,13 +18768,13 @@ export default function App() {
                   {formatMoney(todaySales > 0 ? todaySales : totalGrossSales, { currency: activeCurrency, showDecimals: true })}
                 </button>
               ) : (
-                <span className="text-lg xl:text-xl font-extrabold text-slate-400 font-mono">
-                  Hidden
+                <span className="text-sm xl:text-base font-extrabold text-slate-400 font-mono">
+                  Owner Only
                 </span>
               )}
             </div>
 
-            {canViewGrossProfit(currentUser) && (
+            {isShopOwner && canViewGrossProfit(currentUser) && (
               <div className="hidden xl:flex flex-col border-l border-slate-200 pl-4 xl:pl-8 shrink-0">
                 <span className="text-[11px] text-slate-500 uppercase tracking-widest font-bold">
                   {t('header.grossProfitMargin')}
@@ -18943,7 +19270,9 @@ export default function App() {
         <nav
           dir="ltr"
           aria-label="Mobile Bottom Navigation"
-          className="print:hidden lg:hidden fixed bottom-0 left-0 right-0 z-50 min-h-16 bg-slate-900 border-t border-slate-800 px-1 pt-1 pb-safe grid grid-cols-5 items-center"
+          className={`print:hidden lg:hidden fixed bottom-0 left-0 right-0 z-50 min-h-16 bg-slate-900 border-t border-slate-800 px-1 pt-1 pb-safe grid ${
+            isShopOwner ? 'grid-cols-5' : 'grid-cols-4'
+          } items-center`}
         >
           <button
             type="button"
@@ -18959,19 +19288,21 @@ export default function App() {
             <span className="text-[9px] font-bold tracking-tight whitespace-nowrap truncate max-w-full px-0.5">{t('nav.home')}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('reports');
-              setIsMobileMenuOpen(false);
-            }}
-            className={`min-h-[44px] flex flex-col items-center justify-center py-1 rounded-xl transition cursor-pointer ${
-              activeTab === 'reports' ? 'text-[#38bdf8] font-bold' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <LayoutDashboard className="w-5 h-5 mb-0.5" />
-            <span className="text-[9px] font-bold tracking-tight whitespace-nowrap truncate max-w-full px-0.5">{t('nav.dashboard')}</span>
-          </button>
+          {isShopOwner && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('reports');
+                setIsMobileMenuOpen(false);
+              }}
+              className={`min-h-[44px] flex flex-col items-center justify-center py-1 rounded-xl transition cursor-pointer ${
+                activeTab === 'reports' ? 'text-[#38bdf8] font-bold' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <LayoutDashboard className="w-5 h-5 mb-0.5" />
+              <span className="text-[9px] font-bold tracking-tight whitespace-nowrap truncate max-w-full px-0.5">{t('nav.dashboard')}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -19020,20 +19351,24 @@ export default function App() {
         {/* Bottom Status & Quick Action Bar (Desktop Screens) */}
         <footer className="print:hidden hidden lg:flex h-12 bg-white border-t border-slate-200 items-center px-6 justify-between shrink-0 text-xs font-semibold text-slate-600">
           <div className="flex items-center gap-5">
-            <button
-              onClick={() => setActiveTab('reports')}
-              className="flex items-center gap-1.5 hover:text-blue-600 transition"
-            >
-              <MessageSquare className="w-3.5 h-3.5 text-blue-500" />
-              <span>SMS Receipt Utility</span>
-            </button>
-            <button
-              onClick={() => setActiveTab('reports')}
-              className="flex items-center gap-1.5 hover:text-emerald-600 transition"
-            >
-              <Share2 className="w-3.5 h-3.5 text-emerald-500" />
-              <span>WhatsApp Share</span>
-            </button>
+            {isShopOwner && (
+              <>
+                <button
+                  onClick={() => setActiveTab('reports')}
+                  className="flex items-center gap-1.5 hover:text-blue-600 transition"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-blue-500" />
+                  <span>SMS Receipt Utility</span>
+                </button>
+                <button
+                  onClick={() => setActiveTab('reports')}
+                  className="flex items-center gap-1.5 hover:text-emerald-600 transition"
+                >
+                  <Share2 className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>WhatsApp Share</span>
+                </button>
+              </>
+            )}
           </div>
 
           <div className="text-[10px] text-slate-400 font-mono tracking-wider">
@@ -19263,10 +19598,10 @@ export default function App() {
         activeTab={activeTab}
         lowStockCount={lowStockCount}
         totalProductsCount={products.length}
-        totalSalesToday={todaySales}
+        totalSalesToday={isShopOwner ? todaySales : 0}
         pendingSyncCount={getPendingSyncCount()}
         products={products}
-        transactions={transactions}
+        transactions={isShopOwner ? transactions : []}
         onOpenPredictiveRestock={() => {
           setActiveTab('inventory');
         }}
@@ -19457,7 +19792,7 @@ export default function App() {
       />
 
       <DailyEndOfDaySummaryModal
-        isOpen={show9PmSummaryModal}
+        isOpen={isShopOwner && show9PmSummaryModal}
         onClose={() => setShow9PmSummaryModal(false)}
         onDismissForToday={() => {
           const now = new Date();
@@ -19466,10 +19801,10 @@ export default function App() {
           setShow9PmSummaryModal(false);
         }}
         storeName={stores.find((s) => s.id === activeStoreId)?.name || storeProfile?.storeName || 'Rofani POS'}
-        transactions={transactions}
-        expenses={expenses}
+        transactions={isShopOwner ? transactions : []}
+        expenses={isShopOwner ? expenses : []}
         restockRecords={restockRecords}
-        canViewProfit={canViewGrossProfit(currentUser)}
+        canViewProfit={isShopOwner && canViewGrossProfit(currentUser)}
       />
 
       <WhatsAppTemplatesModal

@@ -5542,7 +5542,6 @@ export default function App() {
                 sourceLabel: 'Page-Open Cached Catalog Sync',
               });
               void saveAllProductImagesToIndexedDB(merged);
-              void saveAllProductImagesToIndexedDB(merged);
               if (haveProductListsChanged(productsRef.current, merged)) {
                 productsRef.current = merged;
                 setProducts(merged);
@@ -6954,7 +6953,6 @@ export default function App() {
             resolvedFingerprints: resolvedConflictFingerprintsRef.current,
             sourceLabel: 'Incremental Delta Sync',
           });
-          void saveAllProductImagesToIndexedDB(merged);
           void saveAllProductImagesToIndexedDB(merged);
           if (haveProductListsChanged(productsRef.current, merged)) {
             productsRef.current = merged;
@@ -15761,73 +15759,88 @@ export default function App() {
       {activeTab === 'menu' && (
         <AppMenuView
           onSelectTab={(tab) => setActiveTab(tab as any)}
-          onOpenCloudSync={() => setShowCloudSyncModal(true)}
-          onOpenStoreManager={() => setShowStoreManagerModal(true)}
-          onOpenMultiBranch={() => setShowMultiBranchModal(true)}
+          onOpenCloudSync={isShopOwner ? () => setShowCloudSyncModal(true) : undefined}
+          onOpenStoreManager={canManageBranches ? () => setShowStoreManagerModal(true) : undefined}
+          onOpenMultiBranch={canManageBranches ? () => setShowMultiBranchModal(true) : undefined}
           isMultiBranch={Boolean(storeProfile?.isMultiBranch || groupBranches.length > 1)}
           businessGroupName={storeProfile?.businessGroupName || ''}
           branchCount={Math.max(1, groupBranches.length)}
           onOpenInstallModal={() => setShowInstallModal(true)}
-          onOpenEmailBackup={() => setShowDailyEmailBackupModal(true)}
-          onToggleAutoBackup={(enabled, email, scheduledTime) =>
-            handleConfirmBackupEmail(email, enabled, scheduledTime)
+          onOpenEmailBackup={isShopOwner ? () => setShowDailyEmailBackupModal(true) : undefined}
+          onToggleAutoBackup={
+            isShopOwner
+              ? (enabled, email, scheduledTime) =>
+                  handleConfirmBackupEmail(email, enabled, scheduledTime)
+              : undefined
           }
-          onDownloadBackupPhone={() => {
-            try {
-              const payload = buildCompleteStoreBackupPayload({
-                storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
-                accountEmail: firebaseUser?.email || storeProfile?.ownerEmail || cachedCloudSession?.email || '',
-                storeName: displayedStoreName,
-                products,
-                categories,
-                transactions,
-                customers,
-                suppliers,
-                expenses,
-                attendanceRecords,
-                allUsers,
-                stores,
-                purchaseOrders,
-                purchaseReturns,
-                cashTransactions,
-                bankAccounts,
-                onlineOrders,
-                offers,
-                stockAudits,
-                badStockRecords,
-                workerLoans,
-                financingFacilities,
-              });
-              const fileName = getStoreBackupFileName(displayedStoreName);
-              triggerBrowserDownload(JSON.stringify(payload, null, 2), fileName);
-              recordLastBackupMeta({
-                timestamp: new Date().toISOString(),
-                method: 'local_download',
-                fileName,
-                productsCount: products.length,
-                categoriesCount: categories.length,
-                salesCount: transactions.length,
-                customersCount: customers.length,
-                storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
-                storeName: displayedStoreName,
-              });
-              setBackupBanner({
-                message: `Saved ${fileName} backup to your device.`,
-                type: 'success',
-              });
-            } catch (err) {
-              setBackupBanner({
-                message: err instanceof Error ? err.message : 'Failed to create device backup.',
-                type: 'error',
-              });
-            }
-          }}
-          onRestoreBackupFile={() => setActiveTab('settings')}
-          onRestoreBackupPayload={handleImportData}
-          onOpenZeroTransactionsReset={() => {
-            setActiveTab('settings');
-            setOpenZeroResetSignal((n) => n + 1);
-          }}
+          onDownloadBackupPhone={
+            isShopOwner
+              ? () => {
+                  try {
+                    const payload = buildCompleteStoreBackupPayload({
+                      storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
+                      accountEmail:
+                        firebaseUser?.email ||
+                        storeProfile?.ownerEmail ||
+                        cachedCloudSession?.email ||
+                        '',
+                      storeName: displayedStoreName,
+                      products,
+                      categories,
+                      transactions,
+                      customers,
+                      suppliers,
+                      expenses,
+                      attendanceRecords,
+                      allUsers,
+                      stores,
+                      purchaseOrders,
+                      purchaseReturns,
+                      cashTransactions,
+                      bankAccounts,
+                      onlineOrders,
+                      offers,
+                      stockAudits,
+                      badStockRecords,
+                      workerLoans,
+                      financingFacilities,
+                    });
+                    const fileName = getStoreBackupFileName(displayedStoreName);
+                    triggerBrowserDownload(JSON.stringify(payload, null, 2), fileName);
+                    recordLastBackupMeta({
+                      timestamp: new Date().toISOString(),
+                      method: 'local_download',
+                      fileName,
+                      productsCount: products.length,
+                      categoriesCount: categories.length,
+                      salesCount: transactions.length,
+                      customersCount: customers.length,
+                      storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
+                      storeName: displayedStoreName,
+                    });
+                    setBackupBanner({
+                      message: `Saved ${fileName} backup to your device.`,
+                      type: 'success',
+                    });
+                  } catch (err) {
+                    setBackupBanner({
+                      message: err instanceof Error ? err.message : 'Failed to create device backup.',
+                      type: 'error',
+                    });
+                  }
+                }
+              : undefined
+          }
+          onRestoreBackupFile={isShopOwner ? () => setActiveTab('settings') : undefined}
+          onRestoreBackupPayload={isShopOwner ? handleImportData : undefined}
+          onOpenZeroTransactionsReset={
+            isShopOwner
+              ? () => {
+                  setActiveTab('settings');
+                  setOpenZeroResetSignal((n) => n + 1);
+                }
+              : undefined
+          }
           onOpenWhatsAppTemplates={() => setShowWhatsAppTemplatesModal(true)}
           onOpenBulkSms={() => setShowBulkSmsModal(true)}
           onOpenStockAlerts={() => setShowStockAlertModal(true)}
@@ -15842,22 +15855,22 @@ export default function App() {
           activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
           currentUser={currentUser}
           allUsers={allUsers}
-          masterPin={masterPin}
+          masterPin={isShopOwner ? masterPin : ''}
           cloudSyncStatus={cloudSyncStatus}
           inPhoneFrame={deviceFormat === 'phone'}
           isOwnerAccount={isOwnerAccount}
           storeProfile={storeProfile}
-          onOpenPlansPricing={() => setShowPlansModal(true)}
-          onOpenSuperAdmin={() => setShowSuperAdminModal(true)}
+          onOpenPlansPricing={isShopOwner ? () => setShowPlansModal(true) : undefined}
+          onOpenSuperAdmin={isSuperAdmin ? () => setShowSuperAdminModal(true) : undefined}
           onOpenAboutUs={() => setActiveTab('about')}
-          onOpenShopQrShare={() => setShowShopQrModal(true)}
-          onOpenDigitalBusinessCard={() => setShowBusinessCardModal(true)}
-          onOpenSuggestFeature={() => setShowSuggestFeatureModal(true)}
+          onOpenShopQrShare={isShopOwner ? () => setShowShopQrModal(true) : undefined}
+          onOpenDigitalBusinessCard={isShopOwner ? () => setShowBusinessCardModal(true) : undefined}
+          onOpenSuggestFeature={isShopOwner ? () => setShowSuggestFeatureModal(true) : undefined}
           onSignOutCloud={performFullSignOut}
           cloudUserEmail={firebaseUser?.email}
           isClientDemoMode={isClientDemoMode}
-          onStartClientDemo={handleStartClientDemo}
-          onExitClientDemo={handleExitClientDemo}
+          onStartClientDemo={isShopOwner ? handleStartClientDemo : undefined}
+          onExitClientDemo={isShopOwner ? handleExitClientDemo : undefined}
           onNavigateReports={(reportId) => {
             setReportsNavIntent({ nonce: Date.now(), reportId });
             setActiveTab('reports');
@@ -16306,10 +16319,10 @@ export default function App() {
           conflictCount={syncConflicts.length}
           onOpenConflictAssistant={() => setIsConflictModalOpen(true)}
           hideBottomNav={activeTab === 'pos' && isMobileSearchActive}
-          groupBranches={groupBranches}
+          groupBranches={canManageBranches ? groupBranches : []}
           activeBranchStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
-          onSwitchBranch={handleSwitchBranchStore}
-          onOpenMultiBranch={() => setShowMultiBranchModal(true)}
+          onSwitchBranch={canManageBranches ? handleSwitchBranchStore : undefined}
+          onOpenMultiBranch={canManageBranches ? () => setShowMultiBranchModal(true) : undefined}
           onManualRefresh={handleManualCloudRefresh}
           isManualRefreshing={isManualRefreshing}
           onOpenInstallModal={() => setShowInstallModal(true)}
@@ -16326,7 +16339,7 @@ export default function App() {
                 onSelectTab={(tab) => setActiveTab(tab)}
                 onToggleDeviceFormat={() => setDeviceFormat('computer')}
                 onOpenBarcodePrinter={() => setShowPrintBarcodesModal(true)}
-                onOpenMultiBranch={() => setShowMultiBranchModal(true)}
+                onOpenMultiBranch={canManageBranches ? () => setShowMultiBranchModal(true) : undefined}
                 onOpenBusinessCard={() => setShowBusinessCardModal(true)}
                 onResetDemo={handleResetClientDemo}
                 onExitDemo={handleExitClientDemo}
@@ -16363,11 +16376,11 @@ export default function App() {
                 setActiveTab(tab);
               }}
               onOpenAiAssistant={() => setShowAiAssistantModal(true)}
-              onOpenStoreManager={() => setShowStoreManagerModal(true)}
+              onOpenStoreManager={canManageBranches ? () => setShowStoreManagerModal(true) : undefined}
               activeStoreName={displayedStoreName}
-              stores={stores}
+              stores={canManageBranches ? stores : []}
               activeStoreId={activeStoreId}
-              onSelectActiveStore={(id) => setActiveStoreId(id)}
+              onSelectActiveStore={canManageBranches ? (id) => setActiveStoreId(id) : undefined}
               onUseCalcAmountInPos={(_amt) => {
                 setActiveTab('pos');
               }}
@@ -18007,9 +18020,9 @@ export default function App() {
         {/* Responsive Mobile Top Header for Smartphones & Tablets (hidden on Menu tab which has its own compact header) */}
         {activeTab !== 'menu' && (
         <div dir="ltr" className="print:hidden lg:hidden bg-slate-900 border-b border-slate-800 shrink-0 z-20 text-white">
-          {/* Primary Row: Main Menu (left), Brand, and Quick Actions (right) */}
-          <div className="px-3 py-2 flex items-center justify-between gap-2 overflow-hidden">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
+          {/* Primary Row: Menu, Back, truncated Rofani POS title, Sell, and Sync */}
+          <div className="px-3 py-2 flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
@@ -18023,7 +18036,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={navigateBack}
-                  className="h-8 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer transition active:scale-95"
+                  className="h-8 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition active:scale-95"
                   aria-label="Back to previous screen"
                   title="Go Back"
                 >
@@ -18031,13 +18044,13 @@ export default function App() {
                   <span>{t('nav.back')}</span>
                 </button>
               )}
-              <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-visible">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
                 <div className="w-7 h-7 bg-blue-600 rounded-lg flex items-center justify-center font-black text-white text-xs shrink-0 shadow-md">
                   R
                 </div>
                 <div className="min-w-0 flex-1 relative">
-                  <span className="font-black text-xs tracking-wide block leading-none whitespace-nowrap">Rofani POS</span>
-                  {groupBranches.length > 1 ? (
+                  <span className="font-black text-xs tracking-wide block leading-tight truncate">Rofani POS</span>
+                  {canManageBranches && groupBranches.length > 1 ? (
                     <>
                       <button
                         type="button"
@@ -18110,132 +18123,13 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {/* Inline Sell, Network & Cloud Sync on wider tablets (768px-1023px) where ample space exists */}
-              <div className="hidden md:flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleMobileMakeSaleBarClick}
-                  className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-semibold text-xs px-2.5 py-1.5 rounded-full flex items-center gap-1 shrink-0 shadow-sm transition cursor-pointer whitespace-nowrap"
-                  title="Open POS Register / New Sale"
-                  aria-label="Sell — Open POS Register"
-                >
-                  <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('header.sell')}</span>
-                </button>
-                <NetworkStatusBadge onClick={isShopOwner ? () => setShowCloudSyncModal(true) : undefined} />
-
-                {isShopOwner && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCloudSyncModal(true)}
-                    title={
-                      cloudSyncStatus === 'quota_exceeded'
-                        ? 'Firestore Daily Quota Reached — Serving from Local Cache Mode'
-                        : cloudSyncStatus === 'offline'
-                        ? 'Serving from Local Cache Mode (Offline)'
-                        : 'Live Cloud Sync & Multi-Phone Share'
-                    }
-                    className={`px-2.5 py-1.5 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm cursor-pointer ${
-                      cloudSyncStatus === 'quota_exceeded'
-                        ? 'bg-amber-950/90 text-amber-200 border-amber-700'
-                        : cloudSyncStatus === 'offline'
-                        ? 'bg-slate-800 text-slate-200 border-slate-700'
-                        : cloudSyncStatus === 'error'
-                        ? 'bg-rose-950/90 text-rose-200 border-rose-700'
-                        : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
-                    }`}
-                  >
-                    <Cloud className={`w-3.5 h-3.5 ${
-                      cloudSyncStatus === 'quota_exceeded'
-                        ? 'text-amber-400'
-                        : cloudSyncStatus === 'offline'
-                        ? 'text-slate-400'
-                        : cloudSyncStatus === 'error'
-                        ? 'text-rose-400'
-                        : 'text-sky-400'
-                    }`} />
-                    <span>
-                      {cloudSyncStatus === 'quota_exceeded'
-                        ? 'Local Cache'
-                        : cloudSyncStatus === 'offline'
-                        ? 'Local Mode'
-                        : cloudSyncStatus === 'error'
-                        ? 'Sync Retry'
-                        : cloudSyncStatus === 'syncing'
-                        ? 'Syncing...'
-                        : 'Live Sync'}
-                    </span>
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        cloudSyncStatus === 'quota_exceeded'
-                          ? 'bg-amber-400'
-                          : cloudSyncStatus === 'offline'
-                          ? 'bg-slate-400'
-                          : cloudSyncStatus === 'error'
-                          ? 'bg-rose-400'
-                          : cloudSyncStatus === 'syncing'
-                          ? 'bg-sky-400 animate-pulse'
-                          : 'bg-emerald-400'
-                      }`}
-                    />
-                  </button>
-                )}
-              </div>
-
+            {/* Right Primary Actions: Sell + Sync on <768px; extended inline controls on tablets >=768px */}
+            <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
               <button
                 type="button"
-                onClick={() => setShowStockAlertModal(true)}
-                className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 overflow-visible cursor-pointer"
-                title={
-                  lowStockCount > 0
-                    ? `${lowStockCount} active stock ${lowStockCount === 1 ? 'alert' : 'alerts'}`
-                    : 'Stock Alert Notifications'
-                }
-                aria-label="Stock Alert Notifications"
-              >
-                <Bell className={`w-3.5 h-3.5 ${lowStockCount > 0 ? 'text-amber-400' : 'text-slate-300'}`} />
-                {lowStockCount > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold font-mono tabular-nums flex items-center justify-center ring-2 ring-slate-900">
-                    {lowStockCount}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleToggleSoundEffects}
-                data-no-feedback="true"
-                className={`p-2 rounded-xl border transition cursor-pointer ${
-                  soundEffectsEnabled
-                    ? 'bg-emerald-900/70 border-emerald-500/60 text-emerald-300'
-                    : 'bg-slate-800 border-slate-700 text-slate-400'
-                }`}
-                title={soundEffectsEnabled ? 'Button Sound Effects: ON (Tap to mute)' : 'Button Sound Effects: MUTED (Tap to turn on)'}
-              >
-                {soundEffectsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsTerminalLocked(true)}
-                className="p-2 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-xl cursor-pointer"
-                title="Lock Terminal PIN"
-              >
-                <Lock className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Secondary Strip on Phones (<768px): Dedicated row for Network Status, Sell & Cloud Live Sync */}
-          <div className="md:hidden px-3 py-1.5 bg-slate-950/75 border-t border-slate-800/80 flex items-center justify-between gap-2">
-            <NetworkStatusBadge onClick={isShopOwner ? () => setShowCloudSyncModal(true) : undefined} />
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
+                id="btn-responsive-mobile-sell"
                 onClick={handleMobileMakeSaleBarClick}
-                className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-semibold text-xs px-2.5 py-1 rounded-full flex items-center gap-1 shrink-0 shadow-sm transition cursor-pointer whitespace-nowrap"
+                className="h-8 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-semibold text-xs px-2.5 rounded-full flex items-center gap-1 shrink-0 shadow-sm transition cursor-pointer whitespace-nowrap"
                 title="Open POS Register / New Sale"
                 aria-label="Sell — Open POS Register"
               >
@@ -18243,18 +18137,180 @@ export default function App() {
                 <span>{t('header.sell')}</span>
               </button>
 
-              {isShopOwner && (
+              <button
+                type="button"
+                id="btn-responsive-mobile-sync-now"
+                onClick={() => void handleManualCloudRefresh()}
+                disabled={isManualRefreshing}
+                className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition disabled:opacity-60 ${
+                  pendingSyncBadgeCount > 0
+                    ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
+                }`}
+                title={
+                  pendingSyncBadgeCount > 0
+                    ? `Retry ${pendingSyncBadgeCount} pending sale(s) and pull latest catalog & photos`
+                    : 'Sync Now — pull latest catalog, settings & photos and retry pending sales'
+                }
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+                <span>
+                  {isManualRefreshing
+                    ? 'Syncing...'
+                    : pendingSyncBadgeCount > 0
+                    ? `Sync Queue (${pendingSyncBadgeCount})`
+                    : 'Sync Now'}
+                </span>
+              </button>
+
+              {/* Inline secondary actions ONLY on wider tablets (768px-1023px) */}
+              <div className="hidden md:flex items-center gap-1.5 shrink-0">
+                <NetworkStatusBadge
+                  onClick={
+                    isShopOwner
+                      ? () => setShowCloudSyncModal(true)
+                      : () => void handleManualCloudRefresh()
+                  }
+                />
+
                 <button
                   type="button"
-                  onClick={() => setShowCloudSyncModal(true)}
+                  onClick={() => {
+                    if (isShopOwner) {
+                      setShowCloudSyncModal(true);
+                    } else {
+                      void handleManualCloudRefresh();
+                    }
+                  }}
                   title={
                     cloudSyncStatus === 'quota_exceeded'
                       ? 'Firestore Daily Quota Reached — Serving from Local Cache Mode'
                       : cloudSyncStatus === 'offline'
                       ? 'Serving from Local Cache Mode (Offline)'
-                      : 'Live Cloud Sync & Multi-Phone Share'
+                      : isShopOwner
+                      ? 'Live Cloud Sync & Multi-Phone Share'
+                      : 'Cloud Sync Status — tap to Sync Now'
                   }
-                className={`px-2.5 py-1 rounded-xl border transition flex items-center gap-1.5 text-[11px] font-bold shadow-sm cursor-pointer shrink-0 ${
+                  className={`px-2.5 py-1.5 rounded-xl border transition flex items-center gap-1.5 text-xs font-bold shadow-sm cursor-pointer shrink-0 whitespace-nowrap ${
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'bg-amber-950/90 text-amber-200 border-amber-700'
+                      : cloudSyncStatus === 'offline'
+                      ? 'bg-slate-800 text-slate-200 border-slate-700'
+                      : cloudSyncStatus === 'error'
+                      ? 'bg-rose-950/90 text-rose-200 border-rose-700'
+                      : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+                  }`}
+                >
+                  <Cloud className={`w-3.5 h-3.5 shrink-0 ${
+                    cloudSyncStatus === 'quota_exceeded'
+                      ? 'text-amber-400'
+                      : cloudSyncStatus === 'offline'
+                      ? 'text-slate-400'
+                      : cloudSyncStatus === 'error'
+                      ? 'text-rose-400'
+                      : 'text-sky-400'
+                  }`} />
+                  <span>
+                    {cloudSyncStatus === 'quota_exceeded'
+                      ? 'Local Cache'
+                      : cloudSyncStatus === 'offline'
+                      ? 'Local Mode'
+                      : cloudSyncStatus === 'error'
+                      ? 'Sync Retry'
+                      : cloudSyncStatus === 'syncing'
+                      ? 'Syncing...'
+                      : 'Live Sync'}
+                  </span>
+                </button>
+
+                <PWAInstallButton compact onOpenInstallModal={() => setShowInstallModal(true)} />
+
+                <button
+                  type="button"
+                  onClick={() => setShowStockAlertModal(true)}
+                  className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 overflow-visible cursor-pointer"
+                  title={
+                    lowStockCount > 0
+                      ? `${lowStockCount} active stock ${lowStockCount === 1 ? 'alert' : 'alerts'}`
+                      : 'Stock Alert Notifications'
+                  }
+                  aria-label="Stock Alert Notifications"
+                >
+                  <Bell className={`w-3.5 h-3.5 ${lowStockCount > 0 ? 'text-amber-400' : 'text-slate-300'}`} />
+                  {lowStockCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold font-mono tabular-nums flex items-center justify-center ring-2 ring-slate-900">
+                      {lowStockCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleSoundEffects}
+                  data-no-feedback="true"
+                  className={`p-2 rounded-xl border transition cursor-pointer shrink-0 ${
+                    soundEffectsEnabled
+                      ? 'bg-emerald-900/70 border-emerald-500/60 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                  title={soundEffectsEnabled ? 'Button Sound Effects: ON (Tap to mute)' : 'Button Sound Effects: MUTED (Tap to turn on)'}
+                >
+                  {soundEffectsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsTerminalLocked(true)}
+                  className="p-2 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-xl cursor-pointer shrink-0"
+                  title="Lock Terminal PIN"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                </button>
+
+                {isShopOwner && hasTabPermission(currentUser, 'settings') && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('settings')}
+                    className="p-2 bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-300 hover:text-white rounded-xl cursor-pointer shrink-0"
+                    title="Settings"
+                    aria-label="Settings"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Secondary Scrollable Strip on Phones (<768px): Download, Cloud Status, Alerts, Sound, Lock & Owner Settings */}
+          <div className="md:hidden px-3 py-1.5 bg-slate-950/85 border-t border-slate-800/80 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <NetworkStatusBadge
+                onClick={
+                  isShopOwner
+                    ? () => setShowCloudSyncModal(true)
+                    : () => void handleManualCloudRefresh()
+                }
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (isShopOwner) {
+                    setShowCloudSyncModal(true);
+                  } else {
+                    void handleManualCloudRefresh();
+                  }
+                }}
+                title={
+                  cloudSyncStatus === 'quota_exceeded'
+                    ? 'Firestore Daily Quota Reached — Serving from Local Cache Mode'
+                    : cloudSyncStatus === 'offline'
+                    ? 'Serving from Local Cache Mode (Offline)'
+                    : isShopOwner
+                    ? 'Live Cloud Sync & Multi-Phone Share'
+                    : 'Cloud Sync Status — tap to Sync Now'
+                }
+                className={`h-7 px-2 rounded-lg border transition flex items-center gap-1 text-[10px] font-bold shadow-sm cursor-pointer shrink-0 whitespace-nowrap ${
                   cloudSyncStatus === 'quota_exceeded'
                     ? 'bg-amber-950/90 text-amber-200 border-amber-700'
                     : cloudSyncStatus === 'offline'
@@ -18264,7 +18320,7 @@ export default function App() {
                     : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
                 }`}
               >
-                <Cloud className={`w-3.5 h-3.5 ${
+                <Cloud className={`w-3 h-3 shrink-0 ${
                   cloudSyncStatus === 'quota_exceeded'
                     ? 'text-amber-400'
                     : cloudSyncStatus === 'offline'
@@ -18284,19 +18340,66 @@ export default function App() {
                     ? 'Syncing...'
                     : 'Live Sync'}
                 </span>
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    cloudSyncStatus === 'quota_exceeded'
-                      ? 'bg-amber-400'
-                      : cloudSyncStatus === 'offline'
-                      ? 'bg-slate-400'
-                      : cloudSyncStatus === 'error'
-                      ? 'bg-rose-400'
-                      : cloudSyncStatus === 'syncing'
-                      ? 'bg-sky-400 animate-pulse'
-                      : 'bg-emerald-400'
-                  }`}
-                />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <PWAInstallButton compact onOpenInstallModal={() => setShowInstallModal(true)} />
+
+              <button
+                type="button"
+                onClick={() => setShowStockAlertModal(true)}
+                className="h-7 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-200 hover:text-white transition inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer text-[10px] font-bold"
+                title={
+                  lowStockCount > 0
+                    ? `${lowStockCount} active stock ${lowStockCount === 1 ? 'alert' : 'alerts'}`
+                    : 'Stock Alert Notifications'
+                }
+                aria-label="Stock Alert Notifications"
+              >
+                <Bell className={`w-3 h-3 shrink-0 ${lowStockCount > 0 ? 'text-amber-400' : 'text-slate-300'}`} />
+                <span>Alerts</span>
+                {lowStockCount > 0 && (
+                  <span className="min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold font-mono tabular-nums inline-flex items-center justify-center">
+                    {lowStockCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleSoundEffects}
+                data-no-feedback="true"
+                className={`h-7 w-7 rounded-lg border transition flex items-center justify-center shrink-0 cursor-pointer ${
+                  soundEffectsEnabled
+                    ? 'bg-emerald-900/70 border-emerald-500/60 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+                title={soundEffectsEnabled ? 'Button Sound Effects: ON (Tap to mute)' : 'Button Sound Effects: MUTED (Tap to turn on)'}
+                aria-label="Toggle Sound Effects"
+              >
+                {soundEffectsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsTerminalLocked(true)}
+                className="h-7 w-7 bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-amber-300 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
+                title="Lock Terminal PIN"
+                aria-label="Lock Terminal PIN"
+              >
+                <Lock className="w-3.5 h-3.5" />
+              </button>
+
+              {isShopOwner && hasTabPermission(currentUser, 'settings') && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  className="h-7 w-7 bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-300 hover:text-white rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
+                  title="Settings"
+                  aria-label="Settings"
+                >
+                  <Settings className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
@@ -18814,11 +18917,11 @@ export default function App() {
               setActiveTab(tab);
             }}
             onOpenAiAssistant={() => setShowAiAssistantModal(true)}
-            onOpenStoreManager={() => setShowStoreManagerModal(true)}
+            onOpenStoreManager={canManageBranches ? () => setShowStoreManagerModal(true) : undefined}
             activeStoreName={displayedStoreName}
-            stores={stores}
+            stores={canManageBranches ? stores : []}
             activeStoreId={activeStoreId}
-            onSelectActiveStore={(id) => setActiveStoreId(id)}
+            onSelectActiveStore={canManageBranches ? (id) => setActiveStoreId(id) : undefined}
             onUseCalcAmountInPos={(_amt) => {
               setActiveTab('pos');
             }}

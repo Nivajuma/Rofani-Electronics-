@@ -4,7 +4,6 @@ import { Product } from '../../types';
 import { ProductPerformanceInfo } from '../../utils/salesPerformance';
 import { useCurrency } from '../../utils/currency';
 import { getMemoryCachedImage } from '../../utils/imageStorage';
-import { getMemoryCachedImage } from '../../utils/imageStorage';
 
 interface POSProductItemProps {
   product: Product;

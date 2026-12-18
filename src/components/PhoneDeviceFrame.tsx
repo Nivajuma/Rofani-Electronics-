@@ -159,221 +159,245 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
           boxShadow: '0 25px 60px -15px rgba(0, 0, 0, 0.8), inset 0 0 0 2px rgba(255, 255, 255, 0.08)'
         }}
       >
-        {/* SINGLE COMPACT STICKY MOBILE HEADER */}
-        <header dir="ltr" className="print:hidden sticky top-0 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 px-3 py-2 shrink-0 z-30">
-          <div className="flex items-center gap-2 min-w-0">
-            {activeTab !== 'pos' && (
+        {/* SINGLE COMPACT STICKY MOBILE HEADER (2 slim non-colliding rows) */}
+        <header dir="ltr" className="print:hidden sticky top-0 bg-slate-900 border-b border-slate-800 shrink-0 z-30">
+          {/* Primary Row: Back, truncated Rofani POS title, Sell, and Sync */}
+          <div className="px-3 py-1.5 flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+              {activeTab !== 'pos' && (
+                <button
+                  type="button"
+                  onClick={() => (onBack ? onBack() : onSelectTab('pos'))}
+                  className="h-7 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition active:scale-95"
+                  aria-label="Back to previous screen"
+                  title="Go Back"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>{t('nav.back')}</span>
+                </button>
+              )}
+              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-slate-800 border border-slate-700/80 flex items-center justify-center text-sky-400 shrink-0">
+                <Store className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0 flex-1 relative">
+                <h1 className="text-xs sm:text-[13px] font-bold text-white truncate leading-tight">
+                  Rofani POS
+                </h1>
+                {canManageBranches && groupBranches.length > 1 && onSwitchBranch ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowBranchMenu((prev) => !prev)}
+                      className="mt-0.5 inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-sky-300 cursor-pointer"
+                      title="Switch active branch"
+                    >
+                      <GitBranch className="w-2.5 h-2.5 shrink-0" />
+                      <span className="truncate">{normalizedCustomStore || 'Main Branch'}</span>
+                      <ChevronDown className="w-2.5 h-2.5 shrink-0" />
+                    </button>
+                    {showBranchMenu && (
+                      <div className="absolute left-0 top-full mt-1.5 w-60 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1.5 z-50 space-y-1">
+                        <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Switch Branch ({groupBranches.length})
+                        </div>
+                        <div className="max-h-48 overflow-y-auto space-y-1">
+                          {groupBranches.map((br) => {
+                            const isCurrent = br.id === activeBranchStoreId;
+                            const eff = getEffectiveBranchStatus(br);
+                            return (
+                              <button
+                                key={br.id}
+                                type="button"
+                                onClick={() => {
+                                  setShowBranchMenu(false);
+                                  onSwitchBranch(br.id);
+                                }}
+                                className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer transition ${
+                                  isCurrent
+                                    ? 'bg-sky-600/25 border border-sky-500/40 text-white font-bold'
+                                    : 'hover:bg-slate-800 text-slate-200'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate">{br.branchName || br.storeName}</div>
+                                  <div className="text-[10px] text-slate-400 capitalize">{eff}</div>
+                                </div>
+                                {isCurrent && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {onOpenMultiBranch && canManageBranches && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowBranchMenu(false);
+                              onOpenMultiBranch();
+                            }}
+                            className="w-full mt-1 pt-1.5 border-t border-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <GitBranch className="w-3 h-3" />
+                            <span>Manage Branches &amp; Group Report</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  normalizedCustomStore && (
+                    <p className="text-[10px] text-slate-400 truncate leading-tight">
+                      {normalizedCustomStore}
+                    </p>
+                  )
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
               <button
                 type="button"
-                onClick={() => (onBack ? onBack() : onSelectTab('pos'))}
-                className="h-7 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer transition active:scale-95"
-                aria-label="Back to previous screen"
-                title="Go Back"
+                id="btn-mobile-header-sell"
+                onClick={handleHeaderSellClick}
+                className="h-7 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-semibold text-xs px-2.5 rounded-full flex items-center gap-1 shrink-0 shadow-sm transition cursor-pointer whitespace-nowrap"
+                title="Open POS Register / New Sale"
+                aria-label="Sell — Open POS Register"
               >
-                <ArrowLeft className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <span>{t('nav.back')}</span>
+                <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('header.sell')}</span>
               </button>
-            )}
-            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-slate-800 border border-slate-700/80 flex items-center justify-center text-sky-400 shrink-0">
-              <Store className="w-3.5 h-3.5" />
-            </div>
-            <div className="min-w-0 relative">
-              <h1 className="text-xs sm:text-[13px] font-bold text-white whitespace-nowrap leading-tight">
-                Rofani POS
-              </h1>
-              {groupBranches.length > 1 && onSwitchBranch ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setShowBranchMenu((prev) => !prev)}
-                    className="mt-0.5 inline-flex items-center gap-1 max-w-[104px] sm:max-w-[125px] px-1.5 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-sky-300 cursor-pointer"
-                    title="Switch active branch"
-                  >
-                    <GitBranch className="w-2.5 h-2.5 shrink-0" />
-                    <span className="truncate">{normalizedCustomStore || 'Main Branch'}</span>
-                    <ChevronDown className="w-2.5 h-2.5 shrink-0" />
-                  </button>
-                  {showBranchMenu && (
-                    <div className="absolute left-0 top-full mt-1.5 w-60 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1.5 z-50 space-y-1">
-                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Switch Branch ({groupBranches.length})
-                      </div>
-                      <div className="max-h-48 overflow-y-auto space-y-1">
-                        {groupBranches.map((br) => {
-                          const isCurrent = br.id === activeBranchStoreId;
-                          const eff = getEffectiveBranchStatus(br);
-                          return (
-                            <button
-                              key={br.id}
-                              type="button"
-                              onClick={() => {
-                                setShowBranchMenu(false);
-                                onSwitchBranch(br.id);
-                              }}
-                              className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer transition ${
-                                isCurrent
-                                  ? 'bg-sky-600/25 border border-sky-500/40 text-white font-bold'
-                                  : 'hover:bg-slate-800 text-slate-200'
-                              }`}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate">{br.branchName || br.storeName}</div>
-                                <div className="text-[10px] text-slate-400 capitalize">{eff}</div>
-                              </div>
-                              {isCurrent && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {onOpenMultiBranch && canManageBranches && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowBranchMenu(false);
-                            onOpenMultiBranch();
-                          }}
-                          className="w-full mt-1 pt-1.5 border-t border-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <GitBranch className="w-3 h-3" />
-                          <span>Manage Branches &amp; Group Report</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </>
-              ) : (
-                normalizedCustomStore && (
-                  <p className="text-[10px] text-slate-400 truncate max-w-[100px] sm:max-w-[120px] leading-tight">
-                    {normalizedCustomStore}
-                  </p>
-                )
+
+              {(onManualRefresh || onTriggerSync) && (
+                <button
+                  type="button"
+                  id="btn-mobile-manual-refresh"
+                  onClick={() => {
+                    if (onManualRefresh) {
+                      void onManualRefresh();
+                    } else if (onTriggerSync) {
+                      void onTriggerSync({ manual: true });
+                    }
+                  }}
+                  disabled={isManualRefreshing}
+                  className={`h-7 px-2 rounded-xl border text-[11px] font-bold transition flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                    pendingCount > 0
+                      ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700/80 text-sky-300 hover:text-white'
+                  }`}
+                  title={
+                    pendingCount > 0
+                      ? `Sync ${pendingCount} queued offline record(s) and pull latest catalog, settings & photos`
+                      : 'Pull latest catalog, settings & photos from Cloud and sync offline queue'
+                  }
+                  aria-label={pendingCount > 0 ? `Sync Queue (${pendingCount})` : 'Sync Now'}
+                >
+                  <RefreshCw className={`w-3 h-3 shrink-0 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+                  <span>
+                    {isManualRefreshing
+                      ? 'Syncing...'
+                      : pendingCount > 0
+                      ? `Sync Queue (${pendingCount})`
+                      : 'Sync Now'}
+                  </span>
+                </button>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0 flex-nowrap">
-            <button
-              type="button"
-              id="btn-mobile-header-sell"
-              onClick={handleHeaderSellClick}
-              className="h-7 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-semibold text-xs px-2.5 rounded-full flex items-center gap-1 shrink-0 shadow-sm transition cursor-pointer whitespace-nowrap"
-              title="Open POS Register / New Sale"
-              aria-label="Sell — Open POS Register"
-            >
-              <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('header.sell')}</span>
-            </button>
-
-            <PWAInstallButton compact onOpenInstallModal={onOpenInstallModal} />
-
-            {(onOpenCloudSync || onManualRefresh || onTriggerSync) && (
-              <button
-                type="button"
-                id="btn-mobile-cloud-status"
-                onClick={() => {
-                  if (isShopOwner && onOpenCloudSync) {
-                    onOpenCloudSync();
-                  } else if (onManualRefresh) {
-                    void onManualRefresh();
-                  } else if (onTriggerSync) {
-                    void onTriggerSync({ manual: true });
-                  }
-                }}
-                className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 cursor-pointer"
-                title={
-                  cloudSyncStatus === 'quota_exceeded'
-                    ? 'Firestore Daily Quota Reached: Serving from Local Cache Mode'
-                    : cloudSyncStatus === 'offline'
-                    ? 'Offline: Serving from Local Cache Mode'
-                    : cloudSyncStatus === 'error'
-                    ? 'Last cloud sync had an error — tap to retry'
-                    : 'Live Cloud Sync & Multi-Device Share'
-                }
-                aria-label="Cloud Sync Status"
-              >
-                <Cloud
-                  className={`w-3.5 h-3.5 ${
+          {/* Secondary Scrollable Utility Row: Cloud Status, Install, Alerts & Owner Settings */}
+          <div className="px-3 py-1 bg-slate-950/85 border-t border-slate-800/80 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(onOpenCloudSync || onManualRefresh || onTriggerSync) && (
+                <button
+                  type="button"
+                  id="btn-mobile-cloud-status"
+                  onClick={() => {
+                    if (isShopOwner && onOpenCloudSync) {
+                      onOpenCloudSync();
+                    } else if (onManualRefresh) {
+                      void onManualRefresh();
+                    } else if (onTriggerSync) {
+                      void onTriggerSync({ manual: true });
+                    }
+                  }}
+                  className="h-6 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-[10px] font-bold text-slate-200 hover:text-white transition inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+                  title={
                     cloudSyncStatus === 'quota_exceeded'
-                      ? 'text-amber-400'
+                      ? 'Firestore Daily Quota Reached: Serving from Local Cache Mode'
                       : cloudSyncStatus === 'offline'
-                      ? 'text-slate-400'
+                      ? 'Offline: Serving from Local Cache Mode'
                       : cloudSyncStatus === 'error'
-                      ? 'text-rose-400'
-                      : 'text-sky-400'
-                  }`}
-                />
-                <span className={`w-1.5 h-1.5 rounded-full absolute top-1 right-1 ${syncDotClass}`} />
-              </button>
-            )}
+                      ? 'Last cloud sync had an error — tap to retry'
+                      : isShopOwner
+                      ? 'Live Cloud Sync & Multi-Device Share'
+                      : 'Cloud Sync Status — tap to Sync Now'
+                  }
+                  aria-label="Cloud Sync Status"
+                >
+                  <Cloud
+                    className={`w-3 h-3 shrink-0 ${
+                      cloudSyncStatus === 'quota_exceeded'
+                        ? 'text-amber-400'
+                        : cloudSyncStatus === 'offline'
+                        ? 'text-slate-400'
+                        : cloudSyncStatus === 'error'
+                        ? 'text-rose-400'
+                        : 'text-sky-400'
+                    }`}
+                  />
+                  <span>
+                    {cloudSyncStatus === 'quota_exceeded'
+                      ? 'Local Cache'
+                      : cloudSyncStatus === 'offline'
+                      ? 'Offline'
+                      : cloudSyncStatus === 'error'
+                      ? 'Sync Issue'
+                      : cloudSyncStatus === 'syncing'
+                      ? 'Syncing...'
+                      : 'Live Cloud'}
+                  </span>
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${syncDotClass}`} />
+                </button>
+              )}
+            </div>
 
-            {(onManualRefresh || onTriggerSync) && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <PWAInstallButton compact onOpenInstallModal={onOpenInstallModal} />
+
               <button
                 type="button"
-                id="btn-mobile-manual-refresh"
                 onClick={() => {
-                  if (onManualRefresh) {
-                    void onManualRefresh();
-                  } else if (onTriggerSync) {
-                    void onTriggerSync({ manual: true });
+                  if (onOpenStockAlerts) {
+                    onOpenStockAlerts();
+                  } else {
+                    onSelectTab('inventory');
+                    if (onSelectStockAlertFilter) onSelectStockAlertFilter();
                   }
                 }}
-                disabled={isManualRefreshing}
-                className={`h-7 px-2 rounded-xl border text-[11px] font-bold transition flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-                  pendingCount > 0
-                    ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
-                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700/80 text-sky-300 hover:text-white'
-                }`}
-                title={
-                  pendingCount > 0
-                    ? `Sync ${pendingCount} queued offline record(s) and pull latest catalog, settings & photos`
-                    : 'Pull latest catalog, settings & photos from Cloud and sync offline queue'
-                }
-                aria-label={pendingCount > 0 ? `Sync Queue (${pendingCount})` : 'Sync Now'}
+                className="h-6 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-300 hover:text-white transition inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer text-[10px] font-bold"
+                title="Stock Alert Notifications"
+                aria-label="Stock Alert Notifications"
               >
-                <RefreshCw className={`w-3 h-3 shrink-0 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
-                <span>
-                  {isManualRefreshing
-                    ? 'Syncing...'
-                    : pendingCount > 0
-                    ? `Sync Queue (${pendingCount})`
-                    : 'Sync Now'}
-                </span>
+                <Bell className={`w-3 h-3 shrink-0 ${lowStockCount > 0 ? 'text-amber-400' : 'text-slate-300'}`} />
+                <span>Alerts</span>
+                {lowStockCount > 0 && (
+                  <span className="min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold font-mono tabular-nums inline-flex items-center justify-center">
+                    {lowStockCount}
+                  </span>
+                )}
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => {
-                if (onOpenStockAlerts) {
-                  onOpenStockAlerts();
-                } else {
-                  onSelectTab('inventory');
-                  if (onSelectStockAlertFilter) onSelectStockAlertFilter();
-                }
-              }}
-              className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-300 hover:text-white transition relative flex items-center justify-center shrink-0 overflow-visible cursor-pointer"
-              title="Stock Alert Notifications"
-              aria-label="Stock Alert Notifications"
-            >
-              <Bell className={`w-3.5 h-3.5 ${lowStockCount > 0 ? 'text-amber-400' : 'text-slate-300'}`} />
-              {lowStockCount > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold font-mono tabular-nums flex items-center justify-center ring-2 ring-slate-900">
-                  {lowStockCount}
-                </span>
+              {isShopOwner && (
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('settings')}
+                  className="h-6 w-6 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-300 hover:text-white transition flex items-center justify-center shrink-0 cursor-pointer"
+                  title="Settings"
+                  aria-label="Settings"
+                >
+                  <Settings className="w-3.5 h-3.5 text-slate-300" />
+                </button>
               )}
-            </button>
-
-            {isShopOwner && (
-              <button
-                type="button"
-                onClick={() => onSelectTab('settings')}
-                className="w-7 h-7 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-slate-300 hover:text-white transition flex items-center justify-center shrink-0 cursor-pointer"
-                title="Settings"
-                aria-label="Settings"
-              >
-                <Settings className="w-3.5 h-3.5 text-slate-300" />
-              </button>
-            )}
+            </div>
           </div>
         </header>
 

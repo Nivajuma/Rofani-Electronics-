@@ -274,33 +274,41 @@ export const MobileQuickToolsBar: React.FC<MobileQuickToolsBarProps> = ({
                 </button>
               </div>
 
-              {/* Store Switcher Pill */}
+              {/* Store Switcher Pill (interactive only for Owners / Managers with branch access; read-only badge for workers) */}
               <div className="mb-4 relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (stores.length > 1 && onSelectActiveStore) {
-                      setShowShopDropdown((prev) => !prev);
-                    } else if (onOpenStoreManager) {
-                      setIsShortcutsOpen(false);
-                      onOpenStoreManager();
-                    }
-                  }}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-full bg-slate-800 hover:bg-slate-700/90 border border-slate-700/80 flex items-center justify-between gap-2 text-xs transition cursor-pointer"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
+                {canManageBranches && (onOpenStoreManager || (stores.length > 1 && onSelectActiveStore)) ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (stores.length > 1 && onSelectActiveStore) {
+                        setShowShopDropdown((prev) => !prev);
+                      } else if (onOpenStoreManager) {
+                        setIsShortcutsOpen(false);
+                        onOpenStoreManager();
+                      }
+                    }}
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-full bg-slate-800 hover:bg-slate-700/90 border border-slate-700/80 flex items-center justify-between gap-2 text-xs transition cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Building2 className="w-4 h-4 text-blue-400 shrink-0" />
+                      <span className="text-slate-400 shrink-0">Current Shop:</span>
+                      <span className="font-bold text-white truncate">{activeStoreName}</span>
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                        showShopDropdown ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                ) : (
+                  <div className="w-full min-h-[42px] px-3.5 py-2 rounded-full bg-slate-800/80 border border-slate-700/70 flex items-center gap-2 text-xs">
                     <Building2 className="w-4 h-4 text-blue-400 shrink-0" />
-                    <span className="text-slate-400 shrink-0">Current Shop:</span>
+                    <span className="text-slate-400 shrink-0">Assigned Shop:</span>
                     <span className="font-bold text-white truncate">{activeStoreName}</span>
-                  </span>
-                  <ChevronDown
-                    className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-                      showShopDropdown ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
+                  </div>
+                )}
 
-                {showShopDropdown && stores.length > 0 && onSelectActiveStore && (
+                {canManageBranches && showShopDropdown && stores.length > 0 && onSelectActiveStore && (
                   <div className="mt-1.5 bg-slate-950 border border-slate-700 rounded-2xl p-1.5 space-y-1 shadow-xl">
                     {stores.map((s) => {
                       const isCurrent = s.id === activeStoreId;

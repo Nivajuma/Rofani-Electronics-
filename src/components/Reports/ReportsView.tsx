@@ -1777,43 +1777,53 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   return (
-    <div className={`${inPhoneFrame ? '-mx-3 -mt-1.5 sm:-mx-4 sm:-mt-2 min-h-full pb-6' : 'min-h-screen pb-28'} bg-slate-950 text-slate-100 font-sans`}>
+    <div className={`${inPhoneFrame ? '-mx-3 -mt-1.5 sm:-mx-4 sm:-mt-2 min-h-full pb-24' : 'min-h-screen pb-32 lg:pb-24'} bg-slate-950 text-slate-100 font-sans`}>
       {/* Sticky Header Bar */}
-      <div dir="ltr" className="sticky top-0 z-30 bg-slate-900 text-white shadow-md border-b border-slate-800/80 px-3 sm:px-4 py-2.5 mb-2.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              className="h-9 px-3 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shrink-0"
-              aria-label="Back to previous screen"
-            >
-              <ArrowLeft className="w-4 h-4 text-sky-400 shrink-0" />
-              <span>{t('nav.back')}</span>
-            </button>
-          )}
-          <div className="min-w-0 flex-1">
-            <h1 className="font-bold text-sm sm:text-lg tracking-tight truncate">{t('reports.heading')}</h1>
-            <p className="text-[10px] text-slate-400 truncate">{t('reports.subtitle')}</p>
+      <div dir="ltr" className="sticky top-0 z-30 bg-slate-900 text-white shadow-md border-b border-slate-800/80 px-3 sm:px-4 py-2.5 mb-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="h-9 px-3 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
+                aria-label="Back to previous screen"
+              >
+                <ArrowLeft className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>{t('nav.back')}</span>
+              </button>
+            )}
+            <div className="min-w-0 flex-1">
+              <h1 className="font-bold text-sm sm:text-lg tracking-tight truncate">{t('reports.heading')}</h1>
+              <p className="text-[10px] text-slate-400 truncate">{t('reports.subtitle')}</p>
+            </div>
+          </div>
+          <div className="sm:hidden shrink-0">
+            <HeaderDownloadButton
+              onClick={() => setDownloadModalContext('directory')}
+              isBusy={isExportBusy}
+            />
           </div>
         </div>
 
-        {/* Search Bar + Top-Right Download Trigger */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="relative w-32 sm:w-56 md:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-2.5 sm:left-3 top-2.5" />
+        {/* Search Bar + Desktop Download Trigger */}
+        <div className="flex items-center gap-2 w-full sm:w-auto sm:shrink-0">
+          <div className="relative flex-1 sm:w-56 md:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search reports..."
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-8 sm:pl-9 pr-2.5 sm:pr-3 py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
-          <HeaderDownloadButton
-            onClick={() => setDownloadModalContext('directory')}
-            isBusy={isExportBusy}
-          />
+          <div className="hidden sm:inline-flex shrink-0">
+            <HeaderDownloadButton
+              onClick={() => setDownloadModalContext('directory')}
+              isBusy={isExportBusy}
+            />
+          </div>
         </div>
       </div>
 
@@ -1826,7 +1836,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       )}
 
       {/* Main Content: Daily Overview & Grouped Cards */}
-      <div dir={dir} className={`max-w-4xl mx-auto ${inPhoneFrame ? 'px-3 mt-3 pb-4 space-y-4' : 'px-4 mt-3 sm:mt-6 pb-6 space-y-6'} mb-12`}>
+      <div dir={dir} className={`max-w-4xl mx-auto ${inPhoneFrame ? 'px-3 mt-3 pb-10 space-y-4' : 'px-4 mt-3 sm:mt-6 pb-12 space-y-6'} mb-12`}>
         <DailyOverviewCard
           transactions={transactions}
           products={products}
@@ -1867,7 +1877,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <button
                       key={report.id}
                       onClick={() => openReportWithOwnerGate(report, null)}
-                      className="w-full text-left p-4 flex items-center justify-between hover:bg-slate-800/80 active:bg-slate-800 transition group cursor-pointer"
+                      className="w-full text-left p-4 pr-12 sm:pr-4 flex items-center justify-between hover:bg-slate-800/80 active:bg-slate-800 transition group cursor-pointer"
                     >
                       <div className="space-y-0.5 pr-4">
                         <div className="flex items-center gap-2 flex-wrap">

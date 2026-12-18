@@ -503,11 +503,11 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
             )}
           </div>
 
-          <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 pt-1.5 pr-10 md:pr-0 border-t border-slate-800/80 w-full">
             <span>{analytics.todayUnitsSold} units sold</span>
             {analytics.salesDeltaPct !== null ? (
               <span
-                className={`inline-flex items-center gap-0.5 font-semibold tabular-nums ${
+                className={`inline-flex items-center gap-0.5 font-semibold tabular-nums whitespace-nowrap ${
                   analytics.salesDeltaPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
@@ -519,7 +519,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                 {Math.abs(analytics.salesDeltaPct).toFixed(1)}% vs yest.
               </span>
             ) : (
-              <span className="text-slate-500">{trendWindowDays}-day sparkline</span>
+              <span className="text-slate-500 whitespace-nowrap">{trendWindowDays}-day sparkline</span>
             )}
           </div>
         </button>
@@ -610,10 +610,10 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               </ResponsiveContainer>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 pt-1.5 pr-12 md:pr-0 border-t border-slate-800/80 w-full">
               <span>After COGS, exp &amp; 1.5% TOT</span>
               <span
-                className={`font-semibold tabular-nums ${
+                className={`font-semibold tabular-nums whitespace-nowrap ${
                   profitIsNegative ? 'text-rose-400' : 'text-emerald-400'
                 }`}
               >
@@ -726,9 +726,9 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
             </ResponsiveContainer>
           </div>
 
-          <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80 w-full">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 pt-1.5 pr-12 md:pr-0 border-t border-slate-800/80 w-full">
             <span>{canViewProfit ? 'COGS / Stock Cost Value' : 'Units Sold / Stock On Hand'}</span>
-            <span className="font-semibold text-slate-300 tabular-nums">
+            <span className="font-semibold text-slate-300 tabular-nums whitespace-nowrap">
               {analytics.todayUnitsSold} / {analytics.totalStockUnits} units
             </span>
           </div>
@@ -739,7 +739,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       <button
         type="button"
         onClick={() => onOpenCashInHand?.()}
-        className="w-full bg-slate-950/80 hover:bg-slate-900 border border-emerald-500/30 hover:border-emerald-400/60 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-left transition active:scale-[0.99] cursor-pointer group"
+        className="w-full bg-slate-950/80 hover:bg-slate-900 border border-emerald-500/30 hover:border-emerald-400/60 rounded-xl px-4 py-3 pr-14 sm:pr-4 flex items-center justify-between gap-3 text-left transition active:scale-[0.99] cursor-pointer group"
       >
         <div className="flex items-center gap-3 min-w-0">
           <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0">
@@ -755,7 +755,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
             </p>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 group-hover:text-emerald-300 shrink-0">
+        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 group-hover:text-emerald-300 shrink-0 whitespace-nowrap">
           <span>View &amp; Transfer</span>
           <ChevronRight className="w-4 h-4" />
         </span>

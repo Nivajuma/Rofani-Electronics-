@@ -15071,10 +15071,11 @@ export default function App() {
       <>
         {!hasSelfBackHeader && (
           <div
-            className={`print:hidden sticky top-2 z-20 mt-2 mb-2.5 bg-slate-900/95 backdrop-blur-md border border-slate-800 px-3 py-2 rounded-xl flex items-center justify-between gap-2 shadow-sm ${
-              deviceFormat === 'computer' ? 'mx-3 sm:mx-4' : ''
+            className={`print:hidden sticky top-0 z-20 pt-2 pb-1 bg-slate-950/85 backdrop-blur-sm ${
+              deviceFormat === 'computer' ? 'px-3 sm:px-4' : ''
             }`}
           >
+            <div className="mb-3 bg-slate-900/95 backdrop-blur-md border border-slate-800 px-3 py-2 rounded-xl flex items-center justify-between gap-2 shadow-sm">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <button
                 type="button"
@@ -15107,6 +15108,7 @@ export default function App() {
             >
               <X className="w-4 h-4" />
             </button>
+            </div>
           </div>
         )}
 

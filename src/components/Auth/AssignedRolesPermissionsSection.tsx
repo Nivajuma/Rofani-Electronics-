@@ -434,18 +434,18 @@ export const AssignedRolesPermissionsSection: React.FC<AssignedRolesPermissionsS
   };
 
   return (
-    <div className="space-y-3 text-xs">
+    <div className="space-y-3 text-xs min-w-0 max-w-full">
       {/* 1. Active Assigned Roles Bar + Quick Preset Controls */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2.5">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <div className="flex items-center gap-2">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2.5 min-w-0 max-w-full">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
             <span className="font-bold text-slate-100 text-xs">
               Active Roles ({activeChips.length})
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 max-w-full min-w-0">
             <select
               aria-label="Apply Role Preset"
               value={activePresetForDropdown}
@@ -453,7 +453,7 @@ export const AssignedRolesPermissionsSection: React.FC<AssignedRolesPermissionsS
                 const chosen = e.target.value as PresetRoleName;
                 if (chosen) handleApplyPreset(chosen);
               }}
-              className="bg-slate-800 border border-slate-700 text-slate-100 text-xs font-semibold rounded-lg px-2.5 py-1.5 min-h-[34px] focus:outline-none focus:border-emerald-500 cursor-pointer"
+              className="bg-slate-800 border border-slate-700 text-slate-100 text-xs font-semibold rounded-lg px-2.5 py-1.5 min-h-[34px] max-w-full min-w-0 focus:outline-none focus:border-emerald-500 cursor-pointer"
             >
               <option value="">Role Preset...</option>
               {PRESET_OPTIONS.map((preset) => (
@@ -466,7 +466,7 @@ export const AssignedRolesPermissionsSection: React.FC<AssignedRolesPermissionsS
             <button
               type="button"
               onClick={handleAssignAll}
-              className="bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+              className="bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
             >
               Assign All
             </button>
@@ -474,7 +474,7 @@ export const AssignedRolesPermissionsSection: React.FC<AssignedRolesPermissionsS
             <button
               type="button"
               onClick={handleClearAll}
-              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
             >
               Clear All
             </button>
@@ -482,25 +482,25 @@ export const AssignedRolesPermissionsSection: React.FC<AssignedRolesPermissionsS
         </div>
 
         {/* Active Chips List (Tap x to Remove) */}
-        <div className="bg-slate-950/70 border border-slate-800/80 rounded-lg p-2.5 max-h-40 overflow-y-auto">
+        <div className="bg-slate-950/70 border border-slate-800/80 rounded-lg p-2.5 max-h-48 overflow-y-auto overflow-x-hidden max-w-full">
           {activeChips.length === 0 ? (
             <p className="text-xs text-slate-500 py-1">
               No active roles assigned. Select a Role Preset or toggle permissions below.
             </p>
           ) : (
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5 max-w-full">
               {activeChips.map((chip) => (
                 <span
                   key={chip.id}
-                  className="bg-slate-800 border border-emerald-500/40 text-emerald-300 px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5"
+                  className="bg-slate-800 border border-emerald-500/40 text-emerald-300 px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-medium inline-flex items-center gap-1.5 max-w-full whitespace-normal break-words leading-snug"
                 >
-                  <span>{chip.label}</span>
+                  <span className="min-w-0 break-words">{chip.label}</span>
                   <button
                     type="button"
                     onClick={() => handleRemoveChip(chip)}
                     aria-label={`Remove ${chip.label}`}
                     title={`Remove ${chip.label}`}
-                    className="p-0.5 -mr-1 rounded hover:bg-slate-700 text-emerald-300 hover:text-white transition cursor-pointer"
+                    className="p-0.5 -mr-1 rounded hover:bg-slate-700 text-emerald-300 hover:text-white transition cursor-pointer shrink-0"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -512,7 +512,7 @@ export const AssignedRolesPermissionsSection: React.FC<AssignedRolesPermissionsS
       </div>
 
       {/* 2. Categorized & Collapsible Permission Groups */}
-      <div className="space-y-2">
+      <div className="space-y-2 min-w-0 max-w-full">
         {PERMISSION_GROUPS.map((group) => {
           const isOpen = Boolean(expandedGroups[group.id]);
           const enabledCount = group.items.filter((item) => isRowChecked(item)).length;
@@ -520,14 +520,14 @@ export const AssignedRolesPermissionsSection: React.FC<AssignedRolesPermissionsS
           return (
             <div
               key={group.id}
-              className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden"
+              className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden min-w-0 max-w-full"
             >
               <button
                 type="button"
                 onClick={() => toggleGroupExpand(group.id)}
-                className="w-full flex items-center justify-between py-2.5 px-3 bg-slate-800/50 hover:bg-slate-800 transition text-left min-h-[44px] cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 py-2.5 px-3 bg-slate-800/50 hover:bg-slate-800 transition text-left min-h-[44px] cursor-pointer"
               >
-                <span className="font-bold text-slate-100 text-xs">{group.title}</span>
+                <span className="font-bold text-slate-100 text-xs min-w-0 break-words">{group.title}</span>
                 <span className="flex items-center gap-2 shrink-0">
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
                     {enabledCount}/{group.items.length}
@@ -551,14 +551,14 @@ export const AssignedRolesPermissionsSection: React.FC<AssignedRolesPermissionsS
                         role="switch"
                         aria-checked={checked}
                         onClick={() => handleToggleRow(item)}
-                        className="w-full flex items-center justify-between gap-3 py-2.5 px-3 rounded-lg min-h-[44px] hover:bg-slate-800/50 transition text-left cursor-pointer"
+                        className="w-full flex items-center justify-between gap-3 py-2.5 px-3 rounded-lg min-h-[44px] hover:bg-slate-800/50 transition text-left cursor-pointer min-w-0"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-xs text-slate-100 truncate">
+                          <div className="font-semibold text-xs text-slate-100 break-words whitespace-normal leading-snug">
                             {item.label}
                           </div>
                           {!compact && item.description && (
-                            <div className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                            <div className="text-[11px] text-slate-400 leading-snug mt-0.5 break-words">
                               {item.description}
                             </div>
                           )}

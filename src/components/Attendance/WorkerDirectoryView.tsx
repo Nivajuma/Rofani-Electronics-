@@ -468,7 +468,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="pt-4 space-y-6 min-w-0">
       {/* Floating High-Visibility Toast Alert */}
       {toastMessage && (
         <div
@@ -499,39 +499,39 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
       )}
 
       {/* Top Banner & Action Controls */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900 border border-slate-800 p-5 rounded-3xl shadow-xl">
-        <div className="flex items-center gap-3.5">
-          <div className="p-3 bg-purple-950/80 border border-purple-800 text-purple-300 rounded-2xl shadow-inner">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900 border border-slate-800 p-4 sm:p-5 rounded-3xl shadow-xl min-w-0">
+        <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+          <div className="p-3 bg-purple-950/80 border border-purple-800 text-purple-300 rounded-2xl shadow-inner shrink-0">
             <Users className="w-6 h-6" />
           </div>
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h2 className="font-extrabold text-lg text-slate-100">Worker Directory & Staff Roster</h2>
-              <span className="bg-purple-500/20 text-purple-300 border border-purple-500/40 text-xs px-2.5 py-0.5 rounded-full font-mono font-bold">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center flex-wrap gap-2 min-w-0">
+              <h2 className="font-extrabold text-base sm:text-lg text-slate-100 leading-tight break-words">Worker Directory & Staff Roster</h2>
+              <span className="bg-purple-500/20 text-purple-300 border border-purple-500/40 text-xs px-2.5 py-0.5 rounded-full font-mono font-bold shrink-0 whitespace-nowrap">
                 {allUsers.length} Workers
               </span>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-400 mt-1 leading-snug">
               Manage shop employees, add new cashiers & managers, configure 4-digit PINs, and manage staff credentials
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             onClick={handleOpenAdd}
-            className="bg-purple-600 hover:bg-purple-500 text-white font-extrabold px-4 py-2.5 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-purple-600/25"
+            className="bg-purple-600 hover:bg-purple-500 text-white font-extrabold px-4 py-2.5 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-purple-600/25 whitespace-nowrap"
           >
-            <UserPlus className="w-4 h-4" />
+            <UserPlus className="w-4 h-4 shrink-0" />
             <span>+ Add New Worker</span>
           </button>
 
           {onOpenStaffModal && (
             <button
               onClick={onOpenStaffModal}
-              className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 border border-slate-700"
+              className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 border border-slate-700 whitespace-nowrap"
             >
-              <KeyRound className="w-4 h-4 text-sky-400" />
+              <KeyRound className="w-4 h-4 text-sky-400 shrink-0" />
               <span>Full Staff PIN Manager</span>
             </button>
           )}
@@ -586,9 +586,9 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[280px]">
-          <div className="relative flex-1 min-w-[220px]">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-900 border border-slate-800 p-3.5 rounded-2xl min-w-0">
+        <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2.5 flex-1 min-w-0 w-full">
+          <div className="relative flex-1 min-w-0 w-full md:w-auto">
             <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-sky-400" />
             <input
               type="text"
@@ -607,41 +607,43 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
             )}
           </div>
 
-          {/* Role Filter */}
-          <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs">
-            <Filter className="w-3.5 h-3.5 text-slate-400" />
-            <select
-              value={selectedRoleFilter}
-              onChange={(e) => setSelectedRoleFilter(e.target.value)}
-              className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer font-medium"
-            >
-              <option value="all" className="bg-slate-900 text-slate-200">All Roles</option>
-              <option value="Sales Role" className="bg-slate-900 text-slate-200">Sales Role</option>
-              <option value="Stock Ins Role" className="bg-slate-900 text-slate-200">Stock Ins Role</option>
-              <option value="Stock Setup Role" className="bg-slate-900 text-slate-200">Stock Setup Role</option>
-              <option value="Expenses Role" className="bg-slate-900 text-slate-200">Expenses Role</option>
-              <option value="Cashier" className="bg-slate-900 text-slate-200">Cashier</option>
-              <option value="Inventory Staff" className="bg-slate-900 text-slate-200">Inventory Staff</option>
-              <option value="Manager" className="bg-slate-900 text-slate-200">Manager</option>
-              <option value="Admin" className="bg-slate-900 text-slate-200">Admin</option>
-            </select>
-          </div>
+          <div className="grid grid-cols-2 md:flex items-center gap-2 w-full md:w-auto min-w-0">
+            {/* Role Filter */}
+            <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs min-w-0 overflow-hidden">
+              <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <select
+                value={selectedRoleFilter}
+                onChange={(e) => setSelectedRoleFilter(e.target.value)}
+                className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer font-medium w-full min-w-0 truncate"
+              >
+                <option value="all" className="bg-slate-900 text-slate-200">All Roles</option>
+                <option value="Sales Role" className="bg-slate-900 text-slate-200">Sales Role</option>
+                <option value="Stock Ins Role" className="bg-slate-900 text-slate-200">Stock Ins Role</option>
+                <option value="Stock Setup Role" className="bg-slate-900 text-slate-200">Stock Setup Role</option>
+                <option value="Expenses Role" className="bg-slate-900 text-slate-200">Expenses Role</option>
+                <option value="Cashier" className="bg-slate-900 text-slate-200">Cashier</option>
+                <option value="Inventory Staff" className="bg-slate-900 text-slate-200">Inventory Staff</option>
+                <option value="Manager" className="bg-slate-900 text-slate-200">Manager</option>
+                <option value="Admin" className="bg-slate-900 text-slate-200">Admin</option>
+              </select>
+            </div>
 
-          {/* Status Filter */}
-          <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs">
-            <select
-              value={selectedStatusFilter}
-              onChange={(e) => setSelectedStatusFilter(e.target.value)}
-              className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer font-medium"
-            >
-              <option value="all" className="bg-slate-900 text-slate-200">All Statuses</option>
-              <option value="active" className="bg-slate-900 text-slate-200">Active</option>
-              <option value="inactive" className="bg-slate-900 text-slate-200">Inactive</option>
-            </select>
+            {/* Status Filter */}
+            <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs min-w-0 overflow-hidden">
+              <select
+                value={selectedStatusFilter}
+                onChange={(e) => setSelectedStatusFilter(e.target.value)}
+                className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer font-medium w-full min-w-0 truncate"
+              >
+                <option value="all" className="bg-slate-900 text-slate-200">All Statuses</option>
+                <option value="active" className="bg-slate-900 text-slate-200">Active</option>
+                <option value="inactive" className="bg-slate-900 text-slate-200">Inactive</option>
+              </select>
+            </div>
           </div>
         </div>
 
-        <div className="text-xs text-slate-400">
+        <div className="text-xs text-slate-400 shrink-0">
           Showing <strong className="text-slate-200">{filteredWorkers.length}</strong> of {allUsers.length} workers
         </div>
       </div>
@@ -683,14 +685,14 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
             return (
               <div
                 key={u.id}
-                className={`bg-slate-900 border ${badgeConfig.border} p-5 rounded-3xl space-y-4 relative group hover:border-slate-700 transition shadow-md ${
+                className={`bg-slate-900 border ${badgeConfig.border} p-4 sm:p-5 rounded-3xl space-y-4 relative group hover:border-slate-700 transition shadow-md min-w-0 max-w-full overflow-hidden ${
                   isInactive ? 'opacity-70 bg-slate-900/60' : ''
                 }`}
               >
                 {/* Header Profile */}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="relative">
+                <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3 min-w-0">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <div className="relative shrink-0">
                       <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-slate-800 to-slate-700 flex items-center justify-center text-white font-black text-lg shadow border border-slate-700">
                         {u.name.charAt(0).toUpperCase()}
                       </div>
@@ -701,43 +703,43 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         title={isInactive ? 'Inactive' : 'Active'}
                       />
                     </div>
-                    <div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-extrabold text-slate-100 text-sm">{u.name}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <span className="font-extrabold text-slate-100 text-sm break-words">{u.name}</span>
                         {u.username && (
-                          <span className="bg-slate-800 text-slate-300 border border-slate-700 text-[9px] font-mono px-1.5 py-0.2 rounded">
+                          <span className="bg-slate-800 text-slate-300 border border-slate-700 text-[9px] font-mono px-1.5 py-0.2 rounded max-w-full truncate">
                             @{u.username}
                           </span>
                         )}
                         {u.accountType && (
-                          <span className="bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[9px] font-semibold px-1.5 py-0.2 rounded">
+                          <span className="bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[9px] font-semibold px-1.5 py-0.2 rounded max-w-full break-words whitespace-normal">
                             {u.accountType}
                           </span>
                         )}
                         {isCurrent && (
-                          <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[9px] font-bold px-1.5 py-0.2 rounded font-mono">
+                          <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[9px] font-bold px-1.5 py-0.2 rounded font-mono whitespace-nowrap">
                             YOU
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-400 truncate max-w-[170px] mt-0.5">
+                      <div className="text-[11px] text-slate-400 break-all mt-0.5">
                         {u.email}
                       </div>
                       {u.phone && (
-                        <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
-                          <Phone className="w-3 h-3 text-slate-500" />
+                        <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5 break-all">
+                          <Phone className="w-3 h-3 text-slate-500 shrink-0" />
                           <span>{u.phone}</span>
                         </div>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex flex-col items-end gap-1">
-                    <div className="flex flex-wrap justify-end gap-1 max-w-[200px]">
+                  <div className="flex flex-col items-start md:items-end gap-1 w-full md:w-auto md:max-w-[200px] min-w-0">
+                    <div className="flex flex-wrap justify-start md:justify-end gap-1.5 max-w-full w-full">
                       {getUserRoles(u).slice(0, 4).map((r) => (
                         <span
                           key={r}
-                          className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold ${
+                          className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold max-w-full break-words whitespace-normal leading-snug ${
                             roleBadges[r]?.badge || badgeConfig.badge
                           }`}
                         >
@@ -745,13 +747,13 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         </span>
                       ))}
                       {getUserRoles(u).length > 4 && (
-                        <span className="px-1.5 py-0.5 rounded-lg border border-slate-700 bg-slate-800 text-[10px] font-mono font-bold text-slate-300">
+                        <span className="px-1.5 py-0.5 rounded-lg border border-slate-700 bg-slate-800 text-[10px] font-mono font-bold text-slate-300 shrink-0">
                           +{getUserRoles(u).length - 4}
                         </span>
                       )}
                     </div>
                     <span
-                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded self-start md:self-end ${
                         isInactive
                           ? 'bg-rose-950/60 text-rose-400 border border-rose-900/60'
                           : 'bg-emerald-950/60 text-emerald-400 border border-emerald-900/60'
@@ -900,12 +902,12 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
 
                 {/* Direct Worker Access Link Bar */}
                 {canShareWorkerInvite && !isInactive && (
-                  <div className="bg-slate-950/75 border border-sky-500/25 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="bg-slate-950/75 border border-sky-500/25 rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] min-w-0">
                     <div className="flex items-center gap-1.5 text-sky-300 font-semibold min-w-0">
                       <Link2 className="w-3.5 h-3.5 shrink-0 text-sky-400" />
                       <span className="truncate">Staff Access Link</span>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => handleCopySpecificWorkerInvite(u)}
@@ -950,11 +952,11 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                 )}
 
                 {/* Worker Action Buttons */}
-                <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800 text-xs min-w-0">
                   <button
                     type="button"
                     onClick={() => handleToggleStatus(u)}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition border ${
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition border whitespace-nowrap ${
                       isInactive
                         ? 'bg-emerald-950 text-emerald-300 border-emerald-800 hover:bg-emerald-900'
                         : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
@@ -963,11 +965,11 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                     {isInactive ? 'Activate' : 'Deactivate'}
                   </button>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setEditingUser(u)}
-                      className="px-3 py-1 bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 rounded-xl transition flex items-center gap-1 text-[11px] font-semibold"
+                      className="px-3 py-1 bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 rounded-xl transition flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap"
                     >
                       <Edit2 className="w-3.5 h-3.5 text-sky-400" />
                       <span>Edit</span>
@@ -976,7 +978,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setDeleteTargetUser(u)}
-                      className="px-3 py-1 bg-slate-950 hover:bg-rose-950 text-slate-300 hover:text-rose-400 border border-slate-800 hover:border-rose-900 rounded-xl transition flex items-center gap-1 text-[11px] font-semibold"
+                      className="px-3 py-1 bg-slate-950 hover:bg-rose-950 text-slate-300 hover:text-rose-400 border border-slate-800 hover:border-rose-900 rounded-xl transition flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap"
                     >
                       <Trash2 className="w-3.5 h-3.5 text-rose-400" />
                       <span>Delete</span>

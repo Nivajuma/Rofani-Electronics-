@@ -178,9 +178,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 print:max-w-none print:p-0 print:space-y-4">
+    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4 pb-6 space-y-6 print:max-w-none print:p-0 print:space-y-4">
       {/* View Switcher Tabs */}
-      <div className="print:hidden flex bg-slate-900 p-1.5 rounded-2xl border border-slate-800 w-fit gap-2 shadow-md flex-wrap">
+      <div className="print:hidden flex bg-slate-900 p-1.5 rounded-2xl border border-slate-800 w-full sm:w-fit gap-2 shadow-md flex-wrap">
         <button
           onClick={() => setActiveTab('attendance')}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${

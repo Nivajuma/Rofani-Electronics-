@@ -29,6 +29,7 @@ import {
   Percent,
   Calendar,
   Layers,
+  ArrowLeft,
   ArrowRight,
   Sliders,
   CheckSquare,
@@ -748,43 +749,73 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-[115] bg-slate-950/80 backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
-      <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-5xl shadow-2xl overflow-hidden sm:my-4 flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
+    <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-contain md:overflow-hidden md:flex md:items-center md:justify-center p-0 md:p-4">
+      <div className="bg-slate-900 border-0 md:border md:border-slate-800 rounded-none md:rounded-3xl w-full max-w-5xl shadow-2xl min-h-full md:min-h-0 md:h-auto md:max-h-[92dvh] flex flex-col md:overflow-hidden">
         
-        {/* HEADER */}
-        <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-sky-950 border border-sky-800 text-sky-400 rounded-2xl shadow-inner">
+        {/* COMPACT SINGLE-ROW STICKY MOBILE TOP BAR (< 768px) */}
+        <div className="md:hidden sticky top-0 z-30 shrink-0 px-3 py-2 bg-slate-950/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between gap-2 min-h-[48px]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 hover:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition active:scale-95"
+            aria-label="Back to Staff Roster"
+          >
+            <ArrowLeft className="w-4 h-4 text-sky-400 shrink-0" />
+            <span>Back</span>
+          </button>
+
+          <span className="text-xs font-extrabold text-slate-100 truncate px-1">
+            Full Staff PIN Manager
+          </span>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-9 h-9 hover:bg-slate-800 bg-slate-900 border border-slate-800 text-slate-300 hover:text-white rounded-xl transition shrink-0 flex items-center justify-center cursor-pointer"
+            title="Close window"
+            aria-label="Close Staff & Worker Management"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* DESKTOP MODAL HEADER (>= 768px) */}
+        <div className="hidden md:flex p-5 border-b border-slate-800 items-center justify-between gap-3 bg-slate-950 shrink-0">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="p-2.5 bg-sky-950 border border-sky-800 text-sky-400 rounded-2xl shadow-inner shrink-0">
               <Users className="w-6 h-6" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="font-extrabold text-base sm:text-lg text-slate-100">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="font-extrabold text-lg text-slate-100 truncate">
                   Staff & Worker Management
                 </h2>
-                <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[11px] px-2.5 py-0.5 rounded-full font-mono font-bold">
+                <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[11px] px-2.5 py-0.5 rounded-full font-mono font-bold shrink-0 whitespace-nowrap">
                   {users.length} {users.length === 1 ? 'Worker' : 'Workers'}
                 </span>
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-400 truncate">
                 Add, edit, and delete staff accounts, configure 4-digit security PINs, roles, and terminal permissions
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
+              type="button"
               onClick={handleOpenAddModal}
-              className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg shadow-sky-600/25"
+              className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg shadow-sky-600/25 whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
             >
-              <UserPlus className="w-4 h-4" />
+              <UserPlus className="w-4 h-4 shrink-0" />
               <span>+ Add Worker</span>
             </button>
 
             <button
+              type="button"
               onClick={onClose}
-              className="p-2 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl transition"
+              className="p-2 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl transition shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
               title="Close window"
+              aria-label="Close Staff & Worker Management"
             >
               <X className="w-5 h-5" />
             </button>
@@ -823,160 +854,197 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
           </div>
         )}
 
-        {/* VIEW TABS BAR */}
-        <div className="px-4 sm:px-6 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-          <div className="flex items-center gap-1.5 bg-slate-900/90 p-1 rounded-2xl border border-slate-800">
+        {/* UNIFIED FULL-PAGE SCROLLABLE BODY (title block, + Add Worker, tabs, stats, search/filters, and worker cards scroll together on mobile) */}
+        <div className="flex-1 min-w-0 md:min-h-0 md:overflow-y-auto [-webkit-overflow-scrolling:touch] overscroll-contain flex flex-col">
+          {/* MOBILE SCROLLABLE TITLE BLOCK (< 768px — scrolls naturally out of the way) */}
+          <div className="md:hidden px-3.5 py-3.5 bg-slate-950 border-b border-slate-800 space-y-3">
+            <div className="flex items-start justify-between gap-2.5 min-w-0">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <div className="p-2 bg-sky-950 border border-sky-800 text-sky-400 rounded-xl shadow-inner shrink-0">
+                  <Users className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                    <h2 className="font-extrabold text-base text-slate-100 leading-tight break-words">
+                      Staff & Worker Management
+                    </h2>
+                    <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[10px] px-2 py-0.5 rounded-full font-mono font-bold shrink-0 whitespace-nowrap">
+                      {users.length} {users.length === 1 ? 'Worker' : 'Workers'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-snug mt-1">
+                    Add, edit, and delete staff accounts, configure 4-digit security PINs, roles, and terminal permissions
+                  </p>
+                </div>
+              </div>
+            </div>
+
             <button
               type="button"
-              id="btn-tab-workers-directory"
-              onClick={() => setCurrentView('cards')}
-              className={`px-3.5 py-1.5 rounded-xl font-bold text-xs transition flex items-center gap-1.5 ${
-                currentView === 'cards'
-                  ? 'bg-sky-600 text-white shadow-md'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
+              onClick={handleOpenAddModal}
+              className="w-full bg-sky-600 hover:bg-sky-500 text-white font-extrabold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-lg shadow-sky-600/25 min-h-[42px] cursor-pointer"
             >
-              <Users className="w-3.5 h-3.5" />
-              <span>Worker Profiles & Accounts</span>
-            </button>
-            <button
-              type="button"
-              id="btn-tab-roles-matrix"
-              onClick={() => setCurrentView('matrix')}
-              className={`px-3.5 py-1.5 rounded-xl font-bold text-xs transition flex items-center gap-1.5 ${
-                currentView === 'matrix'
-                  ? 'bg-emerald-600 text-white shadow-md'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Flexible Roles Matrix</span>
-              <span className={`text-[10px] px-1.5 py-0.2 rounded font-mono font-bold ${
-                currentView === 'matrix' ? 'bg-emerald-800 text-white' : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-              }`}>
-                21 Roles
-              </span>
+              <UserPlus className="w-4 h-4 shrink-0" />
+              <span>+ Add Worker</span>
             </button>
           </div>
 
-          <div className="text-[11px] text-slate-400 hidden sm:flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span>Granular role adjustments apply across POS & Inventory in real time</span>
-          </div>
-        </div>
+          {/* VIEW TABS BAR */}
+          <div className="px-3.5 md:px-6 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-1.5 bg-slate-900/90 p-1 rounded-2xl border border-slate-800 w-full md:w-auto min-w-0">
+              <button
+                type="button"
+                id="btn-tab-workers-directory"
+                onClick={() => setCurrentView('cards')}
+                className={`justify-center px-3 md:px-3.5 py-2 md:py-1.5 rounded-xl font-bold text-xs transition flex items-center gap-1.5 min-w-0 ${
+                  currentView === 'cards'
+                    ? 'bg-sky-600 text-white shadow-md'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Worker Profiles & Accounts</span>
+              </button>
+              <button
+                type="button"
+                id="btn-tab-roles-matrix"
+                onClick={() => setCurrentView('matrix')}
+                className={`justify-center px-3 md:px-3.5 py-2 md:py-1.5 rounded-xl font-bold text-xs transition flex items-center gap-1.5 min-w-0 ${
+                  currentView === 'matrix'
+                    ? 'bg-emerald-600 text-white shadow-md'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Flexible Roles Matrix</span>
+                <span className={`text-[10px] px-1.5 py-0.2 rounded font-mono font-bold shrink-0 ${
+                  currentView === 'matrix' ? 'bg-emerald-800 text-white' : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                }`}>
+                  21 Roles
+                </span>
+              </button>
+            </div>
 
-        {currentView === 'matrix' ? (
-          <div className="p-4 sm:p-6 overflow-hidden flex-1 flex flex-col">
-            <FlexibleRolesMatrixView
-              users={users}
-              onUpdateUser={onUpdateUser}
-              currentUser={currentUser}
-              onOpenDetailedModal={(worker) => setAdjustingPermissionsUser(worker)}
-            />
-          </div>
-        ) : (
-          <>
-            {/* STATS OVERVIEW BAR */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 p-3 sm:px-6 bg-slate-950/60 border-b border-slate-800 shrink-0 text-xs">
-          <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between">
-            <div>
-              <div className="text-[10px] text-slate-400 font-semibold uppercase">Total Workers</div>
-              <div className="text-base font-extrabold text-slate-100">{stats.total}</div>
+            <div className="text-[11px] text-slate-400 hidden md:flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span>Granular role adjustments apply across POS & Inventory in real time</span>
             </div>
-            <div className="text-[10px] text-emerald-400 font-bold bg-emerald-950/80 border border-emerald-800/80 px-2 py-0.5 rounded-lg">
-              {stats.active} Active
-            </div>
-          </div>
-
-          <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between">
-            <div>
-              <div className="text-[10px] text-slate-400 font-semibold uppercase">Cashiers (POS)</div>
-              <div className="text-base font-extrabold text-sky-400">{stats.cashiers}</div>
-            </div>
-            <span className="text-[10px] text-slate-500 font-mono">Front-desk</span>
-          </div>
-
-          <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between">
-            <div>
-              <div className="text-[10px] text-slate-400 font-semibold uppercase">Managers & Admins</div>
-              <div className="text-base font-extrabold text-amber-400">{stats.managers + stats.admins}</div>
-            </div>
-            <span className="text-[10px] text-slate-500 font-mono">Supervisors</span>
           </div>
 
-          <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between">
-            <div>
-              <div className="text-[10px] text-slate-400 font-semibold uppercase">Inventory Staff</div>
-              <div className="text-base font-extrabold text-emerald-400">{stats.inventory}</div>
-            </div>
-            <span className="text-[10px] text-slate-500 font-mono">Stock Audit</span>
-          </div>
-        </div>
-
-        {/* SEARCH & FILTERS BAR */}
-        <div className="p-3 sm:px-6 bg-slate-950/40 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
-            {/* Search */}
-            <div className="relative flex-1 min-w-[200px]">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-sky-400" />
-              <input
-                type="text"
-                placeholder="Search worker by name, role, email, phone, or PIN..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700/80 rounded-xl pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500 transition"
+          {currentView === 'matrix' ? (
+            <div className="p-3.5 md:p-6 pb-24 md:pb-8 flex-1 min-w-0">
+              <FlexibleRolesMatrixView
+                users={users}
+                onUpdateUser={onUpdateUser}
+                currentUser={currentUser}
+                onOpenDetailedModal={(worker) => setAdjustingPermissionsUser(worker)}
               />
-              {searchTerm && (
-                <button
-                  onClick={() => setSearchTerm('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
+            </div>
+          ) : (
+            <>
+              {/* STATS OVERVIEW BAR */}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-3 p-3.5 md:px-6 bg-slate-950/60 border-b border-slate-800 text-xs min-w-0">
+            <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <div className="text-[10px] text-slate-400 font-semibold uppercase truncate">Total Workers</div>
+                <div className="text-base font-extrabold text-slate-100 tabular-nums">{stats.total}</div>
+              </div>
+              <div className="text-[10px] text-emerald-400 font-bold bg-emerald-950/80 border border-emerald-800/80 px-2 py-0.5 rounded-lg shrink-0 whitespace-nowrap">
+                {stats.active} Active
+              </div>
             </div>
 
-            {/* Role Filter */}
-            <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700/80 rounded-xl px-2.5 py-1 text-xs">
-              <Filter className="w-3.5 h-3.5 text-slate-400" />
-              <select
-                value={selectedRoleFilter}
-                onChange={(e) => setSelectedRoleFilter(e.target.value)}
-                className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer font-medium"
-              >
-                <option value="all" className="bg-slate-900 text-slate-200">All Roles</option>
-                <option value="Sales Role" className="bg-slate-900 text-slate-200">Sales Role</option>
-                <option value="Stock Ins Role" className="bg-slate-900 text-slate-200">Stock Ins Role</option>
-                <option value="Stock Setup Role" className="bg-slate-900 text-slate-200">Stock Setup Role</option>
-                <option value="Expenses Role" className="bg-slate-900 text-slate-200">Expenses Role</option>
-                <option value="Cashier" className="bg-slate-900 text-slate-200">Cashier</option>
-                <option value="Inventory Staff" className="bg-slate-900 text-slate-200">Inventory Staff</option>
-                <option value="Manager" className="bg-slate-900 text-slate-200">Manager</option>
-                <option value="Admin" className="bg-slate-900 text-slate-200">Admin</option>
-              </select>
+            <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <div className="text-[10px] text-slate-400 font-semibold uppercase truncate">Cashiers (POS)</div>
+                <div className="text-base font-extrabold text-sky-400 tabular-nums">{stats.cashiers}</div>
+              </div>
+              <span className="text-[10px] text-slate-500 font-mono shrink-0">Front-desk</span>
             </div>
 
-            {/* Status Filter */}
-            <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700/80 rounded-xl px-2.5 py-1 text-xs">
-              <select
-                value={selectedStatusFilter}
-                onChange={(e) => setSelectedStatusFilter(e.target.value)}
-                className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer font-medium"
-              >
-                <option value="all" className="bg-slate-900 text-slate-200">All Statuses</option>
-                <option value="active" className="bg-slate-900 text-slate-200">Active Only</option>
-                <option value="inactive" className="bg-slate-900 text-slate-200">Inactive Only</option>
-              </select>
+            <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <div className="text-[10px] text-slate-400 font-semibold uppercase truncate">Managers & Admins</div>
+                <div className="text-base font-extrabold text-amber-400 tabular-nums">{stats.managers + stats.admins}</div>
+              </div>
+              <span className="text-[10px] text-slate-500 font-mono shrink-0">Supervisors</span>
+            </div>
+
+            <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <div className="text-[10px] text-slate-400 font-semibold uppercase truncate">Inventory Staff</div>
+                <div className="text-base font-extrabold text-emerald-400 tabular-nums">{stats.inventory}</div>
+              </div>
+              <span className="text-[10px] text-slate-500 font-mono shrink-0">Stock Audit</span>
             </div>
           </div>
 
-          <div className="text-[11px] text-slate-400">
-            Showing <strong className="text-slate-200">{filteredWorkers.length}</strong> of {users.length} workers
-          </div>
-        </div>
+          {/* SEARCH & FILTERS BAR */}
+          <div className="p-3.5 md:px-6 bg-slate-950/40 border-b border-slate-800 flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 min-w-0">
+            <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 flex-1 min-w-0 w-full">
+              {/* Search */}
+              <div className="relative flex-1 min-w-0 w-full md:w-auto">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-sky-400" />
+                <input
+                  type="text"
+                  placeholder="Search worker by name, role, email, phone, or PIN..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700/80 rounded-xl pl-8 pr-7 py-2 md:py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500 transition"
+                />
+                {searchTerm && (
+                  <button
+                    onClick={() => setSearchTerm('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
 
-        {/* WORKERS GRID LIST */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-4 flex-1">
+              <div className="grid grid-cols-2 md:flex items-center gap-2 w-full md:w-auto min-w-0">
+                {/* Role Filter */}
+                <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700/80 rounded-xl px-2.5 py-1.5 md:py-1 text-xs min-w-0 overflow-hidden">
+                  <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <select
+                    value={selectedRoleFilter}
+                    onChange={(e) => setSelectedRoleFilter(e.target.value)}
+                    className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer font-medium w-full min-w-0 truncate"
+                  >
+                    <option value="all" className="bg-slate-900 text-slate-200">All Roles</option>
+                    <option value="Sales Role" className="bg-slate-900 text-slate-200">Sales Role</option>
+                    <option value="Stock Ins Role" className="bg-slate-900 text-slate-200">Stock Ins Role</option>
+                    <option value="Stock Setup Role" className="bg-slate-900 text-slate-200">Stock Setup Role</option>
+                    <option value="Expenses Role" className="bg-slate-900 text-slate-200">Expenses Role</option>
+                    <option value="Cashier" className="bg-slate-900 text-slate-200">Cashier</option>
+                    <option value="Inventory Staff" className="bg-slate-900 text-slate-200">Inventory Staff</option>
+                    <option value="Manager" className="bg-slate-900 text-slate-200">Manager</option>
+                    <option value="Admin" className="bg-slate-900 text-slate-200">Admin</option>
+                  </select>
+                </div>
+
+                {/* Status Filter */}
+                <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700/80 rounded-xl px-2.5 py-1.5 md:py-1 text-xs min-w-0 overflow-hidden">
+                  <select
+                    value={selectedStatusFilter}
+                    onChange={(e) => setSelectedStatusFilter(e.target.value)}
+                    className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer font-medium w-full min-w-0 truncate"
+                  >
+                    <option value="all" className="bg-slate-900 text-slate-200">All Statuses</option>
+                    <option value="active" className="bg-slate-900 text-slate-200">Active Only</option>
+                    <option value="inactive" className="bg-slate-900 text-slate-200">Inactive Only</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="text-[11px] text-slate-400 shrink-0">
+              Showing <strong className="text-slate-200">{filteredWorkers.length}</strong> of {users.length} workers
+            </div>
+          </div>
+
+          {/* WORKERS GRID LIST */}
+          <div className="p-3.5 md:p-6 pb-24 md:pb-8 space-y-4 min-w-0">
           {filteredWorkers.length === 0 ? (
             <div className="text-center py-12 bg-slate-950/40 border border-dashed border-slate-800 rounded-3xl p-6 space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-slate-800 text-slate-400 flex items-center justify-center mx-auto">
@@ -1009,7 +1077,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
               {filteredWorkers.map((u) => {
                 const isPinVisible = visiblePins[u.id];
                 const isCopied = copiedPinId === u.id;
@@ -1020,14 +1088,14 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                 return (
                   <div
                     key={u.id}
-                    className={`bg-slate-950 border ${badgeConfig.border} p-4 rounded-2xl space-y-3.5 relative group hover:border-slate-700 transition shadow-md ${
+                    className={`bg-slate-950 border ${badgeConfig.border} p-3.5 md:p-4 rounded-2xl space-y-3.5 relative group hover:border-slate-700 transition shadow-md min-w-0 max-w-full overflow-hidden ${
                       isInactive ? 'opacity-70 bg-slate-950/60' : ''
                     }`}
                   >
-                    {/* Top User Info */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-3">
-                        <div className="relative">
+                    {/* Top User Info (Stacks vertically on < 768px to prevent horizontal clipping) */}
+                    <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3 min-w-0">
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <div className="relative shrink-0">
                           <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-slate-800 to-slate-700 flex items-center justify-center text-white font-extrabold text-base shadow border border-slate-700">
                             {u.name.charAt(0).toUpperCase()}
                           </div>
@@ -1038,58 +1106,60 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                             title={isInactive ? 'Account Inactive' : 'Active Account'}
                           />
                         </div>
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-extrabold text-slate-100 text-sm">{u.name}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                            <span className="font-extrabold text-slate-100 text-sm break-words">{u.name}</span>
                             {u.username && (
-                              <span className="bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-mono px-1.5 py-0.2 rounded">
+                              <span className="bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-mono px-1.5 py-0.2 rounded max-w-full truncate">
                                 @{u.username}
                               </span>
                             )}
                             {u.accountType && (
-                              <span className="bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold px-1.5 py-0.2 rounded">
+                              <span className="bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold px-1.5 py-0.2 rounded max-w-full break-words whitespace-normal">
                                 {u.accountType}
                               </span>
                             )}
                             {isCurrent && (
-                              <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[9px] font-bold px-1.5 py-0.2 rounded font-mono">
+                              <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[9px] font-bold px-1.5 py-0.2 rounded font-mono whitespace-nowrap">
                                 YOU (LOGGED IN)
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5">
-                            <span className="flex items-center gap-1">
-                              <Mail className="w-3 h-3 text-slate-500" />
-                              <span className="truncate max-w-[170px]">{u.email}</span>
-                            </span>
+                          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5 min-w-0">
+                            {u.email && (
+                              <span className="flex items-center gap-1 min-w-0 max-w-full">
+                                <Mail className="w-3 h-3 text-slate-500 shrink-0" />
+                                <span className="break-all">{u.email}</span>
+                              </span>
+                            )}
                             {u.phone && (
-                              <span className="flex items-center gap-1">
-                                <Phone className="w-3 h-3 text-slate-500" />
-                                <span>{u.phone}</span>
+                              <span className="flex items-center gap-1 min-w-0 max-w-full">
+                                <Phone className="w-3 h-3 text-slate-500 shrink-0" />
+                                <span className="break-all">{u.phone}</span>
                               </span>
                             )}
                           </div>
                           {u.department && (
-                            <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
-                              <Building className="w-3 h-3 text-slate-500" />
-                              <span>{u.department}</span>
+                            <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5 min-w-0">
+                              <Building className="w-3 h-3 text-slate-500 shrink-0" />
+                              <span className="break-words">{u.department}</span>
                             </div>
                           )}
-                          <div className="flex items-center gap-1.5 mt-1">
-                            <span className={`w-2 h-2 rounded-full ${isInactive ? 'bg-slate-500' : isCurrent ? 'bg-emerald-400 animate-pulse' : 'bg-emerald-500'}`} />
-                            <span className="text-[10px] font-bold text-emerald-300">
+                          <div className="flex items-start gap-1.5 mt-1 min-w-0">
+                            <span className={`w-2 h-2 rounded-full shrink-0 mt-1 ${isInactive ? 'bg-slate-500' : isCurrent ? 'bg-emerald-400 animate-pulse' : 'bg-emerald-500'}`} />
+                            <span className="text-[10px] font-bold text-emerald-300 leading-snug break-words">
                               {isCurrent ? '🟢 Online / Logged In (Clocked In at 08:30 AM)' : isInactive ? '⚪ Offline / Not Clocked In' : '🟢 Online / Shift Active'}
                             </span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex flex-col items-end gap-1 shrink-0">
-                        <div className="flex flex-wrap justify-end gap-1 max-w-[200px]">
+                      <div className="flex flex-col items-start md:items-end gap-1.5 w-full md:w-auto md:max-w-[230px] min-w-0">
+                        <div className="flex flex-wrap justify-start md:justify-end gap-1.5 max-w-full w-full">
                           {getUserRoles(u).slice(0, 4).map((r) => (
                             <span
                               key={r}
-                              className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold ${
+                              className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold max-w-full break-words whitespace-normal leading-snug ${
                                 roleBadges[r]?.badge || badgeConfig.badge
                               }`}
                             >
@@ -1097,13 +1167,13 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                             </span>
                           ))}
                           {getUserRoles(u).length > 4 && (
-                            <span className="px-1.5 py-0.5 rounded-lg border border-slate-700 bg-slate-800 text-[10px] font-mono font-bold text-slate-300">
+                            <span className="px-1.5 py-0.5 rounded-lg border border-slate-700 bg-slate-800 text-[10px] font-mono font-bold text-slate-300 shrink-0">
                               +{getUserRoles(u).length - 4}
                             </span>
                           )}
                         </div>
                         <span
-                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded self-start md:self-end ${
                             isInactive
                               ? 'bg-rose-950/60 text-rose-400 border border-rose-900/60'
                               : 'bg-emerald-950/60 text-emerald-400 border border-emerald-900/60'
@@ -1115,16 +1185,16 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                     </div>
 
                     {/* PIN Security Row */}
-                    <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl flex items-center justify-between">
-                      <div className="flex items-center gap-2">
+                    <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 min-w-0 max-w-full">
+                      <div className="flex items-center gap-2 min-w-0">
                         <KeyRound className="w-4 h-4 text-sky-400 shrink-0" />
-                        <span className="text-[11px] text-slate-400 font-semibold">Security PIN:</span>
+                        <span className="text-[11px] text-slate-400 font-semibold whitespace-nowrap">Security PIN:</span>
                         <span className="font-mono font-black text-sm text-sky-300 tracking-wider">
                           {isPinVisible ? u.pin : '••••'}
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 shrink-0 flex-wrap">
                         {/* Show/Hide PIN */}
                         <button
                           title={isPinVisible ? 'Hide PIN' : 'Reveal PIN'}
@@ -1164,16 +1234,16 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                     </div>
 
                     {/* Quick Role Selection Bar */}
-                    <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl space-y-2">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 text-xs text-slate-300 font-semibold">
-                          <Sliders className="w-3.5 h-3.5 text-sky-400" />
+                    <div className="bg-slate-900/80 border border-slate-800 p-2.5 rounded-xl space-y-2 min-w-0 max-w-full">
+                      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs text-slate-300 font-semibold shrink-0">
+                          <Sliders className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                           <span>Primary Role:</span>
                         </div>
                         <select
                           value={u.role}
                           onChange={(e) => handleQuickAssignRole(u, e.target.value as Role)}
-                          className="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:border-sky-500 cursor-pointer shadow-sm hover:border-slate-600 transition"
+                          className="w-full md:w-auto max-w-full min-w-0 truncate bg-slate-950 border border-slate-700 text-slate-200 text-xs font-bold rounded-lg px-2.5 py-1.5 md:py-1 focus:outline-none focus:border-sky-500 cursor-pointer shadow-sm hover:border-slate-600 transition"
                           title="Quickly change this worker's primary role and automatically apply its default permissions"
                         >
                           <option value="Sales Role">Sales Role (POS, Orders & Commission)</option>
@@ -1213,20 +1283,20 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                       const perms = getWorkerPermissions(u);
                       const activeCount = Object.values(perms).filter(Boolean).length;
                       return (
-                        <div className="bg-slate-900/60 border border-slate-800/80 px-2.5 py-1.5 rounded-xl flex items-center justify-between text-[11px]">
-                          <div className="flex items-center gap-1.5">
+                        <div className="bg-slate-900/60 border border-slate-800/80 px-2.5 py-2 md:py-1.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[11px] min-w-0 max-w-full">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             <span className="text-slate-400">Total Active Roles:</span>
-                            <span className="font-mono font-bold text-emerald-300">
+                            <span className="font-mono font-bold text-emerald-300 tabular-nums">
                               {activeCount} / {PERMISSION_DEFINITIONS.length} Capabilities
                             </span>
                           </div>
                           <button
                             type="button"
                             onClick={() => setAdjustingPermissionsUser(u)}
-                            className="text-[10px] font-bold text-sky-400 hover:text-sky-300 bg-sky-950/80 hover:bg-sky-900 border border-sky-800/80 px-2 py-0.5 rounded-lg transition flex items-center gap-1"
+                            className="text-[10px] font-bold text-sky-400 hover:text-sky-300 bg-sky-950/80 hover:bg-sky-900 border border-sky-800/80 px-2.5 py-1 md:py-0.5 rounded-lg transition flex items-center gap-1 whitespace-nowrap shrink-0"
                           >
-                            <Sliders className="w-3 h-3" />
+                            <Sliders className="w-3 h-3 shrink-0" />
                             <span>Detailed Config</span>
                           </button>
                         </div>
@@ -1234,25 +1304,25 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                     })()}
 
                     {/* Bottom Metadata & Management Actions */}
-                    <div className="flex items-center justify-between pt-1 border-t border-slate-800/80 text-xs">
-                      <div className="flex items-center gap-2 text-slate-400 text-[11px]">
-                        <span className="flex items-center gap-1 font-mono text-amber-300 font-bold">
-                          <Percent className="w-3 h-3 text-amber-400" />
+                    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 pt-2 border-t border-slate-800/80 text-xs min-w-0">
+                      <div className="flex items-center gap-2 text-slate-400 text-[11px] min-w-0">
+                        <span className="flex items-center gap-1 font-mono text-amber-300 font-bold whitespace-nowrap">
+                          <Percent className="w-3 h-3 text-amber-400 shrink-0" />
                           <span>{u.commissionRate ?? 5}% Commission</span>
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 max-w-full">
                         {/* Adjust Flexible Roles Button */}
                         <button
                           type="button"
                           id={`btn-adjust-permissions-${u.id}`}
                           onClick={() => setAdjustingPermissionsUser(u)}
                           title="Adjust Flexible Roles & Permissions"
-                          className="p-1.5 hover:bg-emerald-950 text-emerald-400 hover:text-emerald-300 border border-emerald-900/80 rounded-lg transition flex items-center gap-1 text-[11px] font-semibold"
+                          className="px-2 py-1.5 hover:bg-emerald-950 text-emerald-400 hover:text-emerald-300 border border-emerald-900/80 rounded-lg transition flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap"
                         >
-                          <Sliders className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Roles</span>
+                          <Sliders className="w-3.5 h-3.5 shrink-0" />
+                          <span>Roles</span>
                         </button>
 
                         {/* Biometric Fingerprint Enrollment */}
@@ -1264,15 +1334,15 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                               ? 'Fingerprint Enrolled (Click to toggle)'
                               : 'Enroll Device Fingerprint'
                           }
-                          className={`p-1.5 rounded-lg border transition flex items-center gap-1 text-[11px] font-semibold cursor-pointer ${
+                          className={`px-2 py-1.5 rounded-lg border transition flex items-center gap-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
                             isUserBiometricEnrolled(u.id) || u.biometricEnrolled
                               ? 'bg-emerald-950/70 border-emerald-500/50 text-emerald-300 hover:bg-emerald-900/80 shadow-sm'
                               : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-emerald-400 hover:border-slate-700'
                           }`}
                         >
-                          <Fingerprint className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">
-                            {isUserBiometricEnrolled(u.id) || u.biometricEnrolled ? 'Fingerprint On' : 'Enroll Biometric'}
+                          <Fingerprint className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {isUserBiometricEnrolled(u.id) || u.biometricEnrolled ? 'Fingerprint On' : 'Biometric'}
                           </span>
                         </button>
 
@@ -1281,7 +1351,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                           type="button"
                           onClick={() => handleToggleStatus(u)}
                           title={isInactive ? 'Activate Worker Account' : 'Deactivate Worker Account'}
-                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition border ${
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition border whitespace-nowrap ${
                             isInactive
                               ? 'bg-emerald-950 text-emerald-300 border-emerald-800 hover:bg-emerald-900'
                               : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
@@ -1295,10 +1365,10 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                           type="button"
                           onClick={() => setEditingUser(u)}
                           title="Edit Worker Profile & Credentials"
-                          className="p-1.5 hover:bg-slate-800 text-slate-300 hover:text-sky-300 border border-slate-800 rounded-lg transition flex items-center gap-1 text-[11px] font-semibold"
+                          className="px-2 py-1.5 hover:bg-slate-800 text-slate-300 hover:text-sky-300 border border-slate-800 rounded-lg transition flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap"
                         >
-                          <Edit2 className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Edit</span>
+                          <Edit2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Edit</span>
                         </button>
 
                         {/* Delete Worker - Safe Dialog Trigger */}
@@ -1306,10 +1376,10 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                           type="button"
                           onClick={() => setDeleteTargetUser(u)}
                           title="Delete Worker Account"
-                          className="p-1.5 hover:bg-rose-950 text-slate-400 hover:text-rose-400 border border-slate-800 hover:border-rose-800 rounded-lg transition flex items-center gap-1 text-[11px] font-semibold"
+                          className="px-2 py-1.5 hover:bg-rose-950 text-slate-400 hover:text-rose-400 border border-slate-800 hover:border-rose-800 rounded-lg transition flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Delete</span>
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Delete</span>
                         </button>
                       </div>
                     </div>
@@ -1318,9 +1388,10 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
               })}
             </div>
           )}
+          </div>
+        </>
+      )}
         </div>
-      </>
-    )}
 
         {/* MODAL 1: ADD NEW WORKER */}
         {showAddModal && (

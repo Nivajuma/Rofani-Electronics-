@@ -124,13 +124,15 @@ export const DEFAULT_SETTINGS_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
 export const DEFAULT_BRANCHES_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
 export const DEFAULT_RANGE_REPORT_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
 export const DELTA_CURSOR_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-export const LIVE_TRANSACTIONS_QUERY_LIMIT = 150;
-export const DEFAULT_TRANSACTIONS_FETCH_LIMIT = 250;
-export const DEFAULT_EXPENSES_FETCH_LIMIT = 150;
-export const DEFAULT_CUSTOMERS_SUPPLIERS_FETCH_LIMIT = 250;
+export const LIVE_TRANSACTIONS_QUERY_LIMIT = 50;
+export const DEFAULT_TRANSACTIONS_FETCH_LIMIT = 50;
+export const DEFAULT_EXPENSES_FETCH_LIMIT = 50;
+export const DEFAULT_CUSTOMERS_SUPPLIERS_FETCH_LIMIT = 50;
+export const DEFAULT_DELTA_FALLBACK_LIMIT = 50;
 
 export interface CloudFetchOptions {
   forceRefresh?: boolean;
+  fullRebuild?: boolean;
   maxAgeMs?: number;
   limitCount?: number;
   fullHistory?: boolean;
@@ -144,7 +146,7 @@ const IDB_LAST_CATALOG_SYNC_PREFIX = 'rofani_idb_last_catalog_sync_v1_';
 const DELTA_CURSOR_STORAGE_PREFIX = 'rofani_cloud_delta_cursors_';
 const SESSION_FETCH_STORAGE_PREFIX = 'rofani_session_fetched_v1_';
 const LOCAL_CACHE_PRESENT_PREFIX = 'rofani_local_cache_ready_v1_';
-export const LIVE_TODAY_SALES_LIMIT = 200;
+export const LIVE_TODAY_SALES_LIMIT = 100;
 
 function getModePrefixedCloudKey(prefix: string, storeId: string): string {
   const mode = isClientDemoScope(storeId) ? 'demo' : 'live';
@@ -1369,7 +1371,8 @@ async function fetchCollectionViaRest<T extends { id: string }>(
 
   const loaded: T[] = [];
   let pageToken: string | undefined = undefined;
-  const maxDocs = options?.limitCount && options.limitCount > 0 ? options.limitCount : 0;
+  const maxDocs =
+    options?.limitCount && options.limitCount > 0 ? options.limitCount : 250;
 
   do {
     const url = new URL(
@@ -1464,13 +1467,19 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
       ? collection(db, segments[0], segments[1], segments[2])
       : collection(db, collectionPath);
 
-  let targetQuery: Query<DocumentData> = colRef;
-  if (queryOptions?.orderByField && queryOptions?.limitCount && queryOptions.limitCount > 0) {
-    targetQuery = query(colRef, orderBy(queryOptions.orderByField, 'desc'), limit(queryOptions.limitCount));
-  } else if (queryOptions?.orderByField) {
-    targetQuery = query(colRef, orderBy(queryOptions.orderByField, 'desc'));
-  } else if (queryOptions?.limitCount && queryOptions.limitCount > 0) {
-    targetQuery = query(colRef, limit(queryOptions.limitCount));
+  const isProductsCollection = collectionPath.endsWith('/products') || collectionPath === 'products';
+  const safeLimit =
+    queryOptions?.limitCount && queryOptions.limitCount > 0
+      ? queryOptions.limitCount
+      : isProductsCollection
+      ? 1000
+      : DEFAULT_DELTA_FALLBACK_LIMIT;
+
+  let targetQuery: Query<DocumentData>;
+  if (queryOptions?.orderByField) {
+    targetQuery = query(colRef, orderBy(queryOptions.orderByField, 'desc'), limit(safeLimit));
+  } else {
+    targetQuery = query(colRef, limit(safeLimit));
   }
 
   // Hit persistent IndexedDB cache first (0 server reads) whenever not explicitly force-refreshing
@@ -1503,7 +1512,7 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
   }
 
   try {
-    const sdkTimeout = queryOptions?.timeoutMs && queryOptions.timeoutMs > 0 ? queryOptions.timeoutMs : 10000;
+    const sdkTimeout = queryOptions?.timeoutMs && queryOptions.timeoutMs > 0 ? queryOptions.timeoutMs : 15000;
     const snap = await withFirestoreTimeout(getDocs(targetQuery), operationLabel, sdkTimeout);
     const loaded: T[] = [];
     snap.forEach((d) => {
@@ -1512,16 +1521,19 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
     markFirestoreConnectionVerified();
     return loaded;
   } catch (error) {
+    // Avoid falling back to REST for product catalogs (REST bypasses Firestore's IndexedDB cache and causes read spikes)
     if (
+      !isProductsCollection &&
       !isQuotaExceededError(error) &&
       isTransportStallError(error) &&
       getIsOnline() &&
-      (typeof navigator === 'undefined' || navigator.onLine)
+      (typeof navigator === 'undefined' || navigator.onLine) &&
+      (typeof document === 'undefined' || document.visibilityState !== 'hidden')
     ) {
       try {
-        console.warn(`[${collectionPath}] SDK getDocs stalled, using HTTPS REST read fallback...`);
+        console.warn(`[${collectionPath}] SDK getDocs stalled, using bounded HTTPS REST read fallback...`);
         const restLoaded = await fetchCollectionViaRest<T>(collectionPath, operationLabel, {
-          limitCount: queryOptions?.limitCount,
+          limitCount: safeLimit,
           orderByField: queryOptions?.orderByField,
           allowUnauthenticated: queryOptions?.allowUnauthenticated,
           timeoutMs: queryOptions?.timeoutMs,
@@ -1556,7 +1568,7 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   let cachedLocal: T[] = memCached && memCached.length > 0 ? memCached : [];
 
   // Hydrate products from IndexedDB first (keeps synced imageUrl/fields intact across PWA restarts & tab switches)
-  if (cachedLocal.length === 0 && subCollectionName === 'products' && !options?.forceRefresh) {
+  if (cachedLocal.length === 0 && subCollectionName === 'products' && !options?.fullRebuild) {
     for (const scope of resolveLocalStorageScopesForCloud(sid)) {
       try {
         const idbData = (await getFromIDB(resolveTenantStorageKey(localStorageKey, scope))) as T[] | null;
@@ -1579,6 +1591,7 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   }
   if (
     !options?.forceRefresh &&
+    !options?.fullRebuild &&
     ((isFreshInStorage && (subCollectionName !== 'products' || cachedLocal.length > 0 || hasLocalCacheMarker(sid, 'products'))) ||
       (hasFetchedThisSession(sid, subCollectionName) &&
         (cachedLocal.length > 0 || hasLocalCacheMarker(sid, subCollectionName))))
@@ -1590,8 +1603,8 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   }
 
   // Incremental catalog delta sync: when items catalog already exists locally with lastCatalogSync,
-  // NEVER re-download all 762+ products unless user explicitly triggers Sync Now (forceRefresh).
-  if (subCollectionName === 'products' && !options?.forceRefresh && cachedLocal.length > 0) {
+  // NEVER re-download all 762+ products unless options.fullRebuild is explicitly requested.
+  if (subCollectionName === 'products' && !options?.fullRebuild && cachedLocal.length > 0) {
     const lastCatalogSyncIso =
       getLastCatalogSync(sid) ||
       getDeltaCursor(sid, 'products') ||
@@ -1616,7 +1629,9 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
     }
   }
 
-  const effectiveLimit = options?.fullHistory ? undefined : options?.limitCount;
+  const effectiveLimit = options?.fullRebuild
+    ? undefined
+    : options?.limitCount ?? (subCollectionName === 'products' ? 1000 : DEFAULT_DELTA_FALLBACK_LIMIT);
   const loaded = await fetchCollectionWithFallback<T>(
     getScopedCollectionPath(subCollectionName, sid),
     operationLabel,
@@ -2431,17 +2446,24 @@ export async function fetchTransactionsFromCloud(
   );
 
   let salesSubcolLoaded: Transaction[] = [];
-  if (options?.forceRefresh || loaded.length === 0) {
+  if (
+    (options?.forceRefresh || (loaded.length === 0 && !hasLocalCacheMarker(sid, 'transactions'))) &&
+    !hasFetchedThisSession(sid, 'sales_subcol_fallback')
+  ) {
     salesSubcolLoaded = await fetchCollectionWithFallback<Transaction>(
       getScopedCollectionPath('sales', sid),
       'fetching sales stream from Cloud Firestore',
       {
-        limitCount: effectiveLimit,
+        limitCount: effectiveLimit ?? DEFAULT_TRANSACTIONS_FETCH_LIMIT,
         orderByField: 'date',
         bypassQuotaLock: options?.bypassQuotaLock,
+        forceRefresh: options?.forceRefresh,
       }
     )
-      .then((docs) => docs.map((d) => hydrateSnapshotTransactionDoc(d.id, d as any, sid)))
+      .then((docs) => {
+        markFetchedThisSession(sid, 'sales_subcol_fallback');
+        return docs.map((d) => hydrateSnapshotTransactionDoc(d.id, d as any, sid));
+      })
       .catch(() => [] as Transaction[]);
   }
 
@@ -4006,12 +4028,12 @@ export async function fetchStoreSettingsBundleFromCloud(
     fetchCollectionWithFallback<any>(
       getScopedCollectionPath('settings', sid),
       'fetching store settings bundle',
-      { bypassQuotaLock: options?.bypassQuotaLock }
+      { bypassQuotaLock: options?.bypassQuotaLock, limitCount: 25 }
     ).catch(() => []),
     fetchCollectionWithFallback<any>(
       getScopedCollectionPath('store_settings', sid),
       'fetching store security & M-Pesa bundle',
-      { bypassQuotaLock: options?.bypassQuotaLock }
+      { bypassQuotaLock: options?.bypassQuotaLock, limitCount: 25 }
     ).catch(() => []),
   ]);
 
@@ -4539,7 +4561,7 @@ export async function fetchWorkersFromCloud(storeId: string): Promise<User[]> {
     const items = snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as User));
     return normalizeUsersList(items);
   } catch {
-    return fetchUsersFromCloud(sid, { forceRefresh: true, limitCount: 100 }).catch(() => []);
+    return fetchUsersFromCloud(sid, { forceRefresh: false, limitCount: 100 }).catch(() => []);
   }
 }
 
@@ -4876,8 +4898,20 @@ export async function hydrateStoreCatalogForPinSession(
   if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) {
     return { storeProfile: null, products: [], offers: [], bundle: null };
   }
+  await hydrateSyncMetaFromIDB(sid);
   const cachedProfile = readLocalCachedStoreProfile(sid);
-  const cachedProducts = normalizeProductsList(readCachedLocalArray<Product>('retail_pos_products', sid));
+  let cachedProducts = normalizeProductsList(readCachedLocalArray<Product>('retail_pos_products', sid));
+  if (cachedProducts.length === 0) {
+    for (const scope of resolveLocalStorageScopesForCloud(sid)) {
+      try {
+        const idbProds = (await getFromIDB(resolveTenantStorageKey('retail_pos_products', scope))) as Product[] | null;
+        if (Array.isArray(idbProds) && idbProds.length > 0) {
+          cachedProducts = normalizeProductsList(idbProds);
+          break;
+        }
+      } catch {}
+    }
+  }
   const cachedOffers = readCachedLocalArray<OfferDeal>('retail_pos_offers', sid);
   const cachedBundle = readCachedSettingsBundle(sid);
   const hasCachedProducts = cachedProducts.length > 0 || hasLocalCacheMarker(sid, 'products');
@@ -4894,7 +4928,7 @@ export async function hydrateStoreCatalogForPinSession(
   }
 
   const prodCursor = hasCachedProducts
-    ? getDeltaCursor(sid, 'products') || computeMaxUpdatedAtIso(cachedProducts)
+    ? getLastCatalogSync(sid) || getDeltaCursor(sid, 'products') || computeMaxUpdatedAtIso(cachedProducts)
     : null;
 
   const [storeProfile, rawProducts, rawSettingsDocs, rawOffers] = await Promise.all([
@@ -4906,7 +4940,7 @@ export async function hydrateStoreCatalogForPinSession(
       : fetchCollectionWithFallback<Product>(
           `stores/${sid}/products`,
           'caching store product catalog for staff terminal',
-          { limitCount: 2000, allowUnauthenticated: true, timeoutMs }
+          { limitCount: 1000, allowUnauthenticated: true, timeoutMs }
         ).catch(() => [] as Product[]),
     hasCachedSettings
       ? Promise.resolve([] as any[])
@@ -4920,7 +4954,7 @@ export async function hydrateStoreCatalogForPinSession(
       : fetchCollectionWithFallback<OfferDeal>(
           `stores/${sid}/offers`,
           'caching store offers for staff terminal',
-          { limitCount: 200, allowUnauthenticated: true, timeoutMs }
+          { limitCount: 50, allowUnauthenticated: true, timeoutMs }
         ).catch(() => [] as OfferDeal[]),
   ]);
 
@@ -6249,7 +6283,7 @@ export async function reconcileIncomingReferralRewards(storeId: string): Promise
   const rewardsColRef = collection(db, 'stores', storeId, 'referral_rewards');
   try {
     const snap = await withFirestoreTimeout(
-      getDocs(rewardsColRef),
+      getDocs(query(rewardsColRef, limit(25))),
       'checking referral rewards',
       4000
     );
@@ -6654,7 +6688,7 @@ export async function activateStoreSubscription(
     if (updated.ownerUid && (updated.isBranchStore || updated.isPrimaryBranch === false)) {
       try {
         const siblingsSnap = await withFirestoreTimeout(
-          getDocs(query(collection(db, 'stores'), where('ownerUid', '==', updated.ownerUid))),
+          getDocs(query(collection(db, 'stores'), where('ownerUid', '==', updated.ownerUid), limit(25))),
           'updating multi-branch allowance after branch activation',
           4000
         );
@@ -6708,7 +6742,7 @@ export async function fetchAllStoresForSuperAdmin(
   const list = await fetchCollectionWithFallback<StoreSubscriptionProfile>(
     'stores',
     'fetching all registered subscriber stores',
-    { bypassQuotaLock: options?.forceRefresh }
+    { bypassQuotaLock: options?.forceRefresh, limitCount: 200 }
   );
   list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
   setMemoryCachedCollection('__super_admin__', 'stores', list);
@@ -6953,15 +6987,15 @@ export async function migrateLegacyRootCollectionsToOwnerStoreIfNeeded(
       legacyAuditLogs,
       legacyStoreSettings,
     ] = await Promise.all([
-      fetchCollectionWithFallback<Product>('products', 'reading root products').catch(() => []),
-      fetchCollectionWithFallback<Transaction>('transactions', 'reading root sales').catch(() => []),
-      fetchCollectionWithFallback<Customer>('customers', 'reading root customers').catch(() => []),
-      fetchCollectionWithFallback<Supplier>('suppliers', 'reading root suppliers').catch(() => []),
-      fetchCollectionWithFallback<Expense>('expenses', 'reading root expenses').catch(() => []),
-      fetchCollectionWithFallback<User>('users', 'reading root staff').catch(() => []),
-      fetchCollectionWithFallback<RestockRecord>('restock_records', 'reading root restocks').catch(() => []),
-      fetchCollectionWithFallback<SensitiveActionLog>('sensitive_action_logs', 'reading root audit logs').catch(() => []),
-      fetchCollectionWithFallback<any>('store_settings', 'reading root store settings').catch(() => []),
+      fetchCollectionWithFallback<Product>('products', 'reading root products', { limitCount: 100 }).catch(() => []),
+      fetchCollectionWithFallback<Transaction>('transactions', 'reading root sales', { limitCount: 100 }).catch(() => []),
+      fetchCollectionWithFallback<Customer>('customers', 'reading root customers', { limitCount: 100 }).catch(() => []),
+      fetchCollectionWithFallback<Supplier>('suppliers', 'reading root suppliers', { limitCount: 100 }).catch(() => []),
+      fetchCollectionWithFallback<Expense>('expenses', 'reading root expenses', { limitCount: 100 }).catch(() => []),
+      fetchCollectionWithFallback<User>('users', 'reading root staff', { limitCount: 50 }).catch(() => []),
+      fetchCollectionWithFallback<RestockRecord>('restock_records', 'reading root restocks', { limitCount: 100 }).catch(() => []),
+      fetchCollectionWithFallback<SensitiveActionLog>('sensitive_action_logs', 'reading root audit logs', { limitCount: 100 }).catch(() => []),
+      fetchCollectionWithFallback<any>('store_settings', 'reading root store settings', { limitCount: 25 }).catch(() => []),
     ]);
 
     // 2. Secondary fallback: if root collections were empty, check legacy `stores/rofani-pos`
@@ -6985,32 +7019,38 @@ export async function migrateLegacyRootCollectionsToOwnerStoreIfNeeded(
         legacyAuditLogs,
         legacyStoreSettings,
       ] = await Promise.all([
-        fetchProductsFromCloud(OWNER_PRIMARY_STORE_ID).catch(() => []),
-        fetchTransactionsFromCloud(OWNER_PRIMARY_STORE_ID).catch(() => []),
+        fetchProductsFromCloud(OWNER_PRIMARY_STORE_ID, { limitCount: 100 }).catch(() => []),
+        fetchTransactionsFromCloud(OWNER_PRIMARY_STORE_ID, { limitCount: 100 }).catch(() => []),
         fetchCollectionWithFallback<Customer>(
           getScopedCollectionPath('customers', OWNER_PRIMARY_STORE_ID),
-          'reading legacy rofani-pos customers'
+          'reading legacy rofani-pos customers',
+          { limitCount: 100 }
         ).catch(() => []),
         fetchCollectionWithFallback<Supplier>(
           getScopedCollectionPath('suppliers', OWNER_PRIMARY_STORE_ID),
-          'reading legacy rofani-pos suppliers'
+          'reading legacy rofani-pos suppliers',
+          { limitCount: 100 }
         ).catch(() => []),
         fetchCollectionWithFallback<Expense>(
           getScopedCollectionPath('expenses', OWNER_PRIMARY_STORE_ID),
-          'reading legacy rofani-pos expenses'
+          'reading legacy rofani-pos expenses',
+          { limitCount: 100 }
         ).catch(() => []),
-        fetchUsersFromCloud(OWNER_PRIMARY_STORE_ID).catch(() => []),
+        fetchUsersFromCloud(OWNER_PRIMARY_STORE_ID, { limitCount: 50 }).catch(() => []),
         fetchCollectionWithFallback<RestockRecord>(
           getScopedCollectionPath('restock_records', OWNER_PRIMARY_STORE_ID),
-          'reading legacy rofani-pos restocks'
+          'reading legacy rofani-pos restocks',
+          { limitCount: 100 }
         ).catch(() => []),
         fetchCollectionWithFallback<SensitiveActionLog>(
           getScopedCollectionPath('sensitive_action_logs', OWNER_PRIMARY_STORE_ID),
-          'reading legacy rofani-pos audit logs'
+          'reading legacy rofani-pos audit logs',
+          { limitCount: 100 }
         ).catch(() => []),
         fetchCollectionWithFallback<any>(
           getScopedCollectionPath('store_settings', OWNER_PRIMARY_STORE_ID),
-          'reading legacy rofani-pos settings'
+          'reading legacy rofani-pos settings',
+          { limitCount: 25 }
         ).catch(() => []),
       ]);
     }
@@ -7389,7 +7429,7 @@ export async function fetchBusinessGroupBranches(
   if (canFetchFromCloud && ownerUid) {
     try {
       const snap = await withFirestoreTimeout(
-        getDocs(query(collection(db, 'stores'), where('ownerUid', '==', ownerUid))),
+        getDocs(query(collection(db, 'stores'), where('ownerUid', '==', ownerUid), limit(25))),
         'fetching business group branches',
         5000
       );
@@ -8672,17 +8712,21 @@ async function fetchCollectionDeltaSince<T extends { id: string }>(
   const colRef = getScopedCollectionRef(subCollectionName, storeId);
   const path = getScopedCollectionPath(subCollectionName, storeId);
   try {
+    const safeFallback =
+      fallbackLimit && fallbackLimit > 0
+        ? fallbackLimit
+        : subCollectionName === 'products'
+        ? 1000
+        : DEFAULT_DELTA_FALLBACK_LIMIT;
     let q: Query<DocumentData>;
     if (cursor) {
       q = query(colRef, where('updatedAt', '>', cursor), limit(250));
-    } else if (orderByField && fallbackLimit) {
-      q = query(colRef, orderBy(orderByField, 'desc'), limit(fallbackLimit));
-    } else if (fallbackLimit) {
-      q = query(colRef, limit(fallbackLimit));
+    } else if (orderByField) {
+      q = query(colRef, orderBy(orderByField, 'desc'), limit(safeFallback));
     } else {
-      q = colRef;
+      q = query(colRef, limit(safeFallback));
     }
-    const snap = await withFirestoreTimeout(getDocs(q), `syncing ${subCollectionName} updates`, 8000);
+    const snap = await withFirestoreTimeout(getDocs(q), `syncing ${subCollectionName} updates`, 10000);
     const rawItems: any[] = [];
     snap.forEach((d) => rawItems.push({ id: d.id, ...d.data() }));
 
@@ -8765,10 +8809,14 @@ export async function syncStoreIncrementalDeltaFromCloud(
     };
   }
 
+  await hydrateSyncMetaFromIDB(sid);
+
+  const localProductsArr = readCachedLocalArray<Product>('retail_pos_products', sid);
   const hasLocalProducts =
-    readCachedLocalArray<Product>('retail_pos_products', sid).length > 0 ||
+    localProductsArr.length > 0 ||
     (options?.localCounts?.products ?? 0) > 0 ||
-    hasLocalCacheMarker(sid, 'products');
+    hasLocalCacheMarker(sid, 'products') ||
+    Boolean(getLastCatalogSync(sid));
   const hasLocalTransactions =
     readCachedLocalArray<Transaction>('retail_pos_transactions', sid).length > 0 ||
     (options?.localCounts?.transactions ?? 0) > 0 ||
@@ -8782,9 +8830,11 @@ export async function syncStoreIncrementalDeltaFromCloud(
     (options?.localCounts?.users ?? 0) > 0 ||
     hasLocalCacheMarker(sid, 'users');
 
-  const prodCursor = hasLocalProducts
-    ? getLastCatalogSync(sid) || getDeltaCursor(sid, 'products') || options?.fallbackCursors?.products || null
-    : null;
+  const prodCursor =
+    getLastCatalogSync(sid) ||
+    (hasLocalProducts ? getDeltaCursor(sid, 'products') || options?.fallbackCursors?.products : null) ||
+    (localProductsArr.length > 0 ? computeMaxUpdatedAtIso(localProductsArr) : null) ||
+    null;
   const txCursor = hasLocalTransactions
     ? getDeltaCursor(sid, 'transactions') || options?.fallbackCursors?.transactions || null
     : null;
@@ -8798,14 +8848,14 @@ export async function syncStoreIncrementalDeltaFromCloud(
   const [products, transactions, expenses, users, settingsBundle] = await Promise.all([
     options?.skipProducts
       ? Promise.resolve([] as Product[])
-      : fetchCollectionDeltaSince<Product>('products', sid, prodCursor),
+      : fetchCollectionDeltaSince<Product>('products', sid, prodCursor, 1000),
     options?.skipFinancials
       ? Promise.resolve([] as Transaction[])
       : fetchCollectionDeltaSince<Transaction>('transactions', sid, txCursor, LIVE_TRANSACTIONS_QUERY_LIMIT, 'date'),
     options?.skipFinancials
       ? Promise.resolve([] as Expense[])
       : fetchCollectionDeltaSince<Expense>('expenses', sid, expCursor, DEFAULT_EXPENSES_FETCH_LIMIT, 'date'),
-    fetchCollectionDeltaSince<User>('users', sid, usrCursor),
+    fetchCollectionDeltaSince<User>('users', sid, usrCursor, DEFAULT_DELTA_FALLBACK_LIMIT),
     hasFetchedThisSession(sid, 'settings_bundle') ||
     isCollectionCacheFresh(sid, 'settings_bundle', DEFAULT_SETTINGS_CACHE_TTL_MS)
       ? Promise.resolve(null)

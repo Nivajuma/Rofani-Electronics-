@@ -252,7 +252,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
     e.preventDefault();
     if (!onAddRestock) return;
     const qty = parseInt(quantityAdded, 10);
-    const cost = parseFloat(unitCost);
+    const cost = isShopOwner ? parseFloat(unitCost) : Number(product.costPrice ?? product.buyingPrice ?? 0) || 0;
     if (isNaN(qty) || qty <= 0 || isNaN(cost) || cost < 0) return;
 
     onAddRestock(
@@ -858,14 +858,16 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                         <div className="text-sm font-bold text-white">
                           {formatMoney(sale.totalRevenue)}
                         </div>
-                        <div
-                          className={`text-[11px] font-semibold ${
-                            sale.profit >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {sale.profit >= 0 ? '+' : ''}
-                          {formatMoney(sale.profit)} profit
-                        </div>
+                        {isShopOwner && (
+                          <div
+                            className={`text-[11px] font-semibold ${
+                              sale.profit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {sale.profit >= 0 ? '+' : ''}
+                            {formatMoney(sale.profit)} profit
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -885,12 +887,14 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                       +{analysis.totalInQty} {product.unit || 'pcs'}
                     </strong>
                   </div>
-                  <div>
-                    <span className="text-slate-400 block">Total Purchase Cost</span>
-                    <strong className="text-base font-bold text-white font-mono tabular-nums">
-                      {formatMoney(analysis.totalInCost)}
-                    </strong>
-                  </div>
+                  {isShopOwner && (
+                    <div>
+                      <span className="text-slate-400 block">Total Purchase Cost</span>
+                      <strong className="text-base font-bold text-white font-mono tabular-nums">
+                        {formatMoney(analysis.totalInCost)}
+                      </strong>
+                    </div>
+                  )}
                 </div>
 
                 {onAddRestock && (
@@ -923,7 +927,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className={`grid grid-cols-1 ${isShopOwner ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
                     <div>
                       <label className="block text-slate-400 mb-1">Quantity Added *</label>
                       <input
@@ -937,20 +941,22 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                         className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-sm focus:outline-none focus:border-emerald-500"
                       />
                     </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Unit Cost ({symbol}) *</label>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        required
-                        placeholder="0"
-                        value={unitCost}
-                        onFocus={scrollInputOnFocus}
-                        onChange={(e) => setUnitCost(e.target.value)}
-                        className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-sm focus:outline-none focus:border-emerald-500"
-                      />
-                    </div>
+                    {isShopOwner && (
+                      <div>
+                        <label className="block text-slate-400 mb-1">Unit Cost ({symbol}) *</label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          required
+                          placeholder="0"
+                          value={unitCost}
+                          onFocus={scrollInputOnFocus}
+                          onChange={(e) => setUnitCost(e.target.value)}
+                          className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-sm focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    )}
                     <div>
                       <label className="block text-slate-400 mb-1">Supplier</label>
                       <select
@@ -1039,7 +1045,8 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono tabular-nums">
                           {formatShortDate(entry.date)} {formatShortTime(entry.date)} · +{entry.qtyAdded}{' '}
-                          {product.unit || 'pcs'} × {formatMoney(entry.unitCost)}
+                          {product.unit || 'pcs'}
+                          {isShopOwner ? ` × ${formatMoney(entry.unitCost)}` : ''}
                         </div>
                         {entry.notes && (
                           <p className="text-[11px] text-slate-500 truncate">{entry.notes}</p>
@@ -1050,9 +1057,11 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                         <div className="text-sm font-bold text-emerald-400">
                           +{entry.qtyAdded} {product.unit || 'pcs'}
                         </div>
-                        <div className="text-xs text-slate-300">
-                          {formatMoney(entry.totalCost)}
-                        </div>
+                        {isShopOwner && (
+                          <div className="text-xs text-slate-300">
+                            {formatMoney(entry.totalCost)}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1064,19 +1073,21 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
           {/* TAB 4: BAD (DAMAGED & RETURNS) */}
           {activeTab === 'bad' && (
             <div className="space-y-4">
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 grid grid-cols-2 gap-3 text-xs">
+              <div className={`bg-slate-900 border border-slate-800 rounded-2xl p-4 grid ${isShopOwner ? 'grid-cols-2' : 'grid-cols-1'} gap-3 text-xs`}>
                 <div>
                   <span className="text-slate-400 block">Damaged / Returned Qty ({yearLabel})</span>
                   <strong className="text-base font-bold text-rose-400 font-mono tabular-nums">
                     {analysis.totalBadQty} {product.unit || 'pcs'}
                   </strong>
                 </div>
-                <div>
-                  <span className="text-slate-400 block">Total Cost / Value Impact</span>
-                  <strong className="text-base font-bold text-white font-mono tabular-nums">
-                    {formatMoney(analysis.totalBadLoss)}
-                  </strong>
-                </div>
+                {isShopOwner && (
+                  <div>
+                    <span className="text-slate-400 block">Total Cost / Value Impact</span>
+                    <strong className="text-base font-bold text-white font-mono tabular-nums">
+                      {formatMoney(analysis.totalBadLoss)}
+                    </strong>
+                  </div>
+                )}
               </div>
 
               {analysis.yearBads.length === 0 ? (
@@ -1107,7 +1118,8 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono tabular-nums">
                           {formatShortDate(entry.date)} {formatShortTime(entry.date)} · {entry.qty}{' '}
-                          {product.unit || 'pcs'} × {formatMoney(entry.unitCost)}
+                          {product.unit || 'pcs'}
+                          {isShopOwner ? ` × ${formatMoney(entry.unitCost)}` : ''}
                         </div>
                         {entry.notes && (
                           <p className="text-[11px] text-slate-500 truncate">{entry.notes}</p>
@@ -1118,9 +1130,11 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                         <div className="text-sm font-bold text-rose-400">
                           -{entry.qty} {product.unit || 'pcs'}
                         </div>
-                        <div className="text-xs text-slate-300">
-                          {formatMoney(entry.totalLoss)}
-                        </div>
+                        {isShopOwner && (
+                          <div className="text-xs text-slate-300">
+                            {formatMoney(entry.totalLoss)}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}

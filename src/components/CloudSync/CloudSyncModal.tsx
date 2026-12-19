@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Cloud,
   RefreshCw,
@@ -521,8 +521,21 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     }
   };
 
+  const lastModalSyncAtRef = useRef<number>(0);
+
   const handlePullFromCloud = async () => {
     if (!onPullFromCloud) return;
+    const nowMs = Date.now();
+    if (lastModalSyncAtRef.current > 0 && nowMs - lastModalSyncAtRef.current < 10000) {
+      const waitSec = Math.max(1, Math.ceil((10000 - (nowMs - lastModalSyncAtRef.current)) / 1000));
+      setSyncFeedback({
+        type: 'warning',
+        title: 'Recently Synced',
+        details: `Please wait ${waitSec}s before pulling from Cloud again.`,
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      return;
+    }
     if (!hasAuthorizedCloudUser) {
       setSyncFeedback({
         type: 'warning',
@@ -542,6 +555,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       return;
     }
 
+    lastModalSyncAtRef.current = nowMs;
     setIsPulling(true);
     setSyncFeedback(null);
     setUploadProgress({
@@ -602,6 +616,17 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
 
   const handleSyncDelta = async () => {
     if (isSyncingDelta || isPulling || isUploading) return;
+    const nowMs = Date.now();
+    if (lastModalSyncAtRef.current > 0 && nowMs - lastModalSyncAtRef.current < 10000) {
+      const waitSec = Math.max(1, Math.ceil((10000 - (nowMs - lastModalSyncAtRef.current)) / 1000));
+      setSyncFeedback({
+        type: 'warning',
+        title: 'Recently Synced',
+        details: `Please wait ${waitSec}s before checking for updates again.`,
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      return;
+    }
     if (!hasAuthorizedCloudUser) {
       setSyncFeedback({
         type: 'warning',
@@ -630,6 +655,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       return;
     }
 
+    lastModalSyncAtRef.current = nowMs;
     setIsSyncingDelta(true);
     setSyncFeedback(null);
     try {

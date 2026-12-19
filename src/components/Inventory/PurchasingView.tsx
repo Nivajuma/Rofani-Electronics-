@@ -3287,7 +3287,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                               {p.name}
                                             </span>
                                             <span className="text-[10px] text-slate-300 block font-mono truncate">
-                                              SKU: {p.sku} • Cost: {formatMoney(p.costPrice || p.buyingPrice || 0)}
+                                              SKU: {p.sku}{isShopOwner ? ` • Cost: ${formatMoney(p.costPrice || p.buyingPrice || 0)}` : ''}
                                             </span>
                                           </div>
                                         </div>
@@ -4523,7 +4523,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
             setScannerTargetLineIndex(null);
           }}
           sampleBarcodes={products.slice(0, 8).map((p) => ({
-            name: `${p.name} (${formatMoney(p.costPrice || p.buyingPrice || 0)})`,
+            name: isShopOwner ? `${p.name} (${formatMoney(p.costPrice || p.buyingPrice || 0)})` : p.name,
             barcode: p.barcode || p.sku,
           }))}
           products={products}

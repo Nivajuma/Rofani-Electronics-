@@ -5971,7 +5971,11 @@ export default function App() {
             .catch(handleQuotaOrWarn);
         }
       } else if (activeTab === 'contacts') {
-        if (!isStoreChannelCacheFresh('customers', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+        if (
+          !hasLocalCacheMarker(storeId, 'customers') &&
+          !hasFetchedThisSession(storeId, 'customers') &&
+          !isStoreChannelCacheFresh('customers', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
           fetchCustomersFromCloud(storeId)
             .then((cloudCustomers) => {
               if (cancelled || !cloudCustomers || cloudCustomers.length === 0) return;
@@ -5989,7 +5993,11 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-        if (!isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+        if (
+          !hasLocalCacheMarker(storeId, 'suppliers') &&
+          !hasFetchedThisSession(storeId, 'suppliers') &&
+          !isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
           fetchSuppliersFromCloud(storeId)
             .then((cloudSuppliers) => {
               if (cancelled || !cloudSuppliers || cloudSuppliers.length === 0) return;
@@ -6027,7 +6035,10 @@ export default function App() {
             .catch(handleQuotaOrWarn);
         }
       } else if (activeTab === 'settings' || activeTab === 'attendance') {
-        if (!isStoreChannelCacheFresh('store_master_pin', storeId, TWO_HOURS_CACHE_TTL_MS)) {
+        if (
+          !hasFetchedThisSession(storeId, 'store_master_pin') &&
+          !isStoreChannelCacheFresh('store_master_pin', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
           fetchStoreMasterPinOnce(storeId)
             .then((res) => {
               if (cancelled || !res) return;
@@ -6722,9 +6733,23 @@ export default function App() {
       } catch {}
 
       const targetPullStoreId = effectiveCloudStoreId || undefined;
-      invalidateStoreSyncCache(targetPullStoreId);
+      const nowPullMs = Date.now();
+      if (
+        lastManualRefreshAtRef.current > 0 &&
+        nowPullMs - lastManualRefreshAtRef.current < 10000
+      ) {
+        const waitSec = Math.max(1, Math.ceil((10000 - (nowPullMs - lastManualRefreshAtRef.current)) / 1000));
+        throw new Error(`Please wait ${waitSec}s before pulling from Cloud again.`);
+      }
+      lastManualRefreshAtRef.current = nowPullMs;
 
-      // 2. Fetch all collections from Cloud Firestore, tracking per-collection failures cleanly
+      // Only clear cache metadata if device has zero local products cached yet;
+      // otherwise preserve lastCatalogSync so product pulls run delta-only (saves 762+ reads per pull).
+      if (localProductsSnapshot.length === 0) {
+        invalidateStoreSyncCache(targetPullStoreId);
+      }
+
+      // 2. Fetch delta/bounded collections from Cloud Firestore, tracking per-collection failures cleanly
       let failedCollections = 0;
       let quotaErrorHit = false;
       let lastFetchError: any = null;
@@ -6750,6 +6775,10 @@ export default function App() {
           return [];
         });
 
+      const productPullOpts =
+        localProductsSnapshot.length > 0
+          ? { forceRefresh: true, bypassQuotaLock: true }
+          : { forceRefresh: false, bypassQuotaLock: true };
       const pullFetchOpts = { forceRefresh: true, bypassQuotaLock: true };
       const allowFinancialPull = isShopOwnerRef.current;
       const [
@@ -6768,11 +6797,11 @@ export default function App() {
         pulledRecycleBin,
         pulledClosedYears,
       ] = await Promise.all([
-        trackFetch('products', fetchProductsFromCloud(targetPullStoreId, pullFetchOpts)),
+        trackFetch('products', fetchProductsFromCloud(targetPullStoreId, productPullOpts)),
         allowFinancialPull
           ? trackFetch(
               'transactions',
-              fetchTransactionsFromCloud(targetPullStoreId, { ...pullFetchOpts, fullHistory: true })
+              fetchTransactionsFromCloud(targetPullStoreId, pullFetchOpts)
             )
           : Promise.resolve([] as Transaction[]),
         trackFetch('customers', fetchCustomersFromCloud(targetPullStoreId, pullFetchOpts)),
@@ -7314,10 +7343,21 @@ export default function App() {
     [effectiveCloudStoreId, applySettingsBundleIncremental]
   );
 
-  const MANUAL_SYNC_COOLDOWN_MS = 8000;
+  const MANUAL_SYNC_COOLDOWN_MS = 10000;
   const lastManualRefreshAtRef = useRef<number>(0);
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const [manualSyncCooldownSec, setManualSyncCooldownSec] = useState(0);
   const { pendingCount: pendingSyncBadgeCount } = useNetworkStatus();
+
+  useEffect(() => {
+    if (manualSyncCooldownSec <= 0) return;
+    const timer = window.setTimeout(() => {
+      const elapsed = Date.now() - lastManualRefreshAtRef.current;
+      const remaining = Math.max(0, Math.ceil((MANUAL_SYNC_COOLDOWN_MS - elapsed) / 1000));
+      setManualSyncCooldownSec(remaining);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [manualSyncCooldownSec]);
 
   const handleManualCloudRefresh = useCallback(async () => {
     if (isManualRefreshing) return;
@@ -7325,6 +7365,7 @@ export default function App() {
     const elapsedMs = nowMs - lastManualRefreshAtRef.current;
     if (lastManualRefreshAtRef.current > 0 && elapsedMs < MANUAL_SYNC_COOLDOWN_MS) {
       const remainingSec = Math.max(1, Math.ceil((MANUAL_SYNC_COOLDOWN_MS - elapsedMs) / 1000));
+      setManualSyncCooldownSec(remainingSec);
       pushActivityAlert(
         'info',
         'Recently Synced',
@@ -7349,6 +7390,7 @@ export default function App() {
     }
 
     lastManualRefreshAtRef.current = nowMs;
+    setManualSyncCooldownSec(Math.ceil(MANUAL_SYNC_COOLDOWN_MS / 1000));
     setIsManualRefreshing(true);
     try {
       const activePinSession = getStaffPinSession();
@@ -7364,20 +7406,19 @@ export default function App() {
       const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
       const hasValidStore = Boolean(targetSid && targetSid !== UNAUTHENTICATED_SCOPE_ID);
 
-      const [queueRes, deltaResult, pulledProfile, pulledSettingsBundle, refreshedProducts] =
-        await Promise.all([
-          syncPendingQueueToCloud({ manual: true }),
-          handleSyncDeltaFromCloud(true, { skipProducts: hasValidStore }),
-          hasValidStore
-            ? fetchStoreProfile(targetSid, { forceRefresh: true }).catch(() => null)
-            : Promise.resolve(null),
-          hasValidStore
-            ? fetchStoreSettingsBundleFromCloud(targetSid, { forceRefresh: true }).catch(() => null)
-            : Promise.resolve(null),
-          hasValidStore
-            ? fetchProductsFromCloud(targetSid, { forceRefresh: true }).catch(() => [] as Product[])
-            : Promise.resolve([] as Product[]),
-        ]);
+      // Strict quota-safe Sync Now:
+      // 1) Push pending offline queue first
+      // 2) Pull incremental DELTA updates only (where updatedAt > cursor) — never re-download all 762+ products
+      const queueRes = await syncPendingQueueToCloud({ manual: true });
+      const [deltaResult, pulledProfile, pulledSettingsBundle] = await Promise.all([
+        handleSyncDeltaFromCloud(true, { skipProducts: !hasValidStore }),
+        hasValidStore
+          ? fetchStoreProfile(targetSid, { forceRefresh: false }).catch(() => null)
+          : Promise.resolve(null),
+        hasValidStore
+          ? fetchStoreSettingsBundleFromCloud(targetSid, { forceRefresh: false }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
 
       if (pulledSettingsBundle && targetSid) {
         applySettingsBundleIncremental(pulledSettingsBundle, targetSid);
@@ -7424,41 +7465,15 @@ export default function App() {
         }
       }
 
-      // Explicit user tap on Sync Now fetches fresh products & photos and resets lastCatalogSync & 2-hour cache window
-      if (refreshedProducts.length > 0) {
-        const { merged } = mergeRecordsWithConflictDetection<Product>({
-          recordType: 'product',
-          localRecords: productsRef.current,
-          incomingRecords: refreshedProducts,
-          deletedIds: getDeletedProductIds(),
-          pendingMap: getPendingProductMap(),
-          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-          sourceLabel: 'Manual Refresh Sync',
-        });
-        void saveAllProductImagesToIndexedDB(merged);
-        if (targetSid) {
-          recordLastCatalogSync(targetSid, merged);
-        }
-        if (haveProductListsChanged(productsRef.current, merged)) {
-          productsRef.current = merged;
-          setProducts(merged);
-          try {
-            saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
-          } catch {}
-        }
-      }
-
       setLastSyncedTime(new Date().toLocaleTimeString());
       const uploadedText =
         queueRes.syncedCount > 0 ? `Uploaded ${queueRes.syncedCount} pending record(s). ` : '';
       const remainingText =
         queueRes.remainingCount > 0 ? `${queueRes.remainingCount} record(s) still queued. ` : '';
       const catalogText =
-        refreshedProducts.length > 0
-          ? `Refreshed ${refreshedProducts.length} catalog item(s), settings & photos.`
-          : deltaResult.syncedDocsCount > 0
-          ? `Updated ${deltaResult.syncedDocsCount} record(s) from Cloud.`
-          : 'Your store catalog & settings are up to date.';
+        deltaResult.syncedDocsCount > 0
+          ? `Pulled ${deltaResult.syncedDocsCount} updated record(s) via delta sync.`
+          : 'Catalog & settings are already up to date.';
       pushActivityAlert(
         queueRes.remainingCount > 0 ? 'warning' : 'info',
         'Store Synced',
@@ -7467,13 +7482,14 @@ export default function App() {
       return {
         syncedCount: queueRes.syncedCount,
         remainingCount: queueRes.remainingCount,
-        productsCount: refreshedProducts.length,
+        productsCount: deltaResult.syncedDocsCount,
       };
     } catch {
       pushActivityAlert('warning', 'Refresh Incomplete', 'Could not reach Cloud right now. Local data is safe.');
       return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
     } finally {
       lastManualRefreshAtRef.current = Date.now();
+      setManualSyncCooldownSec(Math.ceil(MANUAL_SYNC_COOLDOWN_MS / 1000));
       setIsManualRefreshing(false);
     }
   }, [
@@ -12614,7 +12630,7 @@ export default function App() {
       ) {
         try {
           cloudProfile = await fetchStoreProfile(targetCloudStoreId, {
-            forceRefresh: true,
+            forceRefresh: force,
           });
         } catch {}
       }
@@ -18470,22 +18486,24 @@ export default function App() {
                 type="button"
                 id="btn-responsive-mobile-sync-now"
                 onClick={() => void handleManualCloudRefresh()}
-                disabled={isManualRefreshing}
-                className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition disabled:opacity-60 ${
+                disabled={isManualRefreshing || manualSyncCooldownSec > 0}
+                className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition disabled:opacity-60 disabled:cursor-not-allowed ${
                   pendingSyncBadgeCount > 0
                     ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
                     : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
                 }`}
                 title={
                   pendingSyncBadgeCount > 0
-                    ? `Retry ${pendingSyncBadgeCount} pending sale(s) and pull latest catalog & photos`
-                    : 'Sync Now — pull latest catalog, settings & photos and retry pending sales'
+                    ? `Retry ${pendingSyncBadgeCount} pending sale(s) and pull updated items`
+                    : 'Sync Now — upload pending sales and pull latest delta updates'
                 }
               >
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
                 <span>
                   {isManualRefreshing
                     ? 'Syncing...'
+                    : manualSyncCooldownSec > 0
+                    ? `Wait ${manualSyncCooldownSec}s`
                     : pendingSyncBadgeCount > 0
                     ? `Sync Queue (${pendingSyncBadgeCount})`
                     : 'Sync Now'}
@@ -19122,13 +19140,13 @@ export default function App() {
               type="button"
               id="btn-desktop-manual-sync-now"
               onClick={() => void handleManualCloudRefresh()}
-              disabled={isManualRefreshing}
+              disabled={isManualRefreshing || manualSyncCooldownSec > 0}
               title={
                 pendingSyncBadgeCount > 0
-                  ? `Retry ${pendingSyncBadgeCount} pending offline sale(s) and pull latest catalog, settings & photos`
-                  : 'Force-pull latest catalog, settings & photos from Cloud and retry pending sales'
+                  ? `Retry ${pendingSyncBadgeCount} pending offline sale(s) and pull updated items`
+                  : 'Upload pending offline sales and pull incremental delta updates from Cloud'
               }
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition border shadow-sm cursor-pointer disabled:opacity-60 ${
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition border shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                 pendingSyncBadgeCount > 0
                   ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/60'
                   : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-slate-700'
@@ -19138,6 +19156,8 @@ export default function App() {
               <span>
                 {isManualRefreshing
                   ? 'Syncing...'
+                  : manualSyncCooldownSec > 0
+                  ? `Wait ${manualSyncCooldownSec}s`
                   : pendingSyncBadgeCount > 0
                   ? `Sync Queue (${pendingSyncBadgeCount})`
                   : 'Sync Now'}

@@ -40,6 +40,7 @@ import {
 } from '../../utils/aiErrorHandling';
 import { useExportShareLock, downloadBlobFile } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { isShopOwnerRole } from '../../utils/permissions';
 
 interface PredictiveRestockModalProps {
   isOpen: boolean;
@@ -70,6 +71,7 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
   currentUser
 }) => {
   const { formatMoney, symbol } = useCurrency();
+  const isShopOwner = isShopOwnerRole(currentUser);
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [targetDaysCover, setTargetDaysCover] = useState<number>(21);
   const [activeTab, setActiveTab] = useState<'all' | 'critical' | 'reorder_soon' | 'overstocked'>('critical');
@@ -373,21 +375,23 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
             <p className="text-[11px] text-slate-400 mt-1">Approaching minimum shelf threshold</p>
           </div>
 
-          <div className="bg-indigo-950/20 border border-indigo-500/30 rounded-xl p-3.5 flex flex-col justify-between">
-            <div className="flex items-center justify-between text-indigo-400 mb-1">
-              <span className="text-xs font-bold uppercase tracking-wider">Restock Capital Required</span>
-              <DollarSign className="w-4 h-4" />
+          {isShopOwner && (
+            <div className="bg-indigo-950/20 border border-indigo-500/30 rounded-xl p-3.5 flex flex-col justify-between">
+              <div className="flex items-center justify-between text-indigo-400 mb-1">
+                <span className="text-xs font-bold uppercase tracking-wider">Restock Capital Required</span>
+                <DollarSign className="w-4 h-4" />
+              </div>
+              <div className="flex items-baseline gap-1">
+                <span className="text-xs font-bold text-indigo-300">{symbol}</span>
+                <span className="text-xl sm:text-2xl font-black text-white">
+                  {summary.totalWorkingCapitalNeeded.toLocaleString()}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                For ~{summary.totalRecommendedUnits.toLocaleString()} units to cover {targetDaysCover} days
+              </p>
             </div>
-            <div className="flex items-baseline gap-1">
-              <span className="text-xs font-bold text-indigo-300">{symbol}</span>
-              <span className="text-xl sm:text-2xl font-black text-white">
-                {summary.totalWorkingCapitalNeeded.toLocaleString()}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-400 mt-1">
-              For ~{summary.totalRecommendedUnits.toLocaleString()} units to cover {targetDaysCover} days
-            </p>
-          </div>
+          )}
 
           <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-xl p-3.5 flex flex-col justify-between">
             <div className="flex items-center justify-between text-emerald-400 mb-1">
@@ -474,20 +478,22 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
                 </ul>
               </div>
 
-              <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
-                <div>
-                  <span className="font-bold text-emerald-400 flex items-center gap-1.5 mb-1.5">
-                    <DollarSign className="w-3.5 h-3.5" />
-                    Working Capital Strategy:
-                  </span>
-                  <p className="text-slate-300 leading-relaxed">{aiReport.workingCapitalTip}</p>
+              {isShopOwner && (
+                <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between">
+                  <div>
+                    <span className="font-bold text-emerald-400 flex items-center gap-1.5 mb-1.5">
+                      <DollarSign className="w-3.5 h-3.5" />
+                      Working Capital Strategy:
+                    </span>
+                    <p className="text-slate-300 leading-relaxed">{aiReport.workingCapitalTip}</p>
+                  </div>
+                  {aiReport.demandOutlook && (
+                    <p className="text-[11px] text-slate-400 mt-2 italic">
+                      Outlook: {aiReport.demandOutlook}
+                    </p>
+                  )}
                 </div>
-                {aiReport.demandOutlook && (
-                  <p className="text-[11px] text-slate-400 mt-2 italic">
-                    Outlook: {aiReport.demandOutlook}
-                  </p>
-                )}
-              </div>
+              )}
             </div>
           </div>
         )}
@@ -593,24 +599,26 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
               </select>
             )}
 
-            {/* Export Buttons */}
-            <button
-              type="button"
-              onClick={handleExportCSV}
-              disabled={isExportBusy}
-              aria-busy={isActionActive('excel')}
-              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
-              title="Download Purchase Order as CSV for suppliers"
-            >
-              {isActionActive('excel') ? (
-                <DownProgressLabel text="Excel..." />
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Export PO CSV</span>
-                </>
-              )}
-            </button>
+            {/* Export Buttons (Owner/Admin only) */}
+            {isShopOwner && (
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                disabled={isExportBusy}
+                aria-busy={isActionActive('excel')}
+                className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                title="Download Purchase Order as CSV for suppliers"
+              >
+                {isActionActive('excel') ? (
+                  <DownProgressLabel text="Excel..." />
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Export PO CSV</span>
+                  </>
+                )}
+              </button>
+            )}
 
             <button
               onClick={handlePrint}
@@ -642,7 +650,7 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
                   <th className="py-3 px-3 text-center">Sales Velocity</th>
                   <th className="py-3 px-3 text-center">Stock Runway</th>
                   <th className="py-3 px-3 text-center">Suggested Order</th>
-                  <th className="py-3 px-3 text-right">Unit / Total Cost</th>
+                  {isShopOwner && <th className="py-3 px-3 text-right">Unit / Total Cost</th>}
                   <th className="py-3 px-4 text-center">Status & Rationale</th>
                   <th className="py-3 px-4 text-right">Action</th>
                 </tr>
@@ -792,15 +800,17 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
                         </div>
                       </td>
 
-                      {/* Cost Details */}
-                      <td className="py-3 px-3 text-right">
-                        <div className="font-bold text-white">
-                          {formatMoney(itemTotalCost)}
-                        </div>
-                        <div className="text-[10px] text-slate-400">
-                          @ {formatMoney(item.costPrice)} cost
-                        </div>
-                      </td>
+                      {/* Cost Details (Owner/Admin only) */}
+                      {isShopOwner && (
+                        <td className="py-3 px-3 text-right">
+                          <div className="font-bold text-white">
+                            {formatMoney(itemTotalCost)}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            @ {formatMoney(item.costPrice)} cost
+                          </div>
+                        </td>
+                      )}
 
                       {/* Status & Rationale */}
                       <td className="py-3 px-4 text-center">
@@ -870,31 +880,35 @@ export const PredictiveRestockModal: React.FC<PredictiveRestockModalProps> = ({
               <span className="text-slate-400">Total Recommended Units:</span>{' '}
               <span className="font-bold text-white">{totalAdjustedUnits.toLocaleString()}</span>
             </div>
-            <div>
-              <span className="text-slate-400">Total Purchase Value:</span>{' '}
-              <span className="font-black text-emerald-400">
-                {formatMoney(totalAdjustedCost)}
-              </span>
-            </div>
+            {isShopOwner && (
+              <div>
+                <span className="text-slate-400">Total Purchase Value:</span>{' '}
+                <span className="font-black text-emerald-400">
+                  {formatMoney(totalAdjustedCost)}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleExportCSV}
-              disabled={isExportBusy}
-              aria-busy={isActionActive('excel')}
-              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/20 cursor-pointer disabled:cursor-not-allowed"
-            >
-              {isActionActive('excel') ? (
-                <DownProgressLabel text="Excel..." />
-              ) : (
-                <>
-                  <Download className="w-4 h-4" />
-                  <span>Download Supplier PO (CSV)</span>
-                </>
-              )}
-            </button>
+            {isShopOwner && (
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                disabled={isExportBusy}
+                aria-busy={isActionActive('excel')}
+                className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/20 cursor-pointer disabled:cursor-not-allowed"
+              >
+                {isActionActive('excel') ? (
+                  <DownProgressLabel text="Excel..." />
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" />
+                    <span>Download Supplier PO (CSV)</span>
+                  </>
+                )}
+              </button>
+            )}
 
             <button
               onClick={onClose}

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   query,
   serverTimestamp,
   setDoc,
@@ -402,7 +403,7 @@ export async function fetchMyFeatureRequests(options?: {
   }
 
   try {
-    const q = query(collection(db, COLLECTION_NAME), where('ownerUid', '==', user.uid));
+    const q = query(collection(db, COLLECTION_NAME), where('ownerUid', '==', user.uid), limit(50));
     const snap = await withFirestoreTimeout(getDocs(q), 'loading your feature requests', 10000);
     const cloudItems: FeatureRequest[] = [];
     snap.forEach((d) => {
@@ -485,7 +486,7 @@ export async function fetchAllFeatureRequestsForAdmin(options?: {
 
   try {
     const snap = await withFirestoreTimeout(
-      getDocs(collection(db, COLLECTION_NAME)),
+      getDocs(query(collection(db, COLLECTION_NAME), limit(100))),
       'fetching all client feature requests',
       12000
     );

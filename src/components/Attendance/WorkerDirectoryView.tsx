@@ -112,7 +112,6 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
 
   const handleCopySpecificWorkerInvite = (worker: User) => {
     if (!canShareWorkerInvite) return;
-    void syncAllWorkersToCloudAccess(allUsers, cleanActiveStoreId);
     const url = buildWorkerInviteUrl({
       storeId: cleanActiveStoreId,
       storeName: cleanStoreName,
@@ -939,9 +938,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         })}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={() => {
-                          void syncAllWorkersToCloudAccess(allUsers, cleanActiveStoreId);
-                        }}
+                        onClick={() => {}}
                         className="px-2.5 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white font-bold text-[10px] inline-flex items-center gap-1 transition"
                       >
                         <MessageCircle className="w-3 h-3" />

@@ -62,7 +62,7 @@ import {
 } from '../utils/safeStorage';
 import { getFromIDB, saveToIDB } from '../utils/idbStorage';
 import { saveAllProductImagesToIndexedDB } from '../utils/imageStorage';
-import { addPendingSyncItem, getIsOnline } from '../utils/offlineSync';
+import { addPendingSyncItem, getIsOnline, PendingSyncItem } from '../utils/offlineSync';
 import { isPlaceholderStoreName, mergeStoreSettingsNonEmpty } from '../utils/storeSettings';
 import { TRANSACTION_SETTINGS_DEFAULT } from '../utils/transactionSettings';
 import {
@@ -2048,8 +2048,37 @@ function isTransportStallError(error: unknown): boolean {
   );
 }
 
+const sessionSyncedDocStamps = new Map<string, string>();
+const sessionSyncedWorkerAccessStamps = new Map<string, string>();
+const sessionSyncedWorkerRosterHash = new Map<string, string>();
+
+/**
+ * Filters a collection down to only records created/modified after the provided ISO cursor.
+ * If no cursor exists, returns the input array unchanged (so first-time migration still works).
+ */
+export function filterChangedRecordsSinceCursor<
+  T extends { id: string; updatedAt?: string; editedAt?: string; createdAt?: string; date?: string }
+>(items: T[], cursorIso?: string | null): T[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  if (!cursorIso || !cursorIso.trim()) return items;
+  const cursorMs = Date.parse(cursorIso.trim());
+  if (!Number.isFinite(cursorMs) || cursorMs <= 0) return items;
+  return items.filter((item) => {
+    const rawTs = item.updatedAt || item.editedAt || item.createdAt || item.date;
+    if (!rawTs) return true;
+    const itemMs = Date.parse(String(rawTs));
+    if (!Number.isFinite(itemMs)) return true;
+    return itemMs > cursorMs;
+  });
+}
+
+function getRecordStamp(item: any): string {
+  return String(item?.updatedAt || item?.editedAt || item?.syncedAt || '').trim();
+}
+
 /**
  * Generic chunked writeBatch helper scoped to `stores/{storeId}/{subCollectionName}`.
+ * Deduplicates by document ID and skips rewriting docs whose exact updatedAt stamp was already synced this session.
  */
 async function batchSaveCollectionToCloud<T extends { id: string }>(
   subCollectionName: string,
@@ -2065,14 +2094,35 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
 
   const sid = resolveCloudStoreId(storeId);
   const scopedColPath = getScopedCollectionPath(subCollectionName, sid);
+
+  // Deduplicate by doc ID (last item wins) and skip unchanged docs already synced in this session
+  const dedupedMap = new Map<string, T>();
+  for (const rawItem of items) {
+    if (!rawItem?.id) continue;
+    dedupedMap.set(rawItem.id, rawItem);
+  }
+  const uniqueItems: T[] = [];
+  dedupedMap.forEach((item, id) => {
+    const stamp = getRecordStamp(item);
+    const stampKey = `${sid}::${subCollectionName}::${id}`;
+    if (stamp && sessionSyncedDocStamps.get(stampKey) === stamp) {
+      return;
+    }
+    uniqueItems.push(item);
+  });
+
+  if (uniqueItems.length === 0) {
+    return 0;
+  }
+
   const CHUNK_SIZE = 150;
-  const totalBatches = Math.ceil(items.length / CHUNK_SIZE);
+  const totalBatches = Math.ceil(uniqueItems.length / CHUNK_SIZE);
   let totalUploaded = 0;
   let lastError: unknown = null;
   let useRestFallback = false;
 
-  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-    const chunk = items.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < uniqueItems.length; i += CHUNK_SIZE) {
+    const chunk = uniqueItems.slice(i, i + CHUNK_SIZE);
     const batchIndex = Math.floor(i / CHUNK_SIZE) + 1;
     const operationLabel = `uploading ${subCollectionName} batch ${batchIndex}/${totalBatches}`;
 
@@ -2181,16 +2231,22 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
   }
 
   if (totalUploaded > 0) {
+    for (const item of uniqueItems.slice(0, totalUploaded)) {
+      const stamp = getRecordStamp(item);
+      if (stamp && item?.id) {
+        sessionSyncedDocStamps.set(`${sid}::${subCollectionName}::${item.id}`, stamp);
+      }
+    }
     const existingMem = storeCollectionMemoryCache.get(`${sid}::${subCollectionName}`);
     if (existingMem && Array.isArray(existingMem.data)) {
       storeCollectionMemoryCache.set(`${sid}::${subCollectionName}`, {
-        data: mergeUniqueById(existingMem.data, items),
+        data: mergeUniqueById(existingMem.data, uniqueItems),
         fetchedAt: Date.now(),
       });
     }
     markLocalCachePresent(sid, subCollectionName);
     markCollectionSynced(sid, subCollectionName);
-    recordDeltaCursor(sid, subCollectionName, items as any[]);
+    recordDeltaCursor(sid, subCollectionName, uniqueItems as any[]);
   }
 
   return totalUploaded;
@@ -2323,10 +2379,11 @@ function hydrateSnapshotTransactionDoc(
 
 export async function commitSaleToCloudBatch(
   tx: Transaction,
-  updatedProducts: Product[],
-  updatedCustomer?: Customer,
+  _updatedProducts: Product[] = [],
+  _updatedCustomer?: Customer,
   storeId?: string
 ): Promise<void> {
+  // Enforce strictly 1 sale = 1 Firestore write (canonical stores/{sid}/transactions/{txId} only).
   const sid = resolveCloudStoreId(storeId || tx.storeId);
   const nowIso = new Date().toISOString();
   const stampedTx: Transaction = {
@@ -2338,55 +2395,19 @@ export async function commitSaleToCloudBatch(
     updatedAt: tx.updatedAt || tx.editedAt || nowIso,
     syncedAt: nowIso,
   };
-  const soldProductIds = new Set((stampedTx.items || []).map((it) => it.product?.id || (it as any).productId));
-  const matchedProducts = updatedProducts.filter((p) => soldProductIds.has(p.id));
-  const syncedProducts = (matchedProducts.length > 0 ? matchedProducts : updatedProducts.slice(0, 5)).map((p) => ({
-    ...p,
-    storeId: p.storeId || sid,
-    updatedAt: normalizeIsoTimestamp(p.updatedAt, nowIso),
-  }));
-  const stampedCustomer =
-    updatedCustomer && updatedCustomer.id
-      ? {
-          ...updatedCustomer,
-          storeId: updatedCustomer.storeId || sid,
-          updatedAt: updatedCustomer.updatedAt || nowIso,
-        }
-      : undefined;
 
   const cleanedTx = cleanForFirestore(stampedTx);
   const sdkTxPayload = {
     ...cleanedTx,
-    createdAt: serverTimestamp(),
+    createdAt: tx.createdAt ? cleanedTx.createdAt : serverTimestamp(),
     syncedAt: nowIso,
   };
+  const path = `${getScopedCollectionPath('transactions', sid)}/${stampedTx.id}`;
 
   try {
-    const batch = writeBatch(db);
-
-    // Dual-write atomically to BOTH stores/{sid}/sales AND stores/{sid}/transactions
-    const salesRef = getScopedDocRef('sales', stampedTx.id, sid);
-    batch.set(salesRef, sdkTxPayload, { merge: true });
-
     const txRef = getScopedDocRef('transactions', stampedTx.id, sid);
-    batch.set(txRef, sdkTxPayload, { merge: true });
-
-    for (const p of syncedProducts) {
-      const pRef = getScopedDocRef('products', p.id, sid);
-      batch.set(pRef, cleanProductForFirestore(p), { merge: true });
-    }
-
-    if (stampedCustomer) {
-      const cRef = getScopedDocRef('customers', stampedCustomer.id, sid);
-      batch.set(cRef, cleanForFirestore(stampedCustomer), { merge: true });
-    }
-
-    await withFirestoreTimeout(batch.commit(), 'committing sale batch');
+    await withFirestoreTimeout(setDoc(txRef, sdkTxPayload, { merge: true }), 'committing sale');
     upsertCachedCollectionItem(sid, 'transactions', stampedTx);
-    syncedProducts.forEach((p) => upsertCachedCollectionItem(sid, 'products', p));
-    if (stampedCustomer) {
-      upsertCachedCollectionItem(sid, 'customers', stampedCustomer);
-    }
   } catch (error) {
     if (
       !isQuotaExceededError(error) &&
@@ -2395,47 +2416,25 @@ export async function commitSaleToCloudBatch(
       auth.currentUser
     ) {
       try {
-        const ops: RestWriteOperation[] = [
-          {
-            type: 'set',
-            collectionPath: `stores/${sid}/sales`,
-            docId: stampedTx.id,
-            data: cleanedTx,
-          },
-          {
-            type: 'set',
-            collectionPath: `stores/${sid}/transactions`,
-            docId: stampedTx.id,
-            data: cleanedTx,
-          },
-          ...syncedProducts.map((p) => ({
-            type: 'set' as const,
-            collectionPath: `stores/${sid}/products`,
-            docId: p.id,
-            data: cleanProductForFirestore(p),
-          })),
-        ];
-        if (stampedCustomer) {
-          ops.push({
-            type: 'set',
-            collectionPath: `stores/${sid}/customers`,
-            docId: stampedCustomer.id,
-            data: cleanForFirestore(stampedCustomer),
-          });
-        }
-        await commitDocOperationsViaRest(ops, 'committing sale batch');
+        await commitDocOperationsViaRest(
+          [
+            {
+              type: 'set',
+              collectionPath: `stores/${sid}/transactions`,
+              docId: stampedTx.id,
+              data: cleanedTx,
+            },
+          ],
+          'committing sale'
+        );
         upsertCachedCollectionItem(sid, 'transactions', stampedTx);
-        syncedProducts.forEach((p) => upsertCachedCollectionItem(sid, 'products', p));
-        if (stampedCustomer) {
-          upsertCachedCollectionItem(sid, 'customers', stampedCustomer);
-        }
         return;
       } catch (restError) {
-        handleFirestoreError(restError, OperationType.WRITE, `stores/${sid}/sales/writeBatch`);
+        handleFirestoreError(restError, OperationType.WRITE, path);
         throw restError;
       }
     }
-    handleFirestoreError(error, OperationType.WRITE, `stores/${sid}/sales/writeBatch`);
+    handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
   }
 }
@@ -2557,7 +2556,7 @@ export function subscribeToLiveTodaySales(
 
   let entry = sharedListenerHub.get(hubKey) as SharedListenerEntry<Transaction[]> | undefined;
   if (!entry) {
-    const colRef = getScopedCollectionRef('sales', sid);
+    const colRef = getScopedCollectionRef('transactions', sid);
     const todayQuery = query(
       colRef,
       where('date', '>=', todayStart.toISOString()),
@@ -2587,7 +2586,7 @@ export function subscribeToLiveTodaySales(
         newEntry.listeners.forEach((cb) => cb(normalized));
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, `stores/${sid}/sales`);
+        handleFirestoreError(err, OperationType.LIST, `stores/${sid}/transactions`);
         newEntry.errorListeners.forEach((cb) => cb(err));
       }
     );
@@ -2711,8 +2710,9 @@ export async function fetchTransactionsByDateRangeFromCloud(
 }
 
 export async function saveTransactionToCloud(tx: Transaction, storeId?: string): Promise<void> {
+  // Enforce strictly 1 sale = 1 Firestore write (canonical stores/{sid}/transactions/{txId} only).
   const sid = resolveCloudStoreId(storeId || tx.storeId);
-  const path = `${getScopedCollectionPath('sales', sid)}/${tx.id}`;
+  const path = `${getScopedCollectionPath('transactions', sid)}/${tx.id}`;
   const nowIso = new Date().toISOString();
   const stampedTx: Transaction = {
     ...tx,
@@ -2730,11 +2730,8 @@ export async function saveTransactionToCloud(tx: Transaction, storeId?: string):
     syncedAt: nowIso,
   };
   try {
-    const batch = writeBatch(db);
-    batch.set(getScopedDocRef('sales', stampedTx.id, sid), sdkPayload, { merge: true });
-    batch.set(getScopedDocRef('transactions', stampedTx.id, sid), sdkPayload, { merge: true });
     await withFirestoreTimeout(
-      batch.commit(),
+      setDoc(getScopedDocRef('transactions', stampedTx.id, sid), sdkPayload, { merge: true }),
       `saving sale ${stampedTx.receiptNumber || stampedTx.id}`
     );
     upsertCachedCollectionItem(sid, 'transactions', stampedTx);
@@ -2748,12 +2745,6 @@ export async function saveTransactionToCloud(tx: Transaction, storeId?: string):
       try {
         await commitDocOperationsViaRest(
           [
-            {
-              type: 'set',
-              collectionPath: `stores/${sid}/sales`,
-              docId: stampedTx.id,
-              data: cleaned,
-            },
             {
               type: 'set',
               collectionPath: `stores/${sid}/transactions`,
@@ -4456,11 +4447,28 @@ export async function syncAllWorkersToCloudAccess(
     return 0;
   }
   const nowIso = new Date().toISOString();
+  const changedUsers: User[] = [];
+  const rosterParts: string[] = [];
+  for (const rawUser of users) {
+    if (!rawUser?.id) continue;
+    const accessStamp = `${rawUser.updatedAt || ''}::${rawUser.role || ''}::${rawUser.email || ''}::${rawUser.status || ''}::${rawUser.pin || ''}`;
+    rosterParts.push(`${rawUser.id}:${accessStamp}`);
+    const key = `${sid}::${rawUser.id}`;
+    if (sessionSyncedWorkerAccessStamps.get(key) === accessStamp) {
+      continue;
+    }
+    changedUsers.push(rawUser);
+  }
+  const rosterHash = rosterParts.sort().join('|');
+  if (changedUsers.length === 0 && sessionSyncedWorkerRosterHash.get(sid) === rosterHash) {
+    return 0;
+  }
+
   let synced = 0;
   let useRestFallback = false;
   const CHUNK_SIZE = 100;
-  for (let i = 0; i < users.length; i += CHUNK_SIZE) {
-    const chunk = users.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < changedUsers.length; i += CHUNK_SIZE) {
+    const chunk = changedUsers.slice(i, i + CHUNK_SIZE);
     const restOps: RestWriteOperation[] = [];
     const batch = writeBatch(db);
     let chunkCount = 0;
@@ -4498,6 +4506,11 @@ export async function syncAllWorkersToCloudAccess(
       try {
         await commitDocOperationsViaRest(restOps, 'syncing worker access directory');
         synced += chunkCount;
+        chunk.forEach((rawUser) => {
+          if (!rawUser?.id) return;
+          const accessStamp = `${rawUser.updatedAt || ''}::${rawUser.role || ''}::${rawUser.email || ''}::${rawUser.status || ''}::${rawUser.pin || ''}`;
+          sessionSyncedWorkerAccessStamps.set(`${sid}::${rawUser.id}`, accessStamp);
+        });
       } catch (restErr) {
         console.warn('[syncAllWorkersToCloudAccess] REST sync skipped:', restErr);
         break;
@@ -4508,12 +4521,22 @@ export async function syncAllWorkersToCloudAccess(
     try {
       await withFirestoreTimeout(batch.commit(), 'syncing worker access directory', 7000);
       synced += chunkCount;
+      chunk.forEach((rawUser) => {
+        if (!rawUser?.id) return;
+        const accessStamp = `${rawUser.updatedAt || ''}::${rawUser.role || ''}::${rawUser.email || ''}::${rawUser.status || ''}::${rawUser.pin || ''}`;
+        sessionSyncedWorkerAccessStamps.set(`${sid}::${rawUser.id}`, accessStamp);
+      });
     } catch (err) {
       if (!isQuotaExceededError(err) && isTransportStallError(err) && (typeof navigator === 'undefined' || navigator.onLine)) {
         try {
           await commitDocOperationsViaRest(restOps, 'syncing worker access directory');
           useRestFallback = true;
           synced += chunkCount;
+          chunk.forEach((rawUser) => {
+            if (!rawUser?.id) return;
+            const accessStamp = `${rawUser.updatedAt || ''}::${rawUser.role || ''}::${rawUser.email || ''}::${rawUser.status || ''}::${rawUser.pin || ''}`;
+            sessionSyncedWorkerAccessStamps.set(`${sid}::${rawUser.id}`, accessStamp);
+          });
           continue;
         } catch (restErr) {
           console.warn('[syncAllWorkersToCloudAccess] REST fallback failed:', restErr);
@@ -4524,7 +4547,10 @@ export async function syncAllWorkersToCloudAccess(
       break;
     }
   }
-  await syncWorkersArrayOnStoreDoc(sid, users);
+  if (sessionSyncedWorkerRosterHash.get(sid) !== rosterHash) {
+    await syncWorkersArrayOnStoreDoc(sid, users);
+    sessionSyncedWorkerRosterHash.set(sid, rosterHash);
+  }
   return synced;
 }
 
@@ -5938,22 +5964,38 @@ export async function ensureReferralCodeForStore(
   }
 
   const nowIso = new Date().toISOString();
+  const refRegKey = `rofani_ref_registered_${profile.id}_${chosenCode}`;
+  let alreadyRegistered = false;
   try {
-    await withFirestoreTimeout(
-      setDoc(
-        doc(db, 'referral_codes', chosenCode),
-        cleanForFirestore({
-          code: chosenCode,
-          storeId: profile.id,
-          storeName: (profile.storeName || 'Rofani POS').slice(0, 200),
-          ownerUid: profile.ownerUid || profile.id,
-          createdAt: profile.createdAt || nowIso,
-        }),
-        { merge: true }
-      ),
-      'registering referral code index',
-      3000
-    ).catch(() => {});
+    if (typeof window !== 'undefined' && window.localStorage) {
+      alreadyRegistered = window.localStorage.getItem(refRegKey) === '1';
+    }
+  } catch {}
+
+  try {
+    if (!alreadyRegistered || profile.referralCode !== chosenCode) {
+      await withFirestoreTimeout(
+        setDoc(
+          doc(db, 'referral_codes', chosenCode),
+          cleanForFirestore({
+            code: chosenCode,
+            storeId: profile.id,
+            storeName: (profile.storeName || 'Rofani POS').slice(0, 200),
+            ownerUid: profile.ownerUid || profile.id,
+            createdAt: profile.createdAt || nowIso,
+          }),
+          { merge: true }
+        ),
+        'registering referral code index',
+        3000
+      )
+        .then(() => {
+          try {
+            window.localStorage?.setItem(refRegKey, '1');
+          } catch {}
+        })
+        .catch(() => {});
+    }
 
     if (profile.referralCode !== chosenCode) {
       const updated: StoreSubscriptionProfile = {
@@ -9201,6 +9243,394 @@ export async function clearAllTransactionAndLedgerSubcollectionsFromCloud(
     errors: [...primary.errors, ...legacyOptional.errors],
   };
 }
+
+/**
+ * Flush ALL queued offline/manual changes in ONE single atomic Firestore writeBatch() commit
+ * (deduplicated per document path, latest state wins, zero dual-writes).
+ * Chunks at 450 ops only if the queue exceeds Firestore's hard 500-op batch limit.
+ */
+export async function commitQueuedSyncBatchToCloud(
+  items: PendingSyncItem[],
+  fallbackStoreId?: string
+): Promise<{
+  committedIds: string[];
+  failedIds: string[];
+  opsCommitted: number;
+  errorMessage?: string;
+}> {
+  if (!items || items.length === 0) {
+    return { committedIds: [], failedIds: [], opsCommitted: 0 };
+  }
+
+  const nowIso = new Date().toISOString();
+
+  type BatchedOp = {
+    op: RestWriteOperation;
+    queueIds: string[];
+    storeId: string;
+    cacheChannel?: string;
+    cacheValue?: any;
+  };
+
+  // Deduplicate by exact target doc path so repeated edits/keystrokes become 1 single write op.
+  const opsByDocKey = new Map<string, BatchedOp>();
+  const orphanQueueIds: string[] = [];
+
+  for (const item of items) {
+    let sid = '';
+    try {
+      sid = resolveCloudStoreId(item.storeId || item.data?.storeId || fallbackStoreId);
+    } catch {
+      orphanQueueIds.push(item.id);
+      continue;
+    }
+
+    const d = item.data || {};
+    let collectionPath = '';
+    let docId = '';
+    let opType: 'set' | 'delete' = 'set';
+    let payload: any = null;
+    let cacheChannel: string | undefined;
+    let cacheValue: any;
+
+    switch (item.type) {
+      case 'sale': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/transactions`;
+        docId = String(d.id);
+        const stamped: Transaction = {
+          ...d,
+          storeId: d.storeId || sid,
+          workerId: d.workerId || d.cashierId || d.salesRepId,
+          workerName: d.workerName || d.cashierName || d.salesRepName,
+          createdAt: d.createdAt || d.date || nowIso,
+          updatedAt: d.updatedAt || d.editedAt || nowIso,
+          syncedAt: nowIso,
+        };
+        payload = cleanForFirestore(stamped);
+        cacheChannel = 'transactions';
+        cacheValue = stamped;
+        break;
+      }
+      case 'product': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/products`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          const stamped: Product = {
+            ...d,
+            storeId: d.storeId || sid,
+            updatedAt: normalizeIsoTimestamp(d.updatedAt, nowIso),
+          };
+          payload = cleanProductForFirestore(stamped);
+          cacheChannel = 'products';
+          cacheValue = stamped;
+        }
+        break;
+      }
+      case 'customer': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/customers`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          const stamped = { ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso };
+          payload = cleanForFirestore(stamped);
+          cacheChannel = 'customers';
+          cacheValue = stamped;
+        }
+        break;
+      }
+      case 'supplier': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/suppliers`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          const stamped = { ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso };
+          payload = cleanForFirestore(stamped);
+          cacheChannel = 'suppliers';
+          cacheValue = stamped;
+        }
+        break;
+      }
+      case 'expense': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/expenses`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          const stamped = { ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso };
+          payload = cleanForFirestore(stamped);
+          cacheChannel = 'expenses';
+          cacheValue = stamped;
+        }
+        break;
+      }
+      case 'restock': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/restock_records`;
+        docId = String(d.id);
+        payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        break;
+      }
+      case 'user': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/users`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          const stamped = { ...d, updatedAt: d.updatedAt || nowIso };
+          payload = cleanForFirestore(stamped);
+          cacheChannel = 'users';
+          cacheValue = stamped;
+        }
+        break;
+      }
+      case 'customer_deposit': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/customer_deposits`;
+        docId = String(d.id);
+        payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        break;
+      }
+      case 'customer_complaint': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/customer_complaints`;
+        docId = String(d.id);
+        payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        break;
+      }
+      case 'customer_return': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/customer_returns`;
+        docId = String(d.id);
+        payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        break;
+      }
+      case 'expense_categories': {
+        collectionPath = `stores/${sid}/settings`;
+        docId = 'general';
+        payload = cleanForFirestore({
+          expenseCategories: normalizeExpenseCategories(d.categories || []),
+          updatedAt: nowIso,
+        });
+        break;
+      }
+      case 'offer': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/offers`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        }
+        break;
+      }
+      case 'stock_count_audit': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/stock_count_audits`;
+        docId = String(d.id);
+        payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        break;
+      }
+      case 'bad_stock': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/bad_stock`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        }
+        break;
+      }
+      case 'purchase_order': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/purchase_orders`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        }
+        break;
+      }
+      case 'purchase_return': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/purchase_returns`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        }
+        break;
+      }
+      case 'cash_transaction': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/cash_transactions`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        }
+        break;
+      }
+      case 'bank_account': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/bankAccounts`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        }
+        break;
+      }
+      case 'recycle_bin': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/recycleBin`;
+        docId = String(d.id);
+        if (d._deleted) {
+          opType = 'delete';
+        } else {
+          payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        }
+        break;
+      }
+      case 'financial_year': {
+        if (!d.id) break;
+        collectionPath = `stores/${sid}/closedFinancialYears`;
+        docId = String(d.id);
+        payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        break;
+      }
+      case 'store_profile': {
+        const targetProfileId = String(d.storeId || d.id || sid).trim();
+        if (!targetProfileId || !d.updates) break;
+        collectionPath = 'stores';
+        docId = targetProfileId;
+        payload = cleanForFirestore({ ...d.updates, updatedAt: nowIso });
+        break;
+      }
+      case 'store_settings': {
+        const colName = d.collection === 'store_settings' ? 'store_settings' : 'settings';
+        const settingId = String(d.settingId || d.id || '').trim();
+        if (!settingId || !d.payload) break;
+        collectionPath = `stores/${sid}/${colName}`;
+        docId = settingId;
+        payload = cleanForFirestore({ ...d.payload, updatedAt: nowIso });
+        break;
+      }
+      default:
+        orphanQueueIds.push(item.id);
+        continue;
+    }
+
+    if (!collectionPath || !docId) {
+      orphanQueueIds.push(item.id);
+      continue;
+    }
+
+    const docKey = `${collectionPath}::${docId}`;
+    const existing = opsByDocKey.get(docKey);
+    const mergedPayload =
+      existing && existing.op.type === 'set' && opType === 'set' && (collectionPath.endsWith('/settings') || collectionPath.endsWith('/store_settings') || collectionPath === 'stores')
+        ? { ...(existing.op.data || {}), ...(payload || {}) }
+        : payload;
+
+    opsByDocKey.set(docKey, {
+      op:
+        opType === 'delete'
+          ? { type: 'delete', collectionPath, docId }
+          : { type: 'set', collectionPath, docId, data: mergedPayload },
+      queueIds: existing ? [...existing.queueIds, item.id] : [item.id],
+      storeId: sid,
+      cacheChannel,
+      cacheValue,
+    });
+  }
+
+  const allEntries = Array.from(opsByDocKey.values());
+  const committedIds: string[] = [...orphanQueueIds];
+  const failedIds: string[] = [];
+  let opsCommitted = 0;
+  let lastErrorMessage: string | undefined;
+
+  const MAX_BATCH_OPS = 450;
+  for (let i = 0; i < allEntries.length; i += MAX_BATCH_OPS) {
+    const chunk = allEntries.slice(i, i + MAX_BATCH_OPS);
+    try {
+      const batch = writeBatch(db);
+      for (const entry of chunk) {
+        const ref = doc(db, entry.op.collectionPath, entry.op.docId);
+        if (entry.op.type === 'delete') {
+          batch.delete(ref);
+        } else {
+          batch.set(ref, entry.op.data, { merge: true });
+        }
+      }
+      await withFirestoreTimeout(
+        batch.commit(),
+        `syncing ${chunk.length} change${chunk.length === 1 ? '' : 's'} in 1 batch`,
+        20000
+      );
+      opsCommitted += chunk.length;
+      for (const entry of chunk) {
+        committedIds.push(...entry.queueIds);
+        if (entry.cacheChannel && entry.cacheValue) {
+          upsertCachedCollectionItem(entry.storeId, entry.cacheChannel as any, entry.cacheValue);
+        }
+      }
+    } catch (error) {
+      if (
+        !isQuotaExceededError(error) &&
+        isTransportStallError(error) &&
+        (typeof navigator === 'undefined' || navigator.onLine) &&
+        auth.currentUser
+      ) {
+        try {
+          await commitDocOperationsViaRest(
+            chunk.map((c) => c.op),
+            `syncing ${chunk.length} change(s) via REST batch`
+          );
+          opsCommitted += chunk.length;
+          for (const entry of chunk) {
+            committedIds.push(...entry.queueIds);
+            if (entry.cacheChannel && entry.cacheValue) {
+              upsertCachedCollectionItem(entry.storeId, entry.cacheChannel as any, entry.cacheValue);
+            }
+          }
+          continue;
+        } catch (restErr) {
+          lastErrorMessage = restErr instanceof Error ? restErr.message : String(restErr);
+          handleFirestoreError(restErr, OperationType.WRITE, 'batched_sync_queue');
+          for (const rem of allEntries.slice(i)) failedIds.push(...rem.queueIds);
+          break;
+        }
+      }
+      lastErrorMessage = error instanceof Error ? error.message : String(error);
+      handleFirestoreError(error, OperationType.WRITE, 'batched_sync_queue');
+      if (isQuotaExceededError(error)) {
+        markQuotaExceeded();
+      }
+      for (const rem of allEntries.slice(i)) failedIds.push(...rem.queueIds);
+      break;
+    }
+  }
+
+  return { committedIds, failedIds, opsCommitted, errorMessage: lastErrorMessage };
+}
+
 
 
 

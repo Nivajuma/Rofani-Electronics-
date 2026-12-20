@@ -999,8 +999,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
   const commitWorkerUpdates = async (targets: User[], notifyLabel?: string) => {
     if (targets.length === 0) {
-      await syncAllWorkersToCloudAccess(localStaffUsers, effectiveWorkerCloudStoreId);
-      triggerNotify(notifyLabel || 'Worker saved — Staff directory synced!');
+      triggerNotify(notifyLabel || 'Worker saved locally — tap Sync to upload!');
       return;
     }
     const stampedTargets = targets.map((target) => {
@@ -1027,18 +1026,9 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       if (onUpdateUser) {
         onUpdateUser(workerRecord);
       }
-      try {
-        await saveUserToCloud(workerRecord, effectiveWorkerCloudStoreId);
-      } catch (err) {
-        console.warn('Direct cloud save notification:', err);
-      }
     }
 
-    try {
-      await syncAllWorkersToCloudAccess(nextSnapshot, effectiveWorkerCloudStoreId);
-    } catch (err) {
-      console.warn('Store roster sync notification:', err);
-    }
+    // Worker changes are queued locally by App.tsx and uploaded in 1 batch when the user taps Sync.
 
     setDirtyInlineWorkerIds((prev) => {
       const copy = { ...prev };
@@ -1237,14 +1227,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           onUpdateUser(updatedUser);
         }
 
-        try {
-          await saveUserToCloud(updatedUser, effectiveWorkerCloudStoreId);
-          await syncAllWorkersToCloudAccess(nextSnapshot, effectiveWorkerCloudStoreId);
-        } catch (err) {
-          console.warn('Direct cloud save notification:', err);
-        }
-
-        triggerNotify(`Worker saved — "${trimmedName}" updated!`);
+        triggerNotify(`Worker saved locally — "${trimmedName}" updated! Tap Sync to upload.`);
       } else {
         const newId = `staff-${Date.now()}`;
         const newUser: User = {
@@ -1278,14 +1261,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           onAddUser(newUser);
         }
 
-        try {
-          await saveUserToCloud(newUser, effectiveWorkerCloudStoreId);
-          await syncAllWorkersToCloudAccess(nextSnapshot, effectiveWorkerCloudStoreId);
-        } catch (err) {
-          console.warn('Direct cloud save notification:', err);
-        }
-
-        triggerNotify(`Worker saved — "${trimmedName}" added!`);
+        triggerNotify(`Worker saved locally — "${trimmedName}" added! Tap Sync to upload.`);
       }
 
       setWorkerModalOpen(false);
@@ -1322,14 +1298,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       onDeleteUser(id);
     }
 
-    try {
-      await deleteUserFromCloud(id, effectiveWorkerCloudStoreId);
-      await syncAllWorkersToCloudAccess(nextSnapshot, effectiveWorkerCloudStoreId);
-    } catch (err) {
-      console.warn('Direct cloud delete notification:', err);
-    }
-
-    triggerNotify(`Worker "${name}" removed successfully.`);
+    triggerNotify(`Worker "${name}" removed locally — tap Sync to update cloud.`);
   };
 
   // Persistent settings states (strictly scoped per stores/{storeId}, hydrated from unified storeSettings without mount-time clobbering)

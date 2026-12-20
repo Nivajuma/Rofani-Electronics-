@@ -358,6 +358,7 @@ import {
   isStoreChannelCacheFresh,
   hydrateSyncMetaFromIDB,
   TWO_HOURS_CACHE_TTL_MS,
+  commitQueuedSyncBatchToCloud,
 } from './lib/cloudSync';
 import {
   PendingStaffInvite,
@@ -521,6 +522,9 @@ import {
   recordAutoSyncFailure,
   resetSyncBackoffState,
   useNetworkStatus,
+  MANUAL_RETRY_COOLDOWN_MS,
+  MANUAL_SYNC_ONLY,
+  removePendingSyncItemsBatch,
   SyncRetryResult,
 } from './utils/offlineSync';
 import {
@@ -1659,7 +1663,10 @@ export default function App() {
     isFirebaseAuthReady &&
     (isAuthorizedCloudUser(firebaseUser) ||
       Boolean(staffPinSession?.storeId && firebaseUser));
+  // Strict manual-only sync: never auto-write to Firestore in the background.
+  // All mutations save locally & queue into IndexedDB until the user explicitly taps Sync.
   const canAutoSyncCloud = () =>
+    !MANUAL_SYNC_ONLY &&
     !isClientDemoMode &&
     !getIsQuotaExceeded() &&
     getIsOnline() &&
@@ -5156,13 +5163,21 @@ export default function App() {
       setActiveLanguage(nextLang);
       const targetSid =
         effectiveCloudStoreId || primaryCloudStoreId || getActiveTenantStoreId();
-      if (isAuthorizedCloudUser(firebaseUser) && !isClientDemoMode) {
-        saveStoreLanguageToCloud(nextLang, targetSid).catch((err) => {
-          console.warn('Could not persist store language to cloud:', err);
+      if (!isClientDemoMode && targetSid && targetSid !== '__unauthenticated__') {
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: targetSid,
+          description: `Language Preference: ${nextLang}`,
+          data: {
+            id: 'general',
+            collection: 'settings',
+            settingId: 'general',
+            payload: { language: nextLang },
+          },
         });
       }
     },
-    [effectiveCloudStoreId, primaryCloudStoreId, firebaseUser, isClientDemoMode]
+    [effectiveCloudStoreId, primaryCloudStoreId, isClientDemoMode]
   );
 
   const [activeCurrency, setActiveCurrency] = useState<StoreCurrencyCode>(() =>
@@ -5199,13 +5214,21 @@ export default function App() {
       setActiveCurrency(nextCurrency);
       const targetSid =
         effectiveCloudStoreId || primaryCloudStoreId || getActiveTenantStoreId();
-      if (isAuthorizedCloudUser(firebaseUser) && !isClientDemoMode) {
-        saveStoreCurrencyToCloud(nextCurrency, targetSid).catch((err) => {
-          console.warn('Could not persist store currency to cloud:', err);
+      if (!isClientDemoMode && targetSid && targetSid !== '__unauthenticated__') {
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: targetSid,
+          description: `Currency Preference: ${nextCurrency}`,
+          data: {
+            id: 'general',
+            collection: 'settings',
+            settingId: 'general',
+            payload: { currency: nextCurrency },
+          },
         });
       }
     },
-    [effectiveCloudStoreId, primaryCloudStoreId, firebaseUser, isClientDemoMode]
+    [effectiveCloudStoreId, primaryCloudStoreId, isClientDemoMode]
   );
 
   const [storeExpenseCategories, setStoreExpenseCategories] = useState<string[]>(() =>
@@ -6302,16 +6325,8 @@ export default function App() {
         const maxIso = computeMaxUpdatedAtIso(allUsersRef.current);
         if (maxIso) recordDeltaCursor(activeUid, 'users', maxIso);
       }
-      if (
-        !isStaffInviteModeActive &&
-        (isOwnerAccount || isShopOwner) &&
-        allUsersRef.current.length > 1 &&
-        (activeTab === 'attendance' || activeTab === 'settings') &&
-        !hasSyncedWorkerAccessRef.current.has(activeUid)
-      ) {
-        hasSyncedWorkerAccessRef.current.add(activeUid);
-        void syncAllWorkersToCloudAccess(allUsersRef.current, activeUid);
-      }
+      // Do not rewrite the full workers/worker_emails collections merely on tab open.
+      // Individual worker changes are already persisted by saveUserToCloud.
     }
   }, [firebaseUser?.uid, effectiveCloudStoreId, isIdbProductsHydrated, isOwnerAccount, isShopOwner, isStaffInviteModeActive, activeTab]);
 
@@ -6342,6 +6357,7 @@ export default function App() {
   }, []);
 
   const syncInFlightPromiseRef = useRef<Promise<SyncRetryResult> | null>(null);
+  const lastQueueRetryAtRef = useRef<number>(0);
 
   // Offline and bidirectional cloud sync handler — strictly manual-only (runs once ONLY when user presses Sync)
   const syncPendingQueueToCloud = useCallback(
@@ -6357,6 +6373,18 @@ export default function App() {
       if (syncInFlightPromiseRef.current) {
         return syncInFlightPromiseRef.current;
       }
+
+      const nowRetryMs = Date.now();
+      const sinceLastRetryMs = nowRetryMs - lastQueueRetryAtRef.current;
+      if (lastQueueRetryAtRef.current > 0 && sinceLastRetryMs < MANUAL_RETRY_COOLDOWN_MS) {
+        const waitSec = Math.max(1, Math.ceil((MANUAL_RETRY_COOLDOWN_MS - sinceLastRetryMs) / 1000));
+        return Promise.resolve({
+          syncedCount: 0,
+          remainingCount: getPendingSyncCount(),
+          errorMessage: `Please wait ${waitSec}s before retrying pending syncs.`,
+        });
+      }
+      lastQueueRetryAtRef.current = nowRetryMs;
 
       const runSync = async (): Promise<SyncRetryResult> => {
         const initialQueue = getPendingSyncQueue();
@@ -6445,134 +6473,45 @@ export default function App() {
         let lastErrorMessage: string | undefined;
 
         try {
-          // 1. Flush pendingSyncQueue first (oldest-to-newest so newest edits always win)
+          // 1. Flush ALL pending offline/manual changes in ONE single atomic writeBatch commit
           const fallbackStoreId =
             effectiveCloudStoreId || primaryCloudStoreId || activePinSession?.storeId || undefined;
           const chronologicalQueue = [...initialQueue].reverse();
-          for (const item of chronologicalQueue) {
-            const itemStoreId = item.storeId || item.data?.storeId || fallbackStoreId;
-            try {
-              if (item.type === 'sale') {
-                await saveTransactionToCloud(item.data, itemStoreId);
-              } else if (item.type === 'product') {
-                if (item.data?._deleted) {
-                  await deleteProductFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await saveProductToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'customer') {
-                if (item.data?._deleted) {
-                  await deleteCustomerFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await saveCustomerToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'supplier') {
-                if (item.data?._deleted) {
-                  await deleteSupplierFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await saveSupplierToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'expense') {
-                await saveExpenseToCloud(item.data, itemStoreId);
-              } else if (item.type === 'restock') {
-                await saveRestockRecordToCloud(item.data, itemStoreId);
-              } else if (item.type === 'user') {
-                await saveUserToCloud(item.data, itemStoreId);
-              } else if (item.type === 'customer_deposit') {
-                await saveCustomerDepositToCloud(item.data, itemStoreId);
-              } else if (item.type === 'customer_complaint') {
-                await saveCustomerComplaintToCloud(item.data, itemStoreId);
-              } else if (item.type === 'customer_return') {
-                await saveCustomerReturnToCloud(item.data, itemStoreId);
-              } else if (item.type === 'expense_categories') {
-                await saveExpenseCategoriesToCloud(item.data?.categories || [], itemStoreId);
-              } else if (item.type === 'offer') {
-                if (item.data?._deleted) {
-                  await deleteOfferFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await saveOfferToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'stock_count_audit') {
-                await saveStockCountAuditToCloud(item.data, itemStoreId);
-              } else if (item.type === 'bad_stock') {
-                if (item.data?._deleted) {
-                  await deleteBadStockRecordFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await saveBadStockRecordToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'purchase_order') {
-                if (item.data?._deleted) {
-                  await deletePurchaseOrderFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await savePurchaseOrderToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'purchase_return') {
-                if (item.data?._deleted) {
-                  await deletePurchaseReturnFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await savePurchaseReturnToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'cash_transaction') {
-                if (item.data?._deleted) {
-                  await deleteCashTransactionFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await saveCashTransactionToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'bank_account') {
-                if (item.data?._deleted) {
-                  await deleteBankAccountFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await saveBankAccountToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'recycle_bin') {
-                if (item.data?._deleted) {
-                  await deleteRecycleBinEntryFromCloud(item.data.id, itemStoreId);
-                } else {
-                  await saveRecycleBinEntryToCloud(item.data, itemStoreId);
-                }
-              } else if (item.type === 'financial_year') {
-                await saveClosedFinancialYearToCloud(item.data, itemStoreId);
-              } else if (item.type === 'store_profile') {
-                const targetProfileId =
-                  item.data?.storeId ||
-                  item.data?.id ||
-                  itemStoreId;
-                if (targetProfileId && item.data?.updates) {
-                  await updateStoreProfileDetails(targetProfileId, item.data.updates);
-                }
-              }
-              removePendingSyncItem(item.id);
-              syncedCount += 1;
-            } catch (err) {
-              const errMsg = err instanceof Error ? err.message : String(err);
-              if (isQuotaExceededError(err)) {
-                markQuotaExceeded();
-                recordAutoSyncFailure('quota', 'Cloud Firestore daily free quota limit reached.');
-                setIsCloudQuotaExceeded(true);
-                setCloudSyncStatus('quota_exceeded');
-                return {
-                  syncedCount,
-                  remainingCount: getPendingSyncCount(),
-                  errorMessage: 'Cloud Firestore daily free quota limit reached.',
-                };
-              }
-              const lower = errMsg.toLowerCase();
-              const isNetworkErr =
-                !getIsOnline() ||
-                (typeof navigator !== 'undefined' && !navigator.onLine) ||
-                lower.includes('network') ||
-                lower.includes('offline') ||
-                lower.includes('unavailable') ||
-                lower.includes('timeout') ||
-                lower.includes('timed out') ||
-                lower.includes('failed to fetch') ||
-                lower.includes('aborted');
-              recordAutoSyncFailure(isNetworkErr ? 'network' : 'other', errMsg);
-              hadError = true;
-              lastErrorMessage = errMsg;
-              console.warn(`[Sync Queue] Pausing sync after action ${item.id} failed:`, err);
-              break;
+          const batchRes = await commitQueuedSyncBatchToCloud(chronologicalQueue, fallbackStoreId);
+
+          if (batchRes.committedIds.length > 0) {
+            removePendingSyncItemsBatch(batchRes.committedIds);
+            syncedCount = batchRes.opsCommitted || batchRes.committedIds.length;
+          }
+
+          if (batchRes.failedIds.length > 0 || batchRes.errorMessage) {
+            const errMsg = batchRes.errorMessage || 'Could not reach Cloud Firestore.';
+            if (isQuotaExceededError(errMsg) || getIsQuotaExceeded()) {
+              markQuotaExceeded();
+              recordAutoSyncFailure('quota', 'Cloud Firestore daily free quota limit reached.');
+              setIsCloudQuotaExceeded(true);
+              setCloudSyncStatus('quota_exceeded');
+              return {
+                syncedCount,
+                remainingCount: getPendingSyncCount(),
+                errorMessage: 'Cloud Firestore daily free quota limit reached.',
+              };
             }
+            const lower = errMsg.toLowerCase();
+            const isNetworkErr =
+              !getIsOnline() ||
+              (typeof navigator !== 'undefined' && !navigator.onLine) ||
+              lower.includes('network') ||
+              lower.includes('offline') ||
+              lower.includes('unavailable') ||
+              lower.includes('timeout') ||
+              lower.includes('timed out') ||
+              lower.includes('failed to fetch') ||
+              lower.includes('aborted');
+            recordAutoSyncFailure(isNetworkErr ? 'network' : 'other', errMsg);
+            hadError = true;
+            lastErrorMessage = errMsg;
+            console.warn('[Sync Queue] Batched sync paused after failure:', errMsg);
           }
 
           // Preserve Local Sales State without re-uploading 100 sales on every routine queue flush
@@ -8493,6 +8432,13 @@ export default function App() {
       deleteUserFromCloud(userId, targetStoreId).catch((err) =>
         console.warn('Could not delete user from cloud:', err)
       );
+    } else if (!isClientDemoMode) {
+      addPendingSyncItem({
+        type: 'user',
+        storeId: targetStoreId,
+        description: `Remove Staff: ${userId}`,
+        data: { id: userId, _deleted: true },
+      });
     }
   };
 
@@ -8768,7 +8714,36 @@ export default function App() {
       }
     }
 
-    if (!canAutoSyncCloud()) return;
+    if (!canAutoSyncCloud()) {
+      if (!isClientDemoMode) {
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: effectiveCloudStoreId || undefined,
+          description: 'Master PIN / Security Update',
+          data: {
+            id: 'security',
+            collection: 'store_settings',
+            settingId: 'security',
+            payload: {
+              masterPin: cleanPin,
+              requirePinOnStartup,
+              biometricUnlockEnabled,
+              recoveryEmail: ownerRecoveryEmail,
+              emergencyKey: emergencyRecoveryKey,
+            },
+          },
+        });
+        updatedOwnerUsersToSync.forEach((u) => {
+          addPendingSyncItem({
+            type: 'user',
+            storeId: effectiveCloudStoreId || undefined,
+            description: `Update Owner PIN: ${u.name}`,
+            data: u,
+          });
+        });
+      }
+      return;
+    }
     try {
       const extraCfg: Partial<StoreSecurityConfig> = {
         requirePinOnStartup,
@@ -8840,7 +8815,28 @@ export default function App() {
   const handleToggleRequirePinOnStartup = async (require: boolean) => {
     setRequirePinOnStartup(require);
     safeSetJSON('retail_pos_require_pin_startup', require);
-    if (!canAutoSyncCloud()) return;
+    if (!canAutoSyncCloud()) {
+      if (!isClientDemoMode) {
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: effectiveCloudStoreId || undefined,
+          description: 'Security Setting: Require PIN',
+          data: {
+            id: 'security',
+            collection: 'store_settings',
+            settingId: 'security',
+            payload: {
+              requirePinOnStartup: require,
+              biometricUnlockEnabled,
+              masterPin,
+              recoveryEmail: ownerRecoveryEmail,
+              emergencyKey: emergencyRecoveryKey,
+            },
+          },
+        });
+      }
+      return;
+    }
     try {
       const payload: StoreSecurityConfig = {
         requirePinOnStartup: require,
@@ -8923,7 +8919,28 @@ export default function App() {
     if (enabled && currentUser) {
       await registerNativeBiometricCredential(currentUser).catch(() => null);
     }
-    if (!canAutoSyncCloud()) return;
+    if (!canAutoSyncCloud()) {
+      if (!isClientDemoMode) {
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: effectiveCloudStoreId || undefined,
+          description: 'Security Setting: Biometric Unlock',
+          data: {
+            id: 'security',
+            collection: 'store_settings',
+            settingId: 'security',
+            payload: {
+              requirePinOnStartup,
+              biometricUnlockEnabled: enabled,
+              masterPin,
+              recoveryEmail: ownerRecoveryEmail,
+              emergencyKey: emergencyRecoveryKey,
+            },
+          },
+        });
+      }
+      return;
+    }
     try {
       const payload: StoreSecurityConfig = {
         requirePinOnStartup,
@@ -9571,39 +9588,17 @@ export default function App() {
 
     const isCurrentlyOffline = !canAutoSyncCloud();
     const affectedProducts = stampedUpdatedProducts.filter((p) => soldProductIds.has(p.id));
-    const productsToSync = affectedProducts.length > 0 ? affectedProducts : stampedUpdatedProducts.slice(0, 5);
+    const productsToSync = affectedProducts;
 
     if (isCurrentlyOffline) {
+      // Strictly 1 sale = 1 queued Firestore write (canonical stores/{sid}/transactions/{txId}).
+      // Stock quantities and customer balances update immediately in local storage with zero extra cloud writes.
       addPendingSyncItem({
         type: 'sale',
         storeId: meta.storeId,
         description: `POS Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
         data: stampedTx,
       });
-      productsToSync.forEach((p) => {
-        addPendingSyncItem({
-          type: 'product',
-          storeId: meta.storeId,
-          description: `Stock Update: ${p.name} (${p.stockQuantity} ${p.unit})`,
-          data: p,
-        });
-      });
-      const customerToUpdate = stampedUpdatedCustomers.find((c) => c.id === stampedTx.customerId);
-      if (customerToUpdate) {
-        addPendingSyncItem({
-          type: 'customer',
-          storeId: meta.storeId,
-          description: `Customer Update: ${customerToUpdate.name}`,
-          data: customerToUpdate,
-        });
-      }
-      // Offline queue items remain safely stored until the user taps the Sync button.
-      const activePin = getStaffPinSession();
-      if (!isClientDemoMode && getIsOnline() && !getIsQuotaExceeded() && activePin?.storeId) {
-        registerPinStaffSessionInCloud(activePin.storeId, activePin, {
-          signedInAt: activePin.signedInAt,
-        }).catch(() => {});
-      }
     } else {
       // Real-Time Atomic Cloud Sync via SINGLE writeBatch() (Zero quota waste)
       const customerToUpdate = stampedUpdatedCustomers.find((c) => c.id === stampedTx.customerId);
@@ -12981,10 +12976,19 @@ export default function App() {
       if (
         !isClientDemoMode &&
         resolvedSettingsStoreId &&
-        resolvedSettingsStoreId !== '__unauthenticated__' &&
-        isAuthorizedCloudUser(firebaseUser)
+        resolvedSettingsStoreId !== '__unauthenticated__'
       ) {
-        saveShopProtectionSettingsToCloud(nextControls, resolvedSettingsStoreId).catch(() => {});
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: resolvedSettingsStoreId,
+          description: 'Shop Protection Controls',
+          data: {
+            id: 'shop_controls',
+            collection: 'settings',
+            settingId: 'shop_controls',
+            payload: nextControls,
+          },
+        });
       }
     }
 
@@ -13052,25 +13056,42 @@ export default function App() {
       if (
         !isClientDemoMode &&
         resolvedSettingsStoreId &&
-        resolvedSettingsStoreId !== '__unauthenticated__' &&
-        isAuthorizedCloudUser(firebaseUser)
+        resolvedSettingsStoreId !== '__unauthenticated__'
       ) {
-        saveShopProtectionSettingsToCloud(nextControls, resolvedSettingsStoreId).catch(() => {});
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: resolvedSettingsStoreId,
+          description: 'Shop Protection Controls',
+          data: {
+            id: 'shop_controls',
+            collection: 'settings',
+            settingId: 'shop_controls',
+            payload: nextControls,
+          },
+        });
       }
     }
 
     if (
       !isClientDemoMode &&
       targetCloudStoreId &&
-      targetCloudStoreId !== '__unauthenticated__' &&
-      isAuthorizedCloudUser(firebaseUser)
+      targetCloudStoreId !== '__unauthenticated__'
     ) {
-      await updateStoreProfileDetails(targetCloudStoreId, {
-        businessType: primaryType,
-        businessTypes: normalizedTypes,
-        customBusinessLines: normalizedCustom,
-        storeSettings: saveRes.settings,
-      }).catch(() => {});
+      addPendingSyncItem({
+        type: 'store_profile',
+        storeId: targetCloudStoreId,
+        description: 'Business Types & Store Settings',
+        data: {
+          id: targetCloudStoreId,
+          storeId: targetCloudStoreId,
+          updates: {
+            businessType: primaryType,
+            businessTypes: normalizedTypes,
+            customBusinessLines: normalizedCustom,
+            storeSettings: saveRes.settings,
+          },
+        },
+      });
     }
   };
 
@@ -13120,10 +13141,18 @@ export default function App() {
     if (
       !isClientDemoMode &&
       targetStoreId &&
-      targetStoreId !== '__unauthenticated__' &&
-      isAuthorizedCloudUser(firebaseUser)
+      targetStoreId !== '__unauthenticated__'
     ) {
-      await saveShopFeaturesToCloud(targetStoreId, normalized).catch(() => {});
+      addPendingSyncItem({
+        type: 'store_profile',
+        storeId: targetStoreId,
+        description: 'Store Features Configuration',
+        data: {
+          id: targetStoreId,
+          storeId: targetStoreId,
+          updates: { features: normalized },
+        },
+      });
     }
   };
 
@@ -13314,13 +13343,29 @@ export default function App() {
     if (
       !isClientDemoMode &&
       targetCloudStoreId &&
-      targetCloudStoreId !== '__unauthenticated__' &&
-      isAuthorizedCloudUser(firebaseUser)
+      targetCloudStoreId !== '__unauthenticated__'
     ) {
-      await Promise.all([
-        updateStoreProfileDetails(targetCloudStoreId, profilePatch).catch(() => {}),
-        saveShopProtectionSettingsToCloud(nextControls, targetCloudStoreId).catch(() => {}),
-      ]);
+      addPendingSyncItem({
+        type: 'store_profile',
+        storeId: targetCloudStoreId,
+        description: 'Company Settings & Profile',
+        data: {
+          id: targetCloudStoreId,
+          storeId: targetCloudStoreId,
+          updates: profilePatch,
+        },
+      });
+      addPendingSyncItem({
+        type: 'store_settings',
+        storeId: targetCloudStoreId,
+        description: 'Shop Protection Controls',
+        data: {
+          id: 'shop_controls',
+          collection: 'settings',
+          settingId: 'shop_controls',
+          payload: nextControls,
+        },
+      });
     }
   };
 

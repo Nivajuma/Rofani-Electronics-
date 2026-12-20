@@ -93,6 +93,7 @@ import {
   useNetworkStatus,
   useSyncHistory,
   addSyncHistoryEntry,
+  MANUAL_RETRY_COOLDOWN_MS,
   SyncHistoryEntry,
 } from '../../utils/offlineSync';
 import { playBackupSuccessSound, playButtonSound } from '../../utils/uiFeedback';
@@ -103,6 +104,9 @@ import {
   batchSaveSuppliersToCloud,
   batchSaveExpensesToCloud,
   bulkUploadUsersToCloud,
+  filterChangedRecordsSinceCursor,
+  getDeltaCursor,
+  getLastCatalogSync,
   fetchProductsFromCloud,
   fetchTransactionsFromCloud,
   isLegacyRofaniStoreBrand,
@@ -445,7 +449,20 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     );
   };
 
+  const lastCloudPushAtRef = useRef<number>(0);
+
   const handleUploadLocalDataToCloud = async () => {
+    const nowPushMs = Date.now();
+    if (lastCloudPushAtRef.current > 0 && nowPushMs - lastCloudPushAtRef.current < MANUAL_RETRY_COOLDOWN_MS) {
+      const waitSec = Math.max(1, Math.ceil((MANUAL_RETRY_COOLDOWN_MS - (nowPushMs - lastCloudPushAtRef.current)) / 1000));
+      setCloudSyncFeedback({
+        type: 'warning',
+        title: 'Sync Cooldown Active',
+        details: `Please wait ${waitSec}s before uploading again to prevent duplicate Firestore writes.`,
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      return;
+    }
     if (!getIsOnline()) {
       const offlineMsg = 'Your internet connection appears offline. Local changes are safely stored on this device. Reconnect and click "Sync Local Data to Cloud".';
       addSyncHistoryEntry({
@@ -465,43 +482,57 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       return;
     }
 
+    lastCloudPushAtRef.current = nowPushMs;
     setIsCloudSyncing(true);
     setErrorMessage(null);
     setCloudSyncFeedback(null);
     setUploadProgress({
-      label: `Step 1/5: Uploading ${products.length} products in safe batches...`,
+      label: 'Checking for changed records to upload...',
       percent: 5,
     });
 
     try {
+      const productsCursor = getLastCatalogSync() || getDeltaCursor(activeStoreId || '', 'products');
+      const salesCursor = activeStoreId ? getDeltaCursor(activeStoreId, 'transactions') : null;
+      const customersCursor = activeStoreId ? getDeltaCursor(activeStoreId, 'customers') : null;
+      const suppliersCursor = activeStoreId ? getDeltaCursor(activeStoreId, 'suppliers') : null;
+      const expensesCursor = activeStoreId ? getDeltaCursor(activeStoreId, 'expenses') : null;
+      const usersCursor = activeStoreId ? getDeltaCursor(activeStoreId, 'users') : null;
+
+      const changedProducts = filterChangedRecordsSinceCursor(products, productsCursor);
+      const changedUsers = filterChangedRecordsSinceCursor(allUsers || [], usersCursor);
+      const changedSales = filterChangedRecordsSinceCursor(transactions, salesCursor).slice(0, 200);
+      const changedCustomers = filterChangedRecordsSinceCursor(customers, customersCursor).slice(0, 200);
+      const changedSuppliers = filterChangedRecordsSinceCursor(suppliers, suppliersCursor);
+      const changedExpenses = filterChangedRecordsSinceCursor(expenses, expensesCursor).slice(0, 100);
+
       let prodCount = 0;
-      if (products.length > 0) {
-        prodCount = await batchSaveProductsToCloud(products, (uploaded, total, batch, totalBatches) => {
+      if (changedProducts.length > 0) {
+        prodCount = await batchSaveProductsToCloud(changedProducts, (uploaded, total, batch, totalBatches) => {
           const pct = Math.min(55, 5 + Math.round((uploaded / Math.max(total, 1)) * 50));
           setUploadProgress({
-            label: `Step 1/5: Products batch ${batch}/${totalBatches} (${uploaded}/${total} items)`,
+            label: `Step 1/5: Products batch ${batch}/${totalBatches} (${uploaded}/${total} changed items)`,
             percent: pct,
           });
         });
       }
 
       let usersCount = 0;
-      if (allUsers && allUsers.length > 0) {
+      if (changedUsers.length > 0) {
         setUploadProgress({
-          label: `Step 2/5: Syncing ${allUsers.length} staff users...`,
+          label: `Step 2/5: Syncing ${changedUsers.length} changed staff user(s)...`,
           percent: 60,
         });
-        usersCount = await bulkUploadUsersToCloud(allUsers);
+        usersCount = await bulkUploadUsersToCloud(changedUsers);
       }
 
       let salesCount = 0;
-      const recentTx = transactions.slice(0, 200);
-      if (recentTx.length > 0) {
+      if (changedSales.length > 0) {
         setUploadProgress({
-          label: `Step 3/5: Batch uploading ${recentTx.length} sales transactions...`,
+          label: `Step 3/5: Batch uploading ${changedSales.length} changed sale(s)...`,
           percent: 68,
         });
-        salesCount = await batchSaveTransactionsToCloud(recentTx, (uploaded, total, batch, totalBatches) => {
+        salesCount = await batchSaveTransactionsToCloud(changedSales, (uploaded, total, batch, totalBatches) => {
           setUploadProgress({
             label: `Step 3/5: Sales batch ${batch}/${totalBatches} (${uploaded}/${total})`,
             percent: 68 + Math.round((uploaded / Math.max(total, 1)) * 12),
@@ -510,40 +541,42 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       }
 
       let customersCount = 0;
-      const recentCusts = customers.slice(0, 200);
-      if (recentCusts.length > 0) {
+      if (changedCustomers.length > 0) {
         setUploadProgress({
-          label: `Step 4/5: Batch uploading ${recentCusts.length} customers & ${suppliers.length} suppliers...`,
+          label: `Step 4/5: Batch uploading ${changedCustomers.length} changed customer(s)...`,
           percent: 82,
         });
-        customersCount = await batchSaveCustomersToCloud(recentCusts);
+        customersCount = await batchSaveCustomersToCloud(changedCustomers);
       }
 
       let suppliersCount = 0;
-      if (suppliers.length > 0) {
-        suppliersCount = await batchSaveSuppliersToCloud(suppliers);
+      if (changedSuppliers.length > 0) {
+        suppliersCount = await batchSaveSuppliersToCloud(changedSuppliers);
       }
 
       let expensesCount = 0;
-      const recentExps = expenses.slice(0, 100);
-      if (recentExps.length > 0) {
+      if (changedExpenses.length > 0) {
         setUploadProgress({
-          label: `Step 5/5: Batch uploading ${recentExps.length} expenses...`,
+          label: `Step 5/5: Batch uploading ${changedExpenses.length} changed expense(s)...`,
           percent: 92,
         });
-        expensesCount = await batchSaveExpensesToCloud(recentExps);
+        expensesCount = await batchSaveExpensesToCloud(changedExpenses);
       }
 
       const nowTime = new Date().toLocaleTimeString();
-      const summaryParts: string[] = [`${prodCount} products`];
+      const summaryParts: string[] = [];
+      if (prodCount > 0) summaryParts.push(`${prodCount} products`);
       if (usersCount > 0) summaryParts.push(`${usersCount} staff`);
       if (salesCount > 0) summaryParts.push(`${salesCount} sales`);
       if (customersCount > 0) summaryParts.push(`${customersCount} customers`);
       if (suppliersCount > 0) summaryParts.push(`${suppliersCount} suppliers`);
       if (expensesCount > 0) summaryParts.push(`${expensesCount} expenses`);
 
-      const summaryMsg = `Successfully synced ${summaryParts.join(', ')} to Cloud Firestore.`;
       const totalUploaded = prodCount + usersCount + salesCount + customersCount + suppliersCount + expensesCount;
+      const summaryMsg =
+        totalUploaded > 0
+          ? `Successfully synced ${summaryParts.join(', ')} to Cloud Firestore (skipped unchanged items).`
+          : 'All local records are already synced with Cloud Firestore — 0 duplicate writes performed.';
       addSyncHistoryEntry({
         operation: 'full_upload',
         status: 'success',
@@ -553,7 +586,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       });
       setCloudSyncFeedback({
         type: 'success',
-        title: 'Cloud Sync Confirmed & Completed',
+        title: totalUploaded > 0 ? 'Changed Records Synced' : 'Already Up to Date',
         details: summaryMsg,
         timestamp: nowTime,
       });

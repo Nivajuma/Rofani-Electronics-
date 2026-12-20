@@ -23,8 +23,7 @@ import {
   ShopProtectionSettingsState,
   useShopProtectionSettings,
 } from '../../utils/shopProtectionSettings';
-import { saveShopProtectionSettingsToCloud, saveItemSettingsToCloud } from '../../lib/cloudSync';
-import { auth, isAuthorizedCloudUser } from '../../lib/firebase';
+import { addPendingSyncItem } from '../../utils/offlineSync';
 import { loadItemSettings, saveItemSettingsLocal, useItemSettings } from '../../utils/itemSettings';
 import { useI18n } from '../../utils/i18n';
 
@@ -74,18 +73,34 @@ export const ShopControlsSettingsView: React.FC<ShopControlsSettingsViewProps> =
       activeStoreId
     );
 
-    setSaveNotice('Saved for active shop');
+    setSaveNotice('Saved locally — tap Sync to upload');
     setTimeout(() => {
-      setSaveNotice((c) => (c === 'Saved for active shop' ? null : c));
-    }, 2000);
+      setSaveNotice((c) => (c === 'Saved locally — tap Sync to upload' ? null : c));
+    }, 2200);
 
-    if (activeStoreId && isAuthorizedCloudUser(auth.currentUser)) {
-      saveShopProtectionSettingsToCloud(next, activeStoreId).catch((err) =>
-        console.warn('Cloud shop controls sync notice:', err)
-      );
-      saveItemSettingsToCloud(nextItemSettings, activeStoreId).catch((err) =>
-        console.warn('Cloud item settings sync notice:', err)
-      );
+    if (activeStoreId) {
+      addPendingSyncItem({
+        type: 'store_settings',
+        storeId: activeStoreId,
+        description: 'Shop Protection Controls',
+        data: {
+          id: 'shop_controls',
+          collection: 'settings',
+          settingId: 'shop_controls',
+          payload: next,
+        },
+      });
+      addPendingSyncItem({
+        type: 'store_settings',
+        storeId: activeStoreId,
+        description: 'Item Settings',
+        data: {
+          id: 'item',
+          collection: 'settings',
+          settingId: 'item',
+          payload: nextItemSettings,
+        },
+      });
     }
   };
 

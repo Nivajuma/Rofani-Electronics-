@@ -1,6 +1,6 @@
 // Safaricom M-PESA Daraja & Express STK Push Utility
 import { safeGetJSON, safeSetJSON } from './safeStorage';
-import { saveMpesaConfigToCloud } from '../lib/cloudSync';
+import { addPendingSyncItem } from './offlineSync';
 import { getActiveTenantStoreId, OWNER_PRIMARY_STORE_ID } from './tenantScope';
 
 export interface MpesaConfig {
@@ -110,9 +110,20 @@ export const saveMpesaConfig = (config: MpesaConfig): void => {
     autoSimulatePinDelaySeconds: config.autoSimulatePinDelaySeconds ?? 4,
   };
   safeSetJSON(STORAGE_KEY, sanitized);
-  saveMpesaConfigToCloud(sanitized).catch((err) => {
-    console.warn('[M-PESA Cloud Sync Notice] Could not save config to cloud:', err);
-  });
+  const storeId = getActiveTenantStoreId();
+  if (storeId && storeId !== '__unauthenticated__') {
+    addPendingSyncItem({
+      type: 'store_settings',
+      storeId,
+      description: 'M-Pesa Configuration',
+      data: {
+        id: 'mpesa_config',
+        collection: 'store_settings',
+        settingId: 'mpesa_config',
+        payload: sanitized,
+      },
+    });
+  }
 };
 
 /**

@@ -37,6 +37,9 @@ import {
   batchSaveSuppliersToCloud,
   batchSaveExpensesToCloud,
   bulkUploadUsersToCloud,
+  filterChangedRecordsSinceCursor,
+  getDeltaCursor,
+  getLastCatalogSync,
   getStoreCacheSummary,
   syncStoreIncrementalDeltaFromCloud,
 } from '../../lib/cloudSync';
@@ -57,7 +60,7 @@ import {
   signOutFromCloud,
 } from '../../lib/firebase';
 import { Product, User, Transaction, Customer, Supplier, Expense } from '../../types';
-import { useNetworkStatus, SyncRetryResult } from '../../utils/offlineSync';
+import { useNetworkStatus, MANUAL_RETRY_COOLDOWN_MS, SyncRetryResult } from '../../utils/offlineSync';
 import { findRecoverableBackups } from '../../utils/backupRecovery';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
@@ -400,6 +403,18 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   };
 
   const handleUploadAllToCloud = async () => {
+    if (isUploading || isPulling || isSyncingDelta) return;
+    const nowMs = Date.now();
+    if (lastModalSyncAtRef.current > 0 && nowMs - lastModalSyncAtRef.current < MANUAL_RETRY_COOLDOWN_MS) {
+      const waitSec = Math.max(1, Math.ceil((MANUAL_RETRY_COOLDOWN_MS - (nowMs - lastModalSyncAtRef.current)) / 1000));
+      setSyncFeedback({
+        type: 'warning',
+        title: 'Sync Cooldown Active',
+        details: `Please wait ${waitSec}s before pushing again to avoid duplicate Firestore writes.`,
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      return;
+    }
     if (!hasAuthorizedCloudUser) {
       setSyncFeedback({
         type: 'warning',
@@ -419,42 +434,71 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       return;
     }
 
+    lastModalSyncAtRef.current = nowMs;
     setIsUploading(true);
     setSyncFeedback(null);
     setUploadProgress({
-      label: `Step 1/5: Preparing ${products.length} products for batch upload...`,
+      label: 'Checking for changed records to upload...',
       percent: 5,
     });
 
     try {
+      // 1) Flush any queued offline changes first
+      let queueSynced = 0;
+      if (onTriggerSync && pendingCount > 0) {
+        const qRes = await onTriggerSync({ manual: true });
+        if (qRes && typeof qRes === 'object') {
+          queueSynced = qRes.syncedCount || 0;
+        }
+      }
+
+      // 2) Filter strictly to changed/new records since last sync cursor (never rewrite all 762+ unchanged items)
+      const sid = activeStoreId || '';
+      const productsCursor = sid ? getLastCatalogSync(sid) || getDeltaCursor(sid, 'products') : null;
+      const salesCursor = sid ? getDeltaCursor(sid, 'transactions') : null;
+      const customersCursor = sid ? getDeltaCursor(sid, 'customers') : null;
+      const suppliersCursor = sid ? getDeltaCursor(sid, 'suppliers') : null;
+      const expensesCursor = sid ? getDeltaCursor(sid, 'expenses') : null;
+      const usersCursor = sid ? getDeltaCursor(sid, 'users') : null;
+
+      const changedProducts = filterChangedRecordsSinceCursor(products, productsCursor);
+      const changedUsers = filterChangedRecordsSinceCursor(allUsers || [], usersCursor);
+      const changedSales = filterChangedRecordsSinceCursor(transactions, salesCursor).slice(0, 200);
+      const changedCustomers = filterChangedRecordsSinceCursor(customers, customersCursor).slice(0, 200);
+      const changedSuppliers = filterChangedRecordsSinceCursor(suppliers, suppliersCursor);
+      const changedExpenses = filterChangedRecordsSinceCursor(expenses, expensesCursor).slice(0, 100);
+
       let prodCount = 0;
-      if (products.length > 0) {
-        prodCount = await batchSaveProductsToCloud(products, (uploaded, total, batch, totalBatches) => {
-          const pct = Math.min(55, 5 + Math.round((uploaded / Math.max(total, 1)) * 50));
+      if (changedProducts.length > 0) {
+        setUploadProgress({
+          label: `Step 1/5: Uploading ${changedProducts.length} changed product(s)...`,
+          percent: 15,
+        });
+        prodCount = await batchSaveProductsToCloud(changedProducts, (uploaded, total, batch, totalBatches) => {
+          const pct = Math.min(55, 15 + Math.round((uploaded / Math.max(total, 1)) * 40));
           setUploadProgress({
-            label: `Step 1/5: Uploaded batch ${batch}/${totalBatches} (${uploaded}/${total} products)`,
+            label: `Step 1/5: Uploaded batch ${batch}/${totalBatches} (${uploaded}/${total} changed products)`,
             percent: pct,
           });
         });
       }
 
       let usersCount = 0;
-      if (allUsers && allUsers.length > 0) {
+      if (changedUsers.length > 0) {
         setUploadProgress({
-          label: `Step 2/5: Syncing ${allUsers.length} staff accounts...`,
+          label: `Step 2/5: Syncing ${changedUsers.length} changed staff account(s)...`,
           percent: 62,
         });
-        usersCount = await bulkUploadUsersToCloud(allUsers);
+        usersCount = await bulkUploadUsersToCloud(changedUsers);
       }
 
       let salesCount = 0;
-      const recentSales = transactions.slice(0, 200);
-      if (recentSales.length > 0) {
+      if (changedSales.length > 0) {
         setUploadProgress({
-          label: `Step 3/5: Syncing ${recentSales.length} sales transactions...`,
+          label: `Step 3/5: Syncing ${changedSales.length} changed sale(s)...`,
           percent: 70,
         });
-        salesCount = await batchSaveTransactionsToCloud(recentSales, (uploaded, total, batch, totalBatches) => {
+        salesCount = await batchSaveTransactionsToCloud(changedSales, (uploaded, total, batch, totalBatches) => {
           setUploadProgress({
             label: `Step 3/5: Sales batch ${batch}/${totalBatches} (${uploaded}/${total})`,
             percent: 70 + Math.round((uploaded / Math.max(total, 1)) * 12),
@@ -463,31 +507,39 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       }
 
       let customersCount = 0;
-      const recentCustomers = customers.slice(0, 200);
-      if (recentCustomers.length > 0) {
+      if (changedCustomers.length > 0) {
         setUploadProgress({
-          label: `Step 4/5: Syncing ${recentCustomers.length} customers & ${suppliers.length} suppliers...`,
+          label: `Step 4/5: Syncing ${changedCustomers.length} changed customer(s)...`,
           percent: 84,
         });
-        customersCount = await batchSaveCustomersToCloud(recentCustomers);
+        customersCount = await batchSaveCustomersToCloud(changedCustomers);
       }
 
       let suppliersCount = 0;
-      if (suppliers.length > 0) {
-        suppliersCount = await batchSaveSuppliersToCloud(suppliers);
+      if (changedSuppliers.length > 0) {
+        suppliersCount = await batchSaveSuppliersToCloud(changedSuppliers);
       }
 
       let expensesCount = 0;
-      const recentExpenses = expenses.slice(0, 100);
-      if (recentExpenses.length > 0) {
+      if (changedExpenses.length > 0) {
         setUploadProgress({
-          label: `Step 5/5: Syncing ${recentExpenses.length} expense records...`,
+          label: `Step 5/5: Syncing ${changedExpenses.length} changed expense(s)...`,
           percent: 93,
         });
-        expensesCount = await batchSaveExpensesToCloud(recentExpenses);
+        expensesCount = await batchSaveExpensesToCloud(changedExpenses);
       }
 
-      const parts: string[] = [`${prodCount} products`];
+      const skippedCount =
+        Math.max(0, products.length - changedProducts.length) +
+        Math.max(0, transactions.length - changedSales.length) +
+        Math.max(0, customers.length - changedCustomers.length) +
+        Math.max(0, suppliers.length - changedSuppliers.length) +
+        Math.max(0, expenses.length - changedExpenses.length) +
+        Math.max(0, (allUsers?.length || 0) - changedUsers.length);
+
+      const parts: string[] = [];
+      if (queueSynced > 0) parts.push(`${queueSynced} queued`);
+      if (prodCount > 0) parts.push(`${prodCount} products`);
       if (usersCount > 0) parts.push(`${usersCount} staff`);
       if (salesCount > 0) parts.push(`${salesCount} sales`);
       if (customersCount > 0) parts.push(`${customersCount} customers`);
@@ -497,8 +549,11 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       clearQuotaExceeded();
       setSyncFeedback({
         type: 'success',
-        title: 'Cloud Sync Confirmed & Completed',
-        details: `Successfully uploaded ${parts.join(', ')} to Cloud Firestore. Connected devices can now pull these updates immediately.`,
+        title: parts.length > 0 ? 'Changed Records Synced' : 'Already Up to Date (0 Writes Needed)',
+        details:
+          parts.length > 0
+            ? `Uploaded ${parts.join(', ')} to Cloud Firestore (skipped ${skippedCount} unchanged record(s) to save writes).`
+            : `All ${skippedCount} local record(s) are already synced with Cloud Firestore — 0 duplicate writes performed.`,
         timestamp: new Date().toLocaleTimeString(),
       });
       if (onSyncCatalogComplete) onSyncCatalogComplete();

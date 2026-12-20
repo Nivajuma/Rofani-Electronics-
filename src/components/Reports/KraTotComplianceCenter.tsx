@@ -7,11 +7,9 @@ import {
 } from '../../types';
 import { exportKRATaxReportPDF, exportCustomerReturnPDF } from '../../utils/pdfGenerator';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
-import {
-  saveEtimsConfigToCloud,
-  fetchEtimsConfigFromCloud,
-} from '../../lib/cloudSync';
+import { fetchEtimsConfigFromCloud } from '../../lib/cloudSync';
 import { auth, isAuthorizedCloudUser } from '../../lib/firebase';
+import { addPendingSyncItem } from '../../utils/offlineSync';
 import { useCurrency } from '../../utils/currency';
 import { getTransactionLocalDateKey, getLocalDateString } from '../../utils/dateHelpers';
 import { useExportShareLock, downloadBlobFile, triggerNativeOrWhatsAppShare } from '../../utils/useExportShareLock';
@@ -457,12 +455,20 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
     setEtimsConfig(cleanedConfig);
     safeSetJSON(etimsStorageKey, cleanedConfig);
     try {
-      if (isAuthorizedCloudUser(auth.currentUser)) {
-        await saveEtimsConfigToCloud(cleanedConfig, activeStoreId);
+      if (activeStoreId) {
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: activeStoreId,
+          description: 'KRA e-TIMS Configuration',
+          data: {
+            id: 'etims_config',
+            collection: 'store_settings',
+            settingId: 'etims_config',
+            payload: cleanedConfig,
+          },
+        });
       }
-      showToast('KRA e-TIMS VSCU/OSCU configuration saved!');
-    } catch {
-      showToast('Saved e-TIMS configuration locally (offline fallback).');
+      showToast('KRA e-TIMS config saved locally — tap Sync to upload!');
     } finally {
       setIsSavingEtimsConfig(false);
     }

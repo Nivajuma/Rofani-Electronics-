@@ -2666,7 +2666,6 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            void syncAllWorkersToCloudAccess(allUsers, resolvedWorkerStoreId);
                             copyTextSafe(workerAccessInviteUrl);
                             showSocialHelperNotice('Worker / Cashier access link copied! Share it with your staff.');
                           }}
@@ -2679,9 +2678,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                           href={workerAccessWhatsAppHref}
                           target="_blank"
                           rel="noopener noreferrer"
-                          onClick={() => {
-                            void syncAllWorkersToCloudAccess(allUsers, resolvedWorkerStoreId);
-                          }}
+                          onClick={() => {}}
                           className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] inline-flex items-center justify-center gap-1.5 transition"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />

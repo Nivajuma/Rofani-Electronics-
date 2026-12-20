@@ -299,9 +299,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           storeName: resolvedShopName,
           inviteUrl: workerInviteUrl,
         });
-        const handleSyncWorkersBeforeShare = () => {
-          void syncAllWorkersToCloudAccess(allUsers, cleanStoreId);
-        };
+        const handleSyncWorkersBeforeShare = () => {};
         const handleCopyWorkerLink = () => {
           handleSyncWorkersBeforeShare();
           if (typeof navigator !== 'undefined' && navigator.clipboard) {

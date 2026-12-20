@@ -20,12 +20,7 @@ import {
   loadTransactionSettings,
   saveTransactionSettingsLocal,
 } from '../../utils/transactionSettings';
-import {
-  saveItemSettingsToCloud,
-  saveShopProtectionSettingsToCloud,
-  saveTransactionSettingsToCloud,
-} from '../../lib/cloudSync';
-import { auth, isAuthorizedCloudUser } from '../../lib/firebase';
+import { addPendingSyncItem } from '../../utils/offlineSync';
 import { useI18n } from '../../utils/i18n';
 
 export type { ItemSettingsState };
@@ -70,23 +65,39 @@ export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
     };
     setSettings(next);
 
-    const canCloud = Boolean(activeStoreId && isAuthorizedCloudUser(auth.currentUser));
-
-    if (canCloud && activeStoreId) {
-      saveItemSettingsToCloud(next, activeStoreId).catch((err) =>
-        console.warn('Cloud item settings sync notice:', err)
-      );
+    if (activeStoreId) {
+      addPendingSyncItem({
+        type: 'store_settings',
+        storeId: activeStoreId,
+        description: 'Item Settings',
+        data: {
+          id: 'item',
+          collection: 'settings',
+          settingId: 'item',
+          payload: next,
+        },
+      });
     }
 
-    // Keep cross-module shared flags synchronized in real time under stores/{storeId}
+    // Keep cross-module shared flags synchronized locally and queued for manual Sync
     if (key === 'barcodeScanning') {
       const tx = loadTransactionSettings(activeStoreId);
       const nextTx = saveTransactionSettingsLocal(
         { ...tx, enableBarcodeScanning: Boolean(value) },
         activeStoreId
       );
-      if (canCloud && activeStoreId) {
-        saveTransactionSettingsToCloud(nextTx, activeStoreId).catch(() => {});
+      if (activeStoreId) {
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: activeStoreId,
+          description: 'Transaction Settings',
+          data: {
+            id: 'transaction',
+            collection: 'settings',
+            settingId: 'transaction',
+            payload: nextTx,
+          },
+        });
       }
     }
 
@@ -104,8 +115,18 @@ export const ItemSettingsView: React.FC<ItemSettingsViewProps> = ({
           ? { enableCacheOnCart: Boolean(value) }
           : { enableExpiryAlerts: Boolean(value) };
       const nextSc = saveShopProtectionSettingsLocal({ ...sc, ...patch }, activeStoreId);
-      if (canCloud && activeStoreId) {
-        saveShopProtectionSettingsToCloud(nextSc, activeStoreId).catch(() => {});
+      if (activeStoreId) {
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: activeStoreId,
+          description: 'Shop Protection Controls',
+          data: {
+            id: 'shop_controls',
+            collection: 'settings',
+            settingId: 'shop_controls',
+            payload: nextSc,
+          },
+        });
       }
     }
 

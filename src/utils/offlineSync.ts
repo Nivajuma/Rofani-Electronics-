@@ -11,7 +11,7 @@ import {
   stripLargeBase64Media,
   getPendingIDBMigrationValue,
 } from './safeStorage';
-import { saveToIDB } from './idbStorage';
+import { getFromIDB, saveToIDB } from './idbStorage';
 import {
   getActiveTenantStoreId,
   getActiveBranchCloudStoreId,
@@ -50,7 +50,8 @@ export interface PendingSyncItem {
     | 'bank_account'
     | 'recycle_bin'
     | 'financial_year'
-    | 'store_profile';
+    | 'store_profile'
+    | 'store_settings';
   description: string;
   timestamp: string;
   storeId?: string;
@@ -73,6 +74,25 @@ const AGGRESSIVE_SYNC_EVENT = 'retail_pos_aggressive_auto_sync_changed';
 const SYNC_BACKOFF_STORAGE_KEY = 'rofani_sync_backoff_state_v1';
 const SYNC_BACKOFF_EVENT = 'rofani_sync_backoff_changed';
 export const MAX_AUTO_SYNC_FAILURES = 3;
+export const MANUAL_RETRY_COOLDOWN_MS = 10000;
+/**
+ * Strict manual-only sync mode: NEVER write to Firestore automatically on sales,
+ * edits, toggles, keystrokes, focus, or reconnect. Writes occur ONLY when the user taps Sync.
+ */
+export const MANUAL_SYNC_ONLY = true;
+
+export function buildDeterministicSyncId(
+  type: PendingSyncItem['type'],
+  storeId?: string,
+  recordId?: string
+): string {
+  const cleanStore = (storeId || 'default').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanRec = (recordId || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '_');
+  if (cleanRec) {
+    return `sync:${cleanStore}:${type}:${cleanRec}`;
+  }
+  return `sync-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
 
 export interface SyncBackoffState {
   consecutiveFailures: number;
@@ -144,10 +164,9 @@ export function recordAutoSyncFailure(
     });
   }
 
-  // Exponential backoff: 30s -> 60s -> 120s (capped at 5 min) AND immediate auto-pause on network errors
-  const backoffDelayMs = Math.min(30000 * Math.pow(2, consecutiveFailures - 1), 300000);
-  const autoPaused =
-    reason === 'network' || consecutiveFailures >= MAX_AUTO_SYNC_FAILURES;
+  // Never auto-retry failed writes — pause immediately and require manual Retry with cooldown
+  const backoffDelayMs = Math.max(MANUAL_RETRY_COOLDOWN_MS, Math.min(30000 * Math.pow(2, consecutiveFailures - 1), 300000));
+  const autoPaused = true;
 
   return saveSyncBackoffState({
     consecutiveFailures,
@@ -158,7 +177,7 @@ export function recordAutoSyncFailure(
         ? 'network'
         : consecutiveFailures >= MAX_AUTO_SYNC_FAILURES
         ? 'max_retries'
-        : undefined,
+        : 'network',
     lastError: errorMessage,
     lastFailedAt: now,
   });
@@ -168,11 +187,11 @@ export function resetSyncBackoffState(): SyncBackoffState {
   return saveSyncBackoffState({ ...DEFAULT_SYNC_BACKOFF_STATE });
 }
 
-export function canAttemptAutoSync(options?: {
+export function canAttemptAutoSync(_options?: {
   isReconnect?: boolean;
 }): { allowed: boolean; waitMs: number; state: SyncBackoffState } {
   const state = getSyncBackoffState();
-  if (state.pauseReason === 'quota') {
+  if (state.pauseReason === 'quota' || state.autoPaused) {
     return { allowed: false, waitMs: 0, state };
   }
   if (state.consecutiveFailures >= MAX_AUTO_SYNC_FAILURES) {
@@ -181,13 +200,6 @@ export function canAttemptAutoSync(options?: {
   const now = Date.now();
   if (state.nextRetryAt > now) {
     return { allowed: false, waitMs: state.nextRetryAt - now, state };
-  }
-  if (state.autoPaused) {
-    // Only allow a reconnect-triggered retry if paused strictly due to a network drop and under the hard cap
-    if (options?.isReconnect && state.pauseReason === 'network') {
-      return { allowed: true, waitMs: 0, state };
-    }
-    return { allowed: false, waitMs: 0, state };
   }
   return { allowed: true, waitMs: 0, state };
 }
@@ -270,15 +282,43 @@ function getDefaultQueueStoreId(): string | undefined {
   return active && !isUnauthenticatedScope(active) ? active : undefined;
 }
 
+let _resilientQueueMemoryCache: PendingSyncItem[] | null = null;
+let _resilientQueueHydrationStarted = false;
+
+function ensureResilientQueueHydratedFromIDB(): void {
+  if (_resilientQueueHydrationStarted || typeof window === 'undefined') return;
+  _resilientQueueHydrationStarted = true;
+  getFromIDB(RESILIENT_QUEUE_KEY)
+    .then((idbItems) => {
+      if (!Array.isArray(idbItems) || _resilientQueueMemoryCache !== null) return;
+      _resilientQueueMemoryCache = idbItems as PendingSyncItem[];
+      window.dispatchEvent(
+        new CustomEvent(SYNC_EVENT, { detail: { count: getPendingSyncQueue().length } })
+      );
+    })
+    .catch(() => {});
+}
+
 function readResilientPendingQueueRaw(): PendingSyncItem[] {
+  if (_resilientQueueMemoryCache !== null) {
+    return _resilientQueueMemoryCache;
+  }
+  ensureResilientQueueHydratedFromIDB();
   const staged = getPendingIDBMigrationValue(RESILIENT_QUEUE_KEY);
-  if (Array.isArray(staged)) return staged as PendingSyncItem[];
+  if (Array.isArray(staged)) {
+    _resilientQueueMemoryCache = staged as PendingSyncItem[];
+    return _resilientQueueMemoryCache;
+  }
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
     const raw = window.localStorage.getItem(RESILIENT_QUEUE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as PendingSyncItem[]) : [];
+    if (Array.isArray(parsed)) {
+      _resilientQueueMemoryCache = parsed as PendingSyncItem[];
+      return _resilientQueueMemoryCache;
+    }
+    return [];
   } catch {
     return [];
   }
@@ -286,6 +326,7 @@ function readResilientPendingQueueRaw(): PendingSyncItem[] {
 
 function writeResilientPendingQueueRaw(items: PendingSyncItem[]): void {
   const capped = items.slice(0, 1000);
+  _resilientQueueMemoryCache = capped;
   // Always persist the full pending queue (including any queued image payloads) to IndexedDB
   saveToIDB(RESILIENT_QUEUE_KEY, capped).catch(() => {});
   if (typeof window === 'undefined' || !window.localStorage) return;
@@ -391,7 +432,7 @@ export function addPendingSyncItem(
   const newItem: PendingSyncItem = {
     ...item,
     ...(targetStoreId ? { storeId: targetStoreId } : {}),
-    id: `sync-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: buildDeterministicSyncId(item.type, targetStoreId, targetRecordId),
     timestamp: new Date().toISOString(),
   };
 
@@ -422,19 +463,69 @@ export function addPendingSyncItem(
 }
 
 /**
- * Remove a successfully synced item from the queue
+ * Remove a successfully synced item (and any duplicate entries for the same type/recordId)
+ * immediately from both localStorage and IndexedDB.
  */
 export function removePendingSyncItem(id: string): void {
   const current = getPendingSyncQueue();
-  const updated = current.filter((item) => item.id !== id);
+  const target = current.find((item) => item.id === id);
+  const targetRecordId = target?.data?.id ? String(target.data.id) : '';
+  const targetType = target?.type;
+
+  const shouldDrop = (item: PendingSyncItem) => {
+    if (item.id === id) return true;
+    if (targetType && targetRecordId && item.type === targetType && String(item.data?.id || '') === targetRecordId) {
+      return true;
+    }
+    return false;
+  };
+
+  const updated = current.filter((item) => !shouldDrop(item));
   safeSetJSON(STORAGE_KEY, updated);
 
   if (!isClientDemoScope(getActiveTenantStoreId())) {
     const existingResilient = readResilientPendingQueueRaw();
-    const nextResilient = existingResilient.filter((item) => item.id !== id);
-    if (nextResilient.length !== existingResilient.length) {
-      writeResilientPendingQueueRaw(nextResilient);
+    const nextResilient = existingResilient.filter((item) => !shouldDrop(item));
+    // Always flush to IndexedDB so stale synced entries can never re-upload on next reload
+    writeResilientPendingQueueRaw(nextResilient);
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(SYNC_EVENT, { detail: { count: updated.length } })
+    );
+  }
+}
+
+/**
+ * Remove multiple successfully synced items (and duplicate entries for the same type/recordId)
+ * in one single localStorage + IndexedDB write after a batched Sync commit.
+ */
+export function removePendingSyncItemsBatch(ids: string[]): void {
+  if (!ids || ids.length === 0) return;
+  const idSet = new Set(ids);
+  const current = getPendingSyncQueue();
+  const targetKeys = new Set<string>();
+  for (const item of current) {
+    if (idSet.has(item.id) && item.data?.id) {
+      targetKeys.add(`${item.type}::${String(item.data.id)}`);
     }
+  }
+
+  const shouldDrop = (item: PendingSyncItem) => {
+    if (idSet.has(item.id)) return true;
+    const recId = item.data?.id ? String(item.data.id) : '';
+    if (recId && targetKeys.has(`${item.type}::${recId}`)) return true;
+    return false;
+  };
+
+  const updated = current.filter((item) => !shouldDrop(item));
+  safeSetJSON(STORAGE_KEY, updated);
+
+  if (!isClientDemoScope(getActiveTenantStoreId())) {
+    const existingResilient = readResilientPendingQueueRaw();
+    const nextResilient = existingResilient.filter((item) => !shouldDrop(item));
+    writeResilientPendingQueueRaw(nextResilient);
   }
 
   if (typeof window !== 'undefined') {
@@ -463,7 +554,7 @@ export function clearPendingSyncQueue(): void {
 
 /**
  * Add multiple pending sync items in a single batched write & event dispatch,
- * deduplicating older entries for the same (type, data.id).
+ * deduplicating older entries for the same (type, data.id) using deterministic IDs.
  */
 export function addPendingSyncItemsBatch(
   items: Array<Omit<PendingSyncItem, 'id' | 'timestamp'>>
@@ -473,21 +564,23 @@ export function addPendingSyncItemsBatch(
   const current = getPendingSyncQueue();
   const incomingKeys = new Set<string>();
   const nowIso = new Date().toISOString();
-  const batchIdBase = Date.now();
 
-  const newEntries: PendingSyncItem[] = items.map((item, idx) => {
+  const dedupedNewMap = new Map<string, PendingSyncItem>();
+  items.forEach((item) => {
     const targetRecordId = item.data?.id ? String(item.data.id) : '';
+    const targetStoreId = item.storeId || item.data?.storeId || fallbackStoreId;
+    const detId = buildDeterministicSyncId(item.type, targetStoreId, targetRecordId);
     if (targetRecordId) {
       incomingKeys.add(`${item.type}::${targetRecordId}`);
     }
-    const targetStoreId = item.storeId || item.data?.storeId || fallbackStoreId;
-    return {
+    dedupedNewMap.set(detId, {
       ...item,
       ...(targetStoreId ? { storeId: targetStoreId } : {}),
-      id: `sync-${batchIdBase}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+      id: detId,
       timestamp: nowIso,
-    };
+    });
   });
+  const newEntries: PendingSyncItem[] = Array.from(dedupedNewMap.values());
 
   const filtered =
     incomingKeys.size > 0

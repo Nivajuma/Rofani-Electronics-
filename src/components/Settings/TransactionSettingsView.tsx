@@ -33,8 +33,8 @@ import {
   saveTransactionSettingsLocal,
   formatDocumentNumberWithPrefix,
 } from '../../utils/transactionSettings';
-import { saveTransactionSettingsToCloud, saveItemSettingsToCloud } from '../../lib/cloudSync';
 import { loadItemSettings, saveItemSettingsLocal } from '../../utils/itemSettings';
+import { addPendingSyncItem } from '../../utils/offlineSync';
 import { useCurrency } from '../../utils/currency';
 
 interface TransactionSettingsViewProps {
@@ -152,22 +152,31 @@ export const TransactionSettingsView: React.FC<TransactionSettingsViewProps> = (
           { ...curItem, barcodeScanning: candidate.enableBarcodeScanning },
           effectiveStoreId
         );
-        saveItemSettingsToCloud(nextItem, effectiveStoreId).catch(() => {});
+        addPendingSyncItem({
+          type: 'store_settings',
+          storeId: effectiveStoreId !== 'default' ? effectiveStoreId : undefined,
+          description: 'Item Settings',
+          data: {
+            id: 'item',
+            collection: 'settings',
+            settingId: 'item',
+            payload: nextItem,
+          },
+        });
       }
 
-      setSaveStatus('saving');
-      if (cloudSaveTimerRef.current) window.clearTimeout(cloudSaveTimerRef.current);
-      cloudSaveTimerRef.current = window.setTimeout(async () => {
-        try {
-          await saveTransactionSettingsToCloud(
-            saved,
-            effectiveStoreId !== 'default' ? effectiveStoreId : undefined
-          );
-          setSaveStatus('saved');
-        } catch {
-          setSaveStatus('local-only');
-        }
-      }, 350);
+      addPendingSyncItem({
+        type: 'store_settings',
+        storeId: effectiveStoreId !== 'default' ? effectiveStoreId : undefined,
+        description: 'Transaction Settings',
+        data: {
+          id: 'transaction',
+          collection: 'settings',
+          settingId: 'transaction',
+          payload: saved,
+        },
+      });
+      setSaveStatus('local-only');
 
       return saved;
     });

@@ -182,6 +182,8 @@ export interface CartItem {
   product: Product;
   quantity: number;
   unitPrice: number;
+  originalPrice?: number; // Catalog/standard unit price before a one-time sale override
+  soldPrice?: number; // Effective unit price applied for this sale only
   priceTier?: 'retail' | 'wholesale';
   discount: number; // percentage or fixed amount
   total: number;

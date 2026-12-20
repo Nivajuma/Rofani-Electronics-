@@ -1,5 +1,5 @@
 import React from 'react';
-import { Package, Plus, Star, AlertTriangle, Zap, Gem } from 'lucide-react';
+import { Package, Plus, Star, AlertTriangle, Zap, Gem, Pencil } from 'lucide-react';
 import { Product } from '../../types';
 import { ProductPerformanceInfo } from '../../utils/salesPerformance';
 import { useCurrency } from '../../utils/currency';
@@ -9,8 +9,10 @@ interface POSProductItemProps {
   product: Product;
   perf?: ProductPerformanceInfo;
   inCartQty: number;
+  cartUnitPrice?: number;
   isSelected: boolean;
   onAddToCart: (product: Product) => void;
+  onQuickPriceOverride?: (product: Product) => void;
   showImages?: boolean;
   showBarcode?: boolean;
   priceMode?: 'retail' | 'wholesale';
@@ -22,8 +24,10 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
   product: p,
   perf,
   inCartQty,
+  cartUnitPrice,
   isSelected,
   onAddToCart,
+  onQuickPriceOverride,
   showImages = true,
   showBarcode = true,
   priceMode = 'retail',
@@ -33,7 +37,12 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
   const { formatMoney } = useCurrency();
   const [imgFailed, setImgFailed] = React.useState(false);
   const isWholesaleActive = priceMode === 'wholesale' && Number(p.wholesalePrice) > 0;
-  const displayPrice = isWholesaleActive ? Number(p.wholesalePrice) : p.sellingPrice;
+  const catalogPrice = isWholesaleActive ? Number(p.wholesalePrice) : p.sellingPrice;
+  const hasOverridePrice =
+    inCartQty > 0 &&
+    typeof cartUnitPrice === 'number' &&
+    Math.abs(cartUnitPrice - catalogPrice) > 0.01;
+  const displayPrice = hasOverridePrice ? cartUnitPrice : catalogPrice;
   const resolvedImageUrl =
     (typeof p.imageUrl === 'string' && p.imageUrl.trim()) ||
     (typeof (p as any).photoUrl === 'string' && (p as any).photoUrl.trim()) ||
@@ -143,12 +152,31 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
 
       <td className="p-3 text-right font-mono tabular-nums font-bold text-white text-sm">
         <div className="inline-flex items-center gap-1 justify-end">
-          {isWholesaleActive && (
+          {isWholesaleActive && !hasOverridePrice && (
             <span className="text-[9px] font-sans font-bold px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-600/60">
               WS
             </span>
           )}
-          <span>{formatMoney(displayPrice, { showDecimals: true })}</span>
+          {onQuickPriceOverride && !isOutOfStock ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuickPriceOverride(p);
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition cursor-pointer ${
+                hasOverridePrice
+                  ? 'bg-sky-950/80 border-sky-500/70 text-sky-300'
+                  : 'bg-slate-900/90 border-slate-700/80 hover:border-sky-500/60 hover:bg-sky-950/50 text-white'
+              }`}
+              title="Tap to adjust price for this sale only"
+            >
+              <span>{formatMoney(displayPrice, { showDecimals: true })}</span>
+              <Pencil className="w-3 h-3 text-sky-400 shrink-0" />
+            </button>
+          ) : (
+            <span>{formatMoney(displayPrice, { showDecimals: true })}</span>
+          )}
         </div>
       </td>
 
@@ -191,8 +219,10 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
   product: p,
   perf,
   inCartQty,
+  cartUnitPrice,
   isSelected,
   onAddToCart,
+  onQuickPriceOverride,
   showImages = true,
   priceMode = 'retail',
   hideStockBalance = false,
@@ -201,7 +231,12 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
   const { formatMoney } = useCurrency();
   const [imgFailed, setImgFailed] = React.useState(false);
   const isWholesaleActive = priceMode === 'wholesale' && Number(p.wholesalePrice) > 0;
-  const displayPrice = isWholesaleActive ? Number(p.wholesalePrice) : p.sellingPrice;
+  const catalogPrice = isWholesaleActive ? Number(p.wholesalePrice) : p.sellingPrice;
+  const hasOverridePrice =
+    inCartQty > 0 &&
+    typeof cartUnitPrice === 'number' &&
+    Math.abs(cartUnitPrice - catalogPrice) > 0.01;
+  const displayPrice = hasOverridePrice ? cartUnitPrice : catalogPrice;
   const resolvedImageUrl =
     (typeof p.imageUrl === 'string' && p.imageUrl.trim()) ||
     (typeof (p as any).photoUrl === 'string' && (p as any).photoUrl.trim()) ||
@@ -308,14 +343,35 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
 
       <div className="mt-3 pt-2 border-t border-slate-700/80 flex items-center justify-between gap-1.5 min-w-0">
         <div className="flex items-center gap-1 min-w-0">
-          {isWholesaleActive && (
+          {isWholesaleActive && !hasOverridePrice && (
             <span className="text-[9px] font-sans font-bold px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-600/60 shrink-0">
               WS
             </span>
           )}
-          <span className="text-sm font-extrabold text-white font-mono tabular-nums truncate">
-            {formatMoney(displayPrice, { showDecimals: true })}
-          </span>
+          {onQuickPriceOverride && !isOutOfStock ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuickPriceOverride(p);
+              }}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg border min-w-0 max-w-full transition cursor-pointer ${
+                hasOverridePrice
+                  ? 'bg-sky-950/80 border-sky-500/70 text-sky-300'
+                  : 'bg-slate-900/90 border-slate-700/80 hover:border-sky-500/60 hover:bg-sky-950/50 text-white'
+              }`}
+              title="Tap to adjust price for this sale only"
+            >
+              <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums truncate">
+                {formatMoney(displayPrice, { showDecimals: true })}
+              </span>
+              <Pencil className="w-3 h-3 text-sky-400 shrink-0" />
+            </button>
+          ) : (
+            <span className="text-sm font-extrabold text-white font-mono tabular-nums truncate">
+              {formatMoney(displayPrice, { showDecimals: true })}
+            </span>
+          )}
         </div>
 
         <span

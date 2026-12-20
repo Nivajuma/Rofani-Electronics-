@@ -207,6 +207,12 @@ export function normalizeCartItemRecord(raw: any): CartItem {
     product: normalizedProduct,
     quantity,
     unitPrice,
+    ...(raw?.originalPrice !== undefined
+      ? { originalPrice: toFiniteNumber(raw.originalPrice, normalizedProduct.sellingPrice) }
+      : {}),
+    ...(raw?.soldPrice !== undefined
+      ? { soldPrice: toFiniteNumber(raw.soldPrice, unitPrice) }
+      : {}),
     discount,
     total,
     ...(raw?.freeQuantity !== undefined

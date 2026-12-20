@@ -479,10 +479,19 @@ export function isQuotaExceededError(error: unknown): boolean {
   const anyErr = error as any;
   const code = typeof anyErr?.code === 'string' ? anyErr.code.toLowerCase() : '';
   const status = Number(anyErr?.status || anyErr?.httpStatus || 0);
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  if (
+    msg.includes('localstorage') ||
+    msg.includes("on 'storage'") ||
+    msg.includes("execute 'setitem'") ||
+    msg.includes('exceeded the quota') ||
+    msg.includes('firestore_sequence_number_')
+  ) {
+    return false;
+  }
   if (code === 'resource-exhausted' || code === 'resource_exhausted' || status === 429) {
     return true;
   }
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
   return (
     msg.includes('resource-exhausted') ||
     msg.includes('resource_exhausted') ||

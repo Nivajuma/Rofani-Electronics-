@@ -51,7 +51,8 @@ import {
   FileSpreadsheet,
   ArrowDown,
   ArrowUp,
-  Landmark
+  Landmark,
+  Pencil
 } from 'lucide-react';
 import {
   Product,
@@ -1575,6 +1576,16 @@ export const POSView: React.FC<POSViewProps> = ({
     () => initialSavedDraftRef.current?.saleNotes ?? ''
   );
 
+  // One-time Sale Price / Grand Total Override Modal (strictly "This sale only" — never modifies master catalog)
+  const [priceOverrideModal, setPriceOverrideModal] = useState<{
+    mode: 'item' | 'grand_total';
+    product?: Product;
+    inputValue: string;
+    quantity: number;
+    isInCart: boolean;
+    originalPrice: number;
+  } | null>(null);
+
   const [saleDate, setSaleDate] = useState<string>(() => {
     const draftDate = initialSavedDraftRef.current?.saleDate;
     if (typeof draftDate === 'string' && draftDate.length === 10) return draftDate;
@@ -2110,11 +2121,19 @@ export const POSView: React.FC<POSViewProps> = ({
     [filteredProducts, visibleResultsLimit]
   );
 
-  // O(1) lookup map so React.memo product rows only re-render when their own quantity changes
+  // O(1) lookup maps so React.memo product rows only re-render when their own qty or override price changes
   const cartQtyMap = React.useMemo(() => {
     const map = new Map<string, number>();
     for (const item of cart) {
       map.set(item.product.id, item.quantity);
+    }
+    return map;
+  }, [cart]);
+
+  const cartPriceMap = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of cart) {
+      map.set(item.product.id, item.unitPrice);
     }
     return map;
   }, [cart]);
@@ -2366,16 +2385,23 @@ export const POSView: React.FC<POSViewProps> = ({
     );
   };
 
-  // Item-level manual custom unit price override (supports higher/negotiated prices or markdowns)
+  // Item-level manual custom unit price override (supports higher/negotiated prices or markdowns; never alters catalog)
   const handleUpdateItemUnitPrice = (productId: string, newUnitPrice: number) => {
     setCart((prev) =>
       prev.map((item) => {
         if (item.product.id === productId) {
           const safePrice = Math.max(0, newUnitPrice);
           const safeDiscount = Math.min(safePrice, item.discount);
+          const baseCatalogPrice =
+            item.originalPrice ??
+            (item.priceTier === 'wholesale' && Number(item.product.wholesalePrice) > 0
+              ? Number(item.product.wholesalePrice)
+              : item.product.sellingPrice);
           return {
             ...item,
             unitPrice: safePrice,
+            originalPrice: baseCatalogPrice,
+            soldPrice: safePrice,
             discount: safeDiscount,
             total: (safePrice - safeDiscount) * item.quantity,
           };
@@ -2384,6 +2410,36 @@ export const POSView: React.FC<POSViewProps> = ({
       })
     );
   };
+
+  // Open compact one-time sale price override modal from item cards or checkout line items
+  const openQuickPriceOverrideForProduct = React.useCallback(
+    (product: Product) => {
+      if (product.stockQuantity <= 0) {
+        setPosNotice({
+          type: 'info',
+          message: `Out of stock: ${product.name} currently has 0 items available.`,
+        });
+        return;
+      }
+      const existing = cartRef.current.find((item) => item.product.id === product.id);
+      const isWholesaleTier =
+        priceMode === 'wholesale' && Number(product.wholesalePrice) > 0;
+      const catalogPrice = isWholesaleTier
+        ? Number(product.wholesalePrice)
+        : product.sellingPrice;
+      const currentEffective = existing ? existing.unitPrice : catalogPrice;
+      const origPrice = existing?.originalPrice ?? catalogPrice;
+      setPriceOverrideModal({
+        mode: 'item',
+        product,
+        inputValue: currentEffective > 0 ? String(currentEffective) : '',
+        quantity: existing ? Math.max(1, existing.quantity) : 1,
+        isInCart: Boolean(existing),
+        originalPrice: origPrice,
+      });
+    },
+    [priceMode]
+  );
 
   // Item-level custom fields updaters (Free Qty, Count, Tax Mode)
   const handleUpdateItemMeta = (
@@ -2449,6 +2505,148 @@ export const POSView: React.FC<POSViewProps> = ({
     ? Math.round(rawGrandTotal)
     : rawGrandTotal;
   const roundOffAmount = Number((grandTotal - rawGrandTotal).toFixed(2));
+
+  // Open Grand Total override modal from Checkout screen
+  const openGrandTotalOverride = () => {
+    if (cart.length === 0) return;
+    setPriceOverrideModal({
+      mode: 'grand_total',
+      inputValue: grandTotal > 0 ? String(grandTotal) : '',
+      quantity: 1,
+      isInCart: true,
+      originalPrice: grandTotal,
+    });
+  };
+
+  // Apply one-time sale price & quantity override for a single item (never modifies master catalog)
+  const handleApplyOneTimeItemPrice = (product: Product, rawPrice: number, rawQty = 1) => {
+    const safePrice = Math.max(0, Number(rawPrice) || 0);
+    const maxStock = Math.max(1, Number(product.stockQuantity) || 1);
+    const safeQty = Math.max(1, Math.min(maxStock, Math.floor(Number(rawQty) || 1)));
+    const isWholesaleTier =
+      priceMode === 'wholesale' && Number(product.wholesalePrice) > 0;
+    const catalogPrice = isWholesaleTier
+      ? Number(product.wholesalePrice)
+      : product.sellingPrice;
+    const existing = cartRef.current.find((item) => item.product.id === product.id);
+    const prevGrand = grandTotal;
+    let deltaProjected = 0;
+
+    if (existing) {
+      const safeDiscount = Math.min(safePrice, existing.discount);
+      const nextTotalLine = (safePrice - safeDiscount) * safeQty;
+      deltaProjected = nextTotalLine - existing.total;
+      const origPrice = existing.originalPrice ?? catalogPrice;
+      setCart((prev) =>
+        prev.map((item) =>
+          item.product.id === product.id
+            ? {
+                ...item,
+                quantity: safeQty,
+                unitPrice: safePrice,
+                originalPrice: origPrice,
+                soldPrice: safePrice,
+                discount: safeDiscount,
+                total: nextTotalLine,
+              }
+            : item
+        )
+      );
+      setPosNotice({
+        type: 'info',
+        message: `Updated "${product.name}" (${safeQty}× ${formatMoney(safePrice)} — this sale only, catalog stays ${formatMoney(origPrice)}).`,
+      });
+    } else {
+      const nextTotalLine = safePrice * safeQty;
+      deltaProjected = nextTotalLine;
+      setSelectedCartItemId(product.id);
+      playItemSelectAudioCue();
+      setCart((prev) => [
+        ...prev,
+        {
+          product,
+          quantity: safeQty,
+          unitPrice: safePrice,
+          originalPrice: catalogPrice,
+          soldPrice: safePrice,
+          priceTier: isWholesaleTier ? 'wholesale' : 'retail',
+          discount: 0,
+          total: nextTotalLine,
+        },
+      ]);
+      setPosNotice({
+        type: 'info',
+        message: `Added "${product.name}" (${safeQty}× ${formatMoney(safePrice)} — this sale only, catalog stays ${formatMoney(catalogPrice)}).`,
+      });
+    }
+
+    if (
+      showCheckoutModal &&
+      paymentEntries.length === 1 &&
+      paymentEntries[0].method !== 'credit' &&
+      paymentEntries[0].method !== 'wallet'
+    ) {
+      const projected = Math.max(0, Number((prevGrand + deltaProjected).toFixed(2)));
+      setPaymentEntries([{ ...paymentEntries[0], amount: projected }]);
+    }
+  };
+
+  // Apply one-time Grand Total override across cart items (records originalPrice/soldPrice, never touches catalog)
+  const handleApplyGrandTotalOverride = (rawTargetTotal: number) => {
+    if (cart.length === 0) return;
+    const targetTotal = Math.max(0, Number(rawTargetTotal) || 0);
+    const desiredAfterDiscount =
+      isTaxExclusive && configuredTaxRate > 0
+        ? Math.max(0, (targetTotal - activeAdditionalCharge + activePaymentDiscount) / (1 + configuredTaxRate / 100))
+        : Math.max(0, targetTotal - activeAdditionalCharge + activePaymentDiscount);
+    const desiredItemsSubtotal = Math.max(0, desiredAfterDiscount + numDiscount);
+
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      const baseSum = prev.reduce((sum, item) => sum + item.total, 0);
+      let runningLineSum = 0;
+
+      return prev.map((item, idx) => {
+        const origPrice =
+          item.originalPrice ??
+          (item.priceTier === 'wholesale' && Number(item.product.wholesalePrice) > 0
+            ? Number(item.product.wholesalePrice)
+            : item.product.sellingPrice);
+        const qty = Math.max(1, item.quantity);
+        let nextLineTotal = 0;
+        if (idx === prev.length - 1) {
+          nextLineTotal = Math.max(0, Number((desiredItemsSubtotal - runningLineSum).toFixed(2)));
+        } else if (baseSum > 0) {
+          nextLineTotal = Math.max(0, Number(((item.total / baseSum) * desiredItemsSubtotal).toFixed(2)));
+          runningLineSum += nextLineTotal;
+        } else {
+          nextLineTotal = 0;
+        }
+        const nextUnitPrice = Number((nextLineTotal / qty).toFixed(2));
+        return {
+          ...item,
+          unitPrice: nextUnitPrice,
+          originalPrice: origPrice,
+          soldPrice: nextUnitPrice,
+          discount: 0,
+          total: nextLineTotal,
+        };
+      });
+    });
+
+    if (
+      paymentEntries.length === 1 &&
+      paymentEntries[0].method !== 'credit' &&
+      paymentEntries[0].method !== 'wallet'
+    ) {
+      setPaymentEntries([{ ...paymentEntries[0], amount: targetTotal }]);
+    }
+
+    setPosNotice({
+      type: 'info',
+      message: `Sale total adjusted to ${formatMoney(targetTotal)} (this sale only — catalog prices unchanged).`,
+    });
+  };
 
   // Owner-only live profit estimation (hidden for non-Admin Cashiers when PIN lock active)
   const cartCostTotal = cart.reduce(
@@ -3748,8 +3946,11 @@ export const POSView: React.FC<POSViewProps> = ({
                     onFocus={(e) => {
                       e.target.select();
                       setIsKeyboardActive(true);
+                      const inputEl = e.currentTarget;
                       setTimeout(() => {
-                        e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        if (inputEl && inputEl.isConnected) {
+                          inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }
                       }, 300);
                     }}
                     onBlur={() => setIsKeyboardActive(false)}
@@ -5692,8 +5893,10 @@ export const POSView: React.FC<POSViewProps> = ({
                         product={p}
                         perf={canViewCostAndProfit ? performanceMap[p.id] : undefined}
                         inCartQty={cartQtyMap.get(p.id) || 0}
+                        cartUnitPrice={cartPriceMap.get(p.id)}
                         isSelected={selectedCartItemId === p.id}
                         onAddToCart={handleAddToCart}
+                        onQuickPriceOverride={openQuickPriceOverrideForProduct}
                         showImages={showProductImages}
                         showBarcode={enableBarcode}
                         priceMode={priceMode}
@@ -5772,8 +5975,10 @@ export const POSView: React.FC<POSViewProps> = ({
                       product={p}
                       perf={canViewCostAndProfit ? performanceMap[p.id] : undefined}
                       inCartQty={cartQtyMap.get(p.id) || 0}
+                      cartUnitPrice={cartPriceMap.get(p.id)}
                       isSelected={selectedCartItemId === p.id}
                       onAddToCart={handleAddToCart}
+                      onQuickPriceOverride={openQuickPriceOverrideForProduct}
                       showImages={showProductImages}
                       showBarcode={enableBarcode}
                       priceMode={priceMode}
@@ -5946,37 +6151,100 @@ export const POSView: React.FC<POSViewProps> = ({
             )}
 
             <div className="p-4 sm:p-5 pb-32 sm:pb-5 overflow-y-auto space-y-4 flex-1 min-h-0">
-              {/* Grand Total Summary Box */}
-              <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 flex items-center justify-between">
-                <div>
-                  <div className="text-xs text-slate-400">{t('pos.totalBillAmount')}</div>
-                  <div className="text-2xl font-extrabold text-sky-400 font-mono">{formatMoney(grandTotal, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                  {shopFeatures.enableTax && (
-                    <div className="text-[11px] text-amber-400 font-mono mt-0.5">
-                      {`${isTaxExclusive ? 'Excl.' : 'Incl.'} Tax (${configuredTaxRate}%): ${formatMoney(displayTaxAmount, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                    </div>
-                  )}
-                </div>
-                <div className="text-right text-xs space-y-1">
+              {/* Grand Total Summary Box (tap Grand Total to override for this sale only) */}
+              <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
                   <div>
-                    <span className="text-slate-400">{t('pos.customer')}: </span>
+                    <div className="text-xs text-slate-400">{t('pos.totalBillAmount')}</div>
                     <button
                       type="button"
-                      onClick={() => setShowCustomerPickerModal(true)}
-                      className="font-semibold text-sky-300 hover:text-sky-200 underline decoration-dotted underline-offset-2 cursor-pointer"
-                      title="Tap to change customer"
+                      onClick={openGrandTotalOverride}
+                      className="group inline-flex items-center gap-1.5 text-left rounded-lg hover:bg-slate-900/90 -mx-1.5 px-1.5 py-0.5 transition cursor-pointer"
+                      title="Tap to override Grand Total for this sale only"
                     >
-                      {selectedCustomer.name}
+                      <span className="text-2xl font-extrabold text-sky-400 font-mono group-hover:text-sky-300">
+                        {formatMoney(grandTotal, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                      <Pencil className="w-3.5 h-3.5 text-sky-400/80 group-hover:text-sky-300 shrink-0" />
                     </button>
+                    {shopFeatures.enableTax && (
+                      <div className="text-[11px] text-amber-400 font-mono mt-0.5">
+                        {`${isTaxExclusive ? 'Excl.' : 'Incl.'} Tax (${configuredTaxRate}%): ${formatMoney(displayTaxAmount, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    <span className="text-slate-400">{t('pos.salesRep')}: </span>
-                    <span className="font-semibold text-indigo-300">{selectedSalesRep.name}</span>
-                  </div>
-                  <div className="text-[11px] font-mono text-emerald-400 font-bold">
-                    Rep Commission: {formatMoney(currentCartComm.amount)} ({currentCartComm.modelDescription})
+                  <div className="text-right text-xs space-y-1">
+                    <div>
+                      <span className="text-slate-400">{t('pos.customer')}: </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomerPickerModal(true)}
+                        className="font-semibold text-sky-300 hover:text-sky-200 underline decoration-dotted underline-offset-2 cursor-pointer"
+                        title="Tap to change customer"
+                      >
+                        {selectedCustomer.name}
+                      </button>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">{t('pos.salesRep')}: </span>
+                      <span className="font-semibold text-indigo-300">{selectedSalesRep.name}</span>
+                    </div>
+                    <div className="text-[11px] font-mono text-emerald-400 font-bold">
+                      Rep Commission: {formatMoney(currentCartComm.amount)} ({currentCartComm.modelDescription})
+                    </div>
                   </div>
                 </div>
+
+                {/* Quick line-item price override strip (this sale only) */}
+                {cart.length > 0 && (
+                  <div className="pt-2.5 border-t border-slate-800/90 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 font-semibold uppercase tracking-wide">
+                      <span>Items ({cart.length}) • Tap price to adjust</span>
+                      <span className="text-sky-400/90 normal-case font-medium">This sale only</span>
+                    </div>
+                    <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
+                      {cart.map((it) => {
+                        const baseCatalog =
+                          it.originalPrice ??
+                          (it.priceTier === 'wholesale' && Number(it.product.wholesalePrice) > 0
+                            ? Number(it.product.wholesalePrice)
+                            : it.product.sellingPrice);
+                        const isOverridden = Math.abs(it.unitPrice - baseCatalog) > 0.01;
+                        return (
+                          <div
+                            key={it.product.id}
+                            className="flex items-center justify-between gap-2 text-[11px] bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-slate-200 font-semibold">
+                                {it.quantity}× {it.product.name}
+                              </div>
+                              {isOverridden && (
+                                <div className="text-[10px] font-mono text-sky-400">
+                                  Std: {formatMoney(baseCatalog)} • {it.unitPrice > baseCatalog ? '+' : ''}
+                                  {formatMoney(it.unitPrice - baseCatalog)} ea
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openQuickPriceOverrideForProduct(it.product)}
+                              className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono font-bold text-[11px] transition cursor-pointer ${
+                                isOverridden
+                                  ? 'bg-sky-950/90 border-sky-500/70 text-sky-300'
+                                  : 'bg-slate-950 border-slate-700 hover:border-sky-500/60 text-white'
+                              }`}
+                              title="Tap to adjust unit price for this sale only"
+                            >
+                              <span>{formatMoney(it.unitPrice)}</span>
+                              <Pencil className="w-2.5 h-2.5 text-sky-400 shrink-0" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Customer Advance Deposit Wallet Application */}
@@ -7694,6 +7962,193 @@ export const POSView: React.FC<POSViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* INLINE QUICK ONE-TIME SALE PRICE / GRAND TOTAL OVERRIDE MODAL */}
+      {priceOverrideModal && (() => {
+        const parsedVal = parseFloat(priceOverrideModal.inputValue);
+        const isValid = Number.isFinite(parsedVal) && parsedVal >= 0;
+        const diff = isValid ? Number((parsedVal - priceOverrideModal.originalPrice).toFixed(2)) : 0;
+        const maxStock =
+          priceOverrideModal.mode === 'item' && priceOverrideModal.product
+            ? Math.max(1, Number(priceOverrideModal.product.stockQuantity) || 1)
+            : 1;
+        const safeQty = Math.max(1, Math.min(maxStock, Math.floor(priceOverrideModal.quantity || 1)));
+        const lineSubtotal = isValid ? Number((parsedVal * safeQty).toFixed(2)) : 0;
+
+        const submitOverride = () => {
+          if (!isValid) return;
+          if (priceOverrideModal.mode === 'grand_total') {
+            handleApplyGrandTotalOverride(parsedVal);
+          } else if (priceOverrideModal.product) {
+            handleApplyOneTimeItemPrice(priceOverrideModal.product, parsedVal, safeQty);
+          }
+          setPriceOverrideModal(null);
+        };
+
+        return (
+          <div
+            className="fixed inset-0 z-[200] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setPriceOverrideModal(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-xs shadow-2xl p-4 space-y-3 text-slate-100"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h4 className="text-sm font-bold text-white truncate">
+                    {priceOverrideModal.mode === 'grand_total'
+                      ? 'Adjust Grand Total'
+                      : `Unit Sale Price (${symbol})`}
+                  </h4>
+                  <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                    {priceOverrideModal.mode === 'grand_total'
+                      ? `${cart.length} item${cart.length === 1 ? '' : 's'} in this sale`
+                      : priceOverrideModal.product?.name}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPriceOverrideModal(null)}
+                  className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer shrink-0"
+                  aria-label="Close price adjustment"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {priceOverrideModal.mode === 'item' && priceOverrideModal.product && (
+                <div className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2">
+                  <div>
+                    <div className="text-[11px] font-bold text-slate-200">Quantity</div>
+                    {canViewStockQty && (
+                      <div className="text-[10px] text-slate-400 font-mono">
+                        {priceOverrideModal.product.stockQuantity} {priceOverrideModal.product.unit} available
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeQty <= 1}
+                      onClick={() =>
+                        setPriceOverrideModal((prev) =>
+                          prev ? { ...prev, quantity: Math.max(1, safeQty - 1) } : null
+                        )
+                      }
+                      className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
+                      aria-label="Decrease quantity"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="w-7 text-center font-mono font-extrabold text-sm text-white tabular-nums">
+                      {safeQty}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeQty >= maxStock}
+                      onClick={() =>
+                        setPriceOverrideModal((prev) =>
+                          prev ? { ...prev, quantity: Math.min(maxStock, safeQty + 1) } : null
+                        )
+                      }
+                      className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
+                      aria-label="Increase quantity"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-400">
+                    {priceOverrideModal.mode === 'grand_total' ? 'Current Total:' : 'Catalog Price:'}{' '}
+                    <strong className="font-mono text-slate-200">
+                      {formatMoney(priceOverrideModal.originalPrice)}
+                    </strong>
+                  </span>
+                  {isValid && Math.abs(diff) > 0.01 && (
+                    <span
+                      className={`font-mono font-bold ${
+                        diff > 0 ? 'text-emerald-400' : 'text-amber-400'
+                      }`}
+                    >
+                      {diff > 0 ? '+' : ''}
+                      {formatMoney(diff)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                    {symbol}
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    autoFocus
+                    aria-label={priceOverrideModal.mode === 'grand_total' ? 'Grand Total' : `Unit Sale Price (${symbol})`}
+                    value={priceOverrideModal.inputValue}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) =>
+                      setPriceOverrideModal((prev) =>
+                        prev ? { ...prev, inputValue: e.target.value } : null
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        submitOverride();
+                      } else if (e.key === 'Escape') {
+                        setPriceOverrideModal(null);
+                      }
+                    }}
+                    placeholder={String(priceOverrideModal.originalPrice)}
+                    className="w-full bg-slate-950 border border-sky-500/70 rounded-xl pl-10 pr-3 py-2.5 text-base font-mono font-extrabold text-white focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <span className="text-sky-300/90 font-medium">
+                    This sale only — catalog unchanged.
+                  </span>
+                  {priceOverrideModal.mode === 'item' && isValid && (
+                    <span className="font-mono font-bold text-emerald-400 shrink-0">
+                      Total: {formatMoney(lineSubtotal)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPriceOverrideModal(null)}
+                  className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!isValid}
+                  onClick={submitOverride}
+                  className="flex-1 py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  {priceOverrideModal.mode === 'grand_total'
+                    ? 'Apply Total'
+                    : priceOverrideModal.isInCart
+                    ? 'Update Cart'
+                    : 'Add to Cart'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

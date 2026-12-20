@@ -762,6 +762,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <div key={idx} className="grid grid-cols-12 text-[11px] items-center">
                   <div className="col-span-6 font-sans font-medium text-slate-800">
                     <div className="truncate">{it.product.name}</div>
+                    {typeof it.originalPrice === 'number' &&
+                      Math.abs((it.soldPrice ?? it.unitPrice) - it.originalPrice) > 0.01 && (
+                        <div className="text-[9px] text-sky-700 font-mono font-semibold">
+                          Sold: {formatMoney(it.soldPrice ?? it.unitPrice)} (Std: {formatMoney(it.originalPrice)}{' '}
+                          • {(it.soldPrice ?? it.unitPrice) > it.originalPrice ? '+' : ''}
+                          {formatMoney((it.soldPrice ?? it.unitPrice) - it.originalPrice)})
+                        </div>
+                      )}
                     {it.discount > 0 && (
                       <div className="text-[9px] text-emerald-600 font-mono">
                         (Disc: -{formatMoney(it.discount)} ea • Saved{' '}

@@ -522,18 +522,6 @@ export function clearTransientLocalCaches(): { clearedCount: number; freedKb: nu
   };
 }
 
-// Proactively run safe cleanup on startup BEFORE Firebase initializes so Firestore always has free space
-if (typeof window !== 'undefined' && window.localStorage) {
-  try {
-    cleanupLocalStorageQuota(false);
-    // If localStorage is still over 512 KB, escalate cleanup immediately (preserving pending sales & settings)
-    const startupStats = getLocalStorageUsageStats();
-    if (startupStats.totalBytes > 512 * 1024) {
-      cleanupLocalStorageQuota(true);
-    }
-  } catch {}
-}
-
 const GLOBAL_UI_SAFE_SET = new Set<string>([
   'retail_pos_device_format',
   'retail_pos_phone_orientation',
@@ -1177,4 +1165,16 @@ export function getLocalStorageUsageStats(): {
     quotaWarningActive: storageQuotaWarningActive,
     breakdown,
   };
+}
+
+// Proactively run safe cleanup on startup BEFORE Firebase initializes so Firestore always has free space.
+// Placed at the bottom of the module so all sets/constants (GLOBAL_UI_SAFE_SET, IDB_MIRRORED_COLLECTION_KEYS, etc.) are initialized first.
+if (typeof window !== 'undefined' && window.localStorage) {
+  try {
+    cleanupLocalStorageQuota(false);
+    const startupStats = getLocalStorageUsageStats();
+    if (startupStats.totalBytes > 512 * 1024) {
+      cleanupLocalStorageQuota(true);
+    }
+  } catch {}
 }

@@ -1,3 +1,5 @@
+// Must run first to evacuate oversized catalogs/logs/images from localStorage before Firestore initializes
+import './utils/safeStorage';
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';

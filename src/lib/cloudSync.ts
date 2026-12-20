@@ -55,7 +55,11 @@ import {
   setActiveTenantStoreId,
   markScopedStorageReady,
 } from '../utils/tenantScope';
-import { safeSetRawItem } from '../utils/safeStorage';
+import {
+  safeSetRawItem,
+  getPendingIDBMigrationValue,
+  stripLargeBase64Media,
+} from '../utils/safeStorage';
 import { getFromIDB, saveToIDB } from '../utils/idbStorage';
 import { saveAllProductImagesToIndexedDB } from '../utils/imageStorage';
 import { addPendingSyncItem, getIsOnline } from '../utils/offlineSync';
@@ -774,6 +778,10 @@ export function readCachedLocalArray<T>(storageKey: string, storeId: string): T[
   const scopes = resolveLocalStorageScopesForCloud(storeId);
   for (const scope of scopes) {
     try {
+      const staged = getPendingIDBMigrationValue(resolveTenantStorageKey(storageKey, scope));
+      if (Array.isArray(staged) && staged.length > 0) {
+        return staged as T[];
+      }
       const raw = readTenantStorageRaw(storageKey, scope);
       if (!raw) continue;
       const parsed = JSON.parse(raw);
@@ -1567,11 +1575,17 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   const memCached = getMemoryCachedCollection<T>(sid, subCollectionName, maxAgeMs);
   let cachedLocal: T[] = memCached && memCached.length > 0 ? memCached : [];
 
-  // Hydrate products from IndexedDB first (keeps synced imageUrl/fields intact across PWA restarts & tab switches)
-  if (cachedLocal.length === 0 && subCollectionName === 'products' && !options?.fullRebuild) {
+  // Hydrate any IDB-backed collection first (keeps catalog, synced imageUrl/fields, sales & logs intact without extra Firestore reads)
+  if (cachedLocal.length === 0 && !options?.fullRebuild) {
     for (const scope of resolveLocalStorageScopesForCloud(sid)) {
       try {
-        const idbData = (await getFromIDB(resolveTenantStorageKey(localStorageKey, scope))) as T[] | null;
+        const resolvedKey = resolveTenantStorageKey(localStorageKey, scope);
+        const staged = getPendingIDBMigrationValue(resolvedKey);
+        if (Array.isArray(staged) && staged.length > 0) {
+          cachedLocal = staged as T[];
+          break;
+        }
+        const idbData = (await getFromIDB(resolvedKey)) as T[] | null;
         if (Array.isArray(idbData) && idbData.length > 0) {
           cachedLocal = idbData;
           break;
@@ -5340,7 +5354,8 @@ function resolveProfileCacheStorageScope(storeId: string): string {
 function writeLocalCachedStoreProfile(storeId: string, profile: StoreSubscriptionProfile): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage || isUnauthenticatedScope(storeId)) return;
-    const serialized = JSON.stringify(profile);
+    const compactProfile = stripLargeBase64Media(profile, 1024);
+    const serialized = JSON.stringify(compactProfile);
     const cacheScope = resolveProfileCacheStorageScope(storeId);
     safeSetRawItem(resolveTenantStorageKey('rofani_pos_store_profile', cacheScope), serialized);
     saveToIDB(resolveTenantStorageKey('rofani_pos_store_profile', cacheScope), profile).catch(() => {});
@@ -7788,7 +7803,8 @@ export async function syncCrossBranchStaffAssignment(params: {
         const nextList = exists
           ? existing.map((u) => (u.id === updatedUser.id ? updatedUser : u))
           : [...(Array.isArray(existing) ? existing : []), updatedUser];
-        window.localStorage.setItem(key, JSON.stringify(nextList));
+        saveToIDB(key, nextList).catch(() => {});
+        safeSetRawItem(key, JSON.stringify(stripLargeBase64Media(nextList, 500)));
       } catch {}
 
       if (canCloud) {
@@ -7807,7 +7823,8 @@ export async function syncCrossBranchStaffAssignment(params: {
         const existing: User[] = raw ? JSON.parse(raw) : [];
         if (Array.isArray(existing) && existing.some((u) => u.id === updatedUser.id)) {
           const nextList = existing.filter((u) => u.id !== updatedUser.id);
-          window.localStorage.setItem(key, JSON.stringify(nextList));
+          saveToIDB(key, nextList).catch(() => {});
+          safeSetRawItem(key, JSON.stringify(stripLargeBase64Media(nextList, 500)));
           if (canCloud && updatedUser.role !== 'Admin') {
             await deleteUserFromCloud(updatedUser.id, branchId).catch(() => {});
           }

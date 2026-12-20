@@ -4,7 +4,14 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { safeGetJSON, safeSetJSON, safeSetRawItem } from './safeStorage';
+import {
+  safeGetJSON,
+  safeSetJSON,
+  safeSetRawItem,
+  stripLargeBase64Media,
+  getPendingIDBMigrationValue,
+} from './safeStorage';
+import { saveToIDB } from './idbStorage';
 import {
   getActiveTenantStoreId,
   getActiveBranchCloudStoreId,
@@ -264,6 +271,8 @@ function getDefaultQueueStoreId(): string | undefined {
 }
 
 function readResilientPendingQueueRaw(): PendingSyncItem[] {
+  const staged = getPendingIDBMigrationValue(RESILIENT_QUEUE_KEY);
+  if (Array.isArray(staged)) return staged as PendingSyncItem[];
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
     const raw = window.localStorage.getItem(RESILIENT_QUEUE_KEY);
@@ -276,9 +285,14 @@ function readResilientPendingQueueRaw(): PendingSyncItem[] {
 }
 
 function writeResilientPendingQueueRaw(items: PendingSyncItem[]): void {
+  const capped = items.slice(0, 1000);
+  // Always persist the full pending queue (including any queued image payloads) to IndexedDB
+  saveToIDB(RESILIENT_QUEUE_KEY, capped).catch(() => {});
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    safeSetRawItem(RESILIENT_QUEUE_KEY, JSON.stringify(items.slice(0, 1000)));
+    // Store a lean base64-stripped mirror in localStorage so pending sales never exhaust the 5 MB quota
+    const lean = stripLargeBase64Media(capped, 500);
+    safeSetRawItem(RESILIENT_QUEUE_KEY, JSON.stringify(lean));
   } catch {}
 }
 

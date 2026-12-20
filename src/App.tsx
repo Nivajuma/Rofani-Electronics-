@@ -495,6 +495,7 @@ import {
   checkAndRunRollingSalesArchive,
   offloadHeavyLocalStorageToIDB,
   getLocalStorageUsageStats,
+  getPendingIDBMigrationValue,
 } from './utils/safeStorage';
 import {
   getAllProductImagesFromIndexedDB,
@@ -693,9 +694,10 @@ function scrubSeededDemoFinancialsForLiveScope(scope?: string | null): void {
         if (!Array.isArray(parsed)) return;
         const filtered = parsed.filter((item: any) => !item?.id || !idSet.has(String(item.id)));
         if (filtered.length !== parsed.length) {
-          const serialized = JSON.stringify(filtered);
-          window.localStorage.setItem(resolvedKey, serialized);
           saveToIDB(resolvedKey, filtered).catch(() => {});
+          try {
+            window.localStorage.removeItem(resolvedKey);
+          } catch {}
         }
       } catch {}
     };
@@ -3126,6 +3128,9 @@ export default function App() {
 
       const parseLocalArray = (key: string): any[] => {
         try {
+          const resolvedKey = resolveTenantStorageKey(key, activeScope);
+          const staged = getPendingIDBMigrationValue(resolvedKey);
+          if (Array.isArray(staged)) return staged;
           const raw = readTenantStorageRaw(key, activeScope);
           if (!raw) return [];
           const parsed = JSON.parse(raw);
@@ -3662,8 +3667,20 @@ export default function App() {
       hasHydratedCoreFromIdbRef.current = true;
       setIsIdbProductsHydrated(true);
       try {
+        const [idbAuditLogs, idbScanLogs] = await Promise.all([
+          getFromIDB(resolveTenantStorageKey('retail_pos_sensitive_action_logs', activeScope)).catch(() => null),
+          getFromIDB(resolveTenantStorageKey('retail_pos_barcode_scan_logs', activeScope)).catch(() => null),
+        ]);
+        if (Array.isArray(idbAuditLogs) && idbAuditLogs.length > 0) {
+          setAuditLogs((prev) => (prev.length === 0 ? (idbAuditLogs as SensitiveActionLog[]) : prev));
+        }
+        if (Array.isArray(idbScanLogs) && idbScanLogs.length > 0) {
+          setScanLogs((prev) => (prev.length === 0 ? (idbScanLogs as BarcodeScanLog[]) : prev));
+        }
+      } catch {}
+      try {
         const lsStats = getLocalStorageUsageStats();
-        if (lsStats.totalBytes > 2 * 1024 * 1024 || lsStats.isCritical) {
+        if (lsStats.totalBytes > 512 * 1024 || lsStats.isCritical) {
           void offloadHeavyLocalStorageToIDB({ forceAllCollections: false });
         }
       } catch {}
@@ -8349,8 +8366,9 @@ export default function App() {
   const [roleAuthRequest, setRoleAuthRequest] = useState<RoleAuthorizationRequest | null>(null);
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     saveAuditLogsToStorage(auditLogs);
-  }, [auditLogs]);
+  }, [auditLogs, isClientDemoMode]);
 
   const handleRecordAuditLog = (log: SensitiveActionLog) => {
     setAuditLogs((prev) => [log, ...prev]);
@@ -8370,8 +8388,9 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_barcode_scan_logs', scanLogs);
-  }, [scanLogs]);
+  }, [scanLogs, isClientDemoMode]);
 
   const handleRecordScanLog = (log: BarcodeScanLog) => {
     setScanLogs((prev) => [log, ...prev].slice(0, 1000));
@@ -14087,7 +14106,7 @@ export default function App() {
     scopesToClean.forEach((s) => {
       const scopedKey = resolveTenantStorageKey('retail_pos_products', s);
       try {
-        localStorage.setItem(scopedKey, JSON.stringify(zeroedProducts));
+        localStorage.removeItem(scopedKey);
       } catch {}
       idbWrites.push(saveToIDB(scopedKey, zeroedProducts).catch(() => {}));
     });
@@ -14107,7 +14126,7 @@ export default function App() {
     scopesToClean.forEach((s) => {
       const scopedKey = resolveTenantStorageKey('retail_pos_customers', s);
       try {
-        localStorage.setItem(scopedKey, JSON.stringify(zeroedCustomers));
+        localStorage.removeItem(scopedKey);
       } catch {}
       idbWrites.push(saveToIDB(scopedKey, zeroedCustomers).catch(() => {}));
     });
@@ -14125,7 +14144,7 @@ export default function App() {
     scopesToClean.forEach((s) => {
       const scopedKey = resolveTenantStorageKey('retail_pos_suppliers', s);
       try {
-        localStorage.setItem(scopedKey, JSON.stringify(zeroedSuppliers));
+        localStorage.removeItem(scopedKey);
       } catch {}
       idbWrites.push(saveToIDB(scopedKey, zeroedSuppliers).catch(() => {}));
     });
@@ -14157,7 +14176,7 @@ export default function App() {
       scopesToClean.forEach((s) => {
         const scopedSnapKey = resolveTenantStorageKey(snapKey, s);
         try {
-          localStorage.setItem(scopedSnapKey, JSON.stringify(cleanSnapshot));
+          localStorage.removeItem(scopedSnapKey);
         } catch {}
         idbWrites.push(saveToIDB(scopedSnapKey, cleanSnapshot).catch(() => {}));
       });
@@ -15088,8 +15107,8 @@ export default function App() {
       scopesToClean.forEach((s) => {
         try {
           localStorage.setItem(resolveTenantStorageKey('rofani_pos_zero_reset_at', s), JSON.stringify(clearTs));
-          localStorage.setItem(resolveTenantStorageKey('retail_pos_transactions', s), '[]');
-          localStorage.setItem(resolveTenantStorageKey('pos_store_sales', s), '[]');
+          localStorage.removeItem(resolveTenantStorageKey('retail_pos_transactions', s));
+          localStorage.removeItem(resolveTenantStorageKey('pos_store_sales', s));
           localStorage.removeItem(resolveTenantStorageKey('pos_store_sales_archive', s));
           localStorage.removeItem(resolveTenantStorageKey('rofani_kra_tot_filings', s));
         } catch {}
@@ -15135,7 +15154,7 @@ export default function App() {
         scopesToClean.forEach((s) => {
           const scopedSnapKey = resolveTenantStorageKey(snapKey, s);
           try {
-            localStorage.setItem(scopedSnapKey, JSON.stringify(cleanSnap));
+            localStorage.removeItem(scopedSnapKey);
           } catch {}
           writes.push(saveToIDB(scopedSnapKey, cleanSnap).catch(() => {}));
         });
@@ -15225,7 +15244,7 @@ export default function App() {
       scopesToClean.forEach((s) => {
         try {
           localStorage.setItem(resolveTenantStorageKey('rofani_pos_zero_reset_at', s), JSON.stringify(clearTs));
-          localStorage.setItem(resolveTenantStorageKey('retail_pos_expenses', s), '[]');
+          localStorage.removeItem(resolveTenantStorageKey('retail_pos_expenses', s));
         } catch {}
         writes.push(saveToIDB(resolveTenantStorageKey('retail_pos_expenses', s), []).catch(() => {}));
         markFetchedThisSession(s, 'expenses');
@@ -15265,7 +15284,7 @@ export default function App() {
         scopesToClean.forEach((s) => {
           const scopedSnapKey = resolveTenantStorageKey(snapKey, s);
           try {
-            localStorage.setItem(scopedSnapKey, JSON.stringify(cleanSnap));
+            localStorage.removeItem(scopedSnapKey);
           } catch {}
           writes.push(saveToIDB(scopedSnapKey, cleanSnap).catch(() => {}));
         });

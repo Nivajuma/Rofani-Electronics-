@@ -1,6 +1,8 @@
 /**
  * Safe LocalStorage Helpers with Quota Guard & Corruption Recovery
- * Backed by high-capacity IndexedDB for heavy image data
+ * Backed by high-capacity IndexedDB for all heavy catalogs, backups, logs, alerts, and image data.
+ * Keeps localStorage lean (<512 KB) so Firestore's internal multi-tab sequence numbers
+ * and the offline pending sync queue NEVER hit QuotaExceededError.
  */
 import React, { useState, useEffect } from 'react';
 import { saveAllProductImagesToIndexedDB } from './imageStorage';
@@ -21,6 +23,107 @@ import {
 } from './tenantScope';
 
 /**
+ * In-memory staging map holding oversized payloads that were synchronously evacuated
+ * from localStorage into IndexedDB during startup cleanup before the async IDB write commits.
+ * Prevents any data-loss race condition during initial React hydration.
+ */
+const stagedIDBMigrationValues = new Map<string, any>();
+
+export function getPendingIDBMigrationValue(fullKey: string): any | undefined {
+  if (!fullKey) return undefined;
+  return stagedIDBMigrationValues.has(fullKey)
+    ? stagedIDBMigrationValues.get(fullKey)
+    : undefined;
+}
+
+function stageWriteToIDB(fullKey: string, value: any): void {
+  if (!fullKey) return;
+  stagedIDBMigrationValues.set(fullKey, value);
+  saveToIDB(fullKey, value)
+    .then((ok) => {
+      if (ok && stagedIDBMigrationValues.get(fullKey) === value) {
+        stagedIDBMigrationValues.delete(fullKey);
+      }
+    })
+    .catch(() => {});
+}
+
+/**
+ * CRITICAL GUARD: Offline pending sync queues (pending sales, unsynced records, etc.)
+ * MUST NEVER be deleted, wiped, or truncated during any localStorage cleanup or offload.
+ */
+export function isPendingSyncQueueKey(key: string): boolean {
+  if (!key) return false;
+  const lower = key.toLowerCase();
+  return (
+    lower.includes('retail_pos_pending_sync_queue') ||
+    lower.includes('rofani_resilient_pending_syncs') ||
+    lower.includes('pendingsales') ||
+    lower.includes('pending_sales') ||
+    lower.includes('unsyncedrecords') ||
+    lower.includes('unsynced_records') ||
+    lower.includes('sync_queue') ||
+    lower.includes('offline_queue') ||
+    lower.includes('rofani_sync_backoff')
+  );
+}
+
+function isFirestoreInternalKey(key: string): boolean {
+  if (!key) return false;
+  return (
+    key.startsWith('firestore_sequence_number_') ||
+    key.startsWith('firestore_clients_') ||
+    key.startsWith('firestore_online_state_') ||
+    key.startsWith('firestore_mutations_') ||
+    key.startsWith('firebase:firestore:')
+  );
+}
+
+/**
+ * Recursively strips raw base64 data URLs (>500 chars starting with "data:")
+ * from an object/array copy destined for localStorage so images never fill the 5MB limit.
+ * Full objects & image binaries remain safely preserved in IndexedDB.
+ */
+export function stripLargeBase64Media<T>(value: T, maxDataUrlLen = 500, depth = 0): T {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    if (value.startsWith('data:') && value.length > maxDataUrlLen) {
+      return '' as unknown as T;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((entry) => {
+      const stripped = stripLargeBase64Media(entry, maxDataUrlLen, depth + 1);
+      if (stripped !== entry) changed = true;
+      return stripped;
+    });
+    return (changed ? next : value) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, any>;
+    let changed = false;
+    const next: Record<string, any> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (
+        typeof v === 'string' &&
+        (v.startsWith('data:') && v.length > maxDataUrlLen)
+      ) {
+        next[k] = '';
+        changed = true;
+      } else {
+        const stripped = stripLargeBase64Media(v, maxDataUrlLen, depth + 1);
+        next[k] = stripped;
+        if (stripped !== v) changed = true;
+      }
+    }
+    return (changed ? next : value) as T;
+  }
+  return value;
+}
+
+/**
  * Strips heavy data URLs (e.g. base64 camera or AI photos) from products before localStorage.
  * IndexedDB remains the durable source of truth for all binary photo data.
  */
@@ -28,10 +131,7 @@ function stripLargeMediaFromProducts(products: any[]): any[] {
   if (!Array.isArray(products)) return products;
   return products.map((item) => {
     if (item && typeof item === 'object') {
-      const img = item.imageUrl;
-      if (typeof img === 'string' && (img.startsWith('data:') || img.length > 200)) {
-        return { ...item, imageUrl: '' };
-      }
+      return stripLargeBase64Media(item, 200, 0);
     }
     return item;
   });
@@ -41,10 +141,7 @@ function stripLargeMediaFromCartItems(cart: any[]): any[] {
   if (!Array.isArray(cart)) return cart;
   return cart.map((item) => {
     if (item && typeof item === 'object' && item.product && typeof item.product === 'object') {
-      const img = item.product.imageUrl;
-      if (typeof img === 'string' && (img.startsWith('data:') || img.length > 200)) {
-        return { ...item, product: { ...item.product, imageUrl: '' } };
-      }
+      return { ...item, product: stripLargeBase64Media(item.product, 200, 0) };
     }
     return item;
   });
@@ -56,12 +153,51 @@ const BULKY_BACKUP_KEY_BASES = [
   'rofani_pos_auto_backup',
   'rofani_pos_last_snapshot',
   'rofani_pos_pre_import_backup',
+  'retail_pos_products_backup',
 ];
 
 function isBulkyBackupKey(key: string): boolean {
-  return BULKY_BACKUP_KEY_BASES.some(
-    (base) => key === base || key.endsWith(`__${base}`) || key.endsWith(`_${base}`)
+  const lower = key.toLowerCase();
+  if (BULKY_BACKUP_KEY_BASES.some((base) => key === base || key.endsWith(`__${base}`) || key.endsWith(`_${base}`))) {
+    return true;
+  }
+  return (
+    (lower.includes('_backup') || lower.includes('_snapshot') || lower.includes('products_archive')) &&
+    !lower.includes('backup_email') &&
+    !isPendingSyncQueueKey(key)
   );
+}
+
+/**
+ * Heavy datasets that MUST live strictly in IndexedDB (never written to 5MB localStorage).
+ */
+const IDB_ONLY_LARGE_KEYS = new Set<string>([
+  'retail_pos_products',
+  'retail_pos_products_backup',
+  'pos_store_sales',
+  'pos_store_staff_users',
+  'pos_store_sales_archive',
+  'retail_pos_audit_logs',
+  'retail_pos_sensitive_action_logs',
+  'retail_pos_barcode_scan_logs',
+  'retail_pos_alerts',
+  'rofani_pos_alerts',
+  'rofani_alerts',
+  'retail_pos_ai_messages',
+  'rofani_sync_history',
+  'retail_pos_sync_conflicts',
+  'rofani_ai_promotions_history',
+  'rofani_email_dispatch_logs',
+]);
+
+function matchesKeyBase(fullKey: string, baseSet: Set<string>): boolean {
+  if (baseSet.has(fullKey)) return true;
+  for (const base of baseSet) {
+    if (fullKey.endsWith(`_${base}`) || fullKey.endsWith(`__${base}`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function buildCompactBackupMetadata(value: any) {
@@ -100,175 +236,147 @@ function buildCompactBackupMetadata(value: any) {
 }
 
 /**
- * Scans localStorage and cleans up heavy bloat, stale firestore client states,
- * and oversized backup/log arrays to prevent QuotaExceededError.
+ * Evacuates oversized non-essential caches, full product catalogs, alerts, logs,
+ * backups, and base64 images out of 5MB localStorage into persistent IndexedDB
+ * so Firestore's sequence number writes and offline sync queues NEVER hit QuotaExceededError.
+ *
+ * CRITICAL:
+ * - NEVER deletes or wipes pending offline sync queues (pendingSales, unsyncedRecords, etc.).
+ * - NEVER deletes active Firestore internal multi-tab keys (firestore_sequence_number_*, etc.).
  */
 export function cleanupLocalStorageQuota(aggressive = false): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
 
   try {
-    // 1. Always purge stale or leaked firestore WebStorage synchronization keys (no longer used by single-tab IndexedDB cache)
-    // and offload bulky backup snapshots (>15KB) from localStorage to IndexedDB.
-    const keysToRemove: string[] = [];
-    const bulkyBackupKeysToOffload: string[] = [];
+    const snapshotKeys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key) continue;
-      if (
-        key.startsWith('firestore_sequence_number_') ||
-        key.startsWith('firestore_clients_') ||
-        key.startsWith('firestore_online_state_') ||
-        key.startsWith('firestore_mutations_') ||
-        key.startsWith('__sak') ||
-        key.startsWith('firebase:firestore:')
-      ) {
-        keysToRemove.push(key);
-      } else if (isBulkyBackupKey(key)) {
-        bulkyBackupKeysToOffload.push(key);
-      }
+      const k = localStorage.key(i);
+      if (k) snapshotKeys.push(k);
     }
-    keysToRemove.forEach((k) => {
-      try {
-        localStorage.removeItem(k);
-      } catch {}
-    });
 
-    bulkyBackupKeysToOffload.forEach((bk) => {
-      try {
-        const rawBk = localStorage.getItem(bk);
-        if (rawBk && rawBk.length > 2000) {
-          const parsedBk = JSON.parse(rawBk);
+    for (const fullKey of snapshotKeys) {
+      // 1. NEVER touch pending sync queues or Firestore's own live sequence/client keys
+      if (isPendingSyncQueueKey(fullKey) || isFirestoreInternalKey(fullKey)) {
+        continue;
+      }
+
+      // 2. Purge stale legacy __sak key only
+      if (fullKey.startsWith('__sak')) {
+        try {
+          localStorage.removeItem(fullKey);
+        } catch {}
+        continue;
+      }
+
+      const raw = localStorage.getItem(fullKey);
+      if (raw === null) continue;
+
+      // 3. Evacuate bulky backups/snapshots straight into IndexedDB and shrink/remove from localStorage
+      if (isBulkyBackupKey(fullKey)) {
+        if (raw.length > 500) {
           try {
-            saveToIDB(bk, parsedBk);
+            const parsedBk = JSON.parse(raw);
+            stageWriteToIDB(fullKey, parsedBk);
+            if (Array.isArray(parsedBk?.products) && parsedBk.products.length > 0) {
+              saveAllProductImagesToIndexedDB(parsedBk.products).catch(() => {});
+            }
+            if (aggressive) {
+              localStorage.removeItem(fullKey);
+            } else {
+              const compact = JSON.stringify(buildCompactBackupMetadata(parsedBk));
+              localStorage.setItem(fullKey, compact);
+            }
+          } catch {
+            try {
+              localStorage.removeItem(fullKey);
+            } catch {}
+          }
+        } else if (aggressive) {
+          try {
+            localStorage.removeItem(fullKey);
           } catch {}
-          localStorage.setItem(bk, JSON.stringify(buildCompactBackupMetadata(parsedBk)));
         }
-      } catch {
-        try {
-          localStorage.removeItem(bk);
-        } catch {}
+        continue;
       }
-    });
 
-    // 1b. Always remove duplicate sales/staff mirrors in localStorage (IndexedDB holds canonical copies)
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const k = localStorage.key(i);
-      if (!k) continue;
-      if (
-        k === 'pos_store_sales' ||
-        k.endsWith('_pos_store_sales') ||
-        k === 'pos_store_staff_users' ||
-        k.endsWith('_pos_store_staff_users')
-      ) {
+      // 4. Evacuate ALL IDB-only large datasets (762-item catalog, duplicate sales/staff, alerts, logs, AI messages)
+      if (matchesKeyBase(fullKey, IDB_ONLY_LARGE_KEYS)) {
         try {
-          const rawDup = localStorage.getItem(k);
-          if (rawDup) {
-            try {
-              saveToIDB(k, JSON.parse(rawDup));
-            } catch {}
-          }
-          localStorage.removeItem(k);
-        } catch {}
-      }
-    }
-
-    // 2. Strip embedded base64 images from any retail_pos_products or editing draft key across stores
-    const productKeys: string[] = [];
-    const editingKeys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k) continue;
-      if (k === 'retail_pos_products' || k.endsWith('_retail_pos_products')) {
-        productKeys.push(k);
-      } else if (k === 'retail_pos_inv_editing_product' || k.endsWith('_retail_pos_inv_editing_product')) {
-        editingKeys.push(k);
-      }
-    }
-
-    productKeys.forEach((pk) => {
-      const rawProducts = localStorage.getItem(pk);
-      if (rawProducts && rawProducts.includes('data:')) {
-        try {
-          const parsed = JSON.parse(rawProducts);
-          if (Array.isArray(parsed)) {
-            try {
-              saveAllProductImagesToIndexedDB(parsed);
-            } catch {}
-            const trimmed = stripLargeMediaFromProducts(parsed);
-            localStorage.setItem(pk, JSON.stringify(trimmed));
-          }
-        } catch {}
-      }
-    });
-
-    // 3. Strip data URL from draft editing product if present
-    editingKeys.forEach((ek) => {
-      const rawEditing = localStorage.getItem(ek);
-      if (rawEditing && rawEditing.includes('data:')) {
-        try {
-          const parsed = JSON.parse(rawEditing);
-          if (parsed && typeof parsed === 'object') {
-            if (typeof parsed.imageUrl === 'string' && parsed.imageUrl.startsWith('data:')) {
-              parsed.imageUrl = '';
-              localStorage.setItem(ek, JSON.stringify(parsed));
+          const parsed = JSON.parse(raw);
+          if (fullKey === 'retail_pos_products' || fullKey.endsWith('_retail_pos_products')) {
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              saveAllProductImagesToIndexedDB(parsed).catch(() => {});
             }
           }
+          // Stage full record array in memory & IndexedDB so zero data is lost before IDB finishes
+          if (parsed !== null && parsed !== undefined) {
+            stageWriteToIDB(fullKey, parsed);
+          }
         } catch {}
+        try {
+          localStorage.removeItem(fullKey);
+        } catch {}
+        continue;
       }
-    });
 
-    // 4. Cap growing transient event and log arrays to prevent storage bloat
-    // CRITICAL: NEVER truncate business records (transactions, products, customers, expenses, attendance)
-    const logLimits: Record<string, number> = {
-      retail_pos_barcode_scan_logs: aggressive ? 50 : 200,
-      retail_pos_audit_logs: aggressive ? 100 : 300,
-      retail_pos_sensitive_action_logs: aggressive ? 100 : 300,
-      retail_pos_ai_messages: aggressive ? 10 : 40,
-      retail_pos_pos_payment_entries: aggressive ? 5 : 20,
-      retail_pos_pending_sync_queue: 1000,
-    };
-
-    const allStorageKeys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k) allStorageKeys.push(k);
-    }
-
-    allStorageKeys.forEach((fullKey) => {
-      for (const [suffix, maxItems] of Object.entries(logLimits)) {
-        if (fullKey === suffix || fullKey.endsWith(`_${suffix}`)) {
-          const raw = localStorage.getItem(fullKey);
-          if (!raw) break;
+      // 5. Strip base64 data URLs out of editing drafts & store profiles while preserving full data in IndexedDB
+      if (raw.includes('data:') && raw.length > 2000) {
+        if (isProtectedFullStorageKey(fullKey)) {
           try {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed) && parsed.length > maxItems) {
-              localStorage.setItem(fullKey, JSON.stringify(parsed.slice(0, maxItems)));
-            }
+            stageWriteToIDB(fullKey, parsed);
+            const stripped = stripLargeBase64Media(parsed, 1024);
+            localStorage.setItem(fullKey, JSON.stringify(stripped));
           } catch {}
-          break;
+          continue;
         }
+        try {
+          const parsed = JSON.parse(raw);
+          stageWriteToIDB(fullKey, parsed);
+          localStorage.removeItem(fullKey);
+        } catch {
+          try {
+            localStorage.removeItem(fullKey);
+          } catch {}
+        }
+        continue;
       }
-    });
 
-    // 5. In aggressive mode, purge non-essential transient cache items
-    if (aggressive) {
-      const transientSuffixes = [
-        'retail_pos_ai_messages',
-        'retail_pos_barcode_scan_logs',
-        'retail_pos_sensitive_action_logs',
-        'retail_pos_excel_search',
-        'retail_pos_audit_search',
-        'retail_pos_staff_search',
-        'retail_pos_online_search',
-        'retail_pos_unlocked_tabs',
-      ];
-      allStorageKeys.forEach((fullKey) => {
+      // 6. Evacuate any oversized non-protected collection/cache key (>16 KB UTF-16) into IndexedDB
+      if (
+        !isProtectedFullStorageKey(fullKey) &&
+        (raw.length > 8_000 || (aggressive && isOffloadableCollectionFullKey(fullKey) && raw.length > 2_000))
+      ) {
+        try {
+          const parsed = JSON.parse(raw);
+          stageWriteToIDB(fullKey, parsed);
+          localStorage.removeItem(fullKey);
+        } catch {
+          if (aggressive && TRANSIENT_CACHE_PATTERNS.some((p) => fullKey.toLowerCase().includes(p))) {
+            try {
+              localStorage.removeItem(fullKey);
+            } catch {}
+          }
+        }
+        continue;
+      }
+
+      // 7. In aggressive mode, purge pure UI transient caches & search states
+      if (aggressive && !isProtectedFullStorageKey(fullKey)) {
+        const transientSuffixes = [
+          'retail_pos_excel_search',
+          'retail_pos_audit_search',
+          'retail_pos_staff_search',
+          'retail_pos_online_search',
+          'retail_pos_unlocked_tabs',
+          'rofani_cloud_sync_cache',
+        ];
         if (transientSuffixes.some((s) => fullKey === s || fullKey.endsWith(`_${s}`))) {
           try {
             localStorage.removeItem(fullKey);
           } catch {}
         }
-      });
+      }
     }
   } catch (err) {
     console.warn('[SafeStorage] Storage cleanup notice:', err);
@@ -301,8 +409,37 @@ export function safeSetRawItem(key: string, rawValue: string): boolean {
   if (typeof window === 'undefined' || !window.localStorage) {
     return false;
   }
+
+  // Never let oversized non-settings/non-queue blobs fill localStorage
+  if (
+    !isPendingSyncQueueKey(key) &&
+    !isFirestoreInternalKey(key) &&
+    !isCoreSettingsStorageKey(key) &&
+    (rawValue.length > 32_000 || (rawValue.includes('data:image/') && rawValue.length > 2_000))
+  ) {
+    try {
+      const parsed = JSON.parse(rawValue);
+      stageWriteToIDB(key, parsed);
+    } catch {
+      saveToIDB(key, rawValue).catch(() => {});
+    }
+    try {
+      localStorage.removeItem(key);
+    } catch {}
+    return true;
+  }
+
+  let valueToWrite = rawValue;
+  if (isCoreSettingsStorageKey(key) && rawValue.includes('data:') && rawValue.length > 2_000) {
+    try {
+      const parsed = JSON.parse(rawValue);
+      stageWriteToIDB(key, parsed);
+      valueToWrite = JSON.stringify(stripLargeBase64Media(parsed, 1024));
+    } catch {}
+  }
+
   try {
-    localStorage.setItem(key, rawValue);
+    localStorage.setItem(key, valueToWrite);
     if (storageQuotaWarningActive) {
       const statsNow = getLocalStorageUsageStats();
       if (!statsNow.isCritical) {
@@ -315,7 +452,7 @@ export function safeSetRawItem(key: string, rawValue: string): boolean {
       cleanupLocalStorageQuota(true);
     } catch {}
     try {
-      localStorage.setItem(key, rawValue);
+      localStorage.setItem(key, valueToWrite);
       return true;
     } catch {
       notifyStorageQuotaExceeded(key);
@@ -337,6 +474,9 @@ const TRANSIENT_CACHE_PATTERNS = [
   'retail_pos_audit_search',
   'retail_pos_staff_search',
   'retail_pos_online_search',
+  'retail_pos_alerts',
+  'rofani_pos_alerts',
+  'rofani_alerts',
 ];
 
 export function clearTransientLocalCaches(): { clearedCount: number; freedKb: number } {
@@ -352,7 +492,7 @@ export function clearTransientLocalCaches(): { clearedCount: number; freedKb: nu
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (!k) continue;
+      if (!k || isPendingSyncQueueKey(k) || isFirestoreInternalKey(k)) continue;
       const kl = k.toLowerCase();
       if (TRANSIENT_CACHE_PATTERNS.some((pat) => kl.includes(pat))) {
         keysToRemove.push(k);
@@ -382,10 +522,15 @@ export function clearTransientLocalCaches(): { clearedCount: number; freedKb: nu
   };
 }
 
-// Proactively run cleanup on startup
+// Proactively run safe cleanup on startup BEFORE Firebase initializes so Firestore always has free space
 if (typeof window !== 'undefined' && window.localStorage) {
   try {
     cleanupLocalStorageQuota(false);
+    // If localStorage is still over 512 KB, escalate cleanup immediately (preserving pending sales & settings)
+    const startupStats = getLocalStorageUsageStats();
+    if (startupStats.totalBytes > 512 * 1024) {
+      cleanupLocalStorageQuota(true);
+    }
   } catch {}
 }
 
@@ -405,7 +550,8 @@ const GLOBAL_UI_SAFE_SET = new Set<string>([
 ]);
 
 /**
- * Safely retrieve and parse a JSON value from localStorage with fallback and optional validation.
+ * Safely retrieve and parse a JSON value from localStorage (checking in-memory IDB staging first)
+ * with fallback and optional validation.
  */
 export function safeGetJSON<T>(key: string, defaultValue: T, validator?: (val: any) => boolean): T {
   if (typeof window === 'undefined' || !window.localStorage) {
@@ -416,6 +562,19 @@ export function safeGetJSON<T>(key: string, defaultValue: T, validator?: (val: a
     const activeScope = getActiveTenantStoreId();
     if (!GLOBAL_UI_SAFE_SET.has(key) && isUnauthenticatedScope(activeScope) && !key.startsWith('rofani_live_') && !key.startsWith('rofani_demo_')) {
       return defaultValue;
+    }
+
+    const directKey =
+      key.startsWith('rofani_live_') || key.startsWith('rofani_demo_') || key.startsWith('tenant__')
+        ? key
+        : resolveTenantStorageKey(key);
+
+    // Check synchronous IDB migration staging map first (handles first boot after evacuating localStorage)
+    const staged = getPendingIDBMigrationValue(directKey) ?? getPendingIDBMigrationValue(key);
+    if (staged !== undefined && staged !== null) {
+      if (!validator || validator(staged)) {
+        return staged as T;
+      }
     }
 
     const raw =
@@ -479,22 +638,23 @@ const IDB_MIRRORED_COLLECTION_KEYS = new Set<string>([
   'retail_pos_financing_facilities',
   'retail_pos_commission_payouts',
   'retail_pos_salary_payouts',
+  'retail_pos_audit_logs',
+  'retail_pos_sensitive_action_logs',
+  'retail_pos_barcode_scan_logs',
+  'retail_pos_alerts',
+  'rofani_pos_alerts',
+  'rofani_alerts',
 ]);
 
-const DUPLICATE_IDB_ONLY_KEYS = new Set<string>([
-  'pos_store_sales',
-  'pos_store_staff_users',
-  'pos_store_sales_archive',
-]);
-
-const OFFLOAD_ENTRY_CHAR_LIMIT = 50_000; // ~100 KB UTF-16 per key
-const LOCALSTORAGE_HEADROOM_LIMIT_BYTES = 2 * 1024 * 1024; // Keep >=3 MB free out of 5 MB for Store Settings
+const OFFLOAD_ENTRY_CHAR_LIMIT = 16_000; // ~32 KB UTF-16 per key
+const LOCALSTORAGE_HEADROOM_LIMIT_BYTES = 512 * 1024; // Keep >=4.5 MB free out of 5 MB for Firestore & pending sync queue
 
 function isCoreSettingsStorageKey(key: string): boolean {
   return (
     key === 'rofani_pos_store_settings' ||
     key.startsWith('rofani_pos_store_settings_') ||
     key === 'rofani_pos_store_profile' ||
+    key.endsWith('_rofani_pos_store_profile') ||
     key === 'retail_pos_store_name' ||
     key === 'rofani_settings_shop_name' ||
     key === 'retail_pos_store_phone' ||
@@ -514,6 +674,8 @@ function isCoreSettingsStorageKey(key: string): boolean {
 function isProtectedFullStorageKey(fullKey: string): boolean {
   if (GLOBAL_UI_SAFE_SET.has(fullKey)) return true;
   if (isCoreSettingsStorageKey(fullKey)) return true;
+  if (isPendingSyncQueueKey(fullKey)) return true;
+  if (isFirestoreInternalKey(fullKey)) return true;
   const protectedSubstrings = [
     'rofani_pos_store_settings',
     'rofani_pos_store_profile',
@@ -540,6 +702,11 @@ function isProtectedFullStorageKey(fullKey: string): boolean {
     'retail_pos_require_pin_startup',
     'retail_pos_stores',
     'retail_pos_active_store_id',
+    'rofani_last_catalog_sync',
+    'rofani_cloud_sync_meta',
+    'rofani_cloud_delta_cursors',
+    'rofani_local_cache_ready',
+    'rofani_staff_pin_session',
   ];
   const lower = fullKey.toLowerCase();
   return protectedSubstrings.some((part) => lower.includes(part));
@@ -548,11 +715,8 @@ function isProtectedFullStorageKey(fullKey: string): boolean {
 function isOffloadableCollectionFullKey(fullKey: string): boolean {
   if (isProtectedFullStorageKey(fullKey)) return false;
   if (isBulkyBackupKey(fullKey)) return true;
-  for (const baseKey of IDB_MIRRORED_COLLECTION_KEYS) {
-    if (fullKey === baseKey || fullKey.endsWith(`_${baseKey}`)) {
-      return true;
-    }
-  }
+  if (matchesKeyBase(fullKey, IDB_ONLY_LARGE_KEYS)) return true;
+  if (matchesKeyBase(fullKey, IDB_MIRRORED_COLLECTION_KEYS)) return true;
   const lower = fullKey.toLowerCase();
   return (
     lower.includes('barcode_scan_logs') ||
@@ -561,7 +725,10 @@ function isOffloadableCollectionFullKey(fullKey: string): boolean {
     lower.includes('ai_messages') ||
     lower.includes('promotions_history') ||
     lower.includes('email_dispatch_logs') ||
-    lower.includes('deleted_products')
+    lower.includes('deleted_products') ||
+    lower.includes('retail_pos_alerts') ||
+    lower.includes('rofani_alerts') ||
+    lower.includes('rofani_pos_alerts')
   );
 }
 
@@ -572,9 +739,9 @@ let inFlightOffloadPromise: Promise<{
 }> | null = null;
 
 /**
- * Safely moves heavy catalog, transaction, customer, backup, and log payloads
+ * Safely moves heavy catalog, transaction, customer, backup, alert, and log payloads
  * from 5MB localStorage into persistent IndexedDB ONLY after IndexedDB write
- * completes, preserving lightweight store settings and auth flags in localStorage.
+ * completes, preserving pending sync queues, Firestore keys, and lightweight store settings.
  */
 export async function offloadHeavyLocalStorageToIDB(options?: {
   forceAllCollections?: boolean;
@@ -599,7 +766,7 @@ export async function offloadHeavyLocalStorageToIDB(options?: {
         const bytes = (key.length + raw.length) * 2;
         if (
           isOffloadableCollectionFullKey(key) &&
-          (options?.forceAllCollections || bytes >= 8 * 1024 || beforeBytes > LOCALSTORAGE_HEADROOM_LIMIT_BYTES)
+          (options?.forceAllCollections || bytes >= 4 * 1024 || beforeBytes > LOCALSTORAGE_HEADROOM_LIMIT_BYTES)
         ) {
           candidates.push({ key, bytes, raw });
         }
@@ -611,7 +778,7 @@ export async function offloadHeavyLocalStorageToIDB(options?: {
 
     let offloadedCount = 0;
     for (const item of candidates) {
-      if (!options?.forceAllCollections && item.bytes < 16 * 1024) {
+      if (!options?.forceAllCollections && item.bytes < 8 * 1024) {
         const currentStats = getLocalStorageUsageStats();
         if (currentStats.totalBytes <= LOCALSTORAGE_HEADROOM_LIMIT_BYTES * 0.75) {
           break;
@@ -661,7 +828,7 @@ export async function offloadHeavyLocalStorageToIDB(options?: {
 }
 
 /**
- * Safely store a value in localStorage as JSON with IndexedDB offloading & QuotaExceeded guard.
+ * Safely store a value in localStorage as JSON with strict IndexedDB routing & QuotaExceeded guard.
  */
 export function safeSetJSON(key: string, value: any): boolean {
   if (typeof window === 'undefined' || !window.localStorage) {
@@ -682,6 +849,7 @@ export function safeSetJSON(key: string, value: any): boolean {
 
   // If value is undefined, remove from storage
   if (value === undefined) {
+    stagedIDBMigrationValues.delete(resolvedKey);
     try {
       saveToIDB(resolvedKey, null);
     } catch {}
@@ -690,21 +858,25 @@ export function safeSetJSON(key: string, value: any): boolean {
 
   let toStore = value;
 
-  // Always mirror mission-critical business collections, settings, and backups directly into persistent IndexedDB!
-  // IndexedDB has hundreds of megabytes of capacity and NEVER fails due to 5MB localStorage limits.
   const isCoreCollectionKey = IDB_MIRRORED_COLLECTION_KEYS.has(key);
   const isCoreSettingsKey = isCoreSettingsStorageKey(key);
+  const isPendingQueue = isPendingSyncQueueKey(key);
+  const isIdbOnly = IDB_ONLY_LARGE_KEYS.has(key);
 
+  // Always mirror mission-critical business collections, pending queues, settings, and backups directly into IndexedDB!
   if (
     isCoreCollectionKey ||
     isCoreSettingsKey ||
+    isPendingQueue ||
+    isIdbOnly ||
+    isBulkyBackupKey(key) ||
     key.startsWith('retail_pos_active_sale_draft') ||
     key.startsWith('retail_pos_quick_add_item_draft') ||
     key === 'retail_pos_active_cart' ||
     key.startsWith('rofani_pos_')
   ) {
     try {
-      saveToIDB(resolvedKey, value);
+      stageWriteToIDB(resolvedKey, value);
       if (isCoreCollectionKey || isCoreSettingsKey) {
         markScopedStorageReady(activeScope);
         setLocalMutationRevision(activeScope);
@@ -719,38 +891,40 @@ export function safeSetJSON(key: string, value: any): boolean {
     } catch {}
   }
 
-  // Redundant mirror keys (duplicate sales/staff/archive): persist to IndexedDB only, never bloat localStorage
-  if (DUPLICATE_IDB_ONLY_KEYS.has(key)) {
+  // If saving products, proactively persist all images to IndexedDB and NEVER write catalog arrays to localStorage
+  if (key === 'retail_pos_products' && Array.isArray(value)) {
+    try {
+      saveAllProductImagesToIndexedDB(value);
+    } catch {}
     try {
       localStorage.removeItem(resolvedKey);
     } catch {}
     return true;
   }
 
-  // If saving products, proactively ensure all images are safely recorded in IndexedDB
-  // and keep localStorage copy clean of multi-megabyte base64 strings
-  if (key === 'retail_pos_products' && Array.isArray(value)) {
+  // Strict IndexedDB-only routing for large catalogs, alerts, logs, and duplicate mirrors
+  if (isIdbOnly) {
     try {
-      saveAllProductImagesToIndexedDB(value);
+      localStorage.removeItem(resolvedKey);
     } catch {}
-    toStore = stripLargeMediaFromProducts(value);
+    return true;
+  }
+
+  // Bulky backups: full payload is safely in IndexedDB; store only tiny metadata (<200B) in localStorage
+  if (isBulkyBackupKey(key) && value && typeof value === 'object') {
+    toStore = buildCompactBackupMetadata(value);
   } else if (
     (key === 'retail_pos_inv_editing_product' || key === 'retail_pos_history_product') &&
     value &&
     typeof value === 'object'
   ) {
-    if (typeof value.imageUrl === 'string' && (value.imageUrl.startsWith('data:') || value.imageUrl.length > 200)) {
-      toStore = { ...value, imageUrl: '' };
-    }
+    toStore = stripLargeBase64Media(value, 200, 0);
   } else if (key.startsWith('retail_pos_quick_add_item_draft') && value && typeof value === 'object') {
     if (value.editingProduct && typeof value.editingProduct === 'object') {
-      const img = value.editingProduct.imageUrl;
-      if (typeof img === 'string' && (img.startsWith('data:') || img.length > 200)) {
-        toStore = {
-          ...value,
-          editingProduct: { ...value.editingProduct, imageUrl: '' },
-        };
-      }
+      toStore = {
+        ...value,
+        editingProduct: stripLargeBase64Media(value.editingProduct, 200, 0),
+      };
     }
   } else if (key === 'retail_pos_active_cart' && Array.isArray(value)) {
     toStore = stripLargeMediaFromCartItems(value);
@@ -758,32 +932,25 @@ export function safeSetJSON(key: string, value: any): boolean {
     if (Array.isArray(value.cart)) {
       toStore = { ...value, cart: stripLargeMediaFromCartItems(value.cart) };
     }
-  } else if (isBulkyBackupKey(key) && value && typeof value === 'object') {
-    // Full backup payload is already saved to IndexedDB above; keep only lightweight metadata in localStorage
-    toStore = buildCompactBackupMetadata(value);
-  }
-
-  // Pre-emptively cap transient and log arrays (NEVER business records like products, transactions, customers, expenses)
-  if (Array.isArray(toStore)) {
-    const transientLogLimits: Record<string, number> = {
-      retail_pos_barcode_scan_logs: 200,
-      retail_pos_audit_logs: 300,
-      retail_pos_sensitive_action_logs: 300,
-      retail_pos_ai_messages: 50,
-      retail_pos_pos_payment_entries: 20,
-      retail_pos_pending_sync_queue: 1000,
-      rofani_ai_promotions_history: 25,
-      rofani_email_dispatch_logs: 50,
-    };
-    if (transientLogLimits[key] && toStore.length > transientLogLimits[key]) {
-      toStore = toStore.slice(0, transientLogLimits[key]);
-    }
+  } else if (isPendingQueue && Array.isArray(value)) {
+    // Keep EVERY pending sale/record intact in localStorage; strip only huge base64 image binaries
+    // from queued item payloads (full binary images are already preserved in IndexedDB above)
+    toStore = value.map((item) => {
+      if (item && typeof item === 'object' && item.data && typeof item.data === 'object') {
+        const cleanData = stripLargeBase64Media(item.data, 500, 0);
+        return cleanData !== item.data ? { ...item, data: cleanData } : item;
+      }
+      return item;
+    });
+  } else if (isCoreSettingsKey && value && typeof value === 'object') {
+    // Keep lightweight store settings/KRA/till details in localStorage, never base64 logos >1KB
+    toStore = stripLargeBase64Media(value, 1024, 0);
   }
 
   const serialized = JSON.stringify(toStore);
 
-  // Offload oversized heavy collections directly to IndexedDB so Store Settings always have generous headroom
-  if (isCoreCollectionKey && !isCoreSettingsKey) {
+  // Offload oversized heavy collections directly to IndexedDB so Firestore & Store Settings always have >=4.5 MB free
+  if (isCoreCollectionKey && !isCoreSettingsKey && !isPendingQueue) {
     const statsBefore = getLocalStorageUsageStats();
     const existingRawLen = (localStorage.getItem(resolvedKey) || '').length;
     const projectedBytes =
@@ -813,22 +980,20 @@ export function safeSetJSON(key: string, value: any): boolean {
     }
     return true;
   } catch {
-    // Quota exceeded: offload bulky duplicate snapshots to IndexedDB and purge transient logs
+    // Quota exceeded: evacuate bulky caches/logs/backups to IndexedDB (NEVER touching pending sync queues)
     try {
       cleanupLocalStorageQuota(true);
     } catch {}
 
-    // If writing a critical setting, proactively trigger verified async IDB offload for heavy collections
-    if (isCoreSettingsKey) {
-      void offloadHeavyLocalStorageToIDB({ forceAllCollections: false });
+    if (isCoreSettingsKey || isPendingQueue) {
+      void offloadHeavyLocalStorageToIDB({ forceAllCollections: true });
     }
 
     try {
       localStorage.setItem(resolvedKey, serialized);
       return true;
     } catch {
-      if (isCoreCollectionKey && !isCoreSettingsKey) {
-        // Large collection is already safely stored in IndexedDB above; drop stale localStorage copy cleanly
+      if (isCoreCollectionKey && !isCoreSettingsKey && !isPendingQueue) {
         try {
           localStorage.removeItem(resolvedKey);
         } catch {}
@@ -858,6 +1023,7 @@ export function safeRemove(key: string): boolean {
   }
   const resolvedKey = resolveTenantStorageKey(key);
   const legacyKey = resolveLegacyTenantStorageKey(key);
+  stagedIDBMigrationValues.delete(resolvedKey);
   try {
     saveToIDB(resolvedKey, null);
   } catch {}
@@ -873,7 +1039,7 @@ export function safeRemove(key: string): boolean {
 }
 
 /**
- * Custom React hook to automatically synchronize active state with localStorage.
+ * Custom React hook to automatically synchronize active state with safe storage.
  * Restores saved state on load/reopen with safety validation and fallback.
  */
 export function usePersistedState<T>(
@@ -893,8 +1059,7 @@ export function usePersistedState<T>(
 /**
  * Rolling Sales Archive (Old Data Management):
  * If the sales history array exceeds 5,000 transactions, automatically archive transactions
- * older than 90 days into an archive key or compressed format,
- * keeping active localStorage lean and fast.
+ * older than 90 days into IndexedDB, keeping active state lean and fast.
  */
 export function checkAndRunRollingSalesArchive(transactions: any[]): any[] {
   if (!Array.isArray(transactions) || transactions.length <= 5000) {
@@ -919,25 +1084,20 @@ export function checkAndRunRollingSalesArchive(transactions: any[]): any[] {
 
   if (archiveTransactions.length > 0) {
     try {
-      const existingArchive = safeGetJSON<any[]>('pos_store_sales_archive', []);
-      const combinedArchive = [...archiveTransactions, ...existingArchive];
-      safeSetJSON('pos_store_sales_archive', combinedArchive);
-      if (existingArchive.length === 0) {
-        const archiveKey = resolveTenantStorageKey('pos_store_sales_archive');
-        getFromIDB(archiveKey)
-          .then((idbPrev) => {
-            if (Array.isArray(idbPrev) && idbPrev.length > 0) {
-              const seen = new Set(combinedArchive.map((tx: any) => tx?.id).filter(Boolean));
-              const merged = [
-                ...combinedArchive,
-                ...idbPrev.filter((tx: any) => !tx?.id || !seen.has(tx.id)),
-              ];
-              return saveToIDB(archiveKey, merged);
-            }
-            return true;
-          })
-          .catch(() => {});
-      }
+      const archiveKey = resolveTenantStorageKey('pos_store_sales_archive');
+      getFromIDB(archiveKey)
+        .then((idbPrev) => {
+          const prevList = Array.isArray(idbPrev) ? idbPrev : [];
+          const seen = new Set(archiveTransactions.map((tx: any) => tx?.id).filter(Boolean));
+          const merged = [
+            ...archiveTransactions,
+            ...prevList.filter((tx: any) => !tx?.id || !seen.has(tx.id)),
+          ];
+          return saveToIDB(archiveKey, merged);
+        })
+        .catch(() => {
+          saveToIDB(archiveKey, archiveTransactions).catch(() => {});
+        });
     } catch (err) {
       console.warn('[SafeStorage] Could not write sales archive:', err);
     }

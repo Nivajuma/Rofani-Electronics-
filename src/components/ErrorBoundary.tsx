@@ -70,26 +70,22 @@ export class ErrorBoundary extends React.Component<Props, State> {
 
   private handleExecuteStorageRepair = () => {
     try {
-      for (let i = 0; i < localStorage.length; i++) {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
         const key = localStorage.key(i);
         if (!key) continue;
-        if (key === 'retail_pos_products' || key.endsWith('__retail_pos_products')) {
+        if (key === 'retail_pos_products' || key.endsWith('_retail_pos_products')) {
           const rawProducts = localStorage.getItem(key);
           if (rawProducts) {
             try {
               const parsed = JSON.parse(rawProducts);
               if (Array.isArray(parsed)) {
-                saveAllProductImagesToIndexedDB(parsed);
-                const cleaned = parsed.map((p: any) => ({
-                  ...p,
-                  imageUrl: p.imageUrl && p.imageUrl.length > 50000 ? '' : p.imageUrl,
-                }));
-                localStorage.setItem(key, JSON.stringify(cleaned));
+                saveAllProductImagesToIndexedDB(parsed).catch(() => {});
               }
-            } catch {
-              localStorage.removeItem(key);
-            }
+            } catch {}
           }
+          try {
+            localStorage.removeItem(key);
+          } catch {}
         }
       }
     } catch (err) {

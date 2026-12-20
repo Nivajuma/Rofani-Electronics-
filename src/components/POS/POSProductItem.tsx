@@ -150,10 +150,10 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
         )}
       </td>
 
-      <td className="p-3 text-right font-mono tabular-nums font-bold text-white text-sm">
-        <div className="inline-flex items-center gap-1 justify-end">
+      <td className="p-3 text-right font-mono tabular-nums font-bold text-white text-sm whitespace-nowrap">
+        <div className="inline-flex items-center gap-1 justify-end whitespace-nowrap">
           {isWholesaleActive && !hasOverridePrice && (
-            <span className="text-[9px] font-sans font-bold px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-600/60">
+            <span className="text-[9px] font-sans font-bold px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-600/60 shrink-0">
               WS
             </span>
           )}
@@ -164,18 +164,18 @@ const POSProductListRowComponent: React.FC<POSProductItemProps> = ({
                 e.stopPropagation();
                 onQuickPriceOverride(p);
               }}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border whitespace-nowrap transition cursor-pointer ${
                 hasOverridePrice
                   ? 'bg-sky-950/80 border-sky-500/70 text-sky-300'
                   : 'bg-slate-900/90 border-slate-700/80 hover:border-sky-500/60 hover:bg-sky-950/50 text-white'
               }`}
               title="Tap to adjust price for this sale only"
             >
-              <span>{formatMoney(displayPrice, { showDecimals: true })}</span>
+              <span className="whitespace-nowrap">{formatMoney(displayPrice, { showDecimals: true })}</span>
               <Pencil className="w-3 h-3 text-sky-400 shrink-0" />
             </button>
           ) : (
-            <span>{formatMoney(displayPrice, { showDecimals: true })}</span>
+            <span className="whitespace-nowrap">{formatMoney(displayPrice, { showDecimals: true })}</span>
           )}
         </div>
       </td>
@@ -341,8 +341,8 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
         <div className="text-[10px] text-slate-400 font-mono mt-1 truncate">SKU: {p.sku}</div>
       </div>
 
-      <div className="mt-3 pt-2 border-t border-slate-700/80 flex items-center justify-between gap-1.5 min-w-0">
-        <div className="flex items-center gap-1 min-w-0">
+      <div className="mt-3 pt-2 border-t border-slate-700/80 flex flex-col items-start gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="flex items-center gap-1 flex-wrap">
           {isWholesaleActive && !hasOverridePrice && (
             <span className="text-[9px] font-sans font-bold px-1 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-600/60 shrink-0">
               WS
@@ -355,27 +355,27 @@ const POSProductGridCardComponent: React.FC<POSProductItemProps> = ({
                 e.stopPropagation();
                 onQuickPriceOverride(p);
               }}
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg border min-w-0 max-w-full transition cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border whitespace-nowrap transition cursor-pointer ${
                 hasOverridePrice
                   ? 'bg-sky-950/80 border-sky-500/70 text-sky-300'
                   : 'bg-slate-900/90 border-slate-700/80 hover:border-sky-500/60 hover:bg-sky-950/50 text-white'
               }`}
               title="Tap to adjust price for this sale only"
             >
-              <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums truncate">
+              <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums whitespace-nowrap">
                 {formatMoney(displayPrice, { showDecimals: true })}
               </span>
               <Pencil className="w-3 h-3 text-sky-400 shrink-0" />
             </button>
           ) : (
-            <span className="text-sm font-extrabold text-white font-mono tabular-nums truncate">
+            <span className="text-xs sm:text-sm font-extrabold text-white font-mono tabular-nums whitespace-nowrap">
               {formatMoney(displayPrice, { showDecimals: true })}
             </span>
           )}
         </div>
 
         <span
-          className={`text-[10px] px-2 py-0.5 rounded-md font-bold font-mono tabular-nums shrink-0 ${
+          className={`text-[10px] px-2 py-0.5 rounded-md font-bold font-mono tabular-nums whitespace-nowrap shrink-0 ${
             hideStockBalance
               ? 'bg-slate-900 text-slate-400 border border-slate-700'
               : isOutOfStock

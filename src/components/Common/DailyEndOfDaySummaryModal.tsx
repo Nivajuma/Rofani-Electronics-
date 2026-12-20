@@ -81,10 +81,15 @@ export const DailyEndOfDaySummaryModal: React.FC<DailyEndOfDaySummaryModalProps>
           else if (p.method === 'mpesa') mpesaTotal += p.amount || 0;
           else cardBankTotal += p.amount || 0;
         });
-      } else if ((tx as any).paymentMethod === 'mpesa') {
-        mpesaTotal += tx.amountPaid || 0;
       } else {
-        cashTotal += tx.amountPaid || 0;
+        const pm = String((tx as any).paymentMethod || 'cash').toLowerCase();
+        if (pm === 'mpesa') {
+          mpesaTotal += tx.amountPaid || 0;
+        } else if (pm === 'bank' || pm === 'bank_transfer' || pm === 'credit_card' || pm === 'card' || pm === 'cheque' || pm === 'upi') {
+          cardBankTotal += tx.amountPaid || 0;
+        } else if (pm !== 'credit') {
+          cashTotal += tx.amountPaid || 0;
+        }
       }
       creditUnpaidTotal += Math.max(0, tx.balanceDue || 0);
 

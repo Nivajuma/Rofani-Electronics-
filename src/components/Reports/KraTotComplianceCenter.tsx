@@ -488,7 +488,14 @@ export const KraTotComplianceCenter: React.FC<KraTotComplianceCenterProps> = ({
           custNm: tx.customerName || 'Walk-in Customer',
           salesTyCd: 'N',
           rcptTyCd: 'S',
-          pmtTyCd: tx.paymentMethod === 'mpesa' ? '06' : tx.paymentMethod === 'credit_card' ? '05' : '01',
+          pmtTyCd:
+            tx.paymentMethod === 'mpesa'
+              ? '06'
+              : tx.paymentMethod === 'credit_card'
+              ? '05'
+              : tx.paymentMethod === 'Bank' || tx.paymentMethod === 'bank_transfer' || tx.paymentMethod === 'cheque'
+              ? '04'
+              : '01',
           salesSttsCd: '02',
           cfmDt: tx.date,
           salesDt: tx.date.slice(0, 10).replace(/-/g, ''),

@@ -133,6 +133,7 @@ export type PaymentMethod =
   | 'mpesa'
   | 'upi'
   | 'bank_transfer'
+  | 'Bank'
   | 'wallet'
   | 'credit';
 

@@ -24,6 +24,9 @@ const VALID_PAYMENT_METHODS: ReadonlySet<string> = new Set([
   'mpesa',
   'upi',
   'bank_transfer',
+  'Bank',
+  'wallet',
+  'credit',
 ]);
 
 const VALID_PLAN_TYPES: ReadonlySet<string> = new Set([
@@ -84,8 +87,11 @@ function toOptionalIsoTimestamp(value: unknown): string | undefined {
 }
 
 function toPaymentMethod(value: unknown, fallback: PaymentMethod = 'cash'): PaymentMethod {
-  if (typeof value === 'string' && VALID_PAYMENT_METHODS.has(value)) {
-    return value as PaymentMethod;
+  if (typeof value === 'string') {
+    if (value.toLowerCase() === 'bank') return 'Bank';
+    if (VALID_PAYMENT_METHODS.has(value)) {
+      return value as PaymentMethod;
+    }
   }
   return fallback;
 }

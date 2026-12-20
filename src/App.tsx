@@ -9933,7 +9933,14 @@ export default function App() {
       date: new Date().toISOString(),
       sourceDestination: customerName,
       referenceNo: reference || `DEBT-REC-${Date.now().toString().slice(-6)}`,
-      paymentMethod: paymentMethod === 'cheque' ? 'cheque' : paymentMethod === 'mpesa' ? 'mpesa' : 'cash',
+      paymentMethod:
+        paymentMethod === 'cheque'
+          ? 'cheque'
+          : paymentMethod === 'mpesa'
+          ? 'mpesa'
+          : paymentMethod === 'Bank' || paymentMethod === 'bank_transfer'
+          ? 'bank_transfer'
+          : 'cash',
       description: `Debt repayment from ${customerName}${notes ? ` - ${notes}` : ''}`,
       recordedBy: `${currentUser.name} (${currentUser.role})`,
       status: 'Completed',
@@ -10064,7 +10071,7 @@ export default function App() {
             ? 'cheque'
             : paymentMethod === 'mpesa'
             ? 'mpesa'
-            : paymentMethod === 'credit_card' || paymentMethod === 'upi'
+            : paymentMethod === 'credit_card' || paymentMethod === 'upi' || paymentMethod === 'Bank' || paymentMethod === 'bank_transfer'
             ? 'bank_transfer'
             : 'cash',
         description:
@@ -10461,7 +10468,14 @@ export default function App() {
         date: nowIso,
         sourceDestination: supplierName,
         referenceNo: reference || `SUP-PAY-${Date.now().toString().slice(-6)}`,
-        paymentMethod: paymentMethod === 'cheque' ? 'cheque' : paymentMethod === 'mpesa' ? 'mpesa' : 'cash',
+        paymentMethod:
+          paymentMethod === 'cheque'
+            ? 'cheque'
+            : paymentMethod === 'mpesa'
+            ? 'mpesa'
+            : paymentMethod === 'Bank' || paymentMethod === 'bank_transfer'
+            ? 'bank_transfer'
+            : 'cash',
         ...(options?.bankAccountId
           ? {
               bankAccountId: options.bankAccountId,

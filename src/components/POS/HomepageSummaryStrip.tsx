@@ -102,8 +102,11 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
         tx.payments.forEach((p) => {
           if (p.method === 'cash') todayCashCollected += p.amount || 0;
         });
-      } else if ((tx as any).paymentMethod !== 'mpesa' && (tx as any).paymentMethod !== 'card') {
-        todayCashCollected += tx.amountPaid || 0;
+      } else {
+        const pm = String((tx as any).paymentMethod || 'cash').toLowerCase();
+        if (pm === 'cash' || pm === 'wallet') {
+          todayCashCollected += tx.amountPaid || 0;
+        }
       }
       (tx.items || []).forEach((it) => {
         const cost = Number(it.product?.costPrice) || 0;

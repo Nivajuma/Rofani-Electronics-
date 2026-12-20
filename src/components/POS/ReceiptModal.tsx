@@ -59,6 +59,10 @@ const formatPaymentLabel = (method?: string): string => {
       return 'Credit';
     case 'cheque':
       return 'Cheque';
+    case 'Bank':
+    case 'bank':
+      return 'Bank (Transfer)';
+    case 'bank_transfer':
     case 'upi':
       return 'Bank Transfer';
     default:

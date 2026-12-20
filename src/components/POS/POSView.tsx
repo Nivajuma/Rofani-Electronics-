@@ -50,7 +50,8 @@ import {
   ReceiptText,
   FileSpreadsheet,
   ArrowDown,
-  ArrowUp
+  ArrowUp,
+  Landmark
 } from 'lucide-react';
 import {
   Product,
@@ -2681,7 +2682,7 @@ export const POSView: React.FC<POSViewProps> = ({
     setPaymentEntries((prev) => {
       const updated = [...prev];
       const nextRow: PaymentBreakdown = { ...updated[index], [field]: value };
-      if (field === 'method' && !['cheque', 'upi', 'bank_transfer', 'credit_card', 'mpesa'].includes(String(value))) {
+      if (field === 'method' && !['cheque', 'upi', 'bank_transfer', 'Bank', 'credit_card', 'mpesa'].includes(String(value))) {
         delete nextRow.bankAccountId;
         delete nextRow.bankAccountName;
       }
@@ -4318,12 +4319,12 @@ export const POSView: React.FC<POSViewProps> = ({
           </div>
         )}
 
-        {/* 7 Payment Modes & Order Note Draft Bar (Auto-Saved Per Store) */}
+        {/* 8 Payment Modes & Order Note Draft Bar (Auto-Saved Per Store) */}
         <div className="bg-slate-900 p-3 rounded-2xl border border-slate-800 space-y-2.5">
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-[11px] text-slate-400 font-semibold">
-                Payment Mode (7 Options)
+                Payment Mode (8 Options)
               </label>
               <span className="text-[10px] font-mono text-sky-400 font-bold uppercase">
                 {paymentEntries.length > 1
@@ -4332,10 +4333,12 @@ export const POSView: React.FC<POSViewProps> = ({
                   ? 'Mobile (M-Pesa)'
                   : paymentEntries[0]?.method === 'credit_card'
                   ? 'Card'
+                  : paymentEntries[0]?.method === 'Bank' || paymentEntries[0]?.method === 'bank_transfer'
+                  ? 'Bank (Transfer)'
                   : paymentEntries[0]?.method || 'Cash'}
               </span>
             </div>
-            <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
                   { key: 'cash', label: 'Cash', icon: '💵' },
@@ -4345,11 +4348,15 @@ export const POSView: React.FC<POSViewProps> = ({
                   { key: 'split', label: 'Split', icon: '🔀' },
                   { key: 'credit', label: 'Credit', icon: '📝' },
                   { key: 'cheque', label: 'Cheque', icon: '📜' },
+                  { key: 'Bank', label: 'Bank', icon: 'bank' },
                 ] as const
               ).map((pm) => {
                 const isSplitActive = pm.key === 'split' && paymentEntries.length > 1;
                 const isSingleActive =
-                  pm.key !== 'split' && paymentEntries.length === 1 && paymentEntries[0]?.method === pm.key;
+                  pm.key !== 'split' &&
+                  paymentEntries.length === 1 &&
+                  (paymentEntries[0]?.method === pm.key ||
+                    (pm.key === 'Bank' && paymentEntries[0]?.method === 'bank_transfer'));
                 const isActive = isSplitActive || isSingleActive;
                 return (
                   <button
@@ -4421,13 +4428,34 @@ export const POSView: React.FC<POSViewProps> = ({
                         : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
                     }`}
                   >
-                    <span className="text-xs leading-none">{pm.icon}</span>
+                    {pm.icon === 'bank' ? (
+                      <Landmark className="w-3.5 h-3.5 leading-none shrink-0" />
+                    ) : (
+                      <span className="text-xs leading-none">{pm.icon}</span>
+                    )}
                     <span className="truncate max-w-full">{pm.label}</span>
                   </button>
                 );
               })}
             </div>
           </div>
+
+          {paymentEntries.length === 1 &&
+            (paymentEntries[0]?.method === 'Bank' || paymentEntries[0]?.method === 'bank_transfer') && (
+              <div>
+                <label className="text-[11px] text-sky-300 font-semibold block mb-1">
+                  Bank Name / Reference No. (Optional)
+                </label>
+                <input
+                  type="text"
+                  aria-label="Bank Name or Reference Number"
+                  value={paymentEntries[0]?.reference || ''}
+                  onChange={(e) => updatePaymentRow(0, 'reference', e.target.value)}
+                  placeholder="e.g. Equity, KCB, Co-op, PesaLink ref..."
+                  className="w-full bg-slate-950 border border-sky-500/40 text-slate-100 placeholder-slate-500 px-2.5 py-2 rounded-xl text-xs font-mono focus:outline-none focus:border-sky-400"
+                />
+              </div>
+            )}
 
           <div>
             <label className="text-[11px] text-slate-400 font-semibold block mb-1">
@@ -4446,29 +4474,45 @@ export const POSView: React.FC<POSViewProps> = ({
 
         {renderMobileDateSelector()}
 
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            id="btn-pos-mpesa-fast-prompt"
-            type="button"
-            disabled={cart.length === 0 || !hasWorkerPermission(currentUser, 'canMakeSales')}
-            onClick={handleOpenMpesaStkPushDirect}
-            className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-40 text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm border border-emerald-400/40 cursor-pointer"
-          >
-            <Smartphone className="w-4 h-4 shrink-0" />
-            <span className="truncate">{t('pos.mpesaPush')}</span>
-          </button>
+        {paymentEntries.length === 1 &&
+        (paymentEntries[0]?.method === 'Bank' || paymentEntries[0]?.method === 'bank_transfer') ? (
+          <div>
+            <button
+              id="btn-pos-checkout"
+              type="button"
+              disabled={cart.length === 0 || !hasWorkerPermission(currentUser, 'canMakeSales')}
+              onClick={handleOpenCheckout}
+              className="w-full bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 active:scale-95 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm cursor-pointer"
+            >
+              <Landmark className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('pos.completeSale')}</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              id="btn-pos-mpesa-fast-prompt"
+              type="button"
+              disabled={cart.length === 0 || !hasWorkerPermission(currentUser, 'canMakeSales')}
+              onClick={handleOpenMpesaStkPushDirect}
+              className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-40 text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm border border-emerald-400/40 cursor-pointer"
+            >
+              <Smartphone className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('pos.mpesaPush')}</span>
+            </button>
 
-          <button
-            id="btn-pos-checkout"
-            type="button"
-            disabled={cart.length === 0 || !hasWorkerPermission(currentUser, 'canMakeSales')}
-            onClick={handleOpenCheckout}
-            className="bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 active:scale-95 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm cursor-pointer"
-          >
-            <CreditCard className="w-4 h-4 shrink-0" />
-            <span className="truncate">{t('pos.completeSale')}</span>
-          </button>
-        </div>
+            <button
+              id="btn-pos-checkout"
+              type="button"
+              disabled={cart.length === 0 || !hasWorkerPermission(currentUser, 'canMakeSales')}
+              onClick={handleOpenCheckout}
+              className="bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 active:scale-95 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm cursor-pointer"
+            >
+              <CreditCard className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('pos.completeSale')}</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -6014,8 +6058,8 @@ export const POSView: React.FC<POSViewProps> = ({
                   </button>
                 </div>
 
-                {/* 7 Quick Payment Mode Buttons in Checkout Modal */}
-                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                {/* 8 Quick Payment Mode Buttons in Checkout Modal (4x2 Grid) */}
+                <div className="grid grid-cols-4 gap-1.5">
                   {(
                     [
                       { key: 'cash', label: 'Cash', icon: '💵' },
@@ -6025,11 +6069,15 @@ export const POSView: React.FC<POSViewProps> = ({
                       { key: 'split', label: 'Split', icon: '🔀' },
                       { key: 'credit', label: 'Credit', icon: '📝' },
                       { key: 'cheque', label: 'Cheque', icon: '📜' },
+                      { key: 'Bank', label: 'Bank', icon: 'bank' },
                     ] as const
                   ).map((pm) => {
                     const isSplitActive = pm.key === 'split' && paymentEntries.length > 1;
                     const isSingleActive =
-                      pm.key !== 'split' && paymentEntries.length === 1 && paymentEntries[0]?.method === pm.key;
+                      pm.key !== 'split' &&
+                      paymentEntries.length === 1 &&
+                      (paymentEntries[0]?.method === pm.key ||
+                        (pm.key === 'Bank' && paymentEntries[0]?.method === 'bank_transfer'));
                     const isActive = isSplitActive || isSingleActive;
                     return (
                       <button
@@ -6089,7 +6137,11 @@ export const POSView: React.FC<POSViewProps> = ({
                             : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
                         }`}
                       >
-                        <span className="text-xs leading-none">{pm.icon}</span>
+                        {pm.icon === 'bank' ? (
+                          <Landmark className="w-3.5 h-3.5 leading-none shrink-0" />
+                        ) : (
+                          <span className="text-xs leading-none">{pm.icon}</span>
+                        )}
                         <span className="truncate max-w-full">{pm.label}</span>
                       </button>
                     );
@@ -6110,6 +6162,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         <option value="wallet">👛 Wallet</option>
                         <option value="credit">📝 Credit</option>
                         <option value="cheque">📜 {t('pos.cheque')}</option>
+                        <option value="Bank">🏦 Bank</option>
                         <option value="upi">📲 {t('pos.bankTransfer')}</option>
                       </select>
 
@@ -6133,11 +6186,15 @@ export const POSView: React.FC<POSViewProps> = ({
                       )}
                     </div>
 
-                    {/* Reference info for cheque / M-Pesa / UPI / Card / Credit */}
-                    {['cheque', 'mpesa', 'upi', 'credit_card', 'credit'].includes(p.method) && (
+                    {/* Reference info for Bank / cheque / M-Pesa / UPI / Card / Credit */}
+                    {['Bank', 'bank_transfer', 'cheque', 'mpesa', 'upi', 'credit_card', 'credit'].includes(p.method) && (
                       <input
                         type="text"
-                        placeholder={`Reference / M-Pesa Code / Auth # for ${p.method.toUpperCase()}`}
+                        placeholder={
+                          p.method === 'Bank' || p.method === 'bank_transfer'
+                            ? 'Bank Name / Reference No. (e.g. Equity, KCB, Co-op, PesaLink)'
+                            : `Reference / M-Pesa Code / Auth # for ${p.method.toUpperCase()}`
+                        }
                         value={p.reference || ''}
                         onChange={(e) => updatePaymentRow(idx, 'reference', e.target.value)}
                         className="w-full bg-slate-900 border border-slate-800 text-slate-300 px-3 py-1.5 rounded-lg text-xs font-mono focus:outline-none"
@@ -6146,7 +6203,7 @@ export const POSView: React.FC<POSViewProps> = ({
 
                     {/* Optional Bank / Till Account link for Bank Transfers, Cheques, Cards, or M-Pesa Paybill/Till */}
                     {bankAccounts.length > 0 &&
-                      (['cheque', 'upi', 'bank_transfer', 'credit_card'].includes(p.method) ||
+                      (['Bank', 'cheque', 'upi', 'bank_transfer', 'credit_card'].includes(p.method) ||
                         (p.method === 'mpesa' &&
                           bankAccounts.some((b) => b.accountType === 'M-Pesa Paybill / Till'))) && (
                         <select

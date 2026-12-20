@@ -114,6 +114,9 @@ const formatReportPaymentMethod = (method?: string): string => {
       return 'Credit';
     case 'cheque':
       return 'Cheque';
+    case 'Bank':
+    case 'bank':
+      return 'Bank';
     case 'upi':
     case 'bank_transfer':
       return 'Bank Transfer';
@@ -139,7 +142,14 @@ const classifyTxPaymentChannels = (tx: Transaction) => {
         cash += amt;
       } else if (p.method === 'mpesa') {
         mpesa += amt;
-      } else if (p.method === 'credit_card' || p.method === 'cheque' || p.method === 'upi' || p.method === 'bank_transfer') {
+      } else if (
+        p.method === 'credit_card' ||
+        p.method === 'cheque' ||
+        p.method === 'upi' ||
+        p.method === 'bank_transfer' ||
+        p.method === 'Bank' ||
+        String(p.method || '').toLowerCase() === 'bank'
+      ) {
         bank += amt;
       }
     });
@@ -147,7 +157,14 @@ const classifyTxPaymentChannels = (tx: Transaction) => {
     const paid = Math.max(0, Number(tx.amountPaid) || 0);
     const m = tx.paymentMethod || 'cash';
     if (m === 'mpesa') mpesa += paid;
-    else if (m === 'credit_card' || m === 'cheque' || m === 'upi' || m === 'bank_transfer') bank += paid;
+    else if (
+      m === 'credit_card' ||
+      m === 'cheque' ||
+      m === 'upi' ||
+      m === 'bank_transfer' ||
+      m === 'Bank' ||
+      String(m).toLowerCase() === 'bank'
+    ) bank += paid;
     else if (m !== 'credit') cash += paid;
   }
   return { cash, mpesa, bank, credit };
@@ -5172,6 +5189,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <option value="cash">Cash</option>
                   <option value="mpesa">M-Pesa</option>
                   <option value="credit_card">Card</option>
+                  <option value="Bank">Bank (Transfer)</option>
                   <option value="bank_transfer">Bank Transfer</option>
                   <option value="cheque">Cheque</option>
                   <option value="credit">Credit / Account</option>

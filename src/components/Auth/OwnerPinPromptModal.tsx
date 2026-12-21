@@ -91,7 +91,7 @@ export const OwnerPinPromptModal: React.FC<OwnerPinPromptModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[160] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-[280] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="owner-pin-modal-title"

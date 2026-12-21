@@ -105,6 +105,7 @@ export interface User {
   phone?: string;
   status?: 'active' | 'inactive';
   isActive?: boolean;
+  isAdmin?: boolean;
   department?: string;
   hireDate?: string;
   notes?: string;

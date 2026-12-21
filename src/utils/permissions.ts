@@ -1090,6 +1090,7 @@ export function isProtectedOwnerAccount(user?: User | null): boolean {
  */
 export function isShopOwnerRole(user?: User | null): boolean {
   if (!user) return false;
+  if (user.isAdmin === true) return true;
   if (isProtectedOwnerAccount(user)) return true;
   const primary = (user.role || '').toString().trim().toLowerCase();
   if (primary === 'admin' || primary === 'owner') return true;

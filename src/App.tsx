@@ -143,6 +143,7 @@ import { AuditLogsView } from './components/Reports/AuditLogsView';
 import { DataManagementView } from './components/Settings/DataManagementView';
 import { MobileQuickToolsBar, MobileCartSummary } from './components/Tools/MobileQuickToolsBar';
 import { PinLoginModal } from './components/Auth/PinLoginModal';
+import { OwnerPinPromptModal } from './components/Auth/OwnerPinPromptModal';
 import { StaffManagementModal } from './components/Auth/StaffManagementModal';
 import { RoleAuthorizationModal, RoleAuthorizationRequest } from './components/Auth/RoleAuthorizationModal';
 import { InstallPwaModal } from './components/InstallPwaModal';
@@ -913,14 +914,24 @@ export default function App() {
 
   const isShopOwnerRef = useRef<boolean>(false);
   const pushActivityAlertRef = useRef<
-    ((severity: 'info' | 'warning' | 'danger', title: string, message: string) => void) | null
+    ((
+      severity: 'info' | 'warning' | 'danger',
+      title: string,
+      message: string,
+      options?: { actionLabel?: string; onAction?: () => void }
+    ) => void) | null
   >(null);
+  const openOwnerPinUnlockRef = useRef<((targetTab?: AppTab) => void) | null>(null);
 
-  const notifyOwnerAccessRequired = useCallback(() => {
+  const notifyOwnerAccessRequired = useCallback((requestedTab?: AppTab) => {
     pushActivityAlertRef.current?.(
       'warning',
       'Owner/Admin Access Required',
-      'Owner/Admin access required to view financial reports, cash balances, or expenses.'
+      'Owner/Admin access required to view financial reports, cash balances, or expenses.',
+      {
+        actionLabel: 'Switch to Owner PIN',
+        onAction: () => openOwnerPinUnlockRef.current?.(requestedTab),
+      }
     );
   }, []);
 
@@ -973,7 +984,7 @@ export default function App() {
       if (!isShopOwnerRef.current && isOwnerOnlyFinancialTab(requestedTab)) {
         setReportsNavIntent(null);
         setCashbookNavIntent(null);
-        notifyOwnerAccessRequired();
+        notifyOwnerAccessRequired(requestedTab);
         nextTab = getAllowedWorkerHomeTab(currentUserRef.current);
       }
       if (workspaceErrorActiveRef.current) {
@@ -1319,7 +1330,11 @@ export default function App() {
     severity: 'info' | 'warning' | 'danger';
     title: string;
     message: string;
+    actionLabel?: string;
+    onAction?: () => void;
   } | null>(null);
+  const [showOwnerPinUnlockModal, setShowOwnerPinUnlockModal] = useState(false);
+  const [pendingOwnerUnlockTab, setPendingOwnerUnlockTab] = useState<AppTab | null>(null);
 
   // Target user when switching workers via PIN lock modal
   const [pinModalTargetUser, setPinModalTargetUser] = useState<User | null>(null);
@@ -1637,6 +1652,17 @@ export default function App() {
           } catch {}
         }
         const ownerFlag = isOwnerCloudUser(user);
+        if (isSuperAdminEmail(user.email) && user.emailVerified) {
+          // Super Admin always takes precedence over any stale worker/PIN cache (offline data untouched)
+          clearStaffPinSession();
+          clearStaffInviteLockStoreId();
+          clearPendingStaffInvite();
+          setStaffPinSession(null);
+          setStaffInviteLockStoreIdState(null);
+          setPendingStaffInvite(null);
+          setVerifiedStaffStoreId(null);
+          setStaffAuthError(null);
+        }
         const sessionSnapshot = {
           uid: user.uid,
           email: user.email,
@@ -1663,23 +1689,87 @@ export default function App() {
     };
   }, []);
 
+  const isSuperAdminFirebaseUser = Boolean(
+    !isClientDemoMode &&
+      firebaseUser &&
+      isSuperAdminEmail(firebaseUser.email) &&
+      firebaseUser.emailVerified
+  );
   const isStaffInviteModeActive = Boolean(
     !isClientDemoMode &&
+      !isSuperAdminFirebaseUser &&
       (pendingStaffInvite || staffPinSession || staffInviteLockStoreId)
   );
   const isOwnerAccount =
     !isClientDemoMode &&
-    !isStaffInviteModeActive &&
-    (isOwnerCloudUser(firebaseUser) ||
-      (!hasAuthSettledFromFirebase && Boolean(cachedCloudSession?.isOwner)) ||
-      (allowOfflineOwnerMode && typeof window !== 'undefined' && localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1'));
-  const isShopOwner = !isStaffInviteModeActive && isShopOwnerRole(currentUser);
+    (isSuperAdminFirebaseUser ||
+      (!isStaffInviteModeActive &&
+        (isOwnerCloudUser(firebaseUser) ||
+          (!hasAuthSettledFromFirebase && Boolean(cachedCloudSession?.isOwner)) ||
+          (allowOfflineOwnerMode &&
+            typeof window !== 'undefined' &&
+            localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1'))));
+  const isShopOwner =
+    isSuperAdminFirebaseUser ||
+    (!isStaffInviteModeActive && isShopOwnerRole(currentUser));
   isShopOwnerRef.current = isShopOwner;
   const isSuperAdmin = Boolean(isOwnerAccount && isShopOwner);
   const canManageBranches = !isStaffInviteModeActive && isShopOwner;
 
+  // Auto-elevate Super Admin emails (nivajuma@gmail.com / rofanipos@gmail.com) if a cached worker user is loaded
+  useEffect(() => {
+    if (!isSuperAdminFirebaseUser || !firebaseUser) return;
+    if (staffPinSession || staffInviteLockStoreId || pendingStaffInvite) {
+      clearStaffPinSession();
+      clearStaffInviteLockStoreId();
+      clearPendingStaffInvite();
+      setStaffPinSession(null);
+      setStaffInviteLockStoreIdState(null);
+      setPendingStaffInvite(null);
+      setVerifiedStaffStoreId(null);
+    }
+    const activeCur = currentUserRef.current;
+    if (!activeCur || !isShopOwnerRole(activeCur) || activeCur.isAdmin !== true) {
+      const existingOwner = allUsersRef.current.find(
+        (u) =>
+          isSuperAdminEmail(u.email) ||
+          (isShopOwnerRole(u) && u.status !== 'inactive')
+      );
+      const elevatedOwner: User = {
+        ...(existingOwner || activeCur || {}),
+        id: existingOwner?.id || 'usr-owner',
+        name:
+          (existingOwner?.name && existingOwner.name !== 'Store Account'
+            ? existingOwner.name
+            : '') ||
+          firebaseUser.displayName ||
+          'Owner',
+        email: firebaseUser.email || existingOwner?.email || 'nivajuma@gmail.com',
+        role: 'Admin',
+        roles: ['Admin'],
+        assignedRoles: ['Admin'],
+        isAdmin: true,
+        pin: existingOwner?.pin || masterPin || '',
+        status: 'active',
+        isActive: true,
+      };
+      currentUserRef.current = elevatedOwner;
+      setCurrentUser(elevatedOwner);
+      safeSetJSON('retail_pos_active_user', elevatedOwner);
+    }
+  }, [
+    isSuperAdminFirebaseUser,
+    firebaseUser?.email,
+    firebaseUser?.displayName,
+    staffPinSession,
+    staffInviteLockStoreId,
+    pendingStaffInvite,
+    masterPin,
+  ]);
+
   useEffect(() => {
     if (!isShopOwner && isOwnerOnlyFinancialTab(activeTab)) {
+      const blockedTab = activeTab;
       const allowedHome = getAllowedWorkerHomeTab(currentUser);
       setReportsNavIntent(null);
       setCashbookNavIntent(null);
@@ -1689,7 +1779,7 @@ export default function App() {
         activeTabRef.current = allowedHome;
         setRawActiveTab(allowedHome);
       }
-      notifyOwnerAccessRequired();
+      notifyOwnerAccessRequired(blockedTab);
     }
   }, [
     activeTab,
@@ -2005,9 +2095,13 @@ export default function App() {
     allUsersRef.current = loadedUsers;
     setAllUsersState(loadedUsers);
 
+    const isSuperAdminNow = Boolean(
+      firebaseUser && isSuperAdminEmail(firebaseUser.email) && firebaseUser.emailVerified
+    );
     const isStaffScopeMode = Boolean(
       !isDemoScope &&
         !isUnauthScope &&
+        !isSuperAdminNow &&
         (staffPinSession || staffInviteLockStoreId || pendingStaffInvite)
     );
     const savedActiveUser = normalizeUserRecord(safeGetJSON<User | null>('retail_pos_active_user', null));
@@ -2142,7 +2236,12 @@ export default function App() {
     if (!isFirebaseAuthReady && !staffPinSession) return;
 
     const isAuthorized = Boolean(firebaseUser && isAuthorizedCloudUser(firebaseUser));
-    const isStaffInviteSession = Boolean(pendingStaffInvite || staffPinSession || staffInviteLockStoreId);
+    const isSuperAdminNow = Boolean(
+      isAuthorized && firebaseUser && isSuperAdminEmail(firebaseUser.email)
+    );
+    const isStaffInviteSession = Boolean(
+      !isSuperAdminNow && (pendingStaffInvite || staffPinSession || staffInviteLockStoreId)
+    );
     const isOwnerFirebaseUser = Boolean(isAuthorized && !isStaffInviteSession && isOwnerCloudUser(firebaseUser));
     if (
       isAuthorized &&
@@ -6305,15 +6404,82 @@ export default function App() {
   const pushActivityAlert = (
     severity: 'info' | 'warning' | 'danger',
     title: string,
-    message: string
+    message: string,
+    options?: { actionLabel?: string; onAction?: () => void }
   ) => {
     const id = `act-alert-${Date.now()}`;
-    setActivityAlertBanner({ id, severity, title, message });
+    setActivityAlertBanner({
+      id,
+      severity,
+      title,
+      message,
+      actionLabel: options?.actionLabel,
+      onAction: options?.onAction,
+    });
     setTimeout(() => {
       setActivityAlertBanner((curr) => (curr?.id === id ? null : curr));
-    }, severity === 'info' ? 5500 : 12000);
+    }, severity === 'info' ? 5500 : options?.onAction ? 16000 : 12000);
   };
   pushActivityAlertRef.current = pushActivityAlert;
+
+  const openOwnerPinUnlockModal = useCallback((targetTab?: AppTab) => {
+    setPendingOwnerUnlockTab(targetTab || 'reports');
+    setShowOwnerPinUnlockModal(true);
+  }, []);
+  openOwnerPinUnlockRef.current = openOwnerPinUnlockModal;
+
+  const handleOwnerPinUnlockAuthorized = useCallback(
+    (authorizedBy?: User) => {
+      // Clear any active worker/PIN lock without deleting offline queues or local store data
+      clearStaffPinSession();
+      clearStaffInviteLockStoreId();
+      clearPendingStaffInvite();
+      setStaffPinSession(null);
+      setStaffInviteLockStoreIdState(null);
+      setPendingStaffInvite(null);
+      setVerifiedStaffStoreId(null);
+
+      const fallbackOwner =
+        authorizedBy ||
+        allUsersRef.current.find((u) => isShopOwnerRole(u) && u.status !== 'inactive');
+      const elevatedOwner: User = {
+        ...(fallbackOwner || currentUserRef.current),
+        id: fallbackOwner?.id || 'usr-owner',
+        name:
+          (fallbackOwner?.name && fallbackOwner.name !== 'Store Account'
+            ? fallbackOwner.name
+            : '') ||
+          firebaseUser?.displayName ||
+          'Owner',
+        email: fallbackOwner?.email || firebaseUser?.email || '',
+        role: 'Admin',
+        roles: ['Admin'],
+        assignedRoles: ['Admin'],
+        isAdmin: true,
+        pin: fallbackOwner?.pin || masterPin || '',
+        status: 'active',
+        isActive: true,
+      };
+
+      currentUserRef.current = elevatedOwner;
+      setCurrentUser(elevatedOwner);
+      safeSetJSON('retail_pos_active_user', elevatedOwner);
+      isShopOwnerRef.current = true;
+      setIsTerminalLocked(false);
+      setTemporarilyUnlockedTabs(new Set());
+      setShowOwnerPinUnlockModal(false);
+      setActivityAlertBanner(null);
+
+      const dest = pendingOwnerUnlockTab;
+      setPendingOwnerUnlockTab(null);
+      if (dest && VALID_TABS.includes(dest)) {
+        activeTabRef.current = dest;
+        setRawActiveTab(dest);
+      }
+      pushActivityAlert('info', 'Owner Access Unlocked', `Switched to ${elevatedOwner.name} (Owner/Admin). Offline data preserved.`);
+    },
+    [firebaseUser?.displayName, firebaseUser?.email, masterPin, pendingOwnerUnlockTab]
+  );
 
   // Inactivity Auto-Lock Listener (when enabled in Shop Controls)
   useEffect(() => {
@@ -8560,7 +8726,7 @@ export default function App() {
     const resolvedIsOwner = !isStaffInviteModeActive && isShopOwnerRole(resolvedUser);
     if (!hasTabPermission(resolvedUser, activeTab as TabKey) || (!resolvedIsOwner && isOwnerOnlyFinancialTab(activeTab as TabKey))) {
       if (!resolvedIsOwner && isOwnerOnlyFinancialTab(activeTab as TabKey)) {
-        notifyOwnerAccessRequired();
+        notifyOwnerAccessRequired(activeTab as AppTab);
       }
       setActiveTab(getAllowedWorkerHomeTab(resolvedUser));
     }
@@ -16497,6 +16663,7 @@ export default function App() {
           onOpenDigitalBusinessCard={isShopOwner ? () => setShowBusinessCardModal(true) : undefined}
           onOpenSuggestFeature={isShopOwner ? () => setShowSuggestFeatureModal(true) : undefined}
           onSignOutCloud={performFullSignOut}
+          onSwitchToOwnerPin={() => openOwnerPinUnlockModal('reports')}
           cloudUserEmail={firebaseUser?.email}
           isClientDemoMode={isClientDemoMode}
           onStartClientDemo={isShopOwner ? handleStartClientDemo : undefined}
@@ -17335,6 +17502,20 @@ export default function App() {
             <div className="flex-1 min-w-0">
               <div className="font-extrabold">{activityAlertBanner.title}</div>
               <div className="text-[11px] opacity-90 mt-0.5">{activityAlertBanner.message}</div>
+              {activityAlertBanner.actionLabel && activityAlertBanner.onAction && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fn = activityAlertBanner.onAction;
+                    setActivityAlertBanner(null);
+                    fn?.();
+                  }}
+                  className="mt-2 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition shadow-sm"
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>{activityAlertBanner.actionLabel}</span>
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -20073,6 +20254,20 @@ export default function App() {
           <div className="flex-1 min-w-0">
             <div className="font-extrabold">{activityAlertBanner.title}</div>
             <div className="text-[11px] opacity-90 mt-0.5">{activityAlertBanner.message}</div>
+            {activityAlertBanner.actionLabel && activityAlertBanner.onAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = activityAlertBanner.onAction;
+                  setActivityAlertBanner(null);
+                  fn?.();
+                }}
+                className="mt-2 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition shadow-sm"
+              >
+                <Lock className="w-3 h-3" />
+                <span>{activityAlertBanner.actionLabel}</span>
+              </button>
+            )}
           </div>
           <button
             type="button"
@@ -20171,6 +20366,20 @@ export default function App() {
           setShowDrawerCalculatorModal(false);
           setActiveTab('pos');
         }}
+      />
+
+      <OwnerPinPromptModal
+        isOpen={showOwnerPinUnlockModal}
+        onClose={() => {
+          setShowOwnerPinUnlockModal(false);
+          setPendingOwnerUnlockTab(null);
+        }}
+        onAuthorized={handleOwnerPinUnlockAuthorized}
+        allUsers={allUsers}
+        masterPin={masterPin}
+        title="Switch to Owner PIN"
+        description="Enter the Store Owner / Admin PIN to unlock financial reports, cash balances, and expenses immediately without clearing offline data."
+        confirmLabel="Unlock Owner Mode"
       />
 
       {/* Automatic Camera Authorization on App Launch */}

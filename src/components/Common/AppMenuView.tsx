@@ -32,6 +32,7 @@ import {
   Copy,
   RefreshCw,
   ShieldCheck,
+  Lock,
   LogOut,
   Plus,
   Gift,
@@ -165,6 +166,7 @@ export interface AppMenuViewProps {
   onOpenDigitalBusinessCard?: () => void;
   onOpenSuggestFeature?: () => void;
   onSignOutCloud?: () => Promise<void> | void;
+  onSwitchToOwnerPin?: () => void;
   cloudUserEmail?: string | null;
   onOpenMultiBranch?: () => void;
   isMultiBranch?: boolean;
@@ -252,6 +254,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onOpenDigitalBusinessCard,
   onOpenSuggestFeature,
   onSignOutCloud,
+  onSwitchToOwnerPin,
   cloudUserEmail = null,
   onOpenMultiBranch,
   isMultiBranch = false,
@@ -2444,6 +2447,27 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
         </section>
 
         {/* 3. Account & App Version Cards */}
+        {!isShopOwner && onSwitchToOwnerPin && (
+          <section className="bg-amber-950/40 rounded-2xl border border-amber-500/40 px-4 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-amber-200 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>Owner / Admin Locked</span>
+              </div>
+              <div className="text-[11px] text-amber-100/80 mt-0.5">
+                Enter Owner PIN to unlock reports, cash balances, and expenses without losing offline data.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onSwitchToOwnerPin}
+              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold shrink-0 cursor-pointer transition shadow-sm"
+            >
+              Switch to Owner PIN
+            </button>
+          </section>
+        )}
+
         {cloudUserEmail && onSignOutCloud && (
           <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 px-4 py-3 flex items-center justify-between gap-3">
             <div className="min-w-0">

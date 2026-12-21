@@ -468,6 +468,29 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     });
   };
 
+  const handleInsertBlankRowBelow = (index: number) => {
+    const newRowKey = createPoRowKey();
+    pendingFocusRowKeyRef.current = newRowKey;
+    setPoItems((prev) => [
+      ...prev.slice(0, index + 1),
+      { rowKey: newRowKey, productId: '', quantityOrdered: 1, unitCost: 0 },
+      ...prev.slice(index + 1),
+    ]);
+    setProductSearchQueries((prev) => {
+      const next: { [k: number]: string } = {};
+      Object.entries(prev).forEach(([kStr, v]) => {
+        const k = Number(kStr);
+        if (k <= index) next[k] = v;
+        else next[k + 1] = v;
+      });
+      next[index + 1] = '';
+      return next;
+    });
+    setOpenRowMenuIdx(null);
+    setOpenProductDropdown(null);
+    setInvalidLineKey(null);
+  };
+
   const handleDuplicatePoItemLine = (index: number) => {
     const source = poItems[index];
     if (!source) return;
@@ -3483,50 +3506,24 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                               + New
                             </button>
 
-                            {/* Subtle Row Actions Menu (Duplicate / Clear) */}
-                            <div className="relative shrink-0">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setOpenProductDropdown(null);
-                                  setOpenRowMenuIdx((prev) => (prev === idx ? null : idx));
-                                }}
-                                title="Row actions (Duplicate / Clear)"
-                                aria-label={`Row #${idx + 1} actions`}
-                                className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
-                                  openRowMenuIdx === idx
-                                    ? 'bg-slate-800 border-slate-600 text-white'
-                                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
-                                }`}
-                              >
-                                <MoreVertical className="w-3.5 h-3.5" />
-                              </button>
-
-                              {openRowMenuIdx === idx && (
-                                <div
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="absolute right-0 top-full mt-1 w-36 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl py-1 z-50"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDuplicatePoItemLine(idx)}
-                                    className="w-full px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-700/80 flex items-center gap-2 cursor-pointer"
-                                  >
-                                    <Copy className="w-3.5 h-3.5 text-sky-400" />
-                                    <span>Duplicate</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleClearPoItemLine(idx)}
-                                    className="w-full px-3 py-1.5 text-left text-xs text-amber-300 hover:bg-slate-700/80 flex items-center gap-2 cursor-pointer"
-                                  >
-                                    <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
-                                    <span>Clear Row</span>
-                                  </button>
-                                </div>
-                              )}
-                            </div>
+                            {/* Subtle Row Actions Menu Trigger (Insert / Duplicate / Clear) */}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenProductDropdown(null);
+                                setOpenRowMenuIdx((prev) => (prev === idx ? null : idx));
+                              }}
+                              title="Row actions (Insert / Duplicate / Clear)"
+                              aria-label={`Row #${idx + 1} actions`}
+                              className={`p-1.5 rounded-lg border cursor-pointer shrink-0 transition-colors ${
+                                openRowMenuIdx === idx
+                                  ? 'bg-slate-800 border-slate-600 text-white'
+                                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                              }`}
+                            >
+                              <MoreVertical className="w-3.5 h-3.5" />
+                            </button>
 
                             <button
                               type="button"
@@ -3538,6 +3535,40 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
+
+                          {/* Row Actions Popover anchored cleanly below the card so it never covers the KSh total */}
+                          {openRowMenuIdx === idx && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute right-0 top-full mt-1 w-48 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl py-1 z-30"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleInsertBlankRowBelow(idx)}
+                                className="w-full px-3 py-2 text-left text-xs text-emerald-300 hover:bg-slate-700/80 flex items-center gap-2 cursor-pointer font-medium"
+                              >
+                                <Plus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                <span>Insert Blank Row Below</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDuplicatePoItemLine(idx)}
+                                className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-700/80 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Copy className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                                <span>Duplicate Below</span>
+                              </button>
+                              <div className="my-1 border-t border-slate-700/70" />
+                              <button
+                                type="button"
+                                onClick={() => handleClearPoItemLine(idx)}
+                                className="w-full px-3 py-2 text-left text-xs text-amber-300 hover:bg-slate-700/80 flex items-center gap-2 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                <span>Clear Row</span>
+                              </button>
+                            </div>
+                          )}
 
                           {/* Row 2: Compact Aligned Grid for Qty, Unit Cost, Total */}
                           <div className="grid grid-cols-[76px_1fr_auto] sm:grid-cols-[96px_140px_1fr] items-center gap-2 pl-0 sm:pl-9">

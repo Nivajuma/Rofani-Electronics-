@@ -166,6 +166,7 @@ export interface AppMenuViewProps {
   onOpenDigitalBusinessCard?: () => void;
   onOpenSuggestFeature?: () => void;
   onSignOutCloud?: () => Promise<void> | void;
+  onLockTerminal?: () => void;
   onSwitchToOwnerPin?: () => void;
   cloudUserEmail?: string | null;
   onOpenMultiBranch?: () => void;
@@ -254,6 +255,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onOpenDigitalBusinessCard,
   onOpenSuggestFeature,
   onSignOutCloud,
+  onLockTerminal,
   onSwitchToOwnerPin,
   cloudUserEmail = null,
   onOpenMultiBranch,
@@ -785,6 +787,18 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 )}
               </button>
 
+              {onLockTerminal && (
+                <button
+                  type="button"
+                  onClick={onLockTerminal}
+                  className="h-7 w-7 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-300 hover:text-amber-200 transition flex items-center justify-center shrink-0 cursor-pointer"
+                  title="Lock Terminal / Switch Staff PIN"
+                  aria-label="Lock Terminal / Switch Staff PIN"
+                >
+                  <Lock className="w-3.5 h-3.5 text-amber-300" />
+                </button>
+              )}
+
               {isShopOwner && (
                 <button
                   type="button"
@@ -821,6 +835,34 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
 
       {/* 2. Scrollable Grouped Dark Cards */}
       <div className={`max-w-xl mx-auto ${inPhoneFrame ? 'pb-28' : 'px-3 sm:px-4 pb-28'} space-y-3 text-xs`}>
+        {/* Quick Session Controls: Lock / Switch Staff PIN & Log Out */}
+        {(onLockTerminal || onSignOutCloud) && (
+          <section className="grid grid-cols-2 gap-2">
+            {onLockTerminal && (
+              <button
+                type="button"
+                id="btn-menu-lock-switch-pin"
+                onClick={onLockTerminal}
+                className="min-h-[42px] px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-200 hover:text-amber-100 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="truncate">Lock / Switch Staff PIN</span>
+              </button>
+            )}
+            {onSignOutCloud && (
+              <button
+                type="button"
+                id="btn-menu-quick-logout"
+                onClick={() => onSignOutCloud()}
+                className="min-h-[42px] px-3 py-2 rounded-xl bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-rose-200 hover:text-rose-100 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                <span className="truncate">Log Out</span>
+              </button>
+            )}
+          </section>
+        )}
+
         {/* Top Store Header & Quick Backup Card */}
         <section className="bg-[#1e293b] rounded-2xl border border-slate-700/80 p-3.5 space-y-3 shadow-lg shadow-slate-950/30">
           <div className="flex items-center justify-between gap-2">

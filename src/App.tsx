@@ -16663,6 +16663,7 @@ export default function App() {
           onOpenDigitalBusinessCard={isShopOwner ? () => setShowBusinessCardModal(true) : undefined}
           onOpenSuggestFeature={isShopOwner ? () => setShowSuggestFeatureModal(true) : undefined}
           onSignOutCloud={performFullSignOut}
+          onLockTerminal={() => setIsTerminalLocked(true)}
           onSwitchToOwnerPin={() => openOwnerPinUnlockModal('reports')}
           cloudUserEmail={firebaseUser?.email}
           isClientDemoMode={isClientDemoMode}
@@ -19230,11 +19231,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsTerminalLocked(true)}
-                className="h-7 w-7 bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-amber-300 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
-                title="Lock Terminal PIN"
-                aria-label="Lock Terminal PIN"
+                className="h-7 w-7 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-300 hover:text-amber-200 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
+                title="Lock Terminal / Switch Staff PIN / Log Out"
+                aria-label="Lock Terminal / Switch Staff PIN"
               >
-                <Lock className="w-3.5 h-3.5" />
+                <Lock className="w-3.5 h-3.5 text-amber-300" />
               </button>
 
               {isShopOwner && hasTabPermission(currentUser, 'settings') && (

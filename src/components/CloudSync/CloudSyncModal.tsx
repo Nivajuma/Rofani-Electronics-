@@ -99,6 +99,14 @@ interface CloudSyncModalProps {
     expensesCount?: number;
     usersCount?: number;
   } | void>;
+  onFullResync?: () => Promise<{
+    productsCount: number;
+    salesCount: number;
+    customersCount?: number;
+    suppliersCount?: number;
+    expensesCount?: number;
+    usersCount?: number;
+  } | void>;
   onSyncDelta?: () => Promise<{ syncedDocsCount?: number; skipped?: boolean } | void>;
   onEmergencyRestore?: (sourceKey?: string) => Promise<boolean> | boolean;
   masterPin?: string;
@@ -132,6 +140,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   onSyncCatalogComplete,
   onSyncError,
   onPullFromCloud,
+  onFullResync,
   onSyncDelta,
   onEmergencyRestore,
   masterPin = '',
@@ -614,6 +623,62 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   };
 
   const lastModalSyncAtRef = useRef<number>(0);
+  const [confirmFullResync, setConfirmFullResync] = useState(false);
+
+  const handleFullResyncFromCloud = async () => {
+    if (!onFullResync) return;
+    if (!hasAuthorizedCloudUser) {
+      setSyncFeedback({
+        type: 'warning',
+        title: 'Google Sign-In Required',
+        details: 'Sign in with your verified Google account first to run a full catalog re-sync.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      setConfirmFullResync(false);
+      return;
+    }
+    if (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      setSyncFeedback({
+        type: 'error',
+        title: 'Device Offline',
+        details: 'Reconnect to Wi-Fi/data before running a full catalog re-sync.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      setConfirmFullResync(false);
+      return;
+    }
+    setConfirmFullResync(false);
+    lastModalSyncAtRef.current = Date.now();
+    setIsPulling(true);
+    setSyncFeedback(null);
+    setUploadProgress({
+      label: 'Running Full Re-Sync of entire product catalog & store records...',
+      percent: 45,
+    });
+    try {
+      const res = await onFullResync();
+      setSyncFeedback({
+        type: 'success',
+        title: 'Full Re-Sync Complete',
+        details: res && typeof res === 'object'
+          ? `Re-synced ${res.productsCount} products, ${res.salesCount} sales, ${res.customersCount || 0} customers, ${res.suppliersCount || 0} suppliers, and ${res.expensesCount || 0} expenses. Incremental delta cursors refreshed.`
+          : 'Full catalog re-synced from Cloud Firestore.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      if (onSyncCatalogComplete) onSyncCatalogComplete();
+    } catch (err: any) {
+      setSyncFeedback({
+        type: 'error',
+        title: 'Full Re-Sync Failed',
+        details: err?.message || 'Could not complete full re-sync. Your local records are safe.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      if (onSyncError) onSyncError();
+    } finally {
+      setUploadProgress(null);
+      setIsPulling(false);
+    }
+  };
 
   const handlePullFromCloud = async () => {
     if (!onPullFromCloud) return;
@@ -1415,10 +1480,43 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   onClick={handlePullFromCloud}
                   disabled={isPulling || isUploading || isSyncingDelta}
                   className="px-3 py-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 font-bold text-xs rounded-xl border border-slate-700 shadow-md transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                  title="Delta pull: fetches only records updated since lastSyncAt"
                 >
                   <Download className={`w-4 h-4 ${isPulling ? 'animate-spin' : ''}`} />
-                  <span>{isPulling ? 'Pulling...' : 'Pull from Cloud'}</span>
+                  <span>{isPulling ? 'Syncing...' : 'Pull Updates'}</span>
                 </button>
+              )}
+              {onFullResync && !confirmFullResync && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmFullResync(true)}
+                  disabled={isPulling || isUploading || isSyncingDelta}
+                  className="px-2.5 py-2 bg-amber-500/15 hover:bg-amber-500/25 active:scale-95 text-amber-300 font-bold text-xs rounded-xl border border-amber-500/40 shadow-md transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                  title="Re-downloads the entire catalog from Firestore (uses more reads). Only use when items appear out of sync."
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Full Re-Sync</span>
+                </button>
+              )}
+              {onFullResync && confirmFullResync && (
+                <div className="flex items-center gap-1.5 bg-amber-950/70 border border-amber-500/50 rounded-xl px-2 py-1">
+                  <span className="text-[10px] font-bold text-amber-200 whitespace-nowrap">Re-read all?</span>
+                  <button
+                    type="button"
+                    onClick={handleFullResyncFromCloud}
+                    disabled={isPulling || isUploading || isSyncingDelta}
+                    className="px-2 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] rounded-lg cursor-pointer"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmFullResync(false)}
+                    className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10px] rounded-lg cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
               )}
               <button
                 type="button"
@@ -1443,11 +1541,15 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <div className="flex items-center gap-2 font-bold text-slate-200">
                     <HardDrive className={`w-4 h-4 ${servingLocalOnly ? 'text-amber-400' : 'text-sky-400'}`} />
                     <span>
-                      {servingLocalOnly ? 'Serving Data from Local Cache' : 'Local Cache + Smart Delta Sync'}
+                      {servingLocalOnly ? 'Serving Data from Local Cache' : 'Local Cache + Incremental Delta Sync'}
                     </span>
                   </div>
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-300">
-                    {cacheSummary.hasDeltaCursors ? 'Delta Cursor Active' : '10m Read Cache'}
+                    {cacheSummary.lastProductSyncIso
+                      ? `Delta Cursor: ${new Date(cacheSummary.lastProductSyncIso).toLocaleString()}`
+                      : cacheSummary.hasDeltaCursors
+                      ? 'Delta Cursor Active'
+                      : '24h Local Cache'}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">

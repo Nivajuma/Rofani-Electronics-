@@ -367,6 +367,8 @@ import {
   isStoreChannelCacheFresh,
   hydrateSyncMetaFromIDB,
   TWO_HOURS_CACHE_TTL_MS,
+  CATALOG_DELTA_CACHE_TTL_MS,
+  markCollectionSynced,
   commitQueuedSyncBatchToCloud,
 } from './lib/cloudSync';
 import {
@@ -5282,7 +5284,7 @@ export default function App() {
     };
   }, [saveSnapshotToStorage]);
 
-  // Local delta cursor initialization without firing eager Firestore startup queries (all reads run only when user opens a page with 2-hour IndexedDB cache)
+  // Local delta cursor initialization without firing eager Firestore startup queries (all 799 products & derived alerts load straight from IndexedDB)
   useEffect(() => {
     const activeUid = isOwnerAccount ? (effectiveCloudStoreId || firebaseUser?.uid) : effectiveCloudStoreId;
     if (!activeUid || !isIdbProductsHydrated) return;
@@ -5290,8 +5292,12 @@ export default function App() {
     if (productsRef.current.length > 0) {
       markLocalCachePresent(activeUid, 'products');
       if (!getDeltaCursor(activeUid, 'products')) {
-        const maxIso = computeMaxUpdatedAtIso(productsRef.current);
-        if (maxIso) recordDeltaCursor(activeUid, 'products', maxIso);
+        const maxIso = computeMaxUpdatedAtIso(productsRef.current) || new Date().toISOString();
+        recordDeltaCursor(activeUid, 'products', maxIso);
+        recordLastCatalogSync(activeUid, maxIso);
+      }
+      if (!isStoreChannelCacheFresh('products', activeUid, CATALOG_DELTA_CACHE_TTL_MS)) {
+        markCollectionSynced(activeUid, 'products');
       }
       setCloudSyncStatus('synced');
       setLastSyncedTime((prev) => prev || new Date().toLocaleTimeString());
@@ -5996,8 +6002,9 @@ export default function App() {
       if (activeTab === 'pos' || activeTab === 'inventory' || activeTab === 'stocktake') {
         const isBlankMode = safeGetJSON<boolean>('rofani_pos_blank_mode', false);
         const alreadyFetchedProductsThisSession = hasFetchedThisSession(storeId, 'products');
-        const freshProducts = await isProductsCacheFreshAsync(storeId, TWO_HOURS_CACHE_TTL_MS);
-        if (!isBlankMode && !alreadyFetchedProductsThisSession && !freshProducts && !cancelled) {
+        const freshProducts = await isProductsCacheFreshAsync(storeId, CATALOG_DELTA_CACHE_TTL_MS);
+        const hasInMemoryCatalog = productsRef.current.length > 0;
+        if (!isBlankMode && !alreadyFetchedProductsThisSession && !freshProducts && !hasInMemoryCatalog && !cancelled) {
           fetchProductsFromCloud(storeId)
             .then((cloudProducts) => {
               if (cancelled || !cloudProducts || cloudProducts.length === 0) return;
@@ -6178,6 +6185,7 @@ export default function App() {
         }
       } else if (isShopOwner && activeTab === 'expenses') {
         if (
+          !hasLocalCacheMarker(storeId, 'expenses') &&
           !hasFetchedThisSession(storeId, 'expenses') &&
           !isStoreChannelCacheFresh('expenses', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
@@ -6264,6 +6272,7 @@ export default function App() {
         }
       } else if (activeTab === 'settings' || activeTab === 'attendance') {
         if (
+          !hasLocalCacheMarker(storeId, 'store_master_pin') &&
           !hasFetchedThisSession(storeId, 'store_master_pin') &&
           !isStoreChannelCacheFresh('store_master_pin', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
@@ -7120,8 +7129,11 @@ export default function App() {
     };
   }, [isClientDemoMode, isFirebaseAuthReady, staffPinSession?.storeId, staffPinSession?.workerId, firebaseUser?.uid]);
 
-  // Comprehensive pull from Cloud Firestore handler with full-store pre-pull safety guard & non-reduction merge
-  const handlePullFromCloud = async () => {
+  // Pull from Cloud Firestore handler:
+  // - Default: incremental delta sync (updatedAt > lastSyncAt) so reloading/pulling never burns full-catalog reads.
+  // - Explicit { fullRebuild: true }: only invoked by the "Full Re-Sync" button in Settings / Cloud Sync.
+  const handlePullFromCloud = async (options?: { fullRebuild?: boolean }) => {
+    const isFullRebuild = Boolean(options?.fullRebuild);
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setCloudSyncStatus('offline');
       throw new Error('Device is offline. Please reconnect to internet and try pulling again.');
@@ -7191,10 +7203,12 @@ export default function App() {
       }
       lastManualRefreshAtRef.current = nowPullMs;
 
-      // Only clear cache metadata if device has zero local products cached yet;
-      // otherwise preserve lastCatalogSync so product pulls run delta-only (saves 762+ reads per pull).
-      if (localProductsSnapshot.length === 0) {
-        invalidateStoreSyncCache(targetPullStoreId);
+      // Only clear cache metadata on explicit Full Re-Sync OR when device has zero local products cached yet;
+      // otherwise preserve lastSyncAt cursors so pulls run strictly incremental delta-only (saves 799+ reads per pull).
+      if (isFullRebuild || localProductsSnapshot.length === 0) {
+        if (isFullRebuild) {
+          invalidateStoreSyncCache(targetPullStoreId);
+        }
       }
 
       // 2. Fetch delta/bounded collections from Cloud Firestore, tracking per-collection failures cleanly
@@ -7223,11 +7237,14 @@ export default function App() {
           return [];
         });
 
-      const productPullOpts =
-        localProductsSnapshot.length > 0
-          ? { forceRefresh: true, bypassQuotaLock: true }
-          : { forceRefresh: false, bypassQuotaLock: true };
-      const pullFetchOpts = { forceRefresh: true, bypassQuotaLock: true };
+      const productPullOpts = isFullRebuild
+        ? { forceRefresh: true, fullRebuild: true, bypassQuotaLock: true }
+        : localProductsSnapshot.length > 0
+        ? { forceRefresh: true, fullRebuild: false, bypassQuotaLock: true }
+        : { forceRefresh: false, fullRebuild: false, bypassQuotaLock: true };
+      const pullFetchOpts = isFullRebuild
+        ? { forceRefresh: true, fullRebuild: true, bypassQuotaLock: true }
+        : { forceRefresh: true, fullRebuild: false, bypassQuotaLock: true };
       const allowFinancialPull = isShopOwnerRef.current;
       const [
         cloudProducts,
@@ -16697,7 +16714,8 @@ export default function App() {
           onToggleSidebar={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
           onOpenCloudSync={() => setShowCloudSyncModal(true)}
           onTriggerSync={syncPendingQueueToCloud}
-          onPullFromCloud={handlePullFromCloud}
+          onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
+          onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
           onEmergencyRestore={handleRestoreEmergencyBackup}
           deviceFormat={deviceFormat}
           onChangeDeviceFormat={setDeviceFormat}
@@ -17549,7 +17567,8 @@ export default function App() {
           onSyncError={() =>
             setCloudSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error')
           }
-          onPullFromCloud={handlePullFromCloud}
+          onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
+          onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
           onSyncDelta={() => handleSyncDeltaFromCloud(true)}
           onEmergencyRestore={handleRestoreEmergencyBackup}
           masterPin={masterPin}
@@ -20257,7 +20276,8 @@ export default function App() {
         onSyncError={() =>
           setCloudSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error')
         }
-        onPullFromCloud={handlePullFromCloud}
+        onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
+        onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
         onSyncDelta={() => handleSyncDeltaFromCloud(true)}
         onEmergencyRestore={handleRestoreEmergencyBackup}
         masterPin={masterPin}

@@ -162,6 +162,7 @@ interface DataManagementViewProps {
   onOpenCloudSync?: () => void;
   onTriggerSync?: (options?: { manual?: boolean }) => Promise<any> | void;
   onPullFromCloud?: () => Promise<any>;
+  onFullResync?: () => Promise<any>;
   onEmergencyRestore?: (sourceKey?: string) => Promise<boolean> | boolean;
   deviceFormat?: 'computer' | 'phone';
   onChangeDeviceFormat?: (format: 'computer' | 'phone') => void;
@@ -273,6 +274,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onOpenCloudSync,
   onTriggerSync,
   onPullFromCloud,
+  onFullResync,
   deviceFormat = 'computer',
   onChangeDeviceFormat,
   requirePinOnStartup = true,
@@ -617,6 +619,48 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   };
 
   const [isPullingData, setIsPullingData] = useState(false);
+  const [confirmFullResync, setConfirmFullResync] = useState(false);
+
+  const handleFullResyncDataFromCloud = async () => {
+    if (!onFullResync) return;
+    if (!getIsOnline()) {
+      setCloudSyncFeedback({
+        type: 'error',
+        title: 'Full Re-Sync Did Not Run — Device Offline',
+        details: 'Your internet connection appears offline. Reconnect before running a full catalog re-sync.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      setConfirmFullResync(false);
+      return;
+    }
+    setConfirmFullResync(false);
+    setIsPullingData(true);
+    setErrorMessage(null);
+    setCloudSyncFeedback(null);
+    setUploadProgress({
+      label: 'Running Full Re-Sync of catalog and store records from Cloud Firestore...',
+      percent: 45,
+    });
+    try {
+      const stats = await onFullResync();
+      const nowTime = new Date().toLocaleTimeString();
+      const msg = `Full Re-Sync complete: ${stats?.productsCount || 0} products, ${stats?.salesCount || 0} sales, ${stats?.customersCount || 0} customers, ${stats?.suppliersCount || 0} suppliers, and ${stats?.expensesCount || 0} expenses merged. Delta cursors reset.`;
+      setCloudSyncFeedback({
+        type: 'success',
+        title: 'Full Re-Sync Completed',
+        details: msg,
+        timestamp: nowTime,
+      });
+      triggerNotify(msg);
+      if (onCloudSyncSuccess) onCloudSyncSuccess();
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Full Re-Sync failed. Your local records remain safe.');
+      if (onCloudSyncError) onCloudSyncError();
+    } finally {
+      setUploadProgress(null);
+      setIsPullingData(false);
+    }
+  };
 
   const handlePullDataFromCloud = async () => {
     if (!getIsOnline()) {
@@ -1413,10 +1457,45 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               onClick={handlePullDataFromCloud}
               disabled={isPullingData || isCloudSyncing}
               className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-100 font-bold rounded-xl text-xs flex items-center gap-2 border border-slate-700 shadow-md transition shrink-0 disabled:opacity-50 cursor-pointer"
+              title="Incremental delta sync: only fetches records updated since lastSyncAt"
             >
               <Download className={`w-4 h-4 ${isPullingData ? 'animate-spin' : ''}`} />
-              <span>{isPullingData ? 'Pulling from Cloud...' : 'Pull / Restore from Cloud'}</span>
+              <span>{isPullingData ? 'Syncing Updates...' : 'Pull Updates (Delta)'}</span>
             </button>
+            {onFullResync && !confirmFullResync && (
+              <button
+                type="button"
+                onClick={() => setConfirmFullResync(true)}
+                disabled={isPullingData || isCloudSyncing}
+                className="px-3.5 py-2.5 bg-amber-500/15 hover:bg-amber-500/25 active:scale-95 text-amber-300 font-bold rounded-xl text-xs flex items-center gap-1.5 border border-amber-500/40 shadow-md transition shrink-0 disabled:opacity-50 cursor-pointer"
+                title="Re-downloads the entire catalog from Firestore (uses more reads). Use only if items look out of sync."
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Full Re-Sync</span>
+              </button>
+            )}
+            {onFullResync && confirmFullResync && (
+              <div className="flex items-center gap-1.5 bg-amber-950/70 border border-amber-500/50 rounded-xl px-2.5 py-1.5">
+                <span className="text-[10px] font-bold text-amber-200 whitespace-nowrap">
+                  Re-read all items?
+                </span>
+                <button
+                  type="button"
+                  onClick={handleFullResyncDataFromCloud}
+                  disabled={isPullingData || isCloudSyncing}
+                  className="px-2 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] rounded-lg cursor-pointer"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmFullResync(false)}
+                  className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10px] rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={handleUploadLocalDataToCloud}

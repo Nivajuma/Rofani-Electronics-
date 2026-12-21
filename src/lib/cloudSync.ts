@@ -124,17 +124,19 @@ const DEFAULT_FIRESTORE_BATCH_SDK_TIMEOUT_MS = 10000;
 const DEFAULT_FIRESTORE_READ_TIMEOUT_MS = 20000;
 
 export const TWO_HOURS_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours cache window
+export const CATALOG_DELTA_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours cache window for already-cached catalogs (delta-only after)
 export const ONE_HOUR_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour legacy window alias
 export const DEFAULT_COLLECTION_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
 export const DEFAULT_SETTINGS_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
 export const DEFAULT_BRANCHES_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
 export const DEFAULT_RANGE_REPORT_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
-export const DELTA_CURSOR_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const DELTA_CURSOR_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 export const LIVE_TRANSACTIONS_QUERY_LIMIT = 50;
 export const DEFAULT_TRANSACTIONS_FETCH_LIMIT = 50;
 export const DEFAULT_EXPENSES_FETCH_LIMIT = 50;
 export const DEFAULT_CUSTOMERS_SUPPLIERS_FETCH_LIMIT = 50;
 export const DEFAULT_DELTA_FALLBACK_LIMIT = 50;
+export const DELTA_QUERY_SAFETY_LIMIT = 200;
 
 export interface CloudFetchOptions {
   forceRefresh?: boolean;
@@ -275,11 +277,34 @@ function getDeltaCursorMap(storeId: string): Record<string, { cursor: string; re
 export function getDeltaCursor(storeId: string, channel: string): string | null {
   const map = getDeltaCursorMap(storeId);
   const entry = map[channel];
-  if (!entry || !entry.cursor || !entry.recordedAt) return null;
-  if (Date.now() - entry.recordedAt > DELTA_CURSOR_MAX_AGE_MS) {
+  if (!entry || !entry.cursor) return null;
+  if (entry.recordedAt && Date.now() - entry.recordedAt > DELTA_CURSOR_MAX_AGE_MS && channel !== 'products') {
     return null;
   }
   return entry.cursor;
+}
+
+export function getLastSyncAt(storeId: string | undefined, channel: string): string | null {
+  try {
+    const sid = resolveCloudStoreId(storeId);
+    if (channel === 'products') {
+      return getLastCatalogSync(sid) || getDeltaCursor(sid, 'products');
+    }
+    return getDeltaCursor(sid, channel);
+  } catch {
+    return null;
+  }
+}
+
+export function recordLastSyncAt(
+  storeId: string,
+  channel: string,
+  docsOrIso?: Array<{ updatedAt?: string; editedAt?: string; syncedAt?: string }> | string
+): void {
+  recordDeltaCursor(storeId, channel, docsOrIso);
+  if (channel === 'products') {
+    recordLastCatalogSync(storeId, docsOrIso as any);
+  }
 }
 
 export function recordDeltaCursor(
@@ -378,6 +403,7 @@ function mergeUniqueById<T extends { id: string }>(baseList: T[], incomingList: 
 export function getStoreCacheSummary(storeId?: string): {
   storeId: string;
   lastProductSyncAt: number;
+  lastProductSyncIso: string | null;
   lastSalesSyncAt: number;
   lastExpensesSyncAt: number;
   lastSettingsSyncAt: number;
@@ -389,10 +415,11 @@ export function getStoreCacheSummary(storeId?: string): {
   return {
     storeId: sid,
     lastProductSyncAt: Number(meta.products || 0),
+    lastProductSyncIso: getLastCatalogSync(sid) || getDeltaCursor(sid, 'products') || null,
     lastSalesSyncAt: Number(meta.transactions || 0),
     lastExpensesSyncAt: Number(meta.expenses || 0),
     lastSettingsSyncAt: Number(meta.settings_bundle || 0),
-    hasDeltaCursors: Object.keys(cursors).length > 0,
+    hasDeltaCursors: Object.keys(cursors).length > 0 || Boolean(memoryLastCatalogSync.get(sid)),
   };
 }
 
@@ -1613,14 +1640,17 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
 
   const isFreshInStorage = isCollectionCacheFresh(sid, subCollectionName, maxAgeMs);
 
-  // Serve directly from memory / localStorage / IndexedDB cache if quota-locked, hidden, offline, or fetched within TTL (default 2 hours across ALL tabs & PWA sessions)
+  // Serve directly from memory / localStorage / IndexedDB cache if quota-locked, hidden, offline, or fetched within TTL
   if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
     return cachedLocal;
   }
   if (
     !options?.forceRefresh &&
     !options?.fullRebuild &&
-    ((isFreshInStorage && (subCollectionName !== 'products' || cachedLocal.length > 0 || hasLocalCacheMarker(sid, 'products'))) ||
+    ((isFreshInStorage &&
+      (subCollectionName !== 'products' ||
+        cachedLocal.length > 0 ||
+        hasLocalCacheMarker(sid, 'products'))) ||
       (hasFetchedThisSession(sid, subCollectionName) &&
         (cachedLocal.length > 0 || hasLocalCacheMarker(sid, subCollectionName))))
   ) {
@@ -1630,36 +1660,69 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
     return cachedLocal;
   }
 
-  // Incremental catalog delta sync: when items catalog already exists locally with lastCatalogSync,
-  // NEVER re-download all 762+ products unless options.fullRebuild is explicitly requested.
-  if (subCollectionName === 'products' && !options?.fullRebuild && cachedLocal.length > 0) {
-    const lastCatalogSyncIso =
-      getLastCatalogSync(sid) ||
-      getDeltaCursor(sid, 'products') ||
-      computeMaxUpdatedAtIso(cachedLocal as any[]);
-    if (lastCatalogSyncIso) {
-      const deltaProducts = await fetchCollectionDeltaSince<Product>('products', sid, lastCatalogSyncIso);
-      const mergedCatalog = normalizeProductsList(
-        deltaProducts.length > 0 ? mergeUniqueById(cachedLocal as any[], deltaProducts) : (cachedLocal as any[])
-      ) as unknown as T[];
-      setMemoryCachedCollection(sid, 'products', mergedCatalog);
+  // Incremental delta sync (`updatedAt > lastSyncAt`):
+  // When local cache already exists, NEVER run a full-collection getDocs() unless options.fullRebuild is explicitly requested!
+  const hasExistingLocalCache =
+    cachedLocal.length > 0 || hasLocalCacheMarker(sid, subCollectionName);
+  if (!options?.fullRebuild && hasExistingLocalCache) {
+    const lastSyncIso =
+      subCollectionName === 'products'
+        ? getLastCatalogSync(sid) ||
+          getDeltaCursor(sid, 'products') ||
+          computeMaxUpdatedAtIso(cachedLocal as any[])
+        : getDeltaCursor(sid, subCollectionName) ||
+          computeMaxUpdatedAtIso(cachedLocal as any[]);
+
+    // Never re-download all 799+ products if we already hold a cached catalog but somehow lack a cursor yet
+    if (!lastSyncIso && subCollectionName === 'products' && cachedLocal.length > 0) {
+      const nowIso = new Date().toISOString();
+      recordLastCatalogSync(sid, nowIso);
+      recordDeltaCursor(sid, 'products', nowIso);
       markFetchedThisSession(sid, 'products');
       markLocalCachePresent(sid, 'products');
       markCollectionSynced(sid, 'products');
-      recordLastCatalogSync(sid, deltaProducts.length > 0 ? deltaProducts : new Date().toISOString());
-      if (deltaProducts.length > 0) {
-        saveAllProductImagesToIndexedDB(mergedCatalog as any[]).catch(() => {});
+      setMemoryCachedCollection(sid, 'products', cachedLocal);
+      return cachedLocal;
+    }
+
+    if (lastSyncIso) {
+      const deltaItems = await fetchCollectionDeltaSince<T>(
+        subCollectionName,
+        sid,
+        lastSyncIso,
+        DELTA_QUERY_SAFETY_LIMIT,
+        options?.orderByField
+      );
+      const rawMerged =
+        deltaItems.length > 0 ? mergeUniqueById(cachedLocal, deltaItems) : cachedLocal;
+      const mergedList =
+        subCollectionName === 'products'
+          ? (normalizeProductsList(rawMerged as any[]) as unknown as T[])
+          : rawMerged;
+      setMemoryCachedCollection(sid, subCollectionName, mergedList);
+      markFetchedThisSession(sid, subCollectionName);
+      markLocalCachePresent(sid, subCollectionName);
+      markCollectionSynced(sid, subCollectionName);
+      if (deltaItems.length > 0) {
+        if (subCollectionName === 'products') {
+          saveAllProductImagesToIndexedDB(mergedList as any[]).catch(() => {});
+        }
         for (const scope of resolveLocalStorageScopesForCloud(sid)) {
-          saveToIDB(resolveTenantStorageKey(localStorageKey, scope), mergedCatalog).catch(() => {});
+          saveToIDB(resolveTenantStorageKey(localStorageKey, scope), mergedList).catch(() => {});
         }
       }
-      return mergedCatalog;
+      return mergedList;
     }
   }
 
+  // Only reach full-collection getDocs() on an explicit "Full Re-Sync" (fullRebuild: true)
+  // OR on a brand-new empty device with no local cache and no lastSyncAt cursor.
   const effectiveLimit = options?.fullRebuild
-    ? undefined
-    : options?.limitCount ?? (subCollectionName === 'products' ? 1000 : DEFAULT_DELTA_FALLBACK_LIMIT);
+    ? subCollectionName === 'products'
+      ? 1500
+      : options?.limitCount ?? 500
+    : options?.limitCount ??
+      (subCollectionName === 'products' ? 1000 : DEFAULT_DELTA_FALLBACK_LIMIT);
   const loaded = await fetchCollectionWithFallback<T>(
     getScopedCollectionPath(subCollectionName, sid),
     operationLabel,
@@ -1667,11 +1730,11 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
       limitCount: effectiveLimit,
       orderByField: options?.orderByField,
       bypassQuotaLock: options?.bypassQuotaLock,
-      forceRefresh: options?.forceRefresh,
+      forceRefresh: options?.forceRefresh || options?.fullRebuild,
     }
   );
   const rawFinalList =
-    effectiveLimit && cachedLocal.length > 0
+    !options?.fullRebuild && effectiveLimit && cachedLocal.length > 0
       ? mergeUniqueById(cachedLocal, loaded)
       : loaded;
   const finalList =
@@ -1698,7 +1761,7 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   return finalList;
 }
 
-// Direct on-demand retrieval of products from Cloud Firestore (uses lastCatalogSync incremental delta or 2-hour IndexedDB cache unless forceRefresh)
+// Direct on-demand retrieval of products from Cloud Firestore (uses lastSyncAt incremental delta or 24-hour IndexedDB cache unless fullRebuild)
 export async function fetchProductsFromCloud(
   storeId?: string,
   options?: CloudFetchOptions
@@ -1710,7 +1773,7 @@ export async function fetchProductsFromCloud(
     storeId,
     {
       ...options,
-      maxAgeMs: options?.maxAgeMs ?? TWO_HOURS_CACHE_TTL_MS,
+      maxAgeMs: options?.maxAgeMs ?? CATALOG_DELTA_CACHE_TTL_MS,
     }
   );
   return normalizeProductsList(loaded);
@@ -4997,15 +5060,22 @@ export async function hydrateStoreCatalogForPinSession(
   }
 
   const prodCursor = hasCachedProducts
-    ? getLastCatalogSync(sid) || getDeltaCursor(sid, 'products') || computeMaxUpdatedAtIso(cachedProducts)
+    ? getLastCatalogSync(sid) ||
+      getDeltaCursor(sid, 'products') ||
+      computeMaxUpdatedAtIso(cachedProducts) ||
+      new Date().toISOString()
     : null;
+  const isProductsFreshForPin =
+    hasCachedProducts && isCollectionCacheFresh(sid, 'products', CATALOG_DELTA_CACHE_TTL_MS);
 
   const [storeProfile, rawProducts, rawSettingsDocs, rawOffers] = await Promise.all([
     cachedProfile && hasLocalCacheMarker(sid, 'store_profile')
       ? Promise.resolve(cachedProfile)
       : fetchStoreProfileDocumentDirect(sid, timeoutMs).catch(() => cachedProfile),
-    hasCachedProducts && prodCursor
-      ? fetchCollectionDeltaSince<Product>('products', sid, prodCursor).catch(() => [] as Product[])
+    isProductsFreshForPin
+      ? Promise.resolve([] as Product[])
+      : hasCachedProducts && prodCursor
+      ? fetchCollectionDeltaSince<Product>('products', sid, prodCursor, DELTA_QUERY_SAFETY_LIMIT).catch(() => [] as Product[])
       : fetchCollectionWithFallback<Product>(
           `stores/${sid}/products`,
           'caching store product catalog for staff terminal',
@@ -8808,7 +8878,7 @@ async function fetchCollectionDeltaSince<T extends { id: string }>(
         : DEFAULT_DELTA_FALLBACK_LIMIT;
     let q: Query<DocumentData>;
     if (cursor) {
-      q = query(colRef, where('updatedAt', '>', cursor), limit(250));
+      q = query(colRef, where('updatedAt', '>', cursor), limit(DELTA_QUERY_SAFETY_LIMIT));
     } else if (orderByField) {
       q = query(colRef, orderBy(orderByField, 'desc'), limit(safeFallback));
     } else {
@@ -8899,7 +8969,19 @@ export async function syncStoreIncrementalDeltaFromCloud(
 
   await hydrateSyncMetaFromIDB(sid);
 
-  const localProductsArr = readCachedLocalArray<Product>('retail_pos_products', sid);
+  let localProductsArr = readCachedLocalArray<Product>('retail_pos_products', sid);
+  // Products live exclusively in IndexedDB on large catalogs (799+ items) — check IDB before ever assuming local cache is empty!
+  if (localProductsArr.length === 0 && (options?.localCounts?.products ?? 0) === 0) {
+    for (const scope of resolveLocalStorageScopesForCloud(sid)) {
+      try {
+        const idbProds = (await getFromIDB(resolveTenantStorageKey('retail_pos_products', scope))) as Product[] | null;
+        if (Array.isArray(idbProds) && idbProds.length > 0) {
+          localProductsArr = idbProds;
+          break;
+        }
+      } catch {}
+    }
+  }
   const hasLocalProducts =
     localProductsArr.length > 0 ||
     (options?.localCounts?.products ?? 0) > 0 ||
@@ -8908,35 +8990,43 @@ export async function syncStoreIncrementalDeltaFromCloud(
   const hasLocalTransactions =
     readCachedLocalArray<Transaction>('retail_pos_transactions', sid).length > 0 ||
     (options?.localCounts?.transactions ?? 0) > 0 ||
-    hasLocalCacheMarker(sid, 'transactions');
+    hasLocalCacheMarker(sid, 'transactions') ||
+    Boolean(getDeltaCursor(sid, 'transactions'));
   const hasLocalExpenses =
     readCachedLocalArray<Expense>('retail_pos_expenses', sid).length > 0 ||
     (options?.localCounts?.expenses ?? 0) > 0 ||
-    hasLocalCacheMarker(sid, 'expenses');
+    hasLocalCacheMarker(sid, 'expenses') ||
+    Boolean(getDeltaCursor(sid, 'expenses'));
   const hasLocalUsers =
     readCachedLocalArray<User>('retail_pos_users', sid).length > 0 ||
     (options?.localCounts?.users ?? 0) > 0 ||
-    hasLocalCacheMarker(sid, 'users');
+    hasLocalCacheMarker(sid, 'users') ||
+    Boolean(getDeltaCursor(sid, 'users'));
 
   const prodCursor =
     getLastCatalogSync(sid) ||
-    (hasLocalProducts ? getDeltaCursor(sid, 'products') || options?.fallbackCursors?.products : null) ||
+    getDeltaCursor(sid, 'products') ||
+    (hasLocalProducts ? options?.fallbackCursors?.products : null) ||
     (localProductsArr.length > 0 ? computeMaxUpdatedAtIso(localProductsArr) : null) ||
-    null;
-  const txCursor = hasLocalTransactions
-    ? getDeltaCursor(sid, 'transactions') || options?.fallbackCursors?.transactions || null
-    : null;
-  const expCursor = hasLocalExpenses
-    ? getDeltaCursor(sid, 'expenses') || options?.fallbackCursors?.expenses || null
-    : null;
-  const usrCursor = hasLocalUsers
-    ? getDeltaCursor(sid, 'users') || options?.fallbackCursors?.users || null
-    : null;
+    (hasLocalProducts ? new Date().toISOString() : null);
+  const txCursor =
+    getDeltaCursor(sid, 'transactions') ||
+    (hasLocalTransactions ? options?.fallbackCursors?.transactions || null : null);
+  const expCursor =
+    getDeltaCursor(sid, 'expenses') ||
+    (hasLocalExpenses ? options?.fallbackCursors?.expenses || null : null);
+  const usrCursor =
+    getDeltaCursor(sid, 'users') ||
+    (hasLocalUsers ? options?.fallbackCursors?.users || null : null);
+
+  const skipProductsForFreshCache =
+    Boolean(options?.skipProducts) ||
+    (!options?.force && hasLocalProducts && isCollectionCacheFresh(sid, 'products', CATALOG_DELTA_CACHE_TTL_MS));
 
   const [products, transactions, expenses, users, settingsBundle] = await Promise.all([
-    options?.skipProducts
+    skipProductsForFreshCache
       ? Promise.resolve([] as Product[])
-      : fetchCollectionDeltaSince<Product>('products', sid, prodCursor, 1000),
+      : fetchCollectionDeltaSince<Product>('products', sid, prodCursor, prodCursor ? DELTA_QUERY_SAFETY_LIMIT : 1000),
     options?.skipFinancials
       ? Promise.resolve([] as Transaction[])
       : fetchCollectionDeltaSince<Transaction>('transactions', sid, txCursor, LIVE_TRANSACTIONS_QUERY_LIMIT, 'date'),

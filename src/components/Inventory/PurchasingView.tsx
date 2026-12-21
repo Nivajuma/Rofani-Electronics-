@@ -3395,88 +3395,6 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 pr-7 focus:outline-none focus:border-emerald-500"
                               />
                               <Search className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 pointer-events-none" />
-
-                              {openProductDropdown === idx && (
-                                <div className="absolute left-0 right-0 top-full mt-1 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl z-50 max-h-60 overflow-y-auto min-w-[240px]">
-                                  <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-700 bg-slate-900 sticky top-0 z-10">
-                                    <span className="text-[11px] font-medium text-slate-300">
-                                      {filteredProducts.length} match(es)
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onMouseDown={(e) => e.preventDefault()}
-                                      onClick={() => {
-                                        setOpenProductDropdown(null);
-                                        setIsModalInputFocused(false);
-                                      }}
-                                      className="text-[11px] font-medium text-slate-300 hover:text-white flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 cursor-pointer"
-                                    >
-                                      <X className="w-3 h-3" /> Close
-                                    </button>
-                                  </div>
-                                  {filteredProducts.length === 0 ? (
-                                    <div className="p-3 text-[11px] text-slate-300 text-center">
-                                      No products found matching &ldquo;{query.trim()}&rdquo;
-                                    </div>
-                                  ) : (
-                                    filteredProducts.map((p) => (
-                                      <div
-                                        key={p.id}
-                                        onMouseDown={(e) => e.preventDefault()}
-                                        onClick={() => {
-                                          handleUpdatePoItemLine(idx, 'productId', p.id);
-                                          setProductSearchQueries((prev) => ({ ...prev, [idx]: p.name }));
-                                          setOpenProductDropdown(null);
-                                          setIsModalInputFocused(false);
-                                          (document.activeElement as HTMLElement | null)?.blur?.();
-                                        }}
-                                        className="px-3 py-2 text-xs text-slate-200 hover:bg-slate-700/80 cursor-pointer flex items-center justify-between gap-2.5 border-b border-slate-700/60 last:border-0"
-                                      >
-                                        <div className="flex items-center gap-2.5 min-w-0">
-                                          {showImageUI && (
-                                            <div className="w-7 h-7 rounded-md bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
-                                              {p.imageUrl ? (
-                                                <img
-                                                  src={p.imageUrl}
-                                                  alt={p.name}
-                                                  loading="lazy"
-                                                  className="w-full h-full object-cover"
-                                                />
-                                              ) : (
-                                                <Package className="w-3.5 h-3.5 text-slate-500" />
-                                              )}
-                                            </div>
-                                          )}
-                                          <div className="min-w-0">
-                                            <span className="font-medium text-white block truncate">
-                                              {p.name}
-                                            </span>
-                                            <span className="text-[10px] text-slate-300 block font-mono truncate">
-                                              SKU: {p.sku}{isShopOwner ? ` • Cost: ${formatMoney(p.costPrice || p.buyingPrice || 0)}` : ''}
-                                            </span>
-                                          </div>
-                                        </div>
-                                        <span className="text-[10px] text-emerald-400 font-mono shrink-0">
-                                          Stock: {p.stockQuantity || p.stock || 0}
-                                        </span>
-                                      </div>
-                                    ))
-                                  )}
-                                  <button
-                                    type="button"
-                                    onMouseDown={(e) => e.preventDefault()}
-                                    onClick={() => openQuickAddProductForLine(idx)}
-                                    className="w-full px-3 py-2 bg-indigo-950/90 hover:bg-indigo-900 border-t border-indigo-500/40 text-indigo-200 text-xs font-semibold flex items-center justify-center gap-1.5 sticky bottom-0 cursor-pointer"
-                                  >
-                                    <Plus className="w-3.5 h-3.5" />
-                                    <span>
-                                      {query.trim()
-                                        ? `New "${query.trim()}" in Catalog`
-                                        : 'New Catalog Item'}
-                                    </span>
-                                  </button>
-                                </div>
-                              )}
                             </div>
 
                             {showBarcodeUI && (
@@ -3534,6 +3452,106 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
+
+                            {/* Full-row-width product search dropdown so SKU, BP, SP and Stock never truncate */}
+                            {openProductDropdown === idx && (
+                              <div className="absolute left-0 right-0 top-full mt-1.5 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl z-50 max-h-72 overflow-y-auto">
+                                <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-700 bg-slate-900 sticky top-0 z-10">
+                                  <span className="text-[11px] font-medium text-slate-300">
+                                    {filteredProducts.length} match(es)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => {
+                                      setOpenProductDropdown(null);
+                                      setIsModalInputFocused(false);
+                                    }}
+                                    className="text-[11px] font-medium text-slate-300 hover:text-white flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" /> Close
+                                  </button>
+                                </div>
+                                {filteredProducts.length === 0 ? (
+                                  <div className="p-3 text-[11px] text-slate-300 text-center">
+                                    No products found matching &ldquo;{query.trim()}&rdquo;
+                                  </div>
+                                ) : (
+                                  filteredProducts.map((p) => {
+                                    const bpValue = p.costPrice || p.buyingPrice || 0;
+                                    const spValue = p.sellingPrice || 0;
+                                    const stockQty = p.stockQuantity ?? p.stock ?? 0;
+                                    return (
+                                      <div
+                                        key={p.id}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={() => {
+                                          handleUpdatePoItemLine(idx, 'productId', p.id);
+                                          setProductSearchQueries((prev) => ({ ...prev, [idx]: p.name }));
+                                          setOpenProductDropdown(null);
+                                          setIsModalInputFocused(false);
+                                          (document.activeElement as HTMLElement | null)?.blur?.();
+                                        }}
+                                        className="px-3 py-2 text-xs text-slate-200 hover:bg-slate-700/80 cursor-pointer border-b border-slate-700/60 last:border-0"
+                                      >
+                                        <div className="flex items-start gap-2.5">
+                                          {showImageUI && (
+                                            <div className="w-8 h-8 rounded-md bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0 mt-0.5">
+                                              {p.imageUrl ? (
+                                                <img
+                                                  src={p.imageUrl}
+                                                  alt={p.name}
+                                                  loading="lazy"
+                                                  className="w-full h-full object-cover"
+                                                />
+                                              ) : (
+                                                <Package className="w-3.5 h-3.5 text-slate-500" />
+                                              )}
+                                            </div>
+                                          )}
+                                          <div className="flex-1 min-w-0 space-y-0.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                              <span className="font-semibold text-white truncate">
+                                                {p.name}
+                                              </span>
+                                              <span className="text-[10px] text-emerald-400 font-mono shrink-0 whitespace-nowrap tabular-nums">
+                                                Stock: {stockQty}
+                                              </span>
+                                            </div>
+                                            <div className="text-[10px] text-slate-400 font-mono truncate">
+                                              SKU: {p.sku}
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums pt-0.5">
+                                              {isShopOwner && (
+                                                <span className="text-slate-300 whitespace-nowrap">
+                                                  BP: <span className="text-slate-100 font-medium">{formatMoney(bpValue)}</span>
+                                                </span>
+                                              )}
+                                              <span className="text-cyan-300 font-semibold whitespace-nowrap">
+                                                SP: {formatMoney(spValue)}
+                                              </span>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  })
+                                )}
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onClick={() => openQuickAddProductForLine(idx)}
+                                  className="w-full px-3 py-2 bg-indigo-950/90 hover:bg-indigo-900 border-t border-indigo-500/40 text-indigo-200 text-xs font-semibold flex items-center justify-center gap-1.5 sticky bottom-0 cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>
+                                    {query.trim()
+                                      ? `New "${query.trim()}" in Catalog`
+                                      : 'New Catalog Item'}
+                                  </span>
+                                </button>
+                              </div>
+                            )}
                           </div>
 
                           {/* Row Actions Popover anchored cleanly below the card so it never covers the KSh total */}

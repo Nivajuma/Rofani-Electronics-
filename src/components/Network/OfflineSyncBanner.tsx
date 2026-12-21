@@ -22,6 +22,7 @@ import {
   useAggressiveAutoSync,
   SyncRetryResult,
   removePendingSyncItem,
+  clearAllSyncItemFailures,
 } from '../../utils/offlineSync';
 import { useCurrency } from '../../utils/currency';
 import { getIsQuotaExceeded, subscribeToQuotaExceeded } from '../../lib/firebase';
@@ -56,6 +57,8 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
     queuedItems,
     isSimulated,
     syncBackoff,
+    failedItemIds,
+    hasSyncFailure,
     toggleSimulatedOffline,
     checkConnection,
   } = useNetworkStatus();
@@ -166,6 +169,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
       if (result && typeof result === 'object') {
         const skippedCount = Number(result.skippedCount || 0);
         if (result.remainingCount === 0) {
+          clearAllSyncItemFailures();
           setRetryFeedback({
             type: 'success',
             message:
@@ -439,8 +443,18 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
     );
   }
 
-  // Proactive Dashboard Alert: Connection is online, but unsynced offline/failed records remain in pendingSyncQueue
-  if (isOnline && pendingCount > 0) {
+  // Hide the large orange banner during normal online single-item saves while keeping the header Sync Queue pill visible.
+  // Only expand it when offline (handled below), when an upload actually fails, quota is exceeded,
+  // or when 5+ records remain waiting after a retry failure.
+  const hasFailedPendingItem =
+    hasSyncFailure || queuedItems.some((item) => failedItemIds.includes(item.id));
+  const shouldShowOrangeQueueBanner =
+    isQuotaExceeded ||
+    hasFailedPendingItem ||
+    retryFeedback?.type === 'error' ||
+    (pendingCount >= 5 && (syncBackoff.autoPaused || syncBackoff.consecutiveFailures > 0));
+
+  if (isOnline && pendingCount > 0 && shouldShowOrangeQueueBanner) {
     if (isDismissed) {
       return (
         <div

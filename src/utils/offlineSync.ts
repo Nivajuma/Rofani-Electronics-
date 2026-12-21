@@ -78,11 +78,74 @@ const SYNC_BACKOFF_STORAGE_KEY = 'rofani_sync_backoff_state_v1';
 const SYNC_BACKOFF_EVENT = 'rofani_sync_backoff_changed';
 export const MAX_AUTO_SYNC_FAILURES = 3;
 export const MANUAL_RETRY_COOLDOWN_MS = 10000;
+export const SINGLE_ITEM_AUTO_SYNC_DEBOUNCE_MS = 3500;
+export const QUEUE_ITEM_ENQUEUED_EVENT = 'rofani_queue_item_enqueued';
+export const SYNC_FAILURES_EVENT = 'rofani_sync_failures_changed';
 /**
- * Strict manual-only sync mode: NEVER write to Firestore automatically on sales,
- * edits, toggles, keystrokes, focus, or reconnect. Writes occur ONLY when the user taps Sync.
+ * Legacy bulk auto-sync remains disabled so bulk queues/keystrokes/catalogs never rewrite Firestore.
+ * Single online item saves/edits and sales use the debounced quiet auto-sync listener instead.
  */
 export const MANUAL_SYNC_ONLY = true;
+
+const _failedSyncItemIds = new Set<string>();
+
+function emitSyncFailuresChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(SYNC_FAILURES_EVENT, {
+        detail: { failedIds: Array.from(_failedSyncItemIds) },
+      })
+    );
+  }
+}
+
+export function getFailedSyncItemIds(): string[] {
+  return Array.from(_failedSyncItemIds);
+}
+
+export function hasSyncItemFailed(id: string): boolean {
+  return _failedSyncItemIds.has(id);
+}
+
+export function markSyncItemsFailed(ids: string[]): void {
+  let changed = false;
+  for (const id of ids) {
+    if (id && !_failedSyncItemIds.has(id)) {
+      _failedSyncItemIds.add(id);
+      changed = true;
+    }
+  }
+  if (changed) emitSyncFailuresChanged();
+}
+
+export function clearSyncItemFailures(ids: string[]): void {
+  let changed = false;
+  for (const id of ids) {
+    if (id && _failedSyncItemIds.delete(id)) {
+      changed = true;
+    }
+  }
+  if (changed) emitSyncFailuresChanged();
+}
+
+export function clearAllSyncItemFailures(): void {
+  if (_failedSyncItemIds.size > 0) {
+    _failedSyncItemIds.clear();
+    emitSyncFailuresChanged();
+  }
+}
+
+export function subscribeToSyncFailures(callback: (failedIds: string[]) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ failedIds?: string[] }>)?.detail;
+    callback(Array.isArray(detail?.failedIds) ? detail.failedIds : getFailedSyncItemIds());
+  };
+  window.addEventListener(SYNC_FAILURES_EVENT, handler);
+  return () => {
+    window.removeEventListener(SYNC_FAILURES_EVENT, handler);
+  };
+}
 
 export function buildDeterministicSyncId(
   type: PendingSyncItem['type'],
@@ -423,7 +486,8 @@ export function getPendingSyncCount(): number {
  * Deduplicates older queued entries for the same (type, data.id) so the newest state always wins.
  */
 export function addPendingSyncItem(
-  item: Omit<PendingSyncItem, 'id' | 'timestamp'>
+  item: Omit<PendingSyncItem, 'id' | 'timestamp'>,
+  options?: { skipAutoSync?: boolean }
 ): PendingSyncItem {
   const targetStoreId = item.storeId || item.data?.storeId || getDefaultQueueStoreId();
   const current = getPendingSyncQueue();
@@ -460,6 +524,11 @@ export function addPendingSyncItem(
     window.dispatchEvent(
       new CustomEvent(SYNC_EVENT, { detail: { count: updated.length } })
     );
+    if (!options?.skipAutoSync) {
+      window.dispatchEvent(
+        new CustomEvent(QUEUE_ITEM_ENQUEUED_EVENT, { detail: { item: newItem } })
+      );
+    }
   }
 
   return newItem;
@@ -491,6 +560,12 @@ export function removePendingSyncItem(id: string): void {
     const nextResilient = existingResilient.filter((item) => !shouldDrop(item));
     // Always flush to IndexedDB so stale synced entries can never re-upload on next reload
     writeResilientPendingQueueRaw(nextResilient);
+  }
+
+  if (updated.length === 0) {
+    clearAllSyncItemFailures();
+  } else {
+    clearSyncItemFailures([id]);
   }
 
   if (typeof window !== 'undefined') {
@@ -531,6 +606,12 @@ export function removePendingSyncItemsBatch(ids: string[]): void {
     writeResilientPendingQueueRaw(nextResilient);
   }
 
+  if (updated.length === 0) {
+    clearAllSyncItemFailures();
+  } else {
+    clearSyncItemFailures(ids);
+  }
+
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(SYNC_EVENT, { detail: { count: updated.length } })
@@ -550,6 +631,7 @@ export function clearPendingSyncQueue(): void {
       existingResilient.filter((item) => !doesItemBelongToStoreAliases(item, aliases))
     );
   }
+  clearAllSyncItemFailures();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: { count: 0 } }));
   }
@@ -683,6 +765,7 @@ export function useNetworkStatus() {
   const [queuedItems, setQueuedItems] = useState<PendingSyncItem[]>(() => getPendingSyncQueue());
   const [isSimulated, setIsSimulated] = useState<boolean>(() => getIsSimulatedOffline());
   const [syncBackoff, setSyncBackoff] = useState<SyncBackoffState>(() => getSyncBackoffState());
+  const [failedItemIds, setFailedItemIds] = useState<string[]>(() => getFailedSyncItemIds());
 
   useEffect(() => {
     const handleStatusChange = () => {
@@ -701,6 +784,9 @@ export function useNetworkStatus() {
     const unsubscribeBackoff = subscribeToSyncBackoff((nextState) => {
       setSyncBackoff(nextState);
     });
+    const unsubscribeFailures = subscribeToSyncFailures((ids) => {
+      setFailedItemIds(ids);
+    });
 
     return () => {
       window.removeEventListener('online', handleStatusChange);
@@ -708,6 +794,7 @@ export function useNetworkStatus() {
       window.removeEventListener(NETWORK_STATUS_EVENT, handleStatusChange);
       unsubscribeQueue();
       unsubscribeBackoff();
+      unsubscribeFailures();
     };
   }, []);
 
@@ -743,6 +830,8 @@ export function useNetworkStatus() {
     queuedItems,
     isSimulated,
     syncBackoff,
+    failedItemIds,
+    hasSyncFailure: failedItemIds.length > 0,
     toggleSimulatedOffline,
     checkConnection,
   };

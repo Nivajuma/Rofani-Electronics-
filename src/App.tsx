@@ -225,6 +225,7 @@ import {
   isShopOwnerRole,
   isOwnerOnlyFinancialTab,
   isProtectedOwnerAccount,
+  isOwnerOnlyPendingSyncItem,
   getRoleBadgeStyle,
   ROLE_CONFIGURATIONS,
   DEFAULT_ROLE_WORKER_PERMISSIONS,
@@ -539,7 +540,14 @@ import {
   useNetworkStatus,
   MANUAL_RETRY_COOLDOWN_MS,
   MANUAL_SYNC_ONLY,
+  SINGLE_ITEM_AUTO_SYNC_DEBOUNCE_MS,
+  QUEUE_ITEM_ENQUEUED_EVENT,
+  hasSyncItemFailed,
+  markSyncItemsFailed,
+  clearSyncItemFailures,
+  clearAllSyncItemFailures,
   removePendingSyncItemsBatch,
+  PendingSyncItem,
   SyncRetryResult,
 } from './utils/offlineSync';
 import {
@@ -6590,6 +6598,188 @@ export default function App() {
 
   const syncInFlightPromiseRef = useRef<Promise<SyncRetryResult> | null>(null);
   const lastQueueRetryAtRef = useRef<number>(0);
+  const [autoSyncToast, setAutoSyncToast] = useState<string | null>(null);
+  const autoSyncToastTimerRef = useRef<number | null>(null);
+  const pendingAutoSyncItemsRef = useRef<Map<string, PendingSyncItem>>(new Map());
+  const autoSyncDebounceTimerRef = useRef<number | null>(null);
+  const autoSyncStoreIdRef = useRef<string | undefined>(undefined);
+  const autoSyncDemoModeRef = useRef<boolean>(false);
+  autoSyncStoreIdRef.current =
+    effectiveCloudStoreId || primaryCloudStoreId || staffPinSession?.storeId || undefined;
+  autoSyncDemoModeRef.current = isClientDemoMode;
+
+  const showAutoSyncToast = useCallback((message = 'Saved & synced') => {
+    setAutoSyncToast(message);
+    if (autoSyncToastTimerRef.current) {
+      window.clearTimeout(autoSyncToastTimerRef.current);
+    }
+    autoSyncToastTimerRef.current = window.setTimeout(() => {
+      setAutoSyncToast(null);
+      autoSyncToastTimerRef.current = null;
+    }, 2000);
+  }, []);
+
+  // Quiet single-item debounced background auto-sync (online only):
+  // Uploads ONLY the exact changed doc(s) after 3.5s, skips bulk loops (>3 items),
+  // never auto-retries failed items, removes succeeded items immediately from IndexedDB,
+  // and shows a brief 2-second "Saved & synced" toast.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const runQuietSingleItemAutoSync = async () => {
+      autoSyncDebounceTimerRef.current = null;
+      const queuedMap = pendingAutoSyncItemsRef.current;
+      if (queuedMap.size === 0) return;
+
+      const snapshot = Array.from(queuedMap.values());
+      queuedMap.clear();
+
+      if (snapshot.length > 3) return;
+      if (autoSyncDemoModeRef.current) return;
+      if (getIsQuotaExceeded()) return;
+      if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      if (!isCloudSessionAuthenticated(auth.currentUser)) return;
+      if (syncInFlightPromiseRef.current) return;
+
+      // Filter strictly to items still present in queue, not failed previously, and allowed for current role
+      const currentQueueIds = new Set(getPendingSyncQueue().map((it) => it.id));
+      const candidates = snapshot.filter((it) => {
+        if (!currentQueueIds.has(it.id)) return false;
+        if (hasSyncItemFailed(it.id)) return false;
+        if (!isShopOwnerRef.current && isOwnerOnlyPendingSyncItem(it)) return false;
+        return true;
+      });
+      if (candidates.length === 0) return;
+
+      const fallbackStoreId = autoSyncStoreIdRef.current;
+      try {
+        const batchRes = await commitQueuedSyncBatchToCloud(candidates, fallbackStoreId, {
+          isOwnerOrAdmin: isShopOwnerRef.current,
+        });
+
+        if (batchRes.committedIds.length > 0) {
+          removePendingSyncItemsBatch(batchRes.committedIds);
+          clearSyncItemFailures(batchRes.committedIds);
+        }
+
+        const failedOrSkippedIds = [
+          ...(batchRes.failedIds || []),
+          ...(batchRes.skippedIds || []),
+        ];
+
+        if (failedOrSkippedIds.length > 0 || batchRes.errorMessage) {
+          const toMark =
+            failedOrSkippedIds.length > 0
+              ? failedOrSkippedIds
+              : candidates
+                  .map((c) => c.id)
+                  .filter((id) => !batchRes.committedIds.includes(id));
+          markSyncItemsFailed(toMark);
+          const errMsg = batchRes.errorMessage || 'Upload failed — tap Sync Now to retry.';
+          if (isQuotaExceededError(errMsg) || getIsQuotaExceeded()) {
+            markQuotaExceeded();
+            recordAutoSyncFailure('quota', 'Cloud Firestore daily free quota limit reached.');
+            setIsCloudQuotaExceeded(true);
+            setCloudSyncStatus('quota_exceeded');
+          } else {
+            const lower = errMsg.toLowerCase();
+            const isNet =
+              !getIsOnline() ||
+              lower.includes('network') ||
+              lower.includes('offline') ||
+              lower.includes('unavailable') ||
+              lower.includes('timeout') ||
+              lower.includes('timed out') ||
+              lower.includes('failed to fetch');
+            recordAutoSyncFailure(isNet ? 'network' : 'other', errMsg);
+            setCloudSyncStatus(isNet ? 'offline' : 'error');
+          }
+          addSyncHistoryEntry({
+            operation: 'queue_flush',
+            status: batchRes.committedIds.length > 0 ? 'partial' : 'failed',
+            syncedCount: batchRes.opsCommitted || batchRes.committedIds.length,
+            failedCount: Math.max(toMark.length, 1),
+            summary: `Background auto-sync paused (${toMark.length} record${toMark.length === 1 ? '' : 's'} waiting for manual Sync Now)`,
+            errorDetails: errMsg,
+          });
+          return;
+        }
+
+        if (batchRes.committedIds.length > 0) {
+          if (getPendingSyncCount() === 0) {
+            clearAllSyncItemFailures();
+            resetSyncBackoffState();
+          }
+          setLastSyncedTime(new Date().toLocaleTimeString());
+          setCloudSyncStatus('synced');
+          addSyncHistoryEntry({
+            operation: 'queue_flush',
+            status: 'success',
+            syncedCount: batchRes.opsCommitted || batchRes.committedIds.length,
+            failedCount: 0,
+            summary: `Auto-synced ${batchRes.opsCommitted || batchRes.committedIds.length} change${(batchRes.opsCommitted || batchRes.committedIds.length) === 1 ? '' : 's'} quietly`,
+          });
+          showAutoSyncToast('Saved & synced');
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        markSyncItemsFailed(candidates.map((c) => c.id));
+        if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
+          recordAutoSyncFailure('quota', 'Cloud Firestore daily free quota limit reached.');
+          setIsCloudQuotaExceeded(true);
+          setCloudSyncStatus('quota_exceeded');
+        } else {
+          const isNet = typeof navigator !== 'undefined' && !navigator.onLine;
+          recordAutoSyncFailure(isNet ? 'network' : 'other', msg);
+          setCloudSyncStatus(isNet ? 'offline' : 'error');
+        }
+      }
+    };
+
+    const handleItemEnqueued = (ev: Event) => {
+      const item = (ev as CustomEvent<{ item?: PendingSyncItem }>)?.detail?.item;
+      if (!item || !item.id) return;
+      if (autoSyncDemoModeRef.current) return;
+      if (getIsQuotaExceeded()) return;
+      if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      if (hasSyncItemFailed(item.id)) return;
+      if (!isShopOwnerRef.current && isOwnerOnlyPendingSyncItem(item)) return;
+
+      pendingAutoSyncItemsRef.current.set(item.id, item);
+
+      // Guard against bulk loops (e.g. category rename touching 10+ items at once):
+      // cancel background auto-sync so user uploads once manually via Sync Now.
+      if (pendingAutoSyncItemsRef.current.size > 3) {
+        if (autoSyncDebounceTimerRef.current) {
+          window.clearTimeout(autoSyncDebounceTimerRef.current);
+          autoSyncDebounceTimerRef.current = null;
+        }
+        pendingAutoSyncItemsRef.current.clear();
+        return;
+      }
+
+      if (autoSyncDebounceTimerRef.current) {
+        window.clearTimeout(autoSyncDebounceTimerRef.current);
+      }
+      autoSyncDebounceTimerRef.current = window.setTimeout(() => {
+        void runQuietSingleItemAutoSync();
+      }, SINGLE_ITEM_AUTO_SYNC_DEBOUNCE_MS);
+    };
+
+    window.addEventListener(QUEUE_ITEM_ENQUEUED_EVENT, handleItemEnqueued);
+    return () => {
+      window.removeEventListener(QUEUE_ITEM_ENQUEUED_EVENT, handleItemEnqueued);
+      if (autoSyncDebounceTimerRef.current) {
+        window.clearTimeout(autoSyncDebounceTimerRef.current);
+        autoSyncDebounceTimerRef.current = null;
+      }
+      if (autoSyncToastTimerRef.current) {
+        window.clearTimeout(autoSyncToastTimerRef.current);
+        autoSyncToastTimerRef.current = null;
+      }
+    };
+  }, [showAutoSyncToast]);
 
   // Offline and bidirectional cloud sync handler — strictly manual-only (runs once ONLY when user presses Sync)
   const syncPendingQueueToCloud = useCallback(
@@ -6617,6 +6807,11 @@ export default function App() {
         });
       }
       lastQueueRetryAtRef.current = nowRetryMs;
+      if (autoSyncDebounceTimerRef.current) {
+        window.clearTimeout(autoSyncDebounceTimerRef.current);
+        autoSyncDebounceTimerRef.current = null;
+      }
+      pendingAutoSyncItemsRef.current.clear();
 
       const runSync = async (): Promise<SyncRetryResult> => {
         const initialQueue = getPendingSyncQueue();
@@ -6715,6 +6910,7 @@ export default function App() {
 
           if (batchRes.committedIds.length > 0) {
             removePendingSyncItemsBatch(batchRes.committedIds);
+            clearSyncItemFailures(batchRes.committedIds);
             syncedCount = batchRes.opsCommitted || batchRes.committedIds.length;
           }
           const skippedCount = batchRes.skippedIds?.length || 0;
@@ -6727,6 +6923,12 @@ export default function App() {
               : undefined;
 
           if (batchRes.failedIds.length > 0 || batchRes.errorMessage) {
+            if (batchRes.failedIds.length > 0) {
+              markSyncItemsFailed(batchRes.failedIds);
+            }
+            if (batchRes.skippedIds?.length) {
+              markSyncItemsFailed(batchRes.skippedIds);
+            }
             const errMsg = batchRes.errorMessage || 'Could not reach Cloud Firestore.';
             if (isQuotaExceededError(errMsg) || getIsQuotaExceeded()) {
               markQuotaExceeded();
@@ -6754,6 +6956,8 @@ export default function App() {
             hadError = true;
             lastErrorMessage = errMsg;
             console.warn('[Sync Queue] Batched sync paused after failure:', errMsg);
+          } else if (skippedCount > 0) {
+            markSyncItemsFailed(batchRes.skippedIds || []);
           }
 
           // Preserve Local Sales State without re-uploading 100 sales on every routine queue flush
@@ -6792,6 +6996,7 @@ export default function App() {
               errorDetails: skippedSummary,
             });
           } else {
+            clearAllSyncItemFailures();
             resetSyncBackoffState();
             if (syncedCount > 0) {
               clearQuotaExceeded();
@@ -9931,28 +10136,43 @@ export default function App() {
             errorDetails: err instanceof Error ? err.message : String(err),
           });
           // Graceful offline fallback queue so sale completes smoothly with 0 interruption
-          addPendingSyncItem({
-            type: 'sale',
-            storeId: meta.storeId,
-            description: `POS Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
-            data: stampedTx,
-          });
-          productsToSync.forEach((p) => {
-            addPendingSyncItem({
-              type: 'product',
+          // Skip background auto-sync immediately after a failed live write to prevent retry loops.
+          const failedFallbackIds: string[] = [];
+          const queuedFailedSale = addPendingSyncItem(
+            {
+              type: 'sale',
               storeId: meta.storeId,
-              description: `Stock Update: ${p.name} (${p.stockQuantity} ${p.unit})`,
-              data: p,
-            });
+              description: `POS Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
+              data: stampedTx,
+            },
+            { skipAutoSync: true }
+          );
+          failedFallbackIds.push(queuedFailedSale.id);
+          productsToSync.forEach((p) => {
+            const queuedProd = addPendingSyncItem(
+              {
+                type: 'product',
+                storeId: meta.storeId,
+                description: `Stock Update: ${p.name} (${p.stockQuantity} ${p.unit})`,
+                data: p,
+              },
+              { skipAutoSync: true }
+            );
+            failedFallbackIds.push(queuedProd.id);
           });
           if (customerToUpdate) {
-            addPendingSyncItem({
-              type: 'customer',
-              storeId: meta.storeId,
-              description: `Customer Update: ${customerToUpdate.name}`,
-              data: customerToUpdate,
-            });
+            const queuedCust = addPendingSyncItem(
+              {
+                type: 'customer',
+                storeId: meta.storeId,
+                description: `Customer Update: ${customerToUpdate.name}`,
+                data: customerToUpdate,
+              },
+              { skipAutoSync: true }
+            );
+            failedFallbackIds.push(queuedCust.id);
           }
+          markSyncItemsFailed(failedFallbackIds);
         });
     }
 
@@ -20385,6 +20605,18 @@ export default function App() {
 
       {/* Automatic Camera Authorization on App Launch */}
       <CameraStartupPrompt />
+
+      {/* Subtle 2-second quiet background auto-sync confirmation toast */}
+      {autoSyncToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-24 sm:bottom-5 left-1/2 -translate-x-1/2 z-[180] pointer-events-none px-3.5 py-2 rounded-full bg-slate-950/95 border border-emerald-500/50 text-emerald-300 shadow-2xl backdrop-blur flex items-center gap-1.5 text-xs font-semibold print:hidden"
+        >
+          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>{autoSyncToast}</span>
+        </div>
+      )}
     </div>
     </CurrencyProvider>
     </LanguageProvider>

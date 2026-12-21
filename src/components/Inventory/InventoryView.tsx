@@ -1685,7 +1685,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     try {
       const [visionDataUrl, thumbnailDataUrl] = await Promise.all([
         optimizeImageFile(file, 1024, 0.75),
-        optimizeImageFile(file, 320, 0.62),
+        optimizeImageFile(file, 300, 0.7),
       ]);
 
       if (!visionDataUrl || visionDataUrl.length < 50) {

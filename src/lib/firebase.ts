@@ -29,6 +29,13 @@ import {
   signOut,
   User as FirebaseUser,
 } from 'firebase/auth';
+import {
+  getStorage,
+  ref as storageRef,
+  uploadString,
+  getDownloadURL,
+  FirebaseStorage,
+} from 'firebase/storage';
 import rawConfig from '../../firebase-applet-config.json';
 import { getMappedStoreIdForUid, GOOGLE_REDIRECT_PENDING_KEY } from '../utils/tenantScope';
 import { getStaffPinSession } from '../utils/staffInvite';
@@ -177,6 +184,82 @@ export async function refreshFirestoreConnection(): Promise<boolean> {
 
 // Initialize Firebase Auth
 export const auth: Auth = getAuth(app);
+
+// Safely initialize Firebase Storage when storageBucket is configured
+export const storage: FirebaseStorage | null = (() => {
+  try {
+    return firebaseConfig.storageBucket ? getStorage(app) : null;
+  } catch {
+    return null;
+  }
+})();
+
+let _storageUnavailableUntil = 0;
+
+/**
+ * Uploads a compressed product JPEG data URL to Firebase Storage under
+ * `stores/{storeId}/products/{productId}.jpg` and returns its permanent download URL.
+ * Returns null cleanly if Storage is unavailable, unconfigured, offline, or unauthorized
+ * so callers can fall back seamlessly to the tiny (< 80 KB) compressed base64 data URL.
+ */
+export async function uploadProductImageToStorage(
+  storeId: string,
+  productId: string,
+  dataUrl: string
+): Promise<string | null> {
+  if (!storage) return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  if (Date.now() < _storageUnavailableUntil) return null;
+
+  const cleanStoreId = String(storeId || '').trim().replace(/[\/#?\[\]]+/g, '_');
+  const cleanProductId = String(productId || '').trim().replace(/[\/#?\[\]]+/g, '_');
+  const trimmed = typeof dataUrl === 'string' ? dataUrl.trim() : '';
+  if (!cleanStoreId || !cleanProductId || !trimmed.startsWith('data:image/')) {
+    return null;
+  }
+
+  try {
+    const objectRef = storageRef(storage, `stores/${cleanStoreId}/products/${cleanProductId}.jpg`);
+    const contentTypeMatch = trimmed.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+    const contentType = contentTypeMatch ? contentTypeMatch[1] : 'image/jpeg';
+
+    const uploadPromise = (async () => {
+      await uploadString(objectRef, trimmed, 'data_url', {
+        contentType,
+        cacheControl: 'public,max-age=31536000,immutable',
+      });
+      return getDownloadURL(objectRef);
+    })();
+
+    const timeoutPromise = new Promise<null>((_, reject) =>
+      setTimeout(() => reject(new Error('storage-upload-timeout')), 6000)
+    );
+
+    const downloadUrl = await Promise.race([uploadPromise, timeoutPromise]);
+    if (typeof downloadUrl === 'string' && downloadUrl.startsWith('https://')) {
+      return downloadUrl;
+    }
+    return null;
+  } catch (err: any) {
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || '').toLowerCase();
+    if (
+      code.includes('unauthorized') ||
+      code.includes('bucket-not-found') ||
+      code.includes('no-default-bucket') ||
+      code.includes('unauthenticated') ||
+      code.includes('project-not-found') ||
+      msg.includes('storage-upload-timeout') ||
+      msg.includes('cors') ||
+      msg.includes('403') ||
+      msg.includes('404')
+    ) {
+      // Back off for 5 minutes so subsequent saves fall back instantaneously to base64
+      _storageUnavailableUntil = Date.now() + 5 * 60 * 1000;
+    }
+    return null;
+  }
+}
 
 export const OWNER_CLOUD_EMAIL = 'nivajuma@gmail.com';
 export const SUPER_ADMIN_EMAILS = ['nivajuma@gmail.com', 'rofanipos@gmail.com'];

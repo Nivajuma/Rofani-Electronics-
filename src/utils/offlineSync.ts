@@ -397,8 +397,8 @@ function writeResilientPendingQueueRaw(items: PendingSyncItem[]): void {
   saveToIDB(RESILIENT_QUEUE_KEY, capped).catch(() => {});
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    // Store a lean base64-stripped mirror in localStorage so pending sales never exhaust the 5 MB quota
-    const lean = stripLargeBase64Media(capped, 500);
+    // Keep compressed (<80KB) product photos intact in the mirror while still stripping giant multi-MB payloads
+    const lean = stripLargeBase64Media(capped, 80000);
     safeSetRawItem(RESILIENT_QUEUE_KEY, JSON.stringify(lean));
   } catch {}
 }

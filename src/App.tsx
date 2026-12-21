@@ -469,6 +469,7 @@ import {
   clearQuotaExceeded,
   subscribeToQuotaExceeded,
   FIREBASE_UPGRADE_URL,
+  uploadProductImageToStorage,
 } from './lib/firebase';
 import {
   ACTIVE_SCOPE_STORAGE_KEY,
@@ -523,6 +524,8 @@ import {
 import {
   compressImageDataUrlForCloud,
   MAX_CLOUD_PRODUCT_IMAGE_CHARS,
+  isTemporaryBlobUrl,
+  isValidPersistentImageUrl,
 } from './utils/imageOptimizer';
 import { OfflineSyncBanner } from './components/Network/OfflineSyncBanner';
 import { NetworkStatusBadge } from './components/Network/NetworkStatusBadge';
@@ -847,35 +850,47 @@ function mergeProductListsByTimestamp(
     if (deletedIds.has(id)) return;
     const existing = prodMap.get(id);
     if (!existing || parseProductTimestampMs(pendingProd.updatedAt) >= parseProductTimestampMs(existing.updatedAt)) {
+      const pendingImg = isValidPersistentImageUrl(pendingProd.imageUrl) ? pendingProd.imageUrl : '';
+      const existingImg = isValidPersistentImageUrl(existing?.imageUrl) ? existing!.imageUrl : '';
       prodMap.set(id, {
         ...pendingProd,
-        imageUrl: pendingProd.imageUrl || existing?.imageUrl || '',
+        imageUrl: pendingImg || existingImg || '',
       });
     }
   });
 
   (incomingProducts || []).forEach((remoteItem) => {
     if (!remoteItem || !remoteItem.id || deletedIds.has(remoteItem.id)) return;
+    const remoteImg = isValidPersistentImageUrl(remoteItem.imageUrl) ? remoteItem.imageUrl : '';
+    const sanitizedRemote = isTemporaryBlobUrl(remoteItem.imageUrl)
+      ? { ...remoteItem, imageUrl: '' }
+      : remoteItem;
     const local = prodMap.get(remoteItem.id);
     if (!local) {
-      prodMap.set(remoteItem.id, remoteItem);
+      prodMap.set(remoteItem.id, sanitizedRemote);
       return;
     }
 
+    const localImg = isValidPersistentImageUrl(local.imageUrl) ? local.imageUrl : '';
     const remoteMs = parseProductTimestampMs(remoteItem.updatedAt);
     const localMs = parseProductTimestampMs(local.updatedAt);
     const hasPendingLocalWrite = pendingMap.has(remoteItem.id);
 
-    // Strictly newer (`>`) wins, and never clobber an unsynced local pending edit unless remote is strictly newer
+    // Strictly newer (`>`) wins, and never clobber an unsynced local pending edit or strip a valid imageUrl
     if (remoteMs > localMs && (!hasPendingLocalWrite || remoteMs > parseProductTimestampMs(pendingMap.get(remoteItem.id)?.updatedAt))) {
       prodMap.set(remoteItem.id, {
-        ...remoteItem,
-        imageUrl: remoteItem.imageUrl || local.imageUrl || '',
+        ...sanitizedRemote,
+        imageUrl: remoteImg || localImg || '',
       });
-    } else if (!local.imageUrl && remoteItem.imageUrl) {
+    } else if (!localImg && remoteImg) {
       prodMap.set(remoteItem.id, {
         ...local,
-        imageUrl: remoteItem.imageUrl,
+        imageUrl: remoteImg,
+      });
+    } else if (isTemporaryBlobUrl(local.imageUrl)) {
+      prodMap.set(remoteItem.id, {
+        ...local,
+        imageUrl: remoteImg || '',
       });
     }
   });
@@ -3907,7 +3922,7 @@ export default function App() {
           let hasNewImages = false;
           const merged = currentProducts.map((p) => {
             const storedImage = imageMap[p.id];
-            if (storedImage && (!p.imageUrl || p.imageUrl.trim() === '')) {
+            if (isValidPersistentImageUrl(storedImage) && !isValidPersistentImageUrl(p.imageUrl)) {
               hasNewImages = true;
               return { ...p, imageUrl: storedImage };
             }
@@ -6585,7 +6600,19 @@ export default function App() {
         const remoteMs = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
         const localMs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
         if (remoteMs >= localMs) {
-          map.set(remote.id, remote);
+          const remoteImg = (remote as any).imageUrl;
+          const existingImg = (existing as any).imageUrl;
+          if (
+            ('imageUrl' in (existing as any) || 'imageUrl' in (remote as any)) &&
+            !isValidPersistentImageUrl(remoteImg) &&
+            isValidPersistentImageUrl(existingImg)
+          ) {
+            map.set(remote.id, { ...remote, imageUrl: existingImg });
+          } else if (isTemporaryBlobUrl(remoteImg)) {
+            map.set(remote.id, { ...remote, imageUrl: '' });
+          } else {
+            map.set(remote.id, remote);
+          }
         }
       }
     });
@@ -11385,30 +11412,73 @@ export default function App() {
 
     const performSave = async (authorizingRole?: Role, reason?: string) => {
       let finalStampedProd = stampedProd;
+      const hadInvalidBlobUrl = isTemporaryBlobUrl(finalStampedProd.imageUrl);
+      if (hadInvalidBlobUrl) {
+        const preservedExistingImg = isValidPersistentImageUrl(existing?.imageUrl)
+          ? existing!.imageUrl
+          : '';
+        finalStampedProd = { ...finalStampedProd, imageUrl: preservedExistingImg };
+      }
+
       if (
         typeof finalStampedProd.imageUrl === 'string' &&
-        finalStampedProd.imageUrl.startsWith('data:image/') &&
-        finalStampedProd.imageUrl.length > MAX_CLOUD_PRODUCT_IMAGE_CHARS
+        finalStampedProd.imageUrl.startsWith('data:image/')
       ) {
-        const compressed = await compressImageDataUrlForCloud(finalStampedProd.imageUrl).catch(
-          () => finalStampedProd.imageUrl || ''
-        );
-        if (compressed) {
-          finalStampedProd = { ...finalStampedProd, imageUrl: compressed };
+        // Always ensure uploaded/captured product photos are compressed to max 300x300 JPEG (~0.7, strictly < 80 KB)
+        if (
+          finalStampedProd.imageUrl.length > MAX_CLOUD_PRODUCT_IMAGE_CHARS ||
+          !finalStampedProd.imageUrl.startsWith('data:image/jpeg')
+        ) {
+          const compressed = await compressImageDataUrlForCloud(
+            finalStampedProd.imageUrl,
+            MAX_CLOUD_PRODUCT_IMAGE_CHARS
+          ).catch(() => '');
+          if (compressed) {
+            finalStampedProd = { ...finalStampedProd, imageUrl: compressed };
+          } else if (finalStampedProd.imageUrl.length > MAX_CLOUD_PRODUCT_IMAGE_CHARS) {
+            finalStampedProd = {
+              ...finalStampedProd,
+              imageUrl: isValidPersistentImageUrl(existing?.imageUrl) ? existing!.imageUrl : '',
+            };
+          }
+        }
+
+        // Persist permanently to Firebase Storage under stores/{storeId}/products/{productId}.jpg when online;
+        // if Storage is unavailable/uninitialized/fails, keep the tiny (< 80 KB) compressed base64 data URL.
+        if (
+          canAutoSyncCloud() &&
+          meta.storeId &&
+          finalStampedProd.imageUrl.startsWith('data:image/')
+        ) {
+          const storageUrl = await uploadProductImageToStorage(
+            meta.storeId,
+            finalStampedProd.id,
+            finalStampedProd.imageUrl
+          );
+          if (storageUrl && isValidPersistentImageUrl(storageUrl)) {
+            finalStampedProd = { ...finalStampedProd, imageUrl: storageUrl };
+          }
         }
       }
 
       unmarkProductDeletedLocally(finalStampedProd.id);
-      if (finalStampedProd.imageUrl && finalStampedProd.imageUrl.trim() !== '') {
+      if (isValidPersistentImageUrl(finalStampedProd.imageUrl)) {
         saveProductImageToIndexedDB(finalStampedProd.id, finalStampedProd.imageUrl);
-      } else {
+      } else if (!hadInvalidBlobUrl) {
         deleteProductImageFromIndexedDB(finalStampedProd.id);
       }
       setProducts((prev) => {
         const idx = prev.findIndex((p) => p.id === finalStampedProd.id);
         if (idx > -1) {
           const copy = [...prev];
-          copy[idx] = finalStampedProd;
+          const prevImg = copy[idx]?.imageUrl;
+          const nextImg =
+            hadInvalidBlobUrl &&
+            !isValidPersistentImageUrl(finalStampedProd.imageUrl) &&
+            isValidPersistentImageUrl(prevImg)
+              ? prevImg
+              : finalStampedProd.imageUrl;
+          copy[idx] = { ...finalStampedProd, imageUrl: nextImg };
           return copy;
         }
         if (findDuplicateProduct(finalStampedProd, prev, finalStampedProd.id)) {
@@ -11419,7 +11489,7 @@ export default function App() {
 
       const queuedSyncProd: Product = finalStampedProd;
 
-      // Real-Time Cloud Sync to Firestore (with compressed photo preserved so all worker/owner devices show item images)
+      // Real-Time Cloud Sync to Firestore (with permanent Storage URL or <80KB compressed base64 fallback)
       if (!canAutoSyncCloud()) {
         addPendingSyncItem({
           type: 'product',

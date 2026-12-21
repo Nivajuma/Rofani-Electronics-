@@ -135,14 +135,9 @@ export function normalizeProductRecord(raw: any): Product | null {
       ? raw.updatedAt.trim()
       : normalizedCreatedAt;
 
-  const resolvedImageUrl =
-    typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
-      ? raw.imageUrl.trim()
-      : typeof raw.photoUrl === 'string' && raw.photoUrl.trim()
-      ? raw.photoUrl.trim()
-      : typeof raw.thumbnail === 'string' && raw.thumbnail.trim()
-      ? raw.thumbnail.trim()
-      : '';
+  const resolvedImageUrl = [raw.imageUrl, raw.photoUrl, raw.thumbnail]
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .find((v) => v.length > 0 && !v.toLowerCase().startsWith('blob:')) || '';
 
   return {
     ...raw,

@@ -454,8 +454,14 @@ function enrichRecordFields<T extends Record<string, any>>(
       merged[k] = secVal;
     }
   }
-  if (recordType === 'product' && !merged.imageUrl && secondary?.imageUrl) {
-    merged.imageUrl = secondary.imageUrl;
+  if (recordType === 'product') {
+    const primImg = typeof merged.imageUrl === 'string' ? merged.imageUrl.trim() : '';
+    const secImg = typeof secondary?.imageUrl === 'string' ? secondary.imageUrl.trim() : '';
+    const primValid = Boolean(primImg && !primImg.toLowerCase().startsWith('blob:'));
+    const secValid = Boolean(secImg && !secImg.toLowerCase().startsWith('blob:'));
+    if (!primValid) {
+      merged.imageUrl = secValid ? secImg : '';
+    }
   }
   return merged as T;
 }

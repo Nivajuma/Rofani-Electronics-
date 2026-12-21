@@ -218,26 +218,48 @@ export function captureResizedVideoFrame(
   return dataUrl;
 }
 
-export const MAX_CLOUD_PRODUCT_IMAGE_CHARS = 140000;
+export const MAX_CLOUD_PRODUCT_IMAGE_CHARS = 78000;
 
 /**
- * Ensures any product data-URL image is compressed cleanly to <= 140 KB (~105 KB binary)
- * so it uploads reliably to Cloud Firestore (well below the 1 MB document limit) and renders fast on mobile.
+ * Returns true if the URL is an ephemeral browser blob: URL that dies on refresh.
+ */
+export function isTemporaryBlobUrl(url?: unknown): boolean {
+  return typeof url === 'string' && url.trim().toLowerCase().startsWith('blob:');
+}
+
+/**
+ * Returns true if the URL is a valid, non-empty, non-blob persistent image URL
+ * (permanent https/http Storage URL or compressed data:image/* string).
+ */
+export function isValidPersistentImageUrl(url?: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase().startsWith('blob:')) return false;
+  return true;
+}
+
+/**
+ * Ensures any product data-URL image is compressed cleanly to max 300x300 JPEG (~0.7 quality)
+ * and strictly under 78 KB string length (~58 KB binary), while rejecting temporary blob: URLs.
  */
 export async function compressImageDataUrlForCloud(
   dataUrl: string,
   maxStringLength = MAX_CLOUD_PRODUCT_IMAGE_CHARS
 ): Promise<string> {
   const trimmed = typeof dataUrl === 'string' ? dataUrl.trim() : '';
-  if (!trimmed) return '';
+  if (!trimmed || isTemporaryBlobUrl(trimmed)) return '';
   if (!trimmed.startsWith('data:image/')) return trimmed;
-  if (trimmed.length <= maxStringLength) return trimmed;
+  if (trimmed.length <= maxStringLength && trimmed.startsWith('data:image/jpeg')) {
+    return trimmed;
+  }
 
   const presets: Array<[number, number]> = [
-    [480, 0.72],
-    [360, 0.62],
-    [280, 0.52],
-    [220, 0.44],
+    [300, 0.7],
+    [300, 0.62],
+    [280, 0.56],
+    [240, 0.50],
+    [200, 0.44],
   ];
 
   let candidate = trimmed;
@@ -254,33 +276,37 @@ export async function compressImageDataUrlForCloud(
       break;
     }
   }
-  return candidate;
+  return candidate.length <= maxStringLength ? candidate : '';
 }
 
 /**
- * Compresses an uploaded/picked File or Blob directly into a cloud-syncable product photo.
+ * Compresses an uploaded/picked File or Blob directly into a cloud-syncable product photo
+ * (max 300x300 JPEG at ~0.7 quality, strictly under 78 KB base64 / ~58 KB binary).
  */
 export async function optimizeProductPhotoForCloud(
   file: File | Blob,
   maxStringLength = MAX_CLOUD_PRODUCT_IMAGE_CHARS
 ): Promise<string> {
-  const initial = await optimizeImageFile(file, 480, 0.72);
-  if (!initial || initial.length < 50) return '';
+  const initial = await optimizeImageFile(file, 300, 0.7);
+  if (!initial || initial.length < 50 || isTemporaryBlobUrl(initial)) return '';
   if (initial.length <= maxStringLength) return initial;
   return compressImageDataUrlForCloud(initial, maxStringLength);
 }
 
 /**
- * Synchronously captures a live camera video frame into a cloud-syncable JPEG data URL.
+ * Synchronously captures a live camera video frame into a cloud-syncable JPEG data URL
+ * (max 300x300 JPEG at ~0.7 quality, strictly under 78 KB base64 / ~58 KB binary).
  */
 export function compressVideoFrameForCloud(
   video: HTMLVideoElement,
   maxStringLength = MAX_CLOUD_PRODUCT_IMAGE_CHARS
 ): string {
   const presets: Array<[number, number]> = [
-    [480, 0.72],
-    [360, 0.60],
-    [280, 0.50],
+    [300, 0.7],
+    [300, 0.62],
+    [280, 0.56],
+    [240, 0.50],
+    [200, 0.44],
   ];
   let best = '';
   for (const [dim, quality] of presets) {
@@ -291,6 +317,6 @@ export function compressVideoFrameForCloud(
       return snap;
     }
   }
-  return best;
+  return best.length <= maxStringLength ? best : '';
 }
 

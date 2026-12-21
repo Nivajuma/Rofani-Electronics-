@@ -925,7 +925,7 @@ export function safeSetJSON(key: string, value: any): boolean {
     // from queued item payloads (full binary images are already preserved in IndexedDB above)
     toStore = value.map((item) => {
       if (item && typeof item === 'object' && item.data && typeof item.data === 'object') {
-        const cleanData = stripLargeBase64Media(item.data, 500, 0);
+        const cleanData = stripLargeBase64Media(item.data, 80000, 0);
         return cleanData !== item.data ? { ...item, data: cleanData } : item;
       }
       return item;

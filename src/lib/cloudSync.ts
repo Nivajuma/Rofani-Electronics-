@@ -62,6 +62,7 @@ import {
 } from '../utils/safeStorage';
 import { getFromIDB, saveToIDB } from '../utils/idbStorage';
 import { saveAllProductImagesToIndexedDB } from '../utils/imageStorage';
+import { isTemporaryBlobUrl } from '../utils/imageOptimizer';
 import { addPendingSyncItem, getIsOnline, PendingSyncItem } from '../utils/offlineSync';
 import { isPlaceholderStoreName, mergeStoreSettingsNonEmpty } from '../utils/storeSettings';
 import { TRANSACTION_SETTINGS_DEFAULT } from '../utils/transactionSettings';
@@ -1158,16 +1159,28 @@ export function subscribeToProducts(
 }
 
 // Helper to sanitize product document before uploading to Cloud Firestore.
-// Preserves compressed/syncable product photos (<= 450KB) so all worker/owner devices see item images,
-// only dropping extreme unoptimized payloads (> 450KB) that would approach Firestore's 1MB doc limit.
+// Preserves permanent Firebase Storage https:// URLs and compressed fallback data URLs (<= 80 KB target, hard cap 450 KB),
+// while stripping ephemeral blob: URLs and extreme unoptimized payloads (> 450 KB).
 export function cleanProductForFirestore(product: Product): any {
-  const rawImg =
-    (typeof product.imageUrl === 'string' && product.imageUrl.trim()) ||
-    (typeof (product as any).photoUrl === 'string' && (product as any).photoUrl.trim()) ||
-    (typeof (product as any).thumbnail === 'string' && (product as any).thumbnail.trim()) ||
-    '';
-  let cleanedImageUrl = rawImg;
-  if (typeof cleanedImageUrl === 'string' && cleanedImageUrl.startsWith('data:image/') && cleanedImageUrl.length > 450000) {
+  const candidates = [
+    product.imageUrl,
+    (product as any).photoUrl,
+    (product as any).thumbnail,
+  ];
+  let cleanedImageUrl = '';
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed && !isTemporaryBlobUrl(trimmed)) {
+        cleanedImageUrl = trimmed;
+        break;
+      }
+    }
+  }
+  if (
+    cleanedImageUrl.startsWith('data:image/') &&
+    cleanedImageUrl.length > 450000
+  ) {
     cleanedImageUrl = '';
   }
   return cleanForFirestore({
@@ -4696,8 +4709,13 @@ export function cacheTenantArrayLocally<T extends { id?: string }>(
   try {
     let forLocalStorage: any[] = cleanItems;
     if (baseKey === 'retail_pos_products') {
+      // Never strip permanent Firebase Storage https:// URLs (they are typically 210-260+ chars)!
+      // Only omit raw data: URIs and ephemeral blob: URLs from the small localStorage mirror (full images stay in IndexedDB).
       forLocalStorage = cleanItems.map((p: any) =>
-        p && typeof p === 'object' && typeof p.imageUrl === 'string' && (p.imageUrl.startsWith('data:') || p.imageUrl.length > 200)
+        p &&
+        typeof p === 'object' &&
+        typeof p.imageUrl === 'string' &&
+        (p.imageUrl.startsWith('data:') || isTemporaryBlobUrl(p.imageUrl))
           ? { ...p, imageUrl: '' }
           : p
       );

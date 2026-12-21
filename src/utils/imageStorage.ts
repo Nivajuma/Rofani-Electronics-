@@ -72,10 +72,11 @@ export function getMediaDB(): Promise<IDBDatabase> {
  * Save a product's image into IndexedDB and in-memory cache
  */
 export async function saveProductImageToIndexedDB(productId: string, imageUrl: string): Promise<boolean> {
-  if (!productId || !imageUrl) return false;
+  const trimmed = typeof imageUrl === 'string' ? imageUrl.trim() : '';
+  if (!productId || !trimmed || trimmed.toLowerCase().startsWith('blob:')) return false;
 
   // Always update fast in-memory cache
-  memoryImageCache.set(productId, imageUrl);
+  memoryImageCache.set(productId, trimmed);
 
   try {
     const db = await getMediaDB();
@@ -104,12 +105,15 @@ export async function saveAllProductImagesToIndexedDB(
 ): Promise<void> {
   if (!products || products.length === 0) return;
 
-  const validEntries = products.filter((p) => p.id && p.imageUrl && p.imageUrl.trim().length > 0);
+  const validEntries = products.filter((p) => {
+    const url = typeof p.imageUrl === 'string' ? p.imageUrl.trim() : '';
+    return Boolean(p.id && url.length > 0 && !url.toLowerCase().startsWith('blob:'));
+  });
   if (validEntries.length === 0) return;
 
   // Cache in memory immediately
   validEntries.forEach((p) => {
-    memoryImageCache.set(p.id, p.imageUrl!);
+    memoryImageCache.set(p.id, p.imageUrl!.trim());
   });
 
   try {
@@ -144,9 +148,10 @@ export async function getProductImageFromIndexedDB(productId: string): Promise<s
 
       req.onsuccess = () => {
         const val = req.result;
-        if (typeof val === 'string' && val.length > 0) {
-          memoryImageCache.set(productId, val);
-          resolve(val);
+        if (typeof val === 'string' && val.trim().length > 0 && !val.trim().toLowerCase().startsWith('blob:')) {
+          const cleanVal = val.trim();
+          memoryImageCache.set(productId, cleanVal);
+          resolve(cleanVal);
         } else {
           resolve(null);
         }
@@ -176,9 +181,10 @@ export async function getAllProductImagesFromIndexedDB(): Promise<Record<string,
         if (cursor) {
           const key = String(cursor.key);
           const value = cursor.value;
-          if (typeof value === 'string' && value.length > 0) {
-            results[key] = value;
-            memoryImageCache.set(key, value);
+          if (typeof value === 'string' && value.trim().length > 0 && !value.trim().toLowerCase().startsWith('blob:')) {
+            const cleanVal = value.trim();
+            results[key] = cleanVal;
+            memoryImageCache.set(key, cleanVal);
           }
           cursor.continue();
         } else {

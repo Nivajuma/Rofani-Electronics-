@@ -28,6 +28,7 @@ import {
   GitCompareArrows,
   HardDrive,
   Database,
+  Trash2,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
@@ -60,11 +61,20 @@ import {
   signOutFromCloud,
 } from '../../lib/firebase';
 import { Product, User, Transaction, Customer, Supplier, Expense } from '../../types';
-import { useNetworkStatus, MANUAL_RETRY_COOLDOWN_MS, SyncRetryResult } from '../../utils/offlineSync';
+import {
+  useNetworkStatus,
+  MANUAL_RETRY_COOLDOWN_MS,
+  SyncRetryResult,
+  removePendingSyncItem,
+} from '../../utils/offlineSync';
 import { findRecoverableBackups } from '../../utils/backupRecovery';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
-import { isShopOwnerRole, verifyStoreOwnerPin } from '../../utils/permissions';
+import {
+  isShopOwnerRole,
+  verifyStoreOwnerPin,
+  isOwnerOnlyPendingSyncItem,
+} from '../../utils/permissions';
 
 interface CloudSyncModalProps {
   isOpen: boolean;
@@ -184,6 +194,9 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [ownerUnlocked, setOwnerUnlocked] = useState(false);
   const [ownerPinInput, setOwnerPinInput] = useState('');
   const [ownerPinError, setOwnerPinError] = useState('');
+  const [dismissTarget, setDismissTarget] = useState<{ id: string; type: string; description: string } | null>(null);
+  const [dismissPinInput, setDismissPinInput] = useState('');
+  const [dismissPinError, setDismissPinError] = useState('');
 
   const hasOwnerAccess =
     Boolean(isSuperAdmin) ||
@@ -258,7 +271,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
           title: 'Google Cloud Account Connected',
           details:
             pendingCount > 0
-              ? `Signed in as ${signedInUser.email}. Tap "Retry All Pending Syncs (${pendingCount})" below whenever you are ready to upload queued records.`
+              ? `Signed in as ${signedInUser.email}. Tap "Sync Now — Try Once (${pendingCount})" below whenever you are ready to upload queued records.`
               : `Signed in as ${signedInUser.email}. Cloud Firestore sync is now connected for your isolated store.`,
           timestamp: new Date().toLocaleTimeString(),
         });
@@ -353,7 +366,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       setSyncFeedback({
         type: 'error',
         title: 'Cannot Retry Sync — Device Offline',
-        details: 'Reconnect to Wi-Fi or mobile data, then click "Retry All Pending Syncs" again. Your queued records remain safely stored locally.',
+        details: 'Reconnect to Wi-Fi or mobile data, then tap "Sync Now — Try Once" again. Your queued records remain safely stored locally.',
         timestamp: new Date().toLocaleTimeString(),
       });
       return;
@@ -362,39 +375,63 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     setIsRetryingPending(true);
     setSyncFeedback(null);
     try {
+      // Strictly 1 single upload attempt per tap
       const result = await onTriggerSync({ manual: true });
       if (result && typeof result === 'object') {
+        const skippedCount = Number(result.skippedCount || 0);
         if (result.remainingCount === 0) {
           setSyncFeedback({
             type: 'success',
-            title: 'All Pending Records Synced',
-            details: `Successfully uploaded ${result.syncedCount} queued offline record${result.syncedCount === 1 ? '' : 's'} to Cloud Firestore.`,
+            title: 'Uploaded Successfully',
+            details: `Uploaded Successfully! ${result.syncedCount} queued offline record${result.syncedCount === 1 ? '' : 's'} saved to Cloud Firestore.`,
             timestamp: new Date().toLocaleTimeString(),
           });
           if (onSyncCatalogComplete) onSyncCatalogComplete();
+        } else if (skippedCount > 0 && !result.errorMessage) {
+          setSyncFeedback({
+            type: result.syncedCount > 0 ? 'warning' : 'error',
+            title:
+              result.syncedCount > 0
+                ? 'Valid Records Uploaded — Restricted Items Skipped'
+                : 'Restricted Items Require Owner/Admin Access',
+            details:
+              result.skippedSummary ||
+              `Uploaded ${result.syncedCount} valid record(s); skipped ${skippedCount} Owner-only record(s).`,
+            timestamp: new Date().toLocaleTimeString(),
+          });
+          if (result.syncedCount > 0 && onSyncCatalogComplete) onSyncCatalogComplete();
         } else {
           if (onSyncError) onSyncError();
+          const isPermErr = String(result.errorMessage || '').toLowerCase().includes('permission') ||
+            String(result.errorMessage || '').toLowerCase().includes('insufficient');
+          const friendlyErr = isPermErr
+            ? 'Missing permissions: ask the Shop Owner to add your exact email in Staff & tap Sync once, verify your email, and open the Owner invite link. Your records are still safe on this phone.'
+            : result.errorMessage || 'Check connection and try again.';
           setSyncFeedback({
             type: 'error',
-            title: 'Some Pending Records Still Waiting',
-            details: `Synced ${result.syncedCount} record(s); ${result.remainingCount} remaining in queue. ${result.errorMessage || 'Check connection and retry.'}`,
+            title: 'Upload Stopped — Records Still Safe Locally',
+            details: `Synced ${result.syncedCount} record(s); ${result.remainingCount} remaining safely on this phone. ${friendlyErr}`,
             timestamp: new Date().toLocaleTimeString(),
           });
         }
       } else {
         setSyncFeedback({
           type: 'success',
-          title: 'Pending Queue Retry Completed',
-          details: 'Finished flushing queued offline records to Cloud Firestore.',
+          title: 'Uploaded Successfully',
+          details: 'Uploaded Successfully! Your queued offline records are now synced.',
           timestamp: new Date().toLocaleTimeString(),
         });
       }
     } catch (err: any) {
       if (onSyncError) onSyncError();
+      const rawMsg = String(err?.message || '');
+      const isPermErr = rawMsg.toLowerCase().includes('permission') || rawMsg.toLowerCase().includes('insufficient');
       setSyncFeedback({
         type: 'error',
-        title: 'Pending Queue Retry Failed',
-        details: err?.message || 'Could not sync pending queue right now. Your local records remain safe.',
+        title: 'Upload Stopped — Records Still Safe Locally',
+        details: isPermErr
+          ? 'Missing permissions: ask the Shop Owner to add your exact email in Staff & tap Sync once, verify your email, and open the Owner invite link. Your records are still safe on this phone.'
+          : rawMsg || 'Could not sync pending queue right now. Your local records remain safe.',
         timestamp: new Date().toLocaleTimeString(),
       });
     } finally {
@@ -1013,29 +1050,130 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       {isQuotaExceeded || getIsQuotaExceeded()
                         ? `Saved Locally (${pendingCount})`
                         : isRetryingPending
-                        ? 'Retrying Queue...'
-                        : `Retry All Pending Syncs (${pendingCount})`}
+                        ? 'Uploading Once...'
+                        : `Sync Now — Try Once (${pendingCount})`}
                     </span>
                   </button>
                 )}
               </div>
 
               {queuedItems.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-32 overflow-y-auto pt-1 border-t border-orange-800/40">
-                  {queuedItems.slice(0, 8).map((item) => (
-                    <div
-                      key={item.id}
-                      className="bg-slate-950/80 border border-orange-700/40 rounded-lg px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2"
+                <div className="space-y-2 pt-1 border-t border-orange-800/40">
+                  {dismissTarget && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const res = verifyStoreOwnerPin(dismissPinInput, allUsers, masterPin);
+                        if (!res.valid) {
+                          setDismissPinError('Owner/Admin access required — invalid Owner PIN.');
+                          return;
+                        }
+                        removePendingSyncItem(dismissTarget.id);
+                        setSyncFeedback({
+                          type: 'success',
+                          title: 'Queue Item Removed',
+                          details: `Removed "${dismissTarget.description}" with Owner PIN approval.`,
+                          timestamp: new Date().toLocaleTimeString(),
+                        });
+                        setDismissTarget(null);
+                        setDismissPinInput('');
+                        setDismissPinError('');
+                      }}
+                      className="bg-slate-950 border border-rose-500/50 rounded-xl p-2.5 space-y-2"
                     >
-                      <span className="truncate text-slate-200">
-                        <strong className="text-orange-300 uppercase text-[10px] mr-1">{item.type}:</strong>
-                        {item.description}
-                      </span>
-                      <span className="text-[9px] text-slate-400 font-mono shrink-0">
-                        {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </span>
-                    </div>
-                  ))}
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-rose-300 flex items-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5" />
+                          Owner PIN to Remove Stuck Item
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDismissTarget(null);
+                            setDismissPinInput('');
+                            setDismissPinError('');
+                          }}
+                          className="text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          value={dismissPinInput}
+                          onChange={(e) => {
+                            setDismissPinInput(e.target.value.replace(/\D/g, '').slice(0, 8));
+                            if (dismissPinError) setDismissPinError('');
+                          }}
+                          placeholder="Enter Owner PIN"
+                          className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      {dismissPinError && (
+                        <p className="text-[11px] text-rose-400 font-semibold">{dismissPinError}</p>
+                      )}
+                    </form>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto">
+                    {queuedItems.slice(0, 50).map((item) => {
+                      const isRestricted = isOwnerOnlyPendingSyncItem(item);
+                      return (
+                        <div
+                          key={item.id}
+                          className={`bg-slate-950/80 border rounded-lg px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 ${
+                            isRestricted ? 'border-rose-500/60' : 'border-orange-700/40'
+                          }`}
+                        >
+                          <span className="truncate text-slate-200 flex-1">
+                            <strong className="text-orange-300 uppercase text-[10px] mr-1">{item.type}:</strong>
+                            {isRestricted && (
+                              <span className="mr-1 px-1 py-0.2 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[9px] font-bold">
+                                Owner Only
+                              </span>
+                            )}
+                            {item.description}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[9px] text-slate-400 font-mono">
+                              {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (hasOwnerAccess) {
+                                  removePendingSyncItem(item.id);
+                                  setSyncFeedback({
+                                    type: 'success',
+                                    title: 'Queue Item Removed',
+                                    details: `Removed "${item.description}" from the offline queue.`,
+                                    timestamp: new Date().toLocaleTimeString(),
+                                  });
+                                } else {
+                                  setDismissPinInput('');
+                                  setDismissPinError('');
+                                  setDismissTarget(item);
+                                }
+                              }}
+                              className="p-1 rounded bg-slate-800 hover:bg-rose-600/80 text-slate-300 hover:text-white transition cursor-pointer"
+                              title={hasOwnerAccess ? 'Remove from queue' : 'Owner PIN required to remove'}
+                              aria-label={`Remove ${item.description}`}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>

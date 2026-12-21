@@ -32,6 +32,7 @@ import {
 import { Transaction } from '../../types';
 import { useCurrency } from '../../utils/currency';
 import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
+import { resolveSellerNameFromFields } from '../../utils/seller';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -380,11 +381,12 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
 
       autoTable(doc, {
         startY: 32,
-        head: [['Receipt #', 'Date / Time', 'Customer', 'Items', 'Payment', 'Total']],
+        head: [['Receipt #', 'Date / Time', 'Customer', 'Sold By', 'Items', 'Payment', 'Total']],
         body: rangeTransactions.map((tx) => [
           tx.receiptNumber,
           new Date(tx.date).toLocaleString(),
           tx.customerName || 'Walk-in',
+          resolveSellerNameFromFields(tx, 'Store Account'),
           String(tx.items?.reduce((s, it) => s + (it.quantity || 1), 0) || 0),
           (tx.paymentMethod || 'cash').toUpperCase(),
           formatMoney(tx.grandTotal || tx.total || 0, { showDecimals: true }),
@@ -399,11 +401,12 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
   const handleExportRangeCsv = () =>
     runLockedAction('excel', () => {
       const rangeLabel = isSingleDay ? startDate : `${startDate}_to_${endDate}`;
-      const headers = ['Receipt Number', 'Date', 'Customer', 'Items Qty', 'Payment Method', 'Total'];
+      const headers = ['Receipt Number', 'Date', 'Customer', 'Sold By', 'Items Qty', 'Payment Method', 'Total'];
       const rows = rangeTransactions.map((tx) => [
         tx.receiptNumber,
         new Date(tx.date).toISOString(),
         tx.customerName || 'Walk-in',
+        resolveSellerNameFromFields(tx, 'Store Account'),
         tx.items?.reduce((s, it) => s + (it.quantity || 1), 0) || 0,
         tx.paymentMethod || 'cash',
         Number(tx.grandTotal || tx.total || 0).toFixed(2),

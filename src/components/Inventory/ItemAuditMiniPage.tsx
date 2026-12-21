@@ -36,6 +36,7 @@ import { useItemSettings } from '../../utils/itemSettings';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
 import { isShopOwnerRole, canViewGrossProfit } from '../../utils/permissions';
+import { resolveSellerNameFromFields } from '../../utils/seller';
 import QRCode from 'qrcode';
 import {
   ResponsiveContainer,
@@ -120,7 +121,8 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
             receiptNumber: tx.receiptNumber,
             date: tx.date,
             customerName: tx.customerName || 'Walk-in Customer',
-            cashierName: tx.cashierName,
+            cashierName: resolveSellerNameFromFields(tx, 'Store Account'),
+            staffName: resolveSellerNameFromFields(tx, 'Store Account'),
             quantitySold: it.quantity,
             unitSellingPrice: it.unitPrice,
             unitCostPrice: it.product.costPrice || product.costPrice,
@@ -905,6 +907,10 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                       <span className="text-white font-medium">{productSales[0].customerName}</span>
                     </div>
                     <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">Sold By:</span>
+                      <span className="text-sky-300 font-semibold">{productSales[0].staffName || productSales[0].cashierName}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-300">Units Purchased:</span>
                       <strong className="text-white font-mono">{productSales[0].quantitySold} {product.unit}</strong>
                     </div>
@@ -1094,7 +1100,7 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                         <th className="p-3.5">Receipt #</th>
                         <th className="p-3.5">Date & Time</th>
                         <th className="p-3.5">Customer</th>
-                        <th className="p-3.5">Cashier</th>
+                        <th className="p-3.5">Sold By</th>
                         <th className="p-3.5 text-right">Quantity Sold</th>
                         <th className="p-3.5 text-right">Unit Price</th>
                         {canSeeValuation && <th className="p-3.5 text-right">Total Revenue</th>}
@@ -1113,8 +1119,8 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                           <td className="p-3.5 text-slate-200 font-medium">
                             {s.customerName}
                           </td>
-                          <td className="p-3.5 text-slate-400 text-[11px]">
-                            {s.cashierName}
+                          <td className="p-3.5 text-sky-300 font-semibold text-[11px]">
+                            {s.staffName || s.cashierName}
                           </td>
                           <td className="p-3.5 text-right font-mono font-bold text-white text-sm">
                             {s.quantitySold} {product.unit}

@@ -31,6 +31,7 @@ import { DownProgressLabel } from '../Common/ExportShareBar';
 import { formatTransactionDateDisplay } from '../../utils/dateHelpers';
 import { buildWhatsAppLink } from '../../utils/whatsappShare';
 import { getDueDateStatus } from '../../utils/creditDueDate';
+import { resolveSellerNameFromFields } from '../../utils/seller';
 
 interface ReceiptModalProps {
   transaction: Transaction;
@@ -301,7 +302,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         '--------------------------------',
         ...(showInvoiceNumber ? [`Receipt: ${currentTx.receiptNumber}`] : []),
         `Date: ${formattedDateDisplay}`,
-        `Cashier: ${currentTx.cashierName}`,
+        `Sold By: ${resolveSellerNameFromFields(currentTx, 'Store Account')}`,
         `Customer: ${currentTx.billingPartyName || currentTx.customerName || 'Walk-in'}`,
         ...(currentTx.customerPoNumber ? [`PO #: ${currentTx.customerPoNumber}`] : []),
         '--------------------------------',
@@ -579,12 +580,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               )}
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-400 text-[11px] shrink-0">Served By</span>
+                <span className="text-slate-400 text-[11px] shrink-0">Sold By</span>
                 <span className="text-right font-semibold text-slate-200">
-                  {currentTx.cashierName || 'Staff'}
-                  {currentTx.salesRepName && currentTx.salesRepName !== currentTx.cashierName
-                    ? ` (Rep: ${currentTx.salesRepName})`
-                    : ''}
+                  {resolveSellerNameFromFields(currentTx, 'Store Account')}
                 </span>
               </div>
 
@@ -692,10 +690,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <span>{formattedDateDisplay}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Served By:</span>
-                <span>{currentTx.cashierName}</span>
+                <span className="text-slate-500">Sold By:</span>
+                <span className="font-semibold">{resolveSellerNameFromFields(currentTx, 'Store Account')}</span>
               </div>
-              {currentTx.salesRepName && (
+              {currentTx.salesRepName && currentTx.salesRepName !== resolveSellerNameFromFields(currentTx, 'Store Account') && (
                 <div className="flex justify-between">
                   <span className="text-slate-500">Sales Rep:</span>
                   <span className="font-semibold">{currentTx.salesRepName}</span>

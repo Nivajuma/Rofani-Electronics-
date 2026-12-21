@@ -7,6 +7,7 @@ import {
   RestockRecord,
   Transaction,
 } from '../types';
+import { resolveSellerNameFromFields } from './seller';
 
 export interface ProductSaleEntry {
   id: string;
@@ -17,6 +18,7 @@ export interface ProductSaleEntry {
   monthIndex: number; // 0-11
   customerName: string;
   cashierName: string;
+  staffName: string;
   qtySold: number;
   unitPrice: number;
   unitCost: number;
@@ -253,7 +255,8 @@ export function computeProductHistoryAnalysis(params: {
         year: parts.year,
         monthIndex: parts.monthIndex,
         customerName: tx.customerName || 'Walk-in Customer',
-        cashierName: tx.cashierName || 'Cashier',
+        cashierName: resolveSellerNameFromFields(tx, 'Store Account'),
+        staffName: resolveSellerNameFromFields(tx, 'Store Account'),
         qtySold,
         unitPrice,
         unitCost,

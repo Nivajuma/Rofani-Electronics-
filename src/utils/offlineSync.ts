@@ -61,6 +61,9 @@ export interface PendingSyncItem {
 export interface SyncRetryResult {
   syncedCount: number;
   remainingCount: number;
+  skippedCount?: number;
+  skippedIds?: string[];
+  skippedSummary?: string;
   errorMessage?: string;
 }
 

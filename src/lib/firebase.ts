@@ -21,12 +21,16 @@ import {
   signInWithPopup,
   signInWithRedirect,
   signInAnonymously,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   getRedirectResult,
   signOut,
   User as FirebaseUser,
 } from 'firebase/auth';
 import rawConfig from '../../firebase-applet-config.json';
-import { getMappedStoreIdForUid } from '../utils/tenantScope';
+import { getMappedStoreIdForUid, GOOGLE_REDIRECT_PENDING_KEY } from '../utils/tenantScope';
 import { getStaffPinSession } from '../utils/staffInvite';
 
 export const MANAGED_FIREBASE_PROJECT_ID = 'gen-lang-client-0043475796';
@@ -252,51 +256,39 @@ export function getFirebaseAuthConsoleUrl(): string {
   return `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 }
 
-export async function signInWithGoogleForCloud(): Promise<FirebaseUser> {
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
+export function setGoogleRedirectPending(): void {
   try {
-    const result = await signInWithPopup(auth, provider);
-    return result.user;
-  } catch (err: any) {
-    const host = typeof window !== 'undefined' ? window.location.hostname : 'vercel.app';
-    if (
-      err?.code === 'auth/unauthorized-domain' ||
-      err?.message?.includes('unauthorized-domain')
-    ) {
-      const customErr: any = new Error(
-        `Domain '${host}' is not authorized in Firebase Authentication. Add '${host}' (and 'vercel.app') in Firebase Console -> Authentication -> Settings -> Authorized domains.`
-      );
-      customErr.code = 'auth/unauthorized-domain';
-      customErr.isUnauthorizedDomain = true;
-      customErr.hostname = host;
-      customErr.consoleUrl = getFirebaseAuthConsoleUrl();
-      throw customErr;
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, '1');
     }
-    if (
-      err?.code === 'auth/popup-blocked' ||
-      err?.code === 'auth/operation-not-supported-in-this-environment' ||
-      err?.code === 'auth/cancelled-popup-request'
-    ) {
-      const popupErr: any = new Error(
-        'Browser popup sign-in was blocked or interrupted. Allow popups for this site or use "Sign in via Redirect" below.'
-      );
-      popupErr.code = err?.code || 'auth/popup-blocked';
-      popupErr.isPopupBlocked = true;
-      throw popupErr;
-    }
-    throw err;
-  }
+  } catch {}
 }
 
-function normalizeFirebaseAuthError(err: any): any {
+export function clearGoogleRedirectPending(): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    }
+  } catch {}
+}
+
+export function isGoogleRedirectPending(): boolean {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) === '1';
+    }
+  } catch {}
+  return false;
+}
+
+export function normalizeFirebaseAuthError(err: any): any {
   const host = typeof window !== 'undefined' ? window.location.hostname : 'vercel.app';
-  if (
-    err?.code === 'auth/unauthorized-domain' ||
-    err?.message?.includes('unauthorized-domain')
-  ) {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '');
+
+  if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
     const customErr: any = new Error(
-      `Domain '${host}' is not authorized in Firebase Authentication. Add '${host}' (and 'vercel.app') in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+      `Domain '${host}' is not authorized in Firebase Authentication. Add '${host}' in Firebase Console -> Authentication -> Settings -> Authorized domains.`
     );
     customErr.code = 'auth/unauthorized-domain';
     customErr.isUnauthorizedDomain = true;
@@ -304,15 +296,85 @@ function normalizeFirebaseAuthError(err: any): any {
     customErr.consoleUrl = getFirebaseAuthConsoleUrl();
     return customErr;
   }
+
+  if (code === 'auth/account-exists-with-different-credential') {
+    const emailHint = err?.customData?.email ? ` (${err.customData.email})` : '';
+    const customErr: any = new Error(
+      `An account already exists with this email${emailHint} using a different sign-in method (such as Email & Password). Sign in with that method first instead of Google.`
+    );
+    customErr.code = code;
+    return customErr;
+  }
+
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  ) {
+    const popupErr: any = new Error(
+      'Browser popup sign-in was blocked. Falling back to redirect sign-in...'
+    );
+    popupErr.code = code;
+    popupErr.isPopupBlocked = true;
+    popupErr.shouldAutoRedirect = true;
+    return popupErr;
+  }
+
+  if (code === 'auth/cancelled-popup-request') {
+    const popupErr: any = new Error(
+      'Previous sign-in popup was replaced or interrupted. Please tap Continue with Google once.'
+    );
+    popupErr.code = code;
+    popupErr.isPopupBlocked = true;
+    return popupErr;
+  }
+
+  if (code === 'auth/popup-closed-by-user') {
+    const popupErr: any = new Error(
+      'Sign-in window was closed before finishing. Tap Continue with Google to try again.'
+    );
+    popupErr.code = code;
+    return popupErr;
+  }
+
+  if (code === 'auth/network-request-failed') {
+    const netErr: any = new Error(
+      'Network error during Google sign-in. Check your internet connection and try again.'
+    );
+    netErr.code = code;
+    return netErr;
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    const opErr: any = new Error(
+      'Google Sign-In is not enabled in Firebase Console -> Authentication -> Sign-in method.'
+    );
+    opErr.code = code;
+    return opErr;
+  }
+
   return err;
+}
+
+export async function signInWithGoogleForCloud(): Promise<FirebaseUser> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try {
+    const result = await signInWithPopup(auth, provider);
+    clearGoogleRedirectPending();
+    return result.user;
+  } catch (err: any) {
+    throw normalizeFirebaseAuthError(err);
+  }
 }
 
 export async function signInWithGoogleRedirectForCloud(): Promise<void> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
+  setGoogleRedirectPending();
   try {
     await signInWithRedirect(auth, provider);
   } catch (err: any) {
+    clearGoogleRedirectPending();
     throw normalizeFirebaseAuthError(err);
   }
 }
@@ -325,11 +387,119 @@ export async function completeGoogleRedirectSignIn(): Promise<FirebaseUser | nul
     const normalized = normalizeFirebaseAuthError(err);
     console.warn('Google redirect sign-in check notice:', normalized?.message || normalized);
     throw normalized;
+  } finally {
+    clearGoogleRedirectPending();
   }
 }
 
 export async function signOutFromCloud(): Promise<void> {
+  clearGoogleRedirectPending();
   await signOut(auth);
+}
+
+export async function signUpWorkerWithEmailPassword(
+  email: string,
+  password: string
+): Promise<FirebaseUser> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (!password || password.length < 6) {
+    throw new Error('Password must be at least 6 characters.');
+  }
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+    try {
+      await sendEmailVerification(cred.user);
+    } catch {
+      // Verification email can be resent manually if blocked momentarily
+    }
+    return cred.user;
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'auth/email-already-in-use') {
+      throw new Error('This email already has an account. Switch to "Sign In" above and enter your password.');
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'Email/Password login is not enabled yet. In Firebase Console go to Authentication -> Sign-in method -> Email/Password and turn it ON.'
+      );
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('Please choose a stronger password (at least 6 characters).');
+    }
+    if (code === 'auth/invalid-email') {
+      throw new Error('Please enter a valid email address.');
+    }
+    throw new Error(err?.message || 'Could not create worker account.');
+  }
+}
+
+export async function signInWorkerWithEmailPassword(
+  email: string,
+  password: string
+): Promise<FirebaseUser> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (!password) {
+    throw new Error('Please enter your password.');
+  }
+  try {
+    const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+    return cred.user;
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'Email/Password login is not enabled yet. In Firebase Console go to Authentication -> Sign-in method -> Email/Password and turn it ON.'
+      );
+    }
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      throw new Error('Email or password is incorrect. Tap "Forgot Password?" to reset it.');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Too many failed attempts. Wait a minute and try again.');
+    }
+    throw new Error(err?.message || 'Could not sign in.');
+  }
+}
+
+export async function sendWorkerVerificationEmail(user?: FirebaseUser | null): Promise<void> {
+  const target = user || auth.currentUser;
+  if (!target) {
+    throw new Error('Please sign in first.');
+  }
+  await sendEmailVerification(target);
+}
+
+export async function reloadCurrentAuthUser(): Promise<FirebaseUser | null> {
+  const target = auth.currentUser;
+  if (!target) return null;
+  await target.reload();
+  const refreshed = auth.currentUser;
+  if (refreshed && refreshed.emailVerified) {
+    try {
+      await refreshed.getIdToken(true);
+    } catch {
+      // Token will refresh automatically on next Firestore call if momentarily offline
+    }
+  }
+  return refreshed;
+}
+
+export async function sendWorkerPasswordResetEmail(email: string): Promise<void> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Enter your email address first so we can send a reset link.');
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
 }
 
 const CONNECTION_CHECK_TTL_MS = 30 * 60 * 1000;

@@ -87,6 +87,7 @@ import { HomepageSummaryStrip } from './HomepageSummaryStrip';
 import { isAutoSmsEnabled, setAutoSmsEnabled, sendTransactionSummarySms } from '../../utils/smsService';
 import { computeProductsPerformance, ProductPerformanceInfo } from '../../utils/salesPerformance';
 import { hasWorkerPermission, isShopOwnerRole } from '../../utils/permissions';
+import { resolveActiveCheckoutSeller } from '../../utils/seller';
 import { isContactPickerSupported, pickFromDevicePhonebook, parseContactFile } from '../../utils/phoneContacts';
 import { useNetworkStatus } from '../../utils/offlineSync';
 import { safeGetJSON, safeSetJSON, safeRemove } from '../../utils/safeStorage';
@@ -3018,10 +3019,25 @@ export const POSView: React.FC<POSViewProps> = ({
       customerPhone: phone || selectedCustomer.phone,
       ...(selectedCustomer.address ? { customerAddress: selectedCustomer.address } : {}),
       ...(selectedCustomer.notes ? { customerNotes: selectedCustomer.notes } : {}),
-      cashierName: currentUser.name,
-      cashierId: currentUser.id,
-      salesRepId: selectedSalesRep.id,
-      salesRepName: selectedSalesRep.name,
+      ...(() => {
+        const seller = resolveActiveCheckoutSeller({
+          currentUser,
+          selectedSalesRep,
+          isOwnerAccount: isShopOwner,
+        });
+        return {
+          cashierName: seller.staffName,
+          cashierId: currentUser.id,
+          salesRepId: selectedSalesRep.id,
+          salesRepName: seller.staffName,
+          workerId: seller.staffId,
+          workerName: seller.staffName,
+          soldBy: seller.staffName,
+          staffId: seller.staffId,
+          staffName: seller.staffName,
+          staffRole: seller.staffRole,
+        };
+      })(),
       cashierCommissionRate: currentCartComm.rate,
       cashierCommissionAmount: currentCartComm.amount,
       commissionModelApplied: currentCartComm.modelDescription,
@@ -3464,10 +3480,25 @@ export const POSView: React.FC<POSViewProps> = ({
       customerPhone: effectiveCustomerPhone,
       ...(activeCustomer.address ? { customerAddress: activeCustomer.address } : {}),
       ...(activeCustomer.notes ? { customerNotes: activeCustomer.notes } : {}),
-      cashierName: currentUser.name,
-      cashierId: currentUser.id,
-      salesRepId: selectedSalesRep.id,
-      salesRepName: selectedSalesRep.name,
+      ...(() => {
+        const seller = resolveActiveCheckoutSeller({
+          currentUser,
+          selectedSalesRep,
+          isOwnerAccount: isShopOwner,
+        });
+        return {
+          cashierName: seller.staffName,
+          cashierId: currentUser.id,
+          salesRepId: selectedSalesRep.id,
+          salesRepName: seller.staffName,
+          workerId: seller.staffId,
+          workerName: seller.staffName,
+          soldBy: seller.staffName,
+          staffId: seller.staffId,
+          staffName: seller.staffName,
+          staffRole: seller.staffRole,
+        };
+      })(),
       cashierCommissionRate: currentCommRate,
       cashierCommissionAmount: currentCommAmount,
       commissionModelApplied: currentCartComm.modelDescription,

@@ -13,6 +13,8 @@ export const VERIFIED_OWNER_CACHE_KEY = 'rofani_pos_verified_owner_email';
 export const CLIENT_DEMO_MODE_KEY = 'rofani_client_demo_active';
 export const UID_PRIMARY_STORE_PREFIX = 'rofani_uid_primary_store_';
 export const CACHED_CLOUD_SESSION_KEY = 'rofani_pos_cached_cloud_session';
+export const GOOGLE_REDIRECT_PENDING_KEY = 'rofani_google_redirect_pending';
+export const OFFLINE_OWNER_CACHE_AVAILABLE_KEY = 'rofani_offline_owner_cache_available';
 
 const GLOBAL_UI_KEYS = new Set<string>([
   'retail_pos_device_format',
@@ -27,7 +29,104 @@ const GLOBAL_UI_KEYS = new Set<string>([
   VERIFIED_OWNER_CACHE_KEY,
   CLIENT_DEMO_MODE_KEY,
   CACHED_CLOUD_SESSION_KEY,
+  GOOGLE_REDIRECT_PENDING_KEY,
+  OFFLINE_OWNER_CACHE_AVAILABLE_KEY,
 ]);
+
+const STALE_AUTH_FLAG_KEYS = [
+  'signedOut',
+  'loggedOut',
+  'logged_out',
+  'signed_out',
+  'demoMode',
+  'activeStoreId',
+  'rofani_signed_out',
+  'rofani_logged_out',
+  'rofani_auth_state',
+  'rofani_pos_store_profile',
+  ACTIVE_SCOPE_STORAGE_KEY,
+  ACTIVE_BRANCH_CLOUD_STORE_KEY,
+  VERIFIED_OWNER_CACHE_KEY,
+  CLIENT_DEMO_MODE_KEY,
+  CACHED_CLOUD_SESSION_KEY,
+  GOOGLE_REDIRECT_PENDING_KEY,
+];
+
+/**
+ * Clears all sign-out, demo, active-store, and cached auth-status flags from
+ * localStorage, sessionStorage, and IndexedDB auth keys (never touches offline queues,
+ * dark mode, or store products/sales data).
+ */
+export async function clearAllCachedAuthFlags(options?: { keepRedirectPending?: boolean }): Promise<void> {
+  const keysToClear = options?.keepRedirectPending
+    ? STALE_AUTH_FLAG_KEYS.filter((k) => k !== GOOGLE_REDIRECT_PENDING_KEY)
+    : STALE_AUTH_FLAG_KEYS;
+
+  _activeTenantStoreId = UNAUTHENTICATED_SCOPE_ID;
+  _activeBranchCloudStoreId = null;
+
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (const k of keysToClear) {
+        window.localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage removal errors
+  }
+
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      for (const k of keysToClear) {
+        window.sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore sessionStorage removal errors
+  }
+
+  try {
+    await Promise.allSettled(
+      keysToClear.map((k) => removeFromIDB(k).catch(() => false))
+    );
+  } catch {
+    // Ignore IDB removal errors
+  }
+}
+
+/**
+ * Clears only stale sign-out / demo override flags after a fresh Google sign-in succeeds,
+ * keeping the newly signed-in user's store scope intact.
+ */
+export function clearStaleSignOutAndDemoFlags(): void {
+  const overrideKeys = [
+    'signedOut',
+    'loggedOut',
+    'logged_out',
+    'signed_out',
+    'demoMode',
+    'rofani_signed_out',
+    'rofani_logged_out',
+    'rofani_auth_state',
+    CLIENT_DEMO_MODE_KEY,
+    GOOGLE_REDIRECT_PENDING_KEY,
+  ];
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (const k of overrideKeys) window.localStorage.removeItem(k);
+    }
+  } catch {}
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      for (const k of overrideKeys) window.sessionStorage.removeItem(k);
+    }
+  } catch {}
+  try {
+    overrideKeys.forEach((k) => {
+      removeFromIDB(k).catch(() => {});
+    });
+  } catch {}
+}
 
 export function isClientDemoScope(storeId?: string | null): boolean {
   const id = (storeId !== undefined ? storeId : getActiveTenantStoreId() || '').trim();

@@ -11,6 +11,7 @@ import {
 import { formatMoney, getActiveCurrencySymbol } from './currency';
 import { formatTransactionDateDisplay } from './dateHelpers';
 import { getDueDateStatus } from './creditDueDate';
+import { resolveSellerNameFromFields } from './seller';
 
 /**
  * Common Header styling for reports
@@ -61,6 +62,7 @@ export const exportSalesReportPDF = (
       tx.receiptNumber,
       formatTransactionDateDisplay(tx, false),
       tx.customerName || 'Walk-in',
+      resolveSellerNameFromFields(tx, 'Store Account'),
       tx.items.length.toString(),
       formatMoney(tx.grandTotal, { showDecimals: true }),
       formatMoney(tx.amountPaid, { showDecimals: true }),
@@ -72,11 +74,11 @@ export const exportSalesReportPDF = (
 
   autoTable(doc, {
     startY: 34,
-    head: [['Receipt #', 'Date', 'Customer', 'Items', 'Total', 'Paid', 'Due', 'Status', 'Payment Modes']],
+    head: [['Receipt #', 'Date', 'Customer', 'Sold By', 'Items', 'Total', 'Paid', 'Due', 'Status', 'Payment Modes']],
     body: tableData,
     theme: 'striped',
     headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
-    styles: { fontSize: 8, cellPadding: 3 },
+    styles: { fontSize: 7.5, cellPadding: 2.5 },
   });
 
   // Summary box
@@ -444,7 +446,7 @@ export const exportReceiptPDF = (
   doc.setFont('helvetica', 'normal');
   doc.text(`Date: ${formattedDate}`, 6, headerY);
   headerY += 4;
-  doc.text(`Cashier: ${tx.cashierName}`, 6, headerY);
+  doc.text(`Sold By: ${resolveSellerNameFromFields(tx, 'Store Account')}`, 6, headerY);
   headerY += 4;
   doc.text(`Customer: ${tx.customerName || 'Walk-in'}`, 6, headerY);
   headerY += 4;

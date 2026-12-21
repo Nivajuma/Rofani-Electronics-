@@ -18,36 +18,18 @@ import {
   EyeOff,
   LogOut,
   UserCheck,
+  Mail,
 } from 'lucide-react';
 import {
   signInWithGoogleForCloud,
   signInWithGoogleRedirectForCloud,
+  signUpWorkerWithEmailPassword,
+  signInWorkerWithEmailPassword,
+  sendWorkerVerificationEmail,
+  sendWorkerPasswordResetEmail,
   getFirebaseAuthConsoleUrl,
 } from '../../lib/firebase';
 import { PendingStaffInvite, savePendingStaffInvite } from '../../utils/staffInvite';
-
-function detectMobileBrowser(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  const ua = navigator.userAgent || '';
-  const isMobileUa = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua);
-  const isIpadOs = navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1;
-  const isStandalonePwa =
-    Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches) ||
-    (navigator as any).standalone === true;
-  return isMobileUa || isIpadOs || isStandalonePwa;
-}
-
-function shouldPreferRedirectSignIn(): boolean {
-  if (typeof window === 'undefined') return false;
-  const isTopLevelWindow = (() => {
-    try {
-      return window.self === window.top;
-    } catch {
-      return false;
-    }
-  })();
-  return isTopLevelWindow && detectMobileBrowser();
-}
 
 function formatEnterStorePosLabel(storeName: string): string {
   const trimmed = (storeName || '').trim() || 'Store Workspace';
@@ -64,7 +46,9 @@ interface MerchantAuthScreenProps {
   staffAuthError?: string | null;
   externalError?: string | null;
   signedInUserEmail?: string | null;
+  unverifiedUserEmail?: string | null;
   isVerifyingStaffAccess?: boolean;
+  onEmailVerifiedCheck?: () => Promise<boolean> | boolean;
   onSignOutCloud?: () => Promise<void> | void;
   onVerifyStaffPinLogin?: (params: {
     workerName: string;
@@ -83,7 +67,9 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
   staffAuthError = null,
   externalError = null,
   signedInUserEmail = null,
+  unverifiedUserEmail = null,
   isVerifyingStaffAccess = false,
+  onEmailVerifiedCheck,
   onSignOutCloud,
   onVerifyStaffPinLogin,
   onClearStaffInvite,
@@ -91,7 +77,6 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showRedirectFallback, setShowRedirectFallback] = useState(false);
-  const [preferRedirectOnMobile] = useState<boolean>(() => shouldPreferRedirectSignIn());
   const [referralInput, setReferralInput] = useState<string>(initialReferralCode);
   const [unauthorizedDomainInfo, setUnauthorizedDomainInfo] = useState<{
     hostname: string;
@@ -104,6 +89,17 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
   const [showStaffPin, setShowStaffPin] = useState(false);
   const [isPinSubmitting, setIsPinSubmitting] = useState(false);
   const [pinErrorMsg, setPinErrorMsg] = useState<string | null>(null);
+
+  // Worker Email + Password Invite state (unconditional hooks at top level)
+  const [workerEmailMode, setWorkerEmailMode] = useState<'signup' | 'signin'>('signup');
+  const [workerEmailInput, setWorkerEmailInput] = useState('');
+  const [workerPasswordInput, setWorkerPasswordInput] = useState('');
+  const [workerConfirmPasswordInput, setWorkerConfirmPasswordInput] = useState('');
+  const [showWorkerPassword, setShowWorkerPassword] = useState(false);
+  const [isWorkerEmailSubmitting, setIsWorkerEmailSubmitting] = useState(false);
+  const [workerEmailError, setWorkerEmailError] = useState<string | null>(null);
+  const [workerEmailNotice, setWorkerEmailNotice] = useState<string | null>(null);
+  const [isCheckingVerification, setIsCheckingVerification] = useState(false);
 
   useEffect(() => {
     if (initialReferralCode && !referralInput) {
@@ -171,7 +167,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
     }
   };
 
-  const handlePopupSignIn = async () => {
+  const handlePopupSignIn = async (allowAutoRedirectFallback: boolean = true) => {
     if (isLoading) return;
     setIsLoading(true);
     setErrorMsg(null);
@@ -183,7 +179,28 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
     }
     try {
       await signInWithGoogleForCloud();
+      // Keep loading spinner visible until onAuthStateChanged routes user into their store
     } catch (err: any) {
+      const code = String(err?.code || '');
+      const shouldFallbackToRedirect =
+        allowAutoRedirectFallback &&
+        (err?.shouldAutoRedirect ||
+          code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment');
+
+      if (shouldFallbackToRedirect) {
+        try {
+          await signInWithGoogleRedirectForCloud();
+          return;
+        } catch (redirErr: any) {
+          applyAuthErrorState(
+            redirErr,
+            'Could not start redirect sign-in after popup was blocked. Please try again.'
+          );
+          return;
+        }
+      }
+
       applyAuthErrorState(
         err,
         'Sign-in did not complete. Please allow popups or try Redirect Sign-In.'
@@ -192,11 +209,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
   };
 
   const handleGoogleSignIn = async () => {
-    if (preferRedirectOnMobile) {
-      await handleRedirectSignIn();
-      return;
-    }
-    await handlePopupSignIn();
+    await handlePopupSignIn(true);
   };
 
   const handleSwitchGoogleAccount = async () => {
@@ -231,6 +244,98 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
     }
   };
 
+  const handleWorkerEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isWorkerEmailSubmitting) return;
+    setWorkerEmailError(null);
+    setWorkerEmailNotice(null);
+    const cleanEmail = workerEmailInput.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setWorkerEmailError('Please enter the exact email address the shop owner added for you.');
+      return;
+    }
+    if (workerEmailMode === 'signup') {
+      if (workerPasswordInput.length < 6) {
+        setWorkerEmailError('Create a password with at least 6 characters.');
+        return;
+      }
+      if (workerPasswordInput !== workerConfirmPasswordInput) {
+        setWorkerEmailError('Passwords do not match. Please type the same password twice.');
+        return;
+      }
+    } else if (!workerPasswordInput) {
+      setWorkerEmailError('Please enter your password.');
+      return;
+    }
+    if (staffInvite) {
+      savePendingStaffInvite(staffInvite);
+    }
+    setIsWorkerEmailSubmitting(true);
+    try {
+      if (workerEmailMode === 'signup') {
+        await signUpWorkerWithEmailPassword(cleanEmail, workerPasswordInput);
+        setWorkerEmailNotice(
+          `Verification link sent to ${cleanEmail}. Open your email, tap the link, then come back and tap "I Verified — Join Shop".`
+        );
+      } else {
+        const user = await signInWorkerWithEmailPassword(cleanEmail, workerPasswordInput);
+        if (!user.emailVerified) {
+          setWorkerEmailNotice(
+            `Please verify ${cleanEmail} first using the link in your inbox, then tap "I Verified — Join Shop".`
+          );
+        }
+      }
+    } catch (err: any) {
+      setWorkerEmailError(err?.message || 'Could not complete email sign-in.');
+    } finally {
+      setIsWorkerEmailSubmitting(false);
+    }
+  };
+
+  const handleResendWorkerVerification = async () => {
+    setWorkerEmailError(null);
+    setWorkerEmailNotice(null);
+    setIsWorkerEmailSubmitting(true);
+    try {
+      await sendWorkerVerificationEmail();
+      setWorkerEmailNotice('New verification email sent! Check your inbox and Spam/Junk folder.');
+    } catch (err: any) {
+      setWorkerEmailError(err?.message || 'Could not resend verification email right now.');
+    } finally {
+      setIsWorkerEmailSubmitting(false);
+    }
+  };
+
+  const handleCheckWorkerVerified = async () => {
+    if (!onEmailVerifiedCheck || isCheckingVerification) return;
+    setWorkerEmailError(null);
+    setWorkerEmailNotice(null);
+    setIsCheckingVerification(true);
+    try {
+      const ok = await onEmailVerifiedCheck();
+      if (!ok) {
+        setWorkerEmailError(
+          'Your email is not verified yet. Open your email app, tap the verification link, then try again.'
+        );
+      }
+    } catch (err: any) {
+      setWorkerEmailError(err?.message || 'Could not check verification status. Try again.');
+    } finally {
+      setIsCheckingVerification(false);
+    }
+  };
+
+  const handleWorkerForgotPassword = async () => {
+    setWorkerEmailError(null);
+    setWorkerEmailNotice(null);
+    try {
+      await sendWorkerPasswordResetEmail(workerEmailInput);
+      setWorkerEmailNotice('Password reset link sent to your email. Check your inbox and Spam folder.');
+    } catch (err: any) {
+      setWorkerEmailError(err?.message || 'Could not send reset email.');
+    }
+  };
+
   if (staffInvite) {
     const cleanStoreName = staffInvite.storeName || 'Store Workspace';
     const combinedStaffError = staffAuthError || errorMsg || externalError;
@@ -262,7 +367,7 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              You are connecting directly to <strong className="text-white">{cleanStoreName}</strong>. No new shop or trial account will be created. Sign in with your authorized Google email or your Worker Name (or Phone / Email) &amp; 4-digit Staff PIN.
+              You are connecting directly to <strong className="text-white">{cleanStoreName}</strong>. No new shop or trial account will be created. Create your own Email &amp; Password below, use your Google email, or sign in with your 4-digit Staff PIN.
             </p>
           </div>
 
@@ -294,6 +399,207 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
                 )}
               </div>
             )}
+
+            {/* Option 0: Invited Worker Email + Own Password */}
+            <div className="bg-slate-900 border border-sky-500/35 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-sky-400 shrink-0" />
+                  <h2 className="text-xs font-extrabold text-white">
+                    Join with Your Own Email &amp; Password
+                  </h2>
+                </div>
+                {!unverifiedUserEmail && (
+                  <div className="flex items-center bg-slate-800 border border-slate-700 rounded-lg p-0.5 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWorkerEmailMode('signup');
+                        setWorkerEmailError(null);
+                        setWorkerEmailNotice(null);
+                      }}
+                      className={`px-2 py-1 rounded-md transition cursor-pointer ${
+                        workerEmailMode === 'signup'
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Create Password
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWorkerEmailMode('signin');
+                        setWorkerEmailError(null);
+                        setWorkerEmailNotice(null);
+                      }}
+                      className={`px-2 py-1 rounded-md transition cursor-pointer ${
+                        workerEmailMode === 'signin'
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Sign In
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {unverifiedUserEmail ? (
+                <div className="space-y-2.5 text-xs">
+                  <div className="bg-amber-950/60 border border-amber-500/40 rounded-xl p-3 text-amber-200 leading-relaxed">
+                    <strong className="text-white block mb-1">Confirm your email to join {cleanStoreName}</strong>
+                    We sent a verification link to <strong className="text-white">{unverifiedUserEmail}</strong>. Open your email, click the link, then tap the button below.
+                  </div>
+                  {workerEmailError && (
+                    <div className="bg-rose-950/60 border border-rose-500/40 rounded-xl px-3 py-2 text-[11px] text-rose-200">
+                      {workerEmailError}
+                    </div>
+                  )}
+                  {workerEmailNotice && (
+                    <div className="bg-emerald-950/60 border border-emerald-500/40 rounded-xl px-3 py-2 text-[11px] text-emerald-200">
+                      {workerEmailNotice}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCheckWorkerVerified}
+                      disabled={isCheckingVerification}
+                      className="flex-1 min-w-[160px] py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{isCheckingVerification ? 'Checking...' : 'I Verified — Join Shop'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResendWorkerVerification}
+                      disabled={isWorkerEmailSubmitting}
+                      className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs cursor-pointer"
+                    >
+                      Resend Link
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSwitchGoogleAccount}
+                      disabled={isLoading}
+                      className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-300 font-bold text-xs cursor-pointer"
+                    >
+                      Use Different Email
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleWorkerEmailSubmit} className="space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Your Invited Email Address
+                    </label>
+                    <input
+                      type="email"
+                      value={workerEmailInput}
+                      onChange={(e) => {
+                        setWorkerEmailInput(e.target.value);
+                        if (workerEmailError) setWorkerEmailError(null);
+                      }}
+                      placeholder="worker@gmail.com"
+                      autoComplete="email"
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
+                  <div className={workerEmailMode === 'signup' ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : ''}>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                        {workerEmailMode === 'signup' ? 'Create Your Password' : 'Your Password'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showWorkerPassword ? 'text' : 'password'}
+                          value={workerPasswordInput}
+                          onChange={(e) => {
+                            setWorkerPasswordInput(e.target.value);
+                            if (workerEmailError) setWorkerEmailError(null);
+                          }}
+                          placeholder="At least 6 characters"
+                          autoComplete={workerEmailMode === 'signup' ? 'new-password' : 'current-password'}
+                          className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 pr-9 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowWorkerPassword((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                          aria-label={showWorkerPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showWorkerPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                    {workerEmailMode === 'signup' && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Repeat Password
+                        </label>
+                        <input
+                          type={showWorkerPassword ? 'text' : 'password'}
+                          value={workerConfirmPasswordInput}
+                          onChange={(e) => {
+                            setWorkerConfirmPasswordInput(e.target.value);
+                            if (workerEmailError) setWorkerEmailError(null);
+                          }}
+                          placeholder="Type password again"
+                          autoComplete="new-password"
+                          className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {workerEmailError && (
+                    <div className="bg-rose-950/60 border border-rose-500/40 rounded-xl px-3 py-2 text-[11px] text-rose-200 flex items-start gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                      <span className="leading-relaxed">{workerEmailError}</span>
+                    </div>
+                  )}
+                  {workerEmailNotice && (
+                    <div className="bg-emerald-950/60 border border-emerald-500/40 rounded-xl px-3 py-2 text-[11px] text-emerald-200 flex items-start gap-2">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      <span className="leading-relaxed">{workerEmailNotice}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isWorkerEmailSubmitting}
+                    className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    {isWorkerEmailSubmitting ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Mail className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isWorkerEmailSubmitting
+                        ? 'Please wait...'
+                        : workerEmailMode === 'signup'
+                        ? `Create Password & Join ${cleanStoreName}`
+                        : `Sign In to ${cleanStoreName}`}
+                    </span>
+                  </button>
+
+                  {workerEmailMode === 'signin' && (
+                    <div className="text-right">
+                      <button
+                        type="button"
+                        onClick={handleWorkerForgotPassword}
+                        className="text-[11px] font-semibold text-sky-300 hover:underline cursor-pointer"
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
+                  )}
+                </form>
+              )}
+            </div>
 
             {/* Option 1: Worker Name / Phone / Email + 4-digit Staff PIN */}
             {onVerifyStaffPinLogin && (
@@ -423,13 +729,11 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
               {(showRedirectFallback || combinedStaffError) && !signedInUserEmail && (
                 <button
                   type="button"
-                  onClick={preferRedirectOnMobile ? handlePopupSignIn : handleRedirectSignIn}
+                  onClick={handleRedirectSignIn}
                   disabled={isLoading || isVerifyingStaffAccess}
                   className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-950 border border-slate-700 text-slate-200 font-semibold text-xs transition cursor-pointer"
                 >
-                  {preferRedirectOnMobile
-                    ? 'Redirect issue? Try Popup Sign-In'
-                    : 'Popup blocked? Sign in via Redirect'}
+                  Popup blocked? Sign in via Redirect
                 </button>
               )}
             </div>
@@ -604,13 +908,11 @@ export const MerchantAuthScreen: React.FC<MerchantAuthScreenProps> = ({
             {(showRedirectFallback || errorMsg || externalError) && (
               <button
                 type="button"
-                onClick={preferRedirectOnMobile ? handlePopupSignIn : handleRedirectSignIn}
+                onClick={handleRedirectSignIn}
                 disabled={isLoading}
                 className="w-full py-2.5 px-4 rounded-xl bg-[#0f172a] hover:bg-slate-900 border border-slate-700 text-slate-200 font-semibold text-xs transition cursor-pointer"
               >
-                {preferRedirectOnMobile
-                  ? 'Redirect issue? Try Popup Sign-In'
-                  : 'Popup blocked? Sign in via Redirect'}
+                Popup blocked? Sign in via Redirect
               </button>
             )}
 

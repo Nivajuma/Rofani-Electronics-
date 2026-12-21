@@ -95,7 +95,8 @@ import {
   exportKRATaxReportPDF,
   exportReceiptPDF,
 } from '../../utils/pdfGenerator';
-import { hasWorkerPermission, canViewGrossProfit } from '../../utils/permissions';
+import { hasWorkerPermission, canViewGrossProfit, isShopOwnerRole } from '../../utils/permissions';
+import { resolveSellerNameFromFields } from '../../utils/seller';
 import { ReceiptModal } from '../POS/ReceiptModal';
 import { OwnerPinPromptModal } from '../Auth/OwnerPinPromptModal';
 import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPickerModal';
@@ -269,6 +270,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [txSettings] = useTransactionSettings(activeStoreId);
   const [shopFeatures] = useShopFeatures(activeStoreId);
   const isTaxFeatureEnabled = Boolean(shopFeatures.enableTax);
+  const isOwnerOrAdmin = !currentUser || isShopOwnerRole(currentUser);
   const canViewTotalSales = !currentUser || hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
   const canReprint = !currentUser || hasWorkerPermission(currentUser, 'canReprintReceipt');
   const [ownerProfitUnlocked, setOwnerProfitUnlocked] = useState(false);
@@ -307,6 +309,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     setSelectedMetricDetail(metricDetail);
     setMetricDrillSearch('');
     setMetricPaymentFilter('all');
+    setMetricStaffFilter('all');
     setExpandedMetricTxId(null);
   };
 
@@ -345,6 +348,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [selectedMetricDetail, setSelectedMetricDetail] = useState<'revenue' | 'profit' | 'discounts' | 'netprofit' | null>(null);
   const [metricDrillSearch, setMetricDrillSearch] = useState('');
   const [metricPaymentFilter, setMetricPaymentFilter] = useState<'all' | 'cash' | 'mpesa' | 'bank' | 'credit'>('all');
+  const [metricStaffFilter, setMetricStaffFilter] = useState<string>('all');
   const [expandedMetricTxId, setExpandedMetricTxId] = useState<string | null>(null);
 
   // New Date Drill-Down States for Sales & Purchase Reports
@@ -885,10 +889,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       }
       if (modalSearchQuery.trim()) {
         const q = modalSearchQuery.toLowerCase();
+        const sellerName = resolveSellerNameFromFields(tx, 'Store Account').toLowerCase();
         const matchesHeader =
           (tx.receiptNumber || '').toLowerCase().includes(q) ||
           (tx.customerName || '').toLowerCase().includes(q) ||
-          (tx.paymentMethod || '').toLowerCase().includes(q);
+          (tx.paymentMethod || '').toLowerCase().includes(q) ||
+          sellerName.includes(q) ||
+          (tx.staffName || '').toLowerCase().includes(q) ||
+          (tx.soldBy || '').toLowerCase().includes(q) ||
+          (tx.workerName || '').toLowerCase().includes(q) ||
+          (tx.salesRepName || '').toLowerCase().includes(q) ||
+          (tx.cashierName || '').toLowerCase().includes(q);
         const matchesItem = (tx.items || []).some((it) =>
           (it.product?.name || '').toLowerCase().includes(q) ||
           (it.product?.sku || '').toLowerCase().includes(q)
@@ -3531,8 +3542,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                     Tap for Receipt &gt;
                                   </span>
                                 </div>
-                                <div className="text-[10px] text-slate-500">
-                                  {tx.customerName || 'Walk-in'} • {new Date(tx.date).toLocaleDateString()} • <span className="font-semibold">{formatReportPaymentMethod(tx.paymentMethod)}</span>
+                                <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-x-1.5">
+                                  <span>{tx.customerName || 'Walk-in'}</span>
+                                  <span>•</span>
+                                  <span>{new Date(tx.date).toLocaleDateString()}</span>
+                                  <span>•</span>
+                                  <span className="font-semibold">{formatReportPaymentMethod(tx.paymentMethod)}</span>
+                                  <span>•</span>
+                                  <span className="font-semibold text-blue-600">
+                                    Sold by: {resolveSellerNameFromFields(tx, 'Store Account')}
+                                  </span>
                                 </div>
                               </div>
                               <div className="flex items-center gap-3">
@@ -3966,14 +3985,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
                   <div className="space-y-2">
                     <div className="flex items-center justify-between sm:justify-end gap-2">
-                      <span className="text-slate-400 text-[11px]">Served By:</span>
-                      <span className="font-semibold text-slate-200">
-                        {selectedTransactionDetail.workerName || selectedTransactionDetail.cashierName || 'Staff'}
-                        {selectedTransactionDetail.salesRepName &&
-                        selectedTransactionDetail.salesRepName !==
-                          (selectedTransactionDetail.workerName || selectedTransactionDetail.cashierName)
-                          ? ` (Rep: ${selectedTransactionDetail.salesRepName})`
-                          : ''}
+                      <span className="text-slate-400 text-[11px]">Sold by:</span>
+                      <span className="font-semibold text-sky-300">
+                        {resolveSellerNameFromFields(selectedTransactionDetail, 'Store Account')}
                       </span>
                     </div>
                     <div className="flex items-center justify-between sm:justify-end gap-2">
@@ -4222,6 +4236,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           { cash: 0, mpesa: 0, bank: 0, credit: 0 }
         );
 
+        const sellerOptionsSet = new Set<string>();
+        periodTxs.forEach((tx) => {
+          sellerOptionsSet.add(resolveSellerNameFromFields(tx, 'Store Account'));
+        });
+        (allUsers || []).forEach((u) => {
+          const n = String(u?.name || '').trim();
+          if (n && n.toLowerCase() !== 'store account') sellerOptionsSet.add(n);
+        });
+        const sellerOptions = Array.from(sellerOptionsSet).sort((a, b) => a.localeCompare(b));
+
         const q = metricDrillSearch.trim().toLowerCase();
         const matchingTxs = periodTxs.filter((tx) => {
           const ch = classifyTxPaymentChannels(tx);
@@ -4229,6 +4253,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           if (metricPaymentFilter === 'mpesa' && ch.mpesa <= 0) return false;
           if (metricPaymentFilter === 'bank' && ch.bank <= 0) return false;
           if (metricPaymentFilter === 'credit' && ch.credit <= 0) return false;
+          const resolvedSeller = resolveSellerNameFromFields(tx, 'Store Account');
+          if (isOwnerOrAdmin && metricStaffFilter !== 'all') {
+            if (resolvedSeller.toLowerCase() !== metricStaffFilter.toLowerCase()) return false;
+          }
           if (selectedMetricDetail === 'discounts') {
             const txDisc =
               (tx.discountTotal || 0) +
@@ -4239,7 +4267,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           const matchesHeader =
             (tx.receiptNumber || '').toLowerCase().includes(q) ||
             (tx.customerName || 'walk-in').toLowerCase().includes(q) ||
-            formatReportPaymentMethod(tx.paymentMethod).toLowerCase().includes(q);
+            formatReportPaymentMethod(tx.paymentMethod).toLowerCase().includes(q) ||
+            resolvedSeller.toLowerCase().includes(q) ||
+            (tx.staffName || '').toLowerCase().includes(q) ||
+            (tx.soldBy || '').toLowerCase().includes(q) ||
+            (tx.workerName || '').toLowerCase().includes(q) ||
+            (tx.salesRepName || '').toLowerCase().includes(q) ||
+            (tx.cashierName || '').toLowerCase().includes(q);
           const matchesItem = (tx.items || []).some(
             (it) =>
               (it.product?.name || '').toLowerCase().includes(q) ||
@@ -4264,6 +4298,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           const profit = total - cost;
           return { cost, total, profit };
         };
+
+        const filteredTotals = matchingTxs.reduce(
+          (acc, tx) => {
+            const { total, profit } = getTxCostAndProfit(tx);
+            acc.sales += total;
+            acc.profit += profit;
+            return acc;
+          },
+          { sales: 0, profit: 0 }
+        );
 
         return (
           <div className="fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[70] bg-slate-950 text-slate-100 flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in">
@@ -4570,11 +4614,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       Tap any receipt row to inspect items sold, unit cost, and profit margin inline.
                     </p>
                   </div>
-                  {(metricPaymentFilter !== 'all' || metricDrillSearch.trim()) && (
+                  {(metricPaymentFilter !== 'all' || metricStaffFilter !== 'all' || metricDrillSearch.trim()) && (
                     <button
                       type="button"
                       onClick={() => {
                         setMetricPaymentFilter('all');
+                        setMetricStaffFilter('all');
                         setMetricDrillSearch('');
                       }}
                       className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-emerald-400 cursor-pointer"
@@ -4591,7 +4636,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       type="text"
                       value={metricDrillSearch}
                       onChange={(e) => setMetricDrillSearch(e.target.value)}
-                      placeholder="Search receipt #, customer, item name, or payment mode..."
+                      placeholder="Search receipt #, customer, item, payment, or staff..."
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
@@ -4618,8 +4663,48 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         {f.label}
                       </button>
                     ))}
+                    {isOwnerOrAdmin && sellerOptions.length > 0 && (
+                      <select
+                        value={metricStaffFilter}
+                        onChange={(e) => setMetricStaffFilter(e.target.value)}
+                        aria-label="Filter by staff seller"
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-950 border border-sky-500/40 text-sky-200 focus:outline-none focus:border-sky-400 cursor-pointer"
+                      >
+                        <option value="all" className="bg-slate-950 text-white">
+                          All Staff
+                        </option>
+                        {sellerOptions.map((name) => (
+                          <option key={name} value={name} className="bg-slate-950 text-white">
+                            Sold by: {name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 </div>
+
+                {isOwnerOrAdmin && metricStaffFilter !== 'all' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px]">
+                    <span className="text-sky-200 font-semibold">
+                      Showing sales by <strong className="text-white">{metricStaffFilter}</strong> ({matchingTxs.length}{' '}
+                      {matchingTxs.length === 1 ? 'receipt' : 'receipts'})
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+                      <span className="text-blue-300 font-bold">
+                        Total: {canViewTotalSales ? formatMoney(filteredTotals.sales) : 'Hidden'}
+                      </span>
+                      {canViewProfit && (
+                        <span
+                          className={`font-bold ${
+                            filteredTotals.profit >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          Profit: {formatMoney(filteredTotals.profit)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Matching Receipts Accordion List */}
                 {matchingTxs.length === 0 ? (
@@ -4663,6 +4748,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                 </span>
                                 <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-200">
                                   {formatReportPaymentMethod(tx.paymentMethod)}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-300">
+                                  Sold by: {resolveSellerNameFromFields(tx, 'Store Account')}
                                 </span>
                                 {ch.credit > 0 && (() => {
                                   const txDue = getDueDateStatus(tx.dueDate, tx.dueTime, ch.credit);
@@ -4800,9 +4888,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                 <div className="flex flex-wrap items-center gap-3 font-mono text-slate-300">
                                   {canViewProfit && <span>COGS: {formatMoney(txCost)}</span>}
                                   <span>Paid: {formatMoney(tx.amountPaid)}</span>
-                                  {(tx.workerName || tx.cashierName) && (
-                                    <span>Staff: {tx.workerName || tx.cashierName}</span>
-                                  )}
+                                  <span className="text-sky-300 font-semibold font-sans">
+                                    Sold by: {resolveSellerNameFromFields(tx, 'Store Account')}
+                                  </span>
                                 </div>
                                 <button
                                   type="button"
@@ -4984,9 +5072,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     .filter((tx) => {
                       if (!dateModalSearchQuery.trim()) return true;
                       const q = dateModalSearchQuery.toLowerCase();
+                      const sellerName = resolveSellerNameFromFields(tx, 'Store Account').toLowerCase();
                       return (
                         (tx.receiptNumber || '').toLowerCase().includes(q) ||
                         (tx.customerName || 'walk-in').toLowerCase().includes(q) ||
+                        sellerName.includes(q) ||
                         (tx.items || []).some((it) => (it.product?.name || '').toLowerCase().includes(q))
                       );
                     })
@@ -4998,7 +5088,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         className="w-full p-3 flex items-center justify-between gap-3 hover:bg-slate-800/80 transition cursor-pointer text-left"
                       >
                         <div className="min-w-0">
-                          <div className="font-mono font-bold text-white">{tx.receiptNumber}</div>
+                          <div className="font-mono font-bold text-white flex flex-wrap items-center gap-2">
+                            <span>{tx.receiptNumber}</span>
+                            <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/35 text-[10px] font-sans font-semibold text-sky-300">
+                              Sold by: {resolveSellerNameFromFields(tx, 'Store Account')}
+                            </span>
+                          </div>
                           <div className="text-[11px] text-slate-400">
                             {tx.customerName || 'Walk-in'} • {formatReportPaymentMethod(tx.paymentMethod)} • {(tx.items || []).reduce((s, it) => s + (it.quantity || 0), 0)} items
                           </div>
@@ -5540,11 +5635,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             void runLockedAction('tx-excel', () => {
               const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
               const rows = [
-                ['Receipt #', 'Date', 'Customer', 'Item', 'SKU', 'Qty', `Unit Price (${symbol})`, `Line Total (${symbol})`].join(','),
+                ['Receipt #', 'Date', 'Sold By', 'Customer', 'Item', 'SKU', 'Qty', `Unit Price (${symbol})`, `Line Total (${symbol})`].join(','),
                 ...selectedTransactionDetail.items.map((it) =>
                   [
                     esc(selectedTransactionDetail.receiptNumber),
                     esc(new Date(selectedTransactionDetail.date).toLocaleString()),
+                    esc(resolveSellerNameFromFields(selectedTransactionDetail, 'Store Account')),
                     esc(selectedTransactionDetail.customerName || 'Walk-in Customer'),
                     esc(it.product?.name || 'Item'),
                     esc(it.product?.sku || '-'),

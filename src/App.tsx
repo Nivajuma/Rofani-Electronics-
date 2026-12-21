@@ -214,6 +214,13 @@ import {
   canManageStaff,
   canViewGrossProfit,
   canManageSettings,
+  canDeleteTransactions,
+  canArchiveToRecycleBin,
+  canManageExpenses,
+  canDeleteExpenses,
+  canRestock,
+  canUpdateCatalogPrice,
+  canEditInventory,
   isShopOwnerRole,
   isOwnerOnlyFinancialTab,
   isProtectedOwnerAccount,
@@ -378,6 +385,7 @@ import {
   verifyWorkerPinInRoster,
 } from './utils/staffInvite';
 import { registerNativeBiometricCredential } from './utils/biometricAuth';
+import { resolveActiveCheckoutSeller } from './utils/seller';
 import { getLocalDateString, getTransactionLocalDateKey } from './utils/dateHelpers';
 import {
   normalizeProductsList,
@@ -447,6 +455,9 @@ import {
   OWNER_PRIMARY_STORE_ID,
   completeGoogleRedirectSignIn,
   signOutFromCloud,
+  reloadCurrentAuthUser,
+  isGoogleRedirectPending,
+  clearGoogleRedirectPending,
   pauseFirestoreNetwork,
   resumeFirestoreNetwork,
   isFirestoreConnectionRecentlyVerified,
@@ -464,6 +475,9 @@ import {
   CLIENT_DEMO_MODE_KEY,
   UNAUTHENTICATED_SCOPE_ID,
   CACHED_CLOUD_SESSION_KEY,
+  OFFLINE_OWNER_CACHE_AVAILABLE_KEY,
+  clearAllCachedAuthFlags,
+  clearStaleSignOutAndDemoFlags,
   clearClientDemoStorage,
   setActiveTenantStoreId,
   getActiveTenantStoreId,
@@ -1350,6 +1364,7 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState<boolean>(() => Boolean(auth.currentUser));
   const [hasAuthSettledFromFirebase, setHasAuthSettledFromFirebase] = useState<boolean>(() => Boolean(auth.currentUser));
+  const [isRedirectResultLoading, setIsRedirectResultLoading] = useState<boolean>(() => isGoogleRedirectPending());
   const [allowOfflineOwnerMode, setAllowOfflineOwnerMode] = useState<boolean>(false);
   const [pendingStaffInvite, setPendingStaffInvite] = useState<PendingStaffInvite | null>(() => {
     const fromUrl = parseStaffInviteFromUrl();
@@ -1551,9 +1566,27 @@ export default function App() {
   const [welcomeBannerDismissedForStore, setWelcomeBannerDismissedForStore] = useState<string | null>(null);
 
   useEffect(() => {
+    let mounted = true;
+    const hadPendingRedirect = isGoogleRedirectPending();
+    if (hadPendingRedirect) {
+      setIsRedirectResultLoading(true);
+    }
+
+    const redirectTimeoutId = hadPendingRedirect
+      ? setTimeout(() => {
+          if (mounted) {
+            clearGoogleRedirectPending();
+            setIsRedirectResultLoading(false);
+          }
+        }, 8000)
+      : null;
+
     completeGoogleRedirectSignIn()
       .then((redirectUser) => {
+        if (!mounted) return;
         if (redirectUser) {
+          clearStaleSignOutAndDemoFlags();
+          setIsClientDemoMode(false);
           setFirebaseUser(redirectUser);
           setHasAuthSettledFromFirebase(true);
           setIsFirebaseAuthReady(true);
@@ -1561,39 +1594,71 @@ export default function App() {
         }
       })
       .catch((err: any) => {
+        if (!mounted) return;
         const msg = err?.message || 'Google sign-in redirect did not complete. Please try again.';
         setAuthRedirectError(msg);
         if (getPendingStaffInvite() || parseStaffInviteFromUrl()) {
           setStaffAuthError(msg);
         }
+      })
+      .finally(() => {
+        if (redirectTimeoutId) clearTimeout(redirectTimeoutId);
+        clearGoogleRedirectPending();
+        if (mounted) {
+          setIsRedirectResultLoading(false);
+        }
       });
+
     // Failsafe so new/unauthenticated visitors aren't stuck on loading screen;
     // never marks auth settled as null so cached sessions are not prematurely kicked out.
     const authTimeoutId = setTimeout(() => {
-      setIsFirebaseAuthReady(true);
-    }, 3000);
+      if (mounted && !isGoogleRedirectPending()) {
+        setIsFirebaseAuthReady(true);
+      }
+    }, 5000);
 
     const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (!mounted) return;
       clearTimeout(authTimeoutId);
       setFirebaseUser(user);
       setHasAuthSettledFromFirebase(true);
       setIsFirebaseAuthReady(true);
       if (user && isAuthorizedCloudUser(user)) {
+        clearStaleSignOutAndDemoFlags();
+        setIsClientDemoMode(false);
+        setAuthRedirectError(null);
+        if (typeof window !== 'undefined') {
+          try {
+            const url = new URL(window.location.href);
+            if (url.searchParams.has('demo')) {
+              url.searchParams.delete('demo');
+              window.history.replaceState({}, '', url.toString());
+            }
+          } catch {}
+        }
+        const ownerFlag = isOwnerCloudUser(user);
         const sessionSnapshot = {
           uid: user.uid,
           email: user.email,
-          isOwner: isOwnerCloudUser(user),
+          isOwner: ownerFlag,
         };
         setCachedCloudSession(sessionSnapshot);
         safeSetJSON(CACHED_CLOUD_SESSION_KEY, sessionSnapshot);
+        if (ownerFlag) {
+          try {
+            localStorage.setItem(OFFLINE_OWNER_CACHE_AVAILABLE_KEY, '1');
+          } catch {}
+        }
         setAllowOfflineOwnerMode(false);
-      } else if (user === null) {
+      } else if (user === null && !isGoogleRedirectPending()) {
         setCachedCloudSession(null);
         safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
       }
     });
     return () => {
+      mounted = false;
       clearTimeout(authTimeoutId);
+      if (redirectTimeoutId) clearTimeout(redirectTimeoutId);
       unsubscribe();
     };
   }, []);
@@ -2855,6 +2920,7 @@ export default function App() {
     isFirebaseAuthReady,
     hasAuthSettledFromFirebase,
     firebaseUser?.uid,
+    firebaseUser?.emailVerified,
     allowOfflineOwnerMode,
     isCloudQuotaExceeded,
     pendingStaffInvite?.storeId,
@@ -6473,16 +6539,26 @@ export default function App() {
         let lastErrorMessage: string | undefined;
 
         try {
-          // 1. Flush ALL pending offline/manual changes in ONE single atomic writeBatch commit
+          // 1. Flush pending offline/manual changes in ONE batch (auto-isolates unauthorized items one-by-one if needed)
           const fallbackStoreId =
             effectiveCloudStoreId || primaryCloudStoreId || activePinSession?.storeId || undefined;
           const chronologicalQueue = [...initialQueue].reverse();
-          const batchRes = await commitQueuedSyncBatchToCloud(chronologicalQueue, fallbackStoreId);
+          const batchRes = await commitQueuedSyncBatchToCloud(chronologicalQueue, fallbackStoreId, {
+            isOwnerOrAdmin: isShopOwnerRef.current,
+          });
 
           if (batchRes.committedIds.length > 0) {
             removePendingSyncItemsBatch(batchRes.committedIds);
             syncedCount = batchRes.opsCommitted || batchRes.committedIds.length;
           }
+          const skippedCount = batchRes.skippedIds?.length || 0;
+          const skippedTypes = Array.from(
+            new Set((batchRes.skippedDetails || []).map((s) => s.type))
+          );
+          const skippedSummary =
+            skippedCount > 0
+              ? `Skipped ${skippedCount} restricted item${skippedCount === 1 ? '' : 's'} (${skippedTypes.join(', ')} — Owner/Admin access required). Valid sales uploaded cleanly.`
+              : undefined;
 
           if (batchRes.failedIds.length > 0 || batchRes.errorMessage) {
             const errMsg = batchRes.errorMessage || 'Could not reach Cloud Firestore.';
@@ -6521,7 +6597,7 @@ export default function App() {
           }
 
           const remainingCount = getPendingSyncCount();
-          if (hadError || remainingCount > 0) {
+          if (hadError || (remainingCount > 0 && skippedCount === 0)) {
             setCloudSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
             addSyncHistoryEntry({
               operation: 'queue_flush',
@@ -6533,6 +6609,21 @@ export default function App() {
                   ? `Synced ${syncedCount} queued record(s); ${remainingCount} remaining`
                   : `Paused after failure (${remainingCount} record(s) safe locally)`,
               errorDetails: lastErrorMessage || 'Could not reach Cloud Firestore.',
+            });
+          } else if (skippedCount > 0) {
+            resetSyncBackoffState();
+            setLastSyncedTime(new Date().toLocaleTimeString());
+            setCloudSyncStatus(syncedCount > 0 ? 'synced' : 'error');
+            addSyncHistoryEntry({
+              operation: 'queue_flush',
+              status: syncedCount > 0 ? 'partial' : 'failed',
+              syncedCount,
+              failedCount: skippedCount,
+              summary:
+                syncedCount > 0
+                  ? `Uploaded ${syncedCount} valid record(s); skipped ${skippedCount} restricted item(s)`
+                  : `Skipped ${skippedCount} restricted item(s) requiring Owner/Admin access`,
+              errorDetails: skippedSummary,
             });
           } else {
             resetSyncBackoffState();
@@ -6559,6 +6650,9 @@ export default function App() {
           return {
             syncedCount,
             remainingCount,
+            skippedCount,
+            skippedIds: batchRes.skippedIds,
+            skippedSummary,
             errorMessage: lastErrorMessage,
           };
         } catch (err) {
@@ -8342,6 +8436,10 @@ export default function App() {
 
   // Worker & PIN Auth Handlers
   const handleAddUser = (newUser: User) => {
+    if (!isShopOwner) {
+      blockRestrictedWorkerAction('cannot add staff accounts');
+      return;
+    }
     if (findDuplicateWorker(newUser, allUsersRef.current)) {
       return;
     }
@@ -8377,6 +8475,10 @@ export default function App() {
   };
 
   const handleUpdateUser = (updatedUser: User) => {
+    if (!isShopOwner) {
+      blockRestrictedWorkerAction('cannot modify staff accounts or permissions');
+      return;
+    }
     const roles = getUserRoles(updatedUser);
     const sanitizedUser: User = {
       ...updatedUser,
@@ -8411,6 +8513,10 @@ export default function App() {
   };
 
   const handleDeleteUser = (userId: string) => {
+    if (!isShopOwner) {
+      blockRestrictedWorkerAction('cannot delete staff accounts');
+      return;
+    }
     const targetStoreId = effectiveCloudStoreId || primaryCloudStoreId || undefined;
     setAllUsers((prev) => {
       const remaining = prev.filter((u) => u.id !== userId);
@@ -8641,10 +8747,14 @@ export default function App() {
   const performFullSignOut = async () => {
     const activePinStoreToRevoke = staffPinSession?.storeId || effectiveCloudStoreId || undefined;
     setAllowOfflineOwnerMode(false);
+    setIsClientDemoMode(false);
+    setAuthRedirectError(null);
     setActiveBranchCloudStoreId(null);
     setActiveBranchStoreIdState(null);
     setCachedCloudSession(null);
+    setStoreProfile(null);
     safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
+    safeSetJSON('rofani_pos_store_profile', undefined);
     await revokePinStaffSessionInCloud(activePinStoreToRevoke).catch(() => {});
     clearStaffPinSession();
     setStaffPinSession(null);
@@ -8655,6 +8765,16 @@ export default function App() {
     setVerifiedStaffStoreId(null);
     setStaffAuthError(null);
     clearStaffInviteUrlParams();
+    try {
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('demo')) {
+          url.searchParams.delete('demo');
+          window.history.replaceState({}, '', url.toString());
+        }
+      }
+    } catch {}
+    await clearAllCachedAuthFlags();
     prevTenantScopeRef.current = UNAUTHENTICATED_SCOPE_ID;
     reloadAppStateForTenantScope(UNAUTHENTICATED_SCOPE_ID, false);
     await signOutFromCloud();
@@ -9503,11 +9623,26 @@ export default function App() {
   ) => {
     const nowIso = new Date().toISOString();
     const meta = resolveActiveStoreMeta();
+    const activePinSession = getStaffPinSession() || staffPinSession;
+    const seller = resolveActiveCheckoutSeller({
+      tx,
+      currentUser,
+      staffPinSession: activePinSession,
+      firebaseDisplayName: firebaseUser?.displayName || null,
+      firebaseEmail: firebaseUser?.email || null,
+      isOwnerAccount,
+    });
     const stampedTx: Transaction = {
       ...tx,
       storeId: tx.storeId || meta.storeId,
-      workerId: tx.workerId || tx.cashierId || tx.salesRepId || meta.workerId,
-      workerName: tx.workerName || tx.cashierName || tx.salesRepName || meta.workerName,
+      staffId: seller.staffId,
+      staffName: seller.staffName,
+      staffRole: seller.staffRole,
+      workerId: seller.staffId || tx.workerId || tx.cashierId || tx.salesRepId || meta.workerId,
+      workerName: seller.staffName,
+      cashierName: seller.staffName,
+      salesRepName: tx.salesRepName && tx.salesRepName !== 'Store Account' ? tx.salesRepName : seller.staffName,
+      soldBy: seller.staffName,
       updatedAt: tx.updatedAt || nowIso,
     };
     setTransactions((prev) => {
@@ -9520,7 +9655,7 @@ export default function App() {
       pushActivityAlert(
         'info',
         'Sale Recorded',
-        `${stampedTx.salesRepName || stampedTx.cashierName || currentUser.name} completed ${stampedTx.receiptNumber} for ${formatMoney(stampedTx.grandTotal || 0, { currency: activeCurrency })}.`
+        `${stampedTx.staffName || stampedTx.soldBy || stampedTx.salesRepName || stampedTx.cashierName || currentUser.name} completed ${stampedTx.receiptNumber} for ${formatMoney(stampedTx.grandTotal || 0, { currency: activeCurrency })}.`
       );
     }
     const soldProductIds = new Set((stampedTx.items || []).map((it) => it.product?.id || (it as any).productId));
@@ -10793,9 +10928,34 @@ export default function App() {
     });
   };
 
+  const blockRestrictedWorkerAction = (actionLabel: string) => {
+    const message = `Owner/Admin access required — ${actionLabel}. Nothing was changed or added to the offline queue.`;
+    setBackupBanner({ message, type: 'error' });
+    console.warn(`[RBAC Blocked] ${message}`);
+  };
+
   const handleSaveProduct = (prod: Product) => {
     const currentCatalog = productsRef.current || products;
     const existing = currentCatalog.find((p) => p.id === prod.id);
+    if (!existing) {
+      if (!isShopOwner && !canEditInventory(currentUser)) {
+        blockRestrictedWorkerAction('you do not have permission to add new catalog products');
+        return;
+      }
+    } else {
+      const costChanged = Number(prod.costPrice ?? 0) !== Number(existing.costPrice ?? 0);
+      const sellChanged = Number(prod.sellingPrice ?? 0) !== Number(existing.sellingPrice ?? 0);
+      if (costChanged && !canUpdateCatalogPrice(currentUser, isShopOwner, true)) {
+        blockRestrictedWorkerAction('you cannot change permanent product cost prices');
+        return;
+      }
+      if (sellChanged && !canUpdateCatalogPrice(currentUser, isShopOwner, false)) {
+        blockRestrictedWorkerAction(
+          'you cannot change permanent catalog prices (use the one-time Sale Price override for a single sale)'
+        );
+        return;
+      }
+    }
     const nowIso = new Date().toISOString();
     const meta = resolveActiveStoreMeta();
     const stampedProd: Product = {
@@ -11133,6 +11293,10 @@ export default function App() {
   const archiveToRecycleBin = (
     input: Omit<RecycleBinEntry, 'id' | 'deletedAt' | 'expiresAt' | 'deletedBy' | 'storeId' | 'updatedAt'>
   ) => {
+    if (!canArchiveToRecycleBin(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot archive deleted items to Recycle Bin');
+      return;
+    }
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const entry: RecycleBinEntry = {
@@ -11170,6 +11334,10 @@ export default function App() {
   };
 
   const handleDeleteProduct = (productId: string) => {
+    if (!canArchiveToRecycleBin(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot delete catalog products');
+      return;
+    }
     const existing = products.find((p) => p.id === productId);
     const qualifyingRoles = getQualifyingRolesForAction(currentUser, 'DELETE_PRODUCT');
     const userRoles = getUserRoles(currentUser);
@@ -11255,6 +11423,10 @@ export default function App() {
   };
 
   const handleBatchDeleteProducts = async (productIds: string[], summaryLabel?: string): Promise<void> => {
+    if (!canArchiveToRecycleBin(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot batch delete catalog products');
+      return;
+    }
     const uniqueIds = Array.from(new Set((productIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
     if (uniqueIds.length === 0) return;
 
@@ -11482,6 +11654,10 @@ export default function App() {
     batchNo: string,
     notes: string
   ) => {
+    if (!canRestock(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot restock inventory');
+      return;
+    }
     const prod = products.find((p) => p.id === productId);
     if (!prod) return;
 
@@ -11702,6 +11878,10 @@ export default function App() {
   };
 
   const handleAddExpense = (exp: Expense) => {
+    if (!canManageExpenses(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot record shop expenses');
+      return;
+    }
     const stampedExp: Expense = {
       ...exp,
       updatedAt: exp.updatedAt || new Date().toISOString(),
@@ -11725,6 +11905,10 @@ export default function App() {
   };
 
   const handleDeleteExpense = (expId: string) => {
+    if (!canDeleteExpenses(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot delete shop expenses');
+      return;
+    }
     const exp = expenses.find((e) => e.id === expId);
     const qualifyingRoles = getQualifyingRolesForAction(currentUser, 'DELETE_EXPENSE');
     const userRoles = getUserRoles(currentUser);
@@ -13416,6 +13600,9 @@ export default function App() {
     setActiveBranchCloudStoreId(null);
     setActiveBranchStoreIdState(null);
     setAllowOfflineOwnerMode(false);
+    setIsClientDemoMode(false);
+    setAuthRedirectError(null);
+    await clearAllCachedAuthFlags();
     prevTenantScopeRef.current = UNAUTHENTICATED_SCOPE_ID;
     reloadAppStateForTenantScope(UNAUTHENTICATED_SCOPE_ID, false);
     await signOutFromCloud().catch(() => {});
@@ -14781,6 +14968,10 @@ export default function App() {
   };
 
   const handleUpdateTransaction = (updatedTx: Transaction, updatedProducts: Product[]) => {
+    if (!isShopOwner && !hasWorkerPermission(currentUser, 'canEditDailyEntries')) {
+      blockRestrictedWorkerAction('cannot edit completed sales');
+      return;
+    }
     const nowIso = new Date().toISOString();
     const persistedTx: Transaction = { ...updatedTx, editedAt: nowIso, updatedAt: nowIso };
     const previousTx = transactions.find((t) => t.id === updatedTx.id);
@@ -14847,6 +15038,10 @@ export default function App() {
   };
 
   const handleDeleteTransaction = (txId: string, updatedProducts: Product[]) => {
+    if (!canDeleteTransactions(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot delete completed sales');
+      return;
+    }
     const targetTx = transactions.find((t) => t.id === txId);
     if (targetTx) {
       archiveToRecycleBin({
@@ -14881,6 +15076,10 @@ export default function App() {
   };
 
   const handleRestoreFromRecycleBin = (entry: RecycleBinEntry) => {
+    if (!canArchiveToRecycleBin(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot restore Recycle Bin entries');
+      return;
+    }
     const nowIso = new Date().toISOString();
     const sid = effectiveCloudStoreId || (isOwnerAccount ? firebaseUser?.uid : undefined);
     const payload = entry.payload;
@@ -14973,6 +15172,10 @@ export default function App() {
   };
 
   const handlePermanentDeleteFromRecycleBin = (entryId: string) => {
+    if (!canArchiveToRecycleBin(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot permanently delete Recycle Bin entries');
+      return;
+    }
     const sid = effectiveCloudStoreId || (isOwnerAccount ? firebaseUser?.uid : undefined);
     setRecycleBin((prev) => prev.filter((item) => item.id !== entryId));
     if (canAutoSyncCloud()) {
@@ -14985,6 +15188,10 @@ export default function App() {
   };
 
   const handleEmptyRecycleBin = () => {
+    if (!canArchiveToRecycleBin(currentUser, isShopOwner)) {
+      blockRestrictedWorkerAction('cannot empty the Recycle Bin');
+      return;
+    }
     const sid = effectiveCloudStoreId || (isOwnerAccount ? firebaseUser?.uid : undefined);
     const idsToDelete = recycleBinRef.current.map((e) => e.id);
     recycleBinRef.current = [];
@@ -16369,21 +16576,30 @@ export default function App() {
   const hasCachedOwnerAccess =
     typeof window !== 'undefined' &&
     localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1';
+  const hasOfflineOwnerCacheAvailable =
+    hasCachedOwnerAccess ||
+    (typeof window !== 'undefined' &&
+      localStorage.getItem(OFFLINE_OWNER_CACHE_AVAILABLE_KEY) === '1');
   const hasCachedVerifiedSession =
     hasCachedOwnerAccess ||
     Boolean(cachedCloudSession?.uid) ||
     Boolean(storeProfile) ||
     Boolean(staffPinSession?.storeId);
 
-  // Instant Local-First Startup: if a cached verified session OR a staff invite link exists,
-  // render immediately (<100ms) while Firebase Auth & Firestore connect quietly in the background.
-  if (!isClientDemoMode && !isFirebaseAuthReady && !hasCachedVerifiedSession && !pendingStaffInvite) {
+  // Never bounce to the landing screen while Firebase onAuthStateChanged or getRedirectResult is still resolving
+  if (
+    !isClientDemoMode &&
+    ((isRedirectResultLoading && !isAuthorizedCloudUser(firebaseUser)) ||
+      (!isFirebaseAuthReady && !hasCachedVerifiedSession && !pendingStaffInvite))
+  ) {
     return (
       <div className="min-h-screen bg-[#0f172a] text-slate-100 flex items-center justify-center p-6 font-sans">
         <div className="flex flex-col items-center gap-3">
           <RefreshCw className="w-7 h-7 text-sky-400 animate-spin" />
           <p className="text-xs text-slate-400 font-semibold tracking-wide">
-            Connecting to Rofani POS Cloud...
+            {isRedirectResultLoading
+              ? 'Completing Google sign-in...'
+              : 'Connecting to Rofani POS Cloud...'}
           </p>
         </div>
       </div>
@@ -16424,11 +16640,28 @@ export default function App() {
         signedInUserEmail={
           isAuthorizedCloudUser(firebaseUser) ? firebaseUser?.email || null : null
         }
+        unverifiedUserEmail={
+          firebaseUser && !firebaseUser.emailVerified && !firebaseUser.isAnonymous
+            ? firebaseUser.email || null
+            : null
+        }
         isVerifyingStaffAccess={isVerifyingStaffAccess}
+        onEmailVerifiedCheck={async () => {
+          const refreshed = await reloadCurrentAuthUser();
+          if (refreshed) {
+            setFirebaseUser(refreshed);
+            if (refreshed.emailVerified) {
+              setStaffAuthError(null);
+              return true;
+            }
+          }
+          return false;
+        }}
         onSignOutCloud={async () => {
           setStaffAuthError(null);
           setAuthRedirectError(null);
           setVerifiedStaffStoreId(null);
+          await clearAllCachedAuthFlags();
           await signOutFromCloud();
         }}
         onVerifyStaffPinLogin={handleVerifyStaffPinLogin}
@@ -16441,18 +16674,22 @@ export default function App() {
     !isClientDemoMode &&
     !staffPinSession &&
     isFirebaseAuthReady &&
+    !isRedirectResultLoading &&
     !isWaitingForCachedAuthHydration &&
     !isAuthorizedCloudUser(firebaseUser) &&
     !allowOfflineOwnerMode
   ) {
     return (
       <MerchantAuthScreen
-        hasOfflineOwnerCache={hasCachedOwnerAccess}
+        hasOfflineOwnerCache={hasOfflineOwnerCacheAvailable}
         initialReferralCode={pendingReferralCode}
         externalError={authRedirectError}
         onReferralCodeChange={updatePendingReferralCode}
         onStartClientDemo={handleStartClientDemo}
         onContinueOfflineOwner={() => {
+          try {
+            localStorage.setItem(VERIFIED_OWNER_CACHE_KEY, '1');
+          } catch {}
           setActiveTenantStoreId(OWNER_PRIMARY_STORE_ID);
           setAllowOfflineOwnerMode(true);
         }}
@@ -18279,6 +18516,9 @@ export default function App() {
               onOpenCloudSync={isShopOwner ? () => setShowCloudSyncModal(true) : undefined}
               conflictCount={syncConflicts.length}
               onOpenConflictAssistant={() => setIsConflictModalOpen(true)}
+              isShopOwner={isShopOwner}
+              allUsers={allUsers}
+              masterPin={masterPin}
             />
           </div>
         )}

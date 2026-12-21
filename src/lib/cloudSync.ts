@@ -87,6 +87,7 @@ import {
   getStaffPinSession,
   StaffPinSession,
 } from '../utils/staffInvite';
+import { resolveSellerNameFromFields } from '../utils/seller';
 import {
   Product,
   Transaction,
@@ -2363,12 +2364,17 @@ function hydrateSnapshotTransactionDoc(
     createdIso ||
     updatedIso ||
     new Date().toISOString();
+  const resolvedSeller = resolveSellerNameFromFields(raw, 'Store Account');
   return {
     ...raw,
     id: docId || raw.id,
     storeId: raw.storeId || fallbackStoreId,
-    workerId: raw.workerId || raw.cashierId || raw.salesRepId,
-    workerName: raw.workerName || raw.cashierName || raw.salesRepName,
+    staffId: raw.staffId || raw.workerId || raw.cashierId || raw.salesRepId,
+    staffName: raw.staffName || resolvedSeller,
+    staffRole: raw.staffRole,
+    workerId: raw.workerId || raw.staffId || raw.cashierId || raw.salesRepId,
+    workerName: raw.workerName || raw.staffName || raw.cashierName || raw.salesRepName,
+    soldBy: raw.soldBy || raw.staffName || raw.workerName || raw.salesRepName || raw.cashierName,
     date: dateIso,
     ...(createdIso ? { createdAt: createdIso } : {}),
     ...(updatedIso ? { updatedAt: updatedIso } : {}),
@@ -2386,11 +2392,16 @@ export async function commitSaleToCloudBatch(
   // Enforce strictly 1 sale = 1 Firestore write (canonical stores/{sid}/transactions/{txId} only).
   const sid = resolveCloudStoreId(storeId || tx.storeId);
   const nowIso = new Date().toISOString();
+  const resolvedSeller = resolveSellerNameFromFields(tx, 'Owner');
   const stampedTx: Transaction = {
     ...tx,
     storeId: tx.storeId || sid,
-    workerId: tx.workerId || tx.cashierId || tx.salesRepId,
-    workerName: tx.workerName || tx.cashierName || tx.salesRepName,
+    staffId: tx.staffId || tx.workerId || tx.cashierId || tx.salesRepId,
+    staffName: tx.staffName || resolvedSeller,
+    staffRole: tx.staffRole,
+    workerId: tx.workerId || tx.staffId || tx.cashierId || tx.salesRepId,
+    workerName: tx.workerName || tx.staffName || tx.cashierName || tx.salesRepName || resolvedSeller,
+    soldBy: tx.soldBy || tx.staffName || tx.workerName || tx.salesRepName || tx.cashierName || resolvedSeller,
     createdAt: tx.createdAt || tx.date || nowIso,
     updatedAt: tx.updatedAt || tx.editedAt || nowIso,
     syncedAt: nowIso,
@@ -9251,16 +9262,36 @@ export async function clearAllTransactionAndLedgerSubcollectionsFromCloud(
  */
 export async function commitQueuedSyncBatchToCloud(
   items: PendingSyncItem[],
-  fallbackStoreId?: string
+  fallbackStoreId?: string,
+  options?: { isOwnerOrAdmin?: boolean }
 ): Promise<{
   committedIds: string[];
   failedIds: string[];
+  skippedIds: string[];
+  skippedDetails: Array<{ id: string; type: string; description: string; reason: string }>;
   opsCommitted: number;
   errorMessage?: string;
 }> {
   if (!items || items.length === 0) {
-    return { committedIds: [], failedIds: [], opsCommitted: 0 };
+    return { committedIds: [], failedIds: [], skippedIds: [], skippedDetails: [], opsCommitted: 0 };
   }
+
+  const isOwnerOrAdmin = options?.isOwnerOrAdmin !== false;
+  const OWNER_ONLY_QUEUE_TYPES = new Set<string>([
+    'recycle_bin',
+    'bank_account',
+    'financial_year',
+    'store_profile',
+    'store_settings',
+    'expense_categories',
+    'user',
+  ]);
+  const isPermissionDeniedError = (err: unknown): boolean => {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    const code = (err as any)?.code ? String((err as any).code) : '';
+    const lower = `${code} ${msg}`.toLowerCase();
+    return lower.includes('permission-denied') || lower.includes('permission') || lower.includes('insufficient');
+  };
 
   const nowIso = new Date().toISOString();
 
@@ -9275,8 +9306,24 @@ export async function commitQueuedSyncBatchToCloud(
   // Deduplicate by exact target doc path so repeated edits/keystrokes become 1 single write op.
   const opsByDocKey = new Map<string, BatchedOp>();
   const orphanQueueIds: string[] = [];
+  const skippedIds: string[] = [];
+  const skippedDetails: Array<{ id: string; type: string; description: string; reason: string }> = [];
 
   for (const item of items) {
+    // Pre-filter owner-only operations for worker sessions so they never poison a valid sales batch
+    if (
+      !isOwnerOrAdmin &&
+      (OWNER_ONLY_QUEUE_TYPES.has(String(item.type || '')) || item.data?._deleted === true)
+    ) {
+      skippedIds.push(item.id);
+      skippedDetails.push({
+        id: item.id,
+        type: String(item.type || 'record'),
+        description: item.description || String(item.type || 'Restricted record'),
+        reason: 'Owner/Admin access required',
+      });
+      continue;
+    }
     let sid = '';
     try {
       sid = resolveCloudStoreId(item.storeId || item.data?.storeId || fallbackStoreId);
@@ -9298,11 +9345,16 @@ export async function commitQueuedSyncBatchToCloud(
         if (!d.id) break;
         collectionPath = `stores/${sid}/transactions`;
         docId = String(d.id);
+        const resolvedSeller = resolveSellerNameFromFields(d, 'Owner');
         const stamped: Transaction = {
           ...d,
           storeId: d.storeId || sid,
-          workerId: d.workerId || d.cashierId || d.salesRepId,
-          workerName: d.workerName || d.cashierName || d.salesRepName,
+          staffId: d.staffId || d.workerId || d.cashierId || d.salesRepId,
+          staffName: d.staffName || resolvedSeller,
+          staffRole: d.staffRole,
+          workerId: d.workerId || d.staffId || d.cashierId || d.salesRepId,
+          workerName: d.workerName || d.staffName || d.cashierName || d.salesRepName || resolvedSeller,
+          soldBy: d.soldBy || d.staffName || d.workerName || d.salesRepName || d.cashierName || resolvedSeller,
           createdAt: d.createdAt || d.date || nowIso,
           updatedAt: d.updatedAt || d.editedAt || nowIso,
           syncedAt: nowIso,
@@ -9385,11 +9437,47 @@ export async function commitQueuedSyncBatchToCloud(
         docId = String(d.id);
         if (d._deleted) {
           opType = 'delete';
+          // Also remove matching worker doc so revoked staff lose access immediately
+          const workerKey = `stores/${sid}/workers::${docId}`;
+          opsByDocKey.set(workerKey, {
+            op: { type: 'delete', collectionPath: `stores/${sid}/workers`, docId },
+            queueIds: [],
+            storeId: sid,
+          });
+          const deletedEmailKey = normalizeWorkerEmailKey(d.email);
+          if (deletedEmailKey && deletedEmailKey.includes('@') && deletedEmailKey.length <= 128 && !/[\\/]/.test(deletedEmailKey)) {
+            opsByDocKey.set(`stores/${sid}/worker_emails::${deletedEmailKey}`, {
+              op: { type: 'delete', collectionPath: `stores/${sid}/worker_emails`, docId: deletedEmailKey },
+              queueIds: [],
+              storeId: sid,
+            });
+          }
         } else {
           const stamped = { ...d, updatedAt: d.updatedAt || nowIso };
-          payload = cleanForFirestore(stamped);
+          const cleanedUser = cleanForFirestore(stamped);
+          payload = cleanedUser;
           cacheChannel = 'users';
           cacheValue = stamped;
+          // Mirror worker into stores/{sid}/workers AND stores/{sid}/worker_emails inside the SAME single writeBatch
+          // so invited workers can immediately pass Firestore Rules without extra sync calls.
+          opsByDocKey.set(`stores/${sid}/workers::${docId}`, {
+            op: { type: 'set', collectionPath: `stores/${sid}/workers`, docId, data: cleanedUser },
+            queueIds: [],
+            storeId: sid,
+          });
+          const emailEntry = buildWorkerEmailAccessEntry(stamped as User, sid);
+          if (emailEntry) {
+            opsByDocKey.set(`stores/${sid}/worker_emails::${emailEntry.emailKey}`, {
+              op: {
+                type: 'set',
+                collectionPath: `stores/${sid}/worker_emails`,
+                docId: emailEntry.emailKey,
+                data: cleanForFirestore(emailEntry.payload),
+              },
+              queueIds: [],
+              storeId: sid,
+            });
+          }
         }
         break;
       }
@@ -9566,6 +9654,87 @@ export async function commitQueuedSyncBatchToCloud(
   let opsCommitted = 0;
   let lastErrorMessage: string | undefined;
 
+  const commitSingleEntry = async (entry: BatchedOp): Promise<'ok' | 'permission_denied' | 'quota' | 'error'> => {
+    try {
+      const ref = doc(db, entry.op.collectionPath, entry.op.docId);
+      const singleBatch = writeBatch(db);
+      if (entry.op.type === 'delete') {
+        singleBatch.delete(ref);
+      } else {
+        singleBatch.set(ref, entry.op.data, { merge: true });
+      }
+      await withFirestoreTimeout(
+        singleBatch.commit(),
+        `syncing ${entry.op.collectionPath}/${entry.op.docId}`,
+        15000
+      );
+      opsCommitted += 1;
+      committedIds.push(...entry.queueIds);
+      if (entry.cacheChannel && entry.cacheValue) {
+        upsertCachedCollectionItem(entry.storeId, entry.cacheChannel as any, entry.cacheValue);
+      }
+      return 'ok';
+    } catch (singleErr) {
+      if (isQuotaExceededError(singleErr)) {
+        markQuotaExceeded();
+        lastErrorMessage = singleErr instanceof Error ? singleErr.message : String(singleErr);
+        return 'quota';
+      }
+      if (isPermissionDeniedError(singleErr)) {
+        skippedIds.push(...entry.queueIds);
+        const colLabel = entry.op.collectionPath.split('/').pop() || 'record';
+        for (const qid of entry.queueIds) {
+          const matchedItem = items.find((it) => it.id === qid);
+          skippedDetails.push({
+            id: qid,
+            type: String(matchedItem?.type || colLabel),
+            description: matchedItem?.description || `${colLabel}/${entry.op.docId}`,
+            reason: 'Missing or insufficient permissions',
+          });
+        }
+        return 'permission_denied';
+      }
+      if (
+        isTransportStallError(singleErr) &&
+        (typeof navigator === 'undefined' || navigator.onLine) &&
+        auth.currentUser
+      ) {
+        try {
+          await commitDocOperationsViaRest(
+            [entry.op],
+            `syncing ${entry.op.collectionPath}/${entry.op.docId} via REST`
+          );
+          opsCommitted += 1;
+          committedIds.push(...entry.queueIds);
+          if (entry.cacheChannel && entry.cacheValue) {
+            upsertCachedCollectionItem(entry.storeId, entry.cacheChannel as any, entry.cacheValue);
+          }
+          return 'ok';
+        } catch (restSingleErr) {
+          if (isPermissionDeniedError(restSingleErr)) {
+            skippedIds.push(...entry.queueIds);
+            const colLabel = entry.op.collectionPath.split('/').pop() || 'record';
+            for (const qid of entry.queueIds) {
+              const matchedItem = items.find((it) => it.id === qid);
+              skippedDetails.push({
+                id: qid,
+                type: String(matchedItem?.type || colLabel),
+                description: matchedItem?.description || `${colLabel}/${entry.op.docId}`,
+                reason: 'Missing or insufficient permissions',
+              });
+            }
+            return 'permission_denied';
+          }
+          lastErrorMessage = restSingleErr instanceof Error ? restSingleErr.message : String(restSingleErr);
+          return 'error';
+        }
+      }
+      lastErrorMessage = singleErr instanceof Error ? singleErr.message : String(singleErr);
+      handleFirestoreError(singleErr, OperationType.WRITE, entry.op.collectionPath);
+      return 'error';
+    }
+  };
+
   const MAX_BATCH_OPS = 450;
   for (let i = 0; i < allEntries.length; i += MAX_BATCH_OPS) {
     const chunk = allEntries.slice(i, i + MAX_BATCH_OPS);
@@ -9592,6 +9761,23 @@ export async function commitQueuedSyncBatchToCloud(
         }
       }
     } catch (error) {
+      // If ONE unauthorized item poisoned the batch, isolate & commit allowed records ONE BY ONE
+      if (isPermissionDeniedError(error)) {
+        let shouldStop = false;
+        for (let j = 0; j < chunk.length; j += 1) {
+          const entry = chunk[j];
+          const singleRes = await commitSingleEntry(entry);
+          if (singleRes === 'quota' || singleRes === 'error') {
+            for (const rem of chunk.slice(j)) failedIds.push(...rem.queueIds);
+            for (const rem of allEntries.slice(i + MAX_BATCH_OPS)) failedIds.push(...rem.queueIds);
+            shouldStop = true;
+            break;
+          }
+        }
+        if (shouldStop) break;
+        continue;
+      }
+
       if (
         !isQuotaExceededError(error) &&
         isTransportStallError(error) &&
@@ -9612,6 +9798,21 @@ export async function commitQueuedSyncBatchToCloud(
           }
           continue;
         } catch (restErr) {
+          if (isPermissionDeniedError(restErr)) {
+            let shouldStop = false;
+            for (let j = 0; j < chunk.length; j += 1) {
+              const entry = chunk[j];
+              const singleRes = await commitSingleEntry(entry);
+              if (singleRes === 'quota' || singleRes === 'error') {
+                for (const rem of chunk.slice(j)) failedIds.push(...rem.queueIds);
+                for (const rem of allEntries.slice(i + MAX_BATCH_OPS)) failedIds.push(...rem.queueIds);
+                shouldStop = true;
+                break;
+              }
+            }
+            if (shouldStop) break;
+            continue;
+          }
           lastErrorMessage = restErr instanceof Error ? restErr.message : String(restErr);
           handleFirestoreError(restErr, OperationType.WRITE, 'batched_sync_queue');
           for (const rem of allEntries.slice(i)) failedIds.push(...rem.queueIds);
@@ -9628,7 +9829,7 @@ export async function commitQueuedSyncBatchToCloud(
     }
   }
 
-  return { committedIds, failedIds, opsCommitted, errorMessage: lastErrorMessage };
+  return { committedIds, failedIds, skippedIds, skippedDetails, opsCommitted, errorMessage: lastErrorMessage };
 }
 
 

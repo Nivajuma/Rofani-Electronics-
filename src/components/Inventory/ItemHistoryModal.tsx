@@ -848,9 +848,15 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                             {sale.customerName}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-                          {formatShortDate(sale.date)} {formatShortTime(sale.date)} · {sale.qtySold}{' '}
-                          {product.unit || 'pcs'} × {formatMoney(sale.unitPrice)}
+                        <div className="text-[11px] text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span>
+                            {formatShortDate(sale.date)} {formatShortTime(sale.date)} · {sale.qtySold}{' '}
+                            {product.unit || 'pcs'} × {formatMoney(sale.unitPrice)}
+                          </span>
+                          <span>·</span>
+                          <span className="text-sky-300 font-sans font-semibold">
+                            Sold by: {sale.staffName || sale.cashierName || 'Store Account'}
+                          </span>
                         </div>
                       </div>
 

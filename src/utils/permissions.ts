@@ -1641,6 +1641,86 @@ export function canAuthorizeDiscounts(roleOrUser: Role | User): boolean {
 }
 
 /**
+ * Strict data/action-level RBAC checks (aligned with Firestore security rules).
+ * Passing isOwnerSession=false guarantees invited/PIN workers can never escalate.
+ */
+export function canDeleteTransactions(
+  user: User | null | undefined,
+  isOwnerSession: boolean
+): boolean {
+  return Boolean(isOwnerSession && user && isShopOwnerRole(user));
+}
+
+export function canArchiveToRecycleBin(
+  user: User | null | undefined,
+  isOwnerSession: boolean
+): boolean {
+  return Boolean(isOwnerSession && user && isShopOwnerRole(user));
+}
+
+export function canManageExpenses(
+  user: User | null | undefined,
+  isOwnerSession: boolean
+): boolean {
+  if (!user) return false;
+  if (isOwnerSession && isShopOwnerRole(user)) return true;
+  return hasWorkerPermission(user, 'canAddExpenses');
+}
+
+export function canDeleteExpenses(
+  user: User | null | undefined,
+  isOwnerSession: boolean
+): boolean {
+  return Boolean(isOwnerSession && user && isShopOwnerRole(user));
+}
+
+export function canRestock(
+  user: User | null | undefined,
+  isOwnerSession: boolean
+): boolean {
+  if (!user) return false;
+  if (isOwnerSession && isShopOwnerRole(user)) return true;
+  return (
+    hasWorkerPermission(user, 'canAddStockIn') ||
+    hasRole(user, 'Manager') ||
+    hasRole(user, 'Inventory Staff') ||
+    hasRole(user, 'Storekeeper') ||
+    hasRole(user, 'Stock Ins Role')
+  );
+}
+
+export function canUpdateCatalogPrice(
+  user: User | null | undefined,
+  isOwnerSession: boolean,
+  isCostPriceChange: boolean = false
+): boolean {
+  if (!user) return false;
+  if (isOwnerSession && isShopOwnerRole(user)) return true;
+  if (isCostPriceChange) return false;
+  return hasWorkerPermission(user, 'canEditDailyEntries');
+}
+
+export const OWNER_ONLY_SYNC_TYPES = new Set<string>([
+  'recycle_bin',
+  'bank_account',
+  'financial_year',
+  'store_profile',
+  'store_settings',
+  'expense_categories',
+  'user',
+]);
+
+export function isOwnerOnlyPendingSyncItem(item: {
+  type?: string;
+  data?: any;
+}): boolean {
+  const t = String(item?.type || '');
+  if (OWNER_ONLY_SYNC_TYPES.has(t)) return true;
+  if (item?.data?._deleted === true) return true;
+  return false;
+}
+
+/**
  * Get role styling badges
  */
 export function getRoleBadgeStyle(role: Role): {

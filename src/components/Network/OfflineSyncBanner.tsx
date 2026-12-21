@@ -14,14 +14,19 @@ import {
   CheckCircle2,
   GitCompareArrows,
   Receipt,
+  Trash2,
+  Lock,
 } from 'lucide-react';
 import {
   useNetworkStatus,
   useAggressiveAutoSync,
   SyncRetryResult,
+  removePendingSyncItem,
 } from '../../utils/offlineSync';
 import { useCurrency } from '../../utils/currency';
 import { getIsQuotaExceeded, subscribeToQuotaExceeded } from '../../lib/firebase';
+import { isOwnerOnlyPendingSyncItem, verifyStoreOwnerPin } from '../../utils/permissions';
+import { User } from '../../types';
 
 interface OfflineSyncBannerProps {
   compact?: boolean;
@@ -29,6 +34,9 @@ interface OfflineSyncBannerProps {
   onOpenCloudSync?: () => void;
   conflictCount?: number;
   onOpenConflictAssistant?: () => void;
+  isShopOwner?: boolean;
+  allUsers?: User[];
+  masterPin?: string;
 }
 
 export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
@@ -37,6 +45,9 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
   onOpenCloudSync,
   conflictCount = 0,
   onOpenConflictAssistant,
+  isShopOwner = false,
+  allUsers = [],
+  masterPin,
 }) => {
   const { formatMoney } = useCurrency();
   const {
@@ -62,6 +73,13 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [dismissTargetItem, setDismissTargetItem] = useState<{
+    id: string;
+    type: string;
+    description: string;
+  } | null>(null);
+  const [dismissOwnerPin, setDismissOwnerPin] = useState('');
+  const [dismissPinError, setDismissPinError] = useState('');
 
   useEffect(() => {
     return subscribeToQuotaExceeded((exceeded) => {
@@ -111,6 +129,15 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
     }
   };
 
+  const formatSyncErrorMessage = (raw?: string): string => {
+    const msg = (raw || '').trim();
+    const lower = msg.toLowerCase();
+    if (lower.includes('permission') || lower.includes('insufficient')) {
+      return 'Missing permissions: ask the Shop Owner to add your exact email in Staff & tap Sync once, then verify your email and open the Owner invite link. Your sales are still safely saved on this phone.';
+    }
+    return msg || 'Check your internet connection and try again.';
+  };
+
   const handleRetryAllPendingSyncs = async () => {
     if (isRetryingSync || !onTriggerSync) return;
     if (getIsQuotaExceeded()) {
@@ -129,46 +156,92 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
       if (!online) {
         setRetryFeedback({
           type: 'error',
-          message: 'Device is still offline. Connect to Wi-Fi or mobile data and tap "Retry All Pending Syncs" again.',
+          message: 'Device is still offline. Connect to Wi-Fi or mobile data and tap "Sync Now" once again.',
         });
         return;
       }
 
+      // Strictly 1 single upload attempt per tap (all pending items combined in 1 batch)
       const result = await onTriggerSync({ manual: true });
       if (result && typeof result === 'object') {
+        const skippedCount = Number(result.skippedCount || 0);
         if (result.remainingCount === 0) {
           setRetryFeedback({
             type: 'success',
             message:
               result.syncedCount > 0
-                ? `Synced all ${result.syncedCount} pending record${result.syncedCount === 1 ? '' : 's'} to Cloud Firestore!`
-                : 'All pending records are now synced with Cloud Firestore.',
+                ? `Uploaded Successfully! (${result.syncedCount} record${result.syncedCount === 1 ? '' : 's'} synced)`
+                : 'Uploaded Successfully!',
           });
-          setTimeout(() => setRetryFeedback(null), 5000);
+          setTimeout(() => setRetryFeedback(null), 10000);
+        } else if (skippedCount > 0 && !result.errorMessage) {
+          setRetryFeedback({
+            type: result.syncedCount > 0 ? 'success' : 'error',
+            message:
+              result.syncedCount > 0
+                ? `Uploaded ${result.syncedCount} valid record(s)! ${result.skippedSummary || `${skippedCount} restricted item(s) skipped (Owner/Admin PIN required to remove).`}`
+                : result.skippedSummary || `${skippedCount} restricted item(s) skipped — Owner/Admin access required to sync or remove.`,
+          });
+          setShowQueueDetails(true);
         } else {
+          const friendlyError = formatSyncErrorMessage(result.errorMessage);
           setRetryFeedback({
             type: 'error',
             message:
               result.syncedCount > 0
-                ? `Synced ${result.syncedCount} record(s), but ${result.remainingCount} still waiting: ${result.errorMessage || 'Check your connection and retry.'}`
-                : `${result.remainingCount} record(s) could not sync yet: ${result.errorMessage || 'Check your connection and retry.'}`,
+                ? `Synced ${result.syncedCount} record(s), but ${result.remainingCount} still saved safely on this phone: ${friendlyError}`
+                : `${result.remainingCount} record(s) still saved safely on this phone: ${friendlyError}`,
           });
         }
       } else {
         setRetryFeedback({
           type: 'success',
-          message: 'Manual sync finished. Any remaining queued items stay safely stored locally.',
+          message: 'Uploaded Successfully!',
         });
-        setTimeout(() => setRetryFeedback(null), 5000);
+        setTimeout(() => setRetryFeedback(null), 10000);
       }
     } catch (err: any) {
       setRetryFeedback({
         type: 'error',
-        message: err?.message || 'Cloud sync failed while retrying pending records. Your local data is safe.',
+        message: formatSyncErrorMessage(err?.message),
       });
     } finally {
       setIsRetryingSync(false);
     }
+  };
+
+  const handleRequestDismissQueueItem = (item: { id: string; type: string; description: string }) => {
+    setDismissPinError('');
+    setDismissOwnerPin('');
+    if (isShopOwner) {
+      removePendingSyncItem(item.id);
+      setRetryFeedback({
+        type: 'success',
+        message: `Removed "${item.description}" from the offline queue.`,
+      });
+      setTimeout(() => setRetryFeedback(null), 6000);
+      return;
+    }
+    setDismissTargetItem(item);
+  };
+
+  const handleConfirmOwnerPinDismiss = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dismissTargetItem) return;
+    const verification = verifyStoreOwnerPin(dismissOwnerPin, allUsers, masterPin);
+    if (!verification.valid) {
+      setDismissPinError('Owner/Admin access required — invalid Owner PIN.');
+      return;
+    }
+    removePendingSyncItem(dismissTargetItem.id);
+    setRetryFeedback({
+      type: 'success',
+      message: `Removed stuck "${dismissTargetItem.type}" item with Owner PIN approval.`,
+    });
+    setDismissTargetItem(null);
+    setDismissOwnerPin('');
+    setDismissPinError('');
+    setTimeout(() => setRetryFeedback(null), 6000);
   };
 
   // Build breakdown string by record type (e.g. "2 product(s), 1 sale(s)")
@@ -387,7 +460,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
                 </span>
               )}
             </span>
-            <span className="text-[10px] text-slate-300 font-medium">Tap to Retry All Pending Syncs</span>
+            <span className="text-[10px] text-slate-300 font-medium">Tap to Sync Now (1 Batch)</span>
             {pendingSalesCount > 0 && (
               <div className="mt-1 w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
                 <svg className="w-full h-full block" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true">
@@ -449,8 +522,8 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
                 {isQuotaExceeded
                   ? 'Local Cache Mode active (daily Cloud Firestore free read quota reached). Your sales and edits remain 100% safe on this device until quota resets or you push manually after upgrading.'
                   : syncBackoff.autoPaused
-                  ? 'Queue sync paused after connection/cloud errors to protect battery and quota. All queued items remain safely saved on this device until you tap "Retry All Pending Syncs".'
-                  : 'Your changes stay safely saved on this device until you tap "Retry All Pending Syncs" (manual-only sync saves Firestore reads).'}
+                  ? 'Sync stopped after one try to save your quota. Your queued items are 100% safe on this phone until you tap "Sync Now".'
+                  : 'Your changes stay safely saved on this phone until you tap "Sync Now" (uploads once in 1 batch to save Firestore writes).'}
               </p>
 
               {renderPendingSalesProgress('online-queued')}
@@ -499,8 +572,8 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
                 {isQuotaExceeded
                   ? `Saved Locally (${pendingCount})`
                   : isRetryingSync
-                  ? 'Syncing Pending...'
-                  : `Retry All Pending Syncs (${pendingCount})`}
+                  ? 'Uploading Once...'
+                  : `Sync Now — Try Once (${pendingCount})`}
               </span>
             </button>
 
@@ -528,36 +601,111 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
 
         {/* Expanded Pending Sync Queue Details Drawer */}
         {showQueueDetails && queuedItems.length > 0 && (
-          <div className="mt-3 pt-2.5 border-t border-amber-900/25 max-h-52 overflow-y-auto space-y-2 text-xs">
-            <div className="flex items-center justify-between text-xs font-bold text-slate-950">
+          <div className="mt-3 pt-2.5 border-t border-amber-900/25 max-h-64 overflow-y-auto space-y-2 text-xs">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-950 gap-2 flex-wrap">
               <span>Unsynced records in local pendingSyncQueue:</span>
               <span className="font-mono bg-slate-950 text-amber-300 px-2 py-0.5 rounded text-[10px]">
                 Pending: {queuedItems.length}
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {queuedItems.slice(0, 12).map((item) => (
-                <div
-                  key={item.id}
-                  className="bg-slate-950/95 text-slate-200 p-2.5 rounded-xl border border-amber-500/40 text-[11px] flex items-center justify-between gap-2 shadow-sm"
-                >
-                  <div className="min-w-0">
-                    <span className="font-bold text-orange-300 uppercase text-[9px] tracking-wider block">
-                      {item.type}{item.data?._deleted ? ' (Delete)' : ''}
-                    </span>
-                    <span className="truncate block font-medium text-slate-100">
-                      {item.description}
-                    </span>
-                  </div>
-                  <span className="text-[9px] text-slate-400 font-mono shrink-0">
-                    {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+
+            {dismissTargetItem && (
+              <form
+                onSubmit={handleConfirmOwnerPinDismiss}
+                className="bg-slate-950 text-slate-100 border border-rose-500/50 rounded-xl p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-rose-300 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" />
+                    Owner PIN Required to Remove Stuck Queue Item
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissTargetItem(null);
+                      setDismissOwnerPin('');
+                      setDismissPinError('');
+                    }}
+                    className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                    aria-label="Cancel remove"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-              ))}
+                <p className="text-[11px] text-slate-300 truncate">
+                  {dismissTargetItem.type}: {dismissTargetItem.description}
+                </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={dismissOwnerPin}
+                    onChange={(e) => {
+                      setDismissOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 8));
+                      if (dismissPinError) setDismissPinError('');
+                    }}
+                    placeholder="Enter Owner PIN"
+                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    Confirm Remove
+                  </button>
+                </div>
+                {dismissPinError && (
+                  <p className="text-[11px] font-semibold text-rose-400">{dismissPinError}</p>
+                )}
+              </form>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {queuedItems.slice(0, 50).map((item) => {
+                const isRestricted = isOwnerOnlyPendingSyncItem(item);
+                return (
+                  <div
+                    key={item.id}
+                    className={`bg-slate-950/95 text-slate-200 p-2.5 rounded-xl border text-[11px] flex items-center justify-between gap-2 shadow-sm ${
+                      isRestricted ? 'border-rose-500/60' : 'border-amber-500/40'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-orange-300 uppercase text-[9px] tracking-wider">
+                          {item.type}{item.data?._deleted ? ' (Delete)' : ''}
+                        </span>
+                        {isRestricted && (
+                          <span className="px-1.5 py-0.2 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[9px] font-bold">
+                            Owner Only
+                          </span>
+                        )}
+                      </div>
+                      <span className="truncate block font-medium text-slate-100">
+                        {item.description}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[9px] text-slate-400 font-mono">
+                        {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRequestDismissQueueItem(item)}
+                        className="p-1 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-slate-300 hover:text-white transition cursor-pointer"
+                        title={isShopOwner ? 'Dismiss / Remove from queue' : 'Owner PIN required to remove'}
+                        aria-label={`Remove ${item.description}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            {queuedItems.length > 12 && (
+            {queuedItems.length > 50 && (
               <p className="text-[11px] text-slate-950 font-bold text-center pt-1">
-                + {queuedItems.length - 12} more records queued safely on this device
+                + {queuedItems.length - 50} more records queued safely on this device
               </p>
             )}
           </div>
@@ -580,7 +728,7 @@ export const OfflineSyncBanner: React.FC<OfflineSyncBannerProps> = ({
             <Wifi className="w-3.5 h-3.5 text-white animate-pulse" /> Connection Re-established
           </span>
           <span className="font-semibold text-white text-xs sm:text-sm">
-            Internet connection is back! Tap Retry All Pending Syncs or Sync whenever you want to upload queued changes.
+            Internet connection is back! Tap Sync Now whenever you want to upload queued changes in one batch.
           </span>
         </div>
         <button

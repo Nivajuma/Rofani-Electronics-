@@ -493,6 +493,10 @@ export interface Transaction {
   salesRepName?: string;
   workerId?: string;
   workerName?: string;
+  soldBy?: string;
+  staffId?: string;
+  staffName?: string;
+  staffRole?: string;
   cashierCommissionRate?: number; // e.g. 5 for 5%
   cashierCommissionAmount?: number; // e.g. grandTotal * 0.05
   commissionModelApplied?: string; // e.g. "5% Standard", "Tier 2 (7.5%)", "Fixed KSh 50/sale", "15% Margin Share"

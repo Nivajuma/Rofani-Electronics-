@@ -24,6 +24,8 @@ import {
   X,
   PenTool,
   Printer,
+  MoreVertical,
+  Copy,
 } from 'lucide-react';
 import {
   PurchaseOrder,
@@ -247,15 +249,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   const [receivePoSignatureDataUrl, setReceivePoSignatureDataUrl] = useState('');
   const [isReceiveInputFocused, setIsReceiveInputFocused] = useState(false);
   const [poItems, setPoItems] = useState<
-    { productId: string; quantityOrdered: number; unitCost: number }[]
+    { rowKey: string; productId: string; quantityOrdered: number; unitCost: number }[]
   >([]);
+  const poRowKeyCounterRef = useRef(1);
+  const createPoRowKey = () => `po-row-${poRowKeyCounterRef.current++}`;
 
   // Product Autocomplete Search States per Line Item
   const [productSearchQueries, setProductSearchQueries] = useState<{ [index: number]: string }>({});
   const [openProductDropdown, setOpenProductDropdown] = useState<number | null>(null);
+  const [openRowMenuIdx, setOpenRowMenuIdx] = useState<number | null>(null);
+  const [invalidLineKey, setInvalidLineKey] = useState<string | null>(null);
   const [isModalInputFocused, setIsModalInputFocused] = useState(false);
   const modalBlurTimerRef = useRef<number | null>(null);
   const modalScrollTimerRef = useRef<number | null>(null);
+  const lineInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const pendingFocusRowKeyRef = useRef<string | null>(null);
 
   // Fast Entry Tools inside Create Stock-In / PO Modal (+ New Item & QR/Barcode Scanner)
   const [showQuickAddProductModal, setShowQuickAddProductModal] = useState(false);
@@ -393,19 +401,43 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     [purchaseReturns]
   );
 
-  // Add Item to New PO / Bill
+  // Add blank line item to New PO / Stock-In and auto-focus its search input
   const handleAddPoItemLine = () => {
-    if (products.length === 0) return;
-    const firstProd = products[0];
+    const newRowKey = createPoRowKey();
+    const newIdx = poItems.length;
+    pendingFocusRowKeyRef.current = newRowKey;
+    setInvalidLineKey(null);
+    setOpenRowMenuIdx(null);
     setPoItems((prev) => [
       ...prev,
       {
-        productId: firstProd.id,
-        quantityOrdered: 10,
-        unitCost: firstProd.costPrice || firstProd.buyingPrice || 1000,
+        rowKey: newRowKey,
+        productId: '',
+        quantityOrdered: 1,
+        unitCost: 0,
       },
     ]);
+    setProductSearchQueries((prev) => ({ ...prev, [newIdx]: '' }));
   };
+
+  useEffect(() => {
+    const targetKey = pendingFocusRowKeyRef.current;
+    if (!targetKey) return;
+    const targetIdx = poItems.findIndex((item) => item.rowKey === targetKey);
+    if (targetIdx === -1) return;
+    pendingFocusRowKeyRef.current = null;
+    const rafId = window.requestAnimationFrame(() => {
+      const inputEl = lineInputRefs.current[targetKey];
+      if (inputEl) {
+        inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        window.setTimeout(() => {
+          inputEl.focus({ preventScroll: true });
+          setOpenProductDropdown(targetIdx);
+        }, 80);
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [poItems]);
 
   const handleUpdatePoItemLine = (
     index: number,
@@ -414,24 +446,82 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   ) => {
     setPoItems((prev) => {
       const updated = [...prev];
+      if (!updated[index]) return prev;
       if (field === 'productId') {
         const prod = products.find((p) => p.id === value);
+        if (updated[index].rowKey === invalidLineKey) {
+          setInvalidLineKey(null);
+        }
         updated[index] = {
           ...updated[index],
           productId: value,
-          unitCost: prod ? prod.costPrice || prod.buyingPrice || 1000 : updated[index].unitCost,
+          unitCost: prod ? prod.costPrice || prod.buyingPrice || 0 : updated[index].unitCost,
         };
       } else {
+        const parsed = Number(value);
         updated[index] = {
           ...updated[index],
-          [field]: Number(value) >= 0 ? Number(value) : 0,
+          [field]: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
         };
       }
       return updated;
     });
   };
 
+  const handleDuplicatePoItemLine = (index: number) => {
+    const source = poItems[index];
+    if (!source) return;
+    const newRowKey = createPoRowKey();
+    const sourceProd = products.find((p) => p.id === source.productId);
+    const copiedQuery =
+      productSearchQueries[index] !== undefined
+        ? productSearchQueries[index]
+        : sourceProd
+        ? sourceProd.name
+        : '';
+    setPoItems((prev) => [
+      ...prev.slice(0, index + 1),
+      { ...source, rowKey: newRowKey },
+      ...prev.slice(index + 1),
+    ]);
+    setProductSearchQueries((prev) => {
+      const next: { [k: number]: string } = {};
+      Object.entries(prev).forEach(([kStr, v]) => {
+        const k = Number(kStr);
+        if (k <= index) next[k] = v;
+        else next[k + 1] = v;
+      });
+      next[index + 1] = copiedQuery;
+      return next;
+    });
+    setOpenRowMenuIdx(null);
+    setOpenProductDropdown(null);
+    setInvalidLineKey(null);
+  };
+
+  const handleClearPoItemLine = (index: number) => {
+    const target = poItems[index];
+    if (!target) return;
+    setPoItems((prev) =>
+      prev.map((line, idx) =>
+        idx === index
+          ? { rowKey: line.rowKey, productId: '', quantityOrdered: 1, unitCost: 0 }
+          : line
+      )
+    );
+    setProductSearchQueries((prev) => ({ ...prev, [index]: '' }));
+    setOpenRowMenuIdx(null);
+    setOpenProductDropdown(index);
+    setInvalidLineKey(null);
+    window.requestAnimationFrame(() => {
+      lineInputRefs.current[target.rowKey]?.focus({ preventScroll: true });
+    });
+  };
+
   const handleRemovePoItemLine = (index: number) => {
+    const removedKey = poItems[index]?.rowKey;
+    if (removedKey && removedKey === invalidLineKey) setInvalidLineKey(null);
+    if (removedKey) delete lineInputRefs.current[removedKey];
     setPoItems((prev) => prev.filter((_, idx) => idx !== index));
     setProductSearchQueries((prev) => {
       const next: { [k: number]: string } = {};
@@ -443,6 +533,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       return next;
     });
     setOpenProductDropdown(null);
+    setOpenRowMenuIdx(null);
   };
 
   const lookupProductByCode = (codeRaw: string): Product | undefined => {
@@ -533,6 +624,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       setPoItems((prev) => [
         ...prev,
         {
+          rowKey: createPoRowKey(),
           productId: savedProd.id,
           quantityOrdered: 1,
           unitCost: effectiveCost > 0 ? effectiveCost : 0,
@@ -584,6 +676,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           setPoItems((prev) => [
             ...prev,
             {
+              rowKey: createPoRowKey(),
               productId: matched.id,
               quantityOrdered: 1,
               unitCost: matchedCost,
@@ -612,6 +705,10 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
   const modalTotalCost = useMemo(
     () => poItems.reduce((sum, line) => sum + line.quantityOrdered * line.unitCost, 0),
+    [poItems]
+  );
+  const totalPoUnits = useMemo(
+    () => poItems.reduce((sum, line) => sum + (Number(line.quantityOrdered) || 0), 0),
     [poItems]
   );
   const activeModalPaymentStatus = createMode === 'bill' ? newBillPaymentStatus : newPoPaymentStatus;
@@ -748,19 +845,20 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setNewPoSignerName('');
     setNewPoSignatureDataUrl('');
     setOpenProductDropdown(null);
+    setOpenRowMenuIdx(null);
+    setInvalidLineKey(null);
     setIsModalInputFocused(false);
-    setPoItems(
-      products.length > 0
-        ? [
-            {
-              productId: products[0].id,
-              quantityOrdered: 10,
-              unitCost: products[0].costPrice || products[0].buyingPrice || 1000,
-            },
-          ]
-        : []
-    );
-    setProductSearchQueries({});
+    lineInputRefs.current = {};
+    pendingFocusRowKeyRef.current = null;
+    setPoItems([
+      {
+        rowKey: createPoRowKey(),
+        productId: '',
+        quantityOrdered: 1,
+        unitCost: 0,
+      },
+    ]);
+    setProductSearchQueries({ 0: '' });
     setShowCreatePoModal(true);
   };
 
@@ -786,6 +884,36 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       setModalNotice({ type: 'error', text: 'Please add at least one product line item.' });
       return;
     }
+
+    const firstUnselectedIdx = poItems.findIndex(
+      (line) => !line.productId || !products.some((p) => p.id === line.productId)
+    );
+    if (firstUnselectedIdx !== -1) {
+      const badLine = poItems[firstUnselectedIdx];
+      setInvalidLineKey(badLine.rowKey);
+      setModalNotice({
+        type: 'error',
+        text: `Line #${firstUnselectedIdx + 1}: Select a product or remove the blank row before saving.`,
+      });
+      const inputEl = lineInputRefs.current[badLine.rowKey];
+      if (inputEl) {
+        inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        inputEl.focus({ preventScroll: true });
+        setOpenProductDropdown(firstUnselectedIdx);
+      }
+      return;
+    }
+
+    const firstZeroQtyIdx = poItems.findIndex((line) => (Number(line.quantityOrdered) || 0) <= 0);
+    if (firstZeroQtyIdx !== -1) {
+      setInvalidLineKey(poItems[firstZeroQtyIdx].rowKey);
+      setModalNotice({
+        type: 'error',
+        text: `Line #${firstZeroQtyIdx + 1}: Quantity must be at least 1.`,
+      });
+      return;
+    }
+    setInvalidLineKey(null);
 
     const orderItems: PurchaseOrderItem[] = poItems.map((line) => {
       const prod = products.find((p) => p.id === line.productId);
@@ -1000,6 +1128,12 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setShowCreatePoModal(false);
     setNewPoSupplierId('');
     setPoItems([]);
+    setProductSearchQueries({});
+    setOpenProductDropdown(null);
+    setOpenRowMenuIdx(null);
+    setInvalidLineKey(null);
+    lineInputRefs.current = {};
+    pendingFocusRowKeyRef.current = null;
     setNewPoNotes('');
     setNewPoSignerName('');
     setNewPoSignatureDataUrl('');
@@ -2723,38 +2857,48 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {/* CREATE STOCK-IN (DIRECT PURCHASE) OR ORDER FROM SUPPLIER (PO) MODAL */}
       {showCreatePoModal && (
-        <div className="fixed inset-0 z-[115] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
-          <div
-            className={`bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-3xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto shadow-2xl p-4 sm:p-6 ${
-              isModalInputFocused || openProductDropdown !== null ? 'pb-48' : 'pb-32 sm:pb-6'
-            }`}
-          >
-            <div className="sticky top-0 z-20 -mx-4 sm:-mx-6 -mt-4 sm:-mt-6 px-4 sm:px-6 pt-4 pb-4 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between mb-5">
-              <div>
-                <h2 className="text-lg sm:text-xl font-bold text-white">
+        <div
+          className="fixed inset-0 z-[115] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden"
+          onClick={() => {
+            if (openRowMenuIdx !== null) setOpenRowMenuIdx(null);
+          }}
+        >
+          <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-3xl h-[100dvh] sm:h-[90dvh] max-h-[100dvh] sm:max-h-[90dvh] overflow-hidden shadow-2xl flex flex-col">
+            {/* Pinned Header */}
+            <div className="shrink-0 z-20 px-4 sm:px-6 pt-3.5 pb-3 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-xl font-bold text-white truncate">
                   {createMode === 'bill'
                     ? 'Add Stock-Ins (Direct Supplier Purchase)'
                     : 'Order From Supplier (Purchase Order)'}
                 </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
+                <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5 truncate">
                   {createMode === 'bill'
-                    ? 'Receive stock immediately — paid directly via Cash/M-Pesa/Bank or on supplier credit.'
-                    : 'Place a purchase order with a supplier — on credit or paid directly on order.'}
+                    ? 'Receive stock immediately — Cash, M-Pesa, Bank, or Supplier Credit.'
+                    : 'Place a purchase order with a supplier — credit or paid upfront.'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   setOpenProductDropdown(null);
+                  setOpenRowMenuIdx(null);
                   setIsModalInputFocused(false);
                   setShowCreatePoModal(false);
                 }}
-                className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer shrink-0"
                 aria-label="Close modal"
               >
-                ✕
+                <X className="w-5 h-5" />
               </button>
             </div>
+
+            {/* Scrollable Body */}
+            <div
+              className={`flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-6 py-4 ${
+                isModalInputFocused || openProductDropdown !== null ? 'pb-48' : 'pb-6'
+              }`}
+            >
 
             {modalNotice && (
               <div
@@ -2784,7 +2928,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleSaveNewPO} className="space-y-5">
+            <form id="po-create-form" onSubmit={handleSaveNewPO} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">
@@ -3099,13 +3243,18 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 )}
               </div>
 
-              {/* Order / Stock-In Line Items (Shared Fast Entry Tools) */}
-              <div className="space-y-3">
+              {/* Order / Stock-In Line Items (Compact, Scannable List for 50–200+ Items) */}
+              <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-white">
-                    Line Items ({poItems.length})
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-semibold text-white">
+                      Line Items
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] font-mono text-slate-300 tabular-nums">
+                      {poItems.length} {poItems.length === 1 ? 'item' : 'items'} · {totalPoUnits} {totalPoUnits === 1 ? 'unit' : 'units'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {showBarcodeUI && (
                       <button
                         type="button"
@@ -3113,7 +3262,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                           setScannerTargetLineIndex(null);
                           setShowBarcodeScannerModal(true);
                         }}
-                        className="px-3 py-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-sky-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                        className="px-2.5 py-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-sky-300 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer"
                       >
                         <Scan className="w-3.5 h-3.5" />
                         <span>Scan QR</span>
@@ -3122,31 +3271,24 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                     <button
                       type="button"
                       onClick={() => openQuickAddProductForLine(null)}
-                      className="px-3 py-1.5 bg-indigo-600/25 hover:bg-indigo-600/35 border border-indigo-500/35 text-indigo-200 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1.5 bg-indigo-600/25 hover:bg-indigo-600/35 border border-indigo-500/35 text-indigo-200 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>New</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleAddPoItemLine}
-                      className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 rounded-lg text-xs font-medium flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Line</span>
                     </button>
                   </div>
                 </div>
 
                 {poItems.length === 0 ? (
-                  <p className="text-xs text-slate-500 italic py-4 text-center border border-dashed border-slate-800 rounded-xl">
-                    No items added yet. Scan a QR code, click + New, or click Add Line above.
+                  <p className="text-xs text-slate-500 italic py-5 text-center border border-dashed border-slate-800 rounded-xl">
+                    No items added yet. Scan a QR code, tap + New, or tap + Add Line in the bar below.
                   </p>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-2">
                     {poItems.map((line, idx) => {
                       const lineTotal = line.quantityOrdered * line.unitCost;
                       const selectedProd = products.find((p) => p.id === line.productId);
+                      const isInvalid = line.rowKey === invalidLineKey;
                       const query =
                         productSearchQueries[idx] !== undefined
                           ? productSearchQueries[idx]
@@ -3164,14 +3306,34 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
                       return (
                         <div
-                          key={idx}
-                          className={`bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2 relative ${
-                            openProductDropdown === idx ? 'z-30' : 'z-0'
+                          key={line.rowKey}
+                          className={`bg-slate-950 p-2.5 rounded-xl border space-y-2 relative transition-colors ${
+                            isInvalid
+                              ? 'border-rose-500/80 ring-1 ring-rose-500/30'
+                              : selectedProd
+                              ? 'border-slate-800 hover:border-slate-700'
+                              : 'border-dashed border-slate-700'
+                          } ${
+                            openProductDropdown === idx || openRowMenuIdx === idx ? 'z-30' : 'z-0'
                           }`}
                         >
-                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 relative">
+                          {/* Row 1: #Badge + Optional Thumb + Product Search + QR / +New / 3-dot Menu / Delete */}
+                          <div className="flex items-center gap-1.5 relative">
+                            <span
+                              title={`Line #${idx + 1}`}
+                              className={`min-w-[2rem] h-7 px-1.5 rounded-lg border text-[11px] font-bold font-mono flex items-center justify-center shrink-0 tabular-nums ${
+                                isInvalid
+                                  ? 'bg-rose-950/70 border-rose-500/60 text-rose-300'
+                                  : selectedProd
+                                  ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              #{idx + 1}
+                            </span>
+
                             {showImageUI && (
-                              <div className="w-10 h-10 rounded-lg bg-slate-900 border border-slate-800 overflow-hidden flex items-center justify-center shrink-0">
+                              <div className="w-7 h-7 rounded-md bg-slate-900 border border-slate-800 overflow-hidden hidden sm:flex items-center justify-center shrink-0">
                                 {selectedProd?.imageUrl ? (
                                   <img
                                     src={selectedProd.imageUrl}
@@ -3180,60 +3342,40 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                     className="w-full h-full object-cover"
                                   />
                                 ) : (
-                                  <Package className="w-5 h-5 text-slate-500" />
+                                  <Package className="w-3.5 h-3.5 text-slate-500" />
                                 )}
                               </div>
                             )}
-                            <div className="flex-1 w-full relative">
-                              <label className="block text-[10px] text-slate-400 mb-1">
-                                Product (Search Name / SKU / QR Code)
-                              </label>
-                              <div className="flex items-center gap-1.5">
-                                <div className="relative flex-1">
-                                  <input
-                                    type="text"
-                                    value={query}
-                                    onFocus={(e) => {
-                                      setOpenProductDropdown(idx);
-                                      setProductSearchQueries((prev) => ({ ...prev, [idx]: '' }));
-                                      handleModalInputFocus(e.currentTarget);
-                                    }}
-                                    onBlur={handleModalInputBlur}
-                                    onChange={(e) => {
-                                      setProductSearchQueries((prev) => ({ ...prev, [idx]: e.target.value }));
-                                      setOpenProductDropdown(idx);
-                                    }}
-                                    placeholder="Search product, SKU or QR code..."
-                                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white pr-7 focus:outline-none focus:border-emerald-500"
-                                  />
-                                  <Search className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 pointer-events-none" />
-                                </div>
-                                {showBarcodeUI && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setScannerTargetLineIndex(idx);
-                                      setShowBarcodeScannerModal(true);
-                                    }}
-                                    title="Scan QR code for this line"
-                                    className="p-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-400 rounded-lg shrink-0 cursor-pointer"
-                                  >
-                                    <Scan className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => openQuickAddProductForLine(idx)}
-                                  title="Create new catalog item pre-filled with search text & unit cost"
-                                  className="px-2 py-1.5 bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer"
-                                >
-                                  + New
-                                </button>
-                              </div>
+
+                            <div className="flex-1 min-w-0 relative">
+                              <input
+                                ref={(el) => {
+                                  if (el) lineInputRefs.current[line.rowKey] = el;
+                                  else delete lineInputRefs.current[line.rowKey];
+                                }}
+                                type="text"
+                                value={query}
+                                onFocus={(e) => {
+                                  setOpenRowMenuIdx(null);
+                                  setOpenProductDropdown(idx);
+                                  if (selectedProd && productSearchQueries[idx] === undefined) {
+                                    setProductSearchQueries((prev) => ({ ...prev, [idx]: '' }));
+                                  }
+                                  handleModalInputFocus(e.currentTarget);
+                                }}
+                                onBlur={handleModalInputBlur}
+                                onChange={(e) => {
+                                  setProductSearchQueries((prev) => ({ ...prev, [idx]: e.target.value }));
+                                  setOpenProductDropdown(idx);
+                                }}
+                                placeholder="Search product, SKU or QR..."
+                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 pr-7 focus:outline-none focus:border-emerald-500"
+                              />
+                              <Search className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 pointer-events-none" />
 
                               {openProductDropdown === idx && (
-                                <div className="absolute left-0 right-0 top-full mt-1 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl z-50 max-h-60 overflow-y-auto">
-                                  <div className="flex items-center justify-between px-3 py-2 border-b border-slate-700 bg-slate-900 sticky top-0 z-10">
+                                <div className="absolute left-0 right-0 top-full mt-1 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl z-50 max-h-60 overflow-y-auto min-w-[240px]">
+                                  <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-700 bg-slate-900 sticky top-0 z-10">
                                     <span className="text-[11px] font-medium text-slate-300">
                                       {filteredProducts.length} match(es)
                                     </span>
@@ -3269,7 +3411,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                       >
                                         <div className="flex items-center gap-2.5 min-w-0">
                                           {showImageUI && (
-                                            <div className="w-8 h-8 rounded-md bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                                            <div className="w-7 h-7 rounded-md bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
                                               {p.imageUrl ? (
                                                 <img
                                                   src={p.imageUrl}
@@ -3278,7 +3420,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                                   className="w-full h-full object-cover"
                                                 />
                                               ) : (
-                                                <Package className="w-4 h-4 text-slate-500" />
+                                                <Package className="w-3.5 h-3.5 text-slate-500" />
                                               )}
                                             </div>
                                           )}
@@ -3314,54 +3456,133 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                               )}
                             </div>
 
-                            <div className="flex items-end gap-2 sm:gap-3">
-                              <div className="w-20 sm:w-24">
-                                <label className="block text-[10px] text-slate-400 mb-1">Qty</label>
-                                <input
-                                  type="number"
-                                  min="1"
-                                  value={line.quantityOrdered === 0 ? '' : line.quantityOrdered}
-                                  onFocus={(e) => handleModalInputFocus(e.currentTarget, true)}
-                                  onBlur={handleModalInputBlur}
-                                  onChange={(e) =>
-                                    handleUpdatePoItemLine(idx, 'quantityOrdered', e.target.value)
-                                  }
-                                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white tabular-nums focus:outline-none focus:border-emerald-500"
-                                />
-                              </div>
-
-                              <div className="w-24 sm:w-28">
-                                <label className="block text-[10px] text-slate-400 mb-1">
-                                  Unit Cost ({symbol})
-                                </label>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={line.unitCost === 0 ? '' : line.unitCost}
-                                  onFocus={(e) => handleModalInputFocus(e.currentTarget, true)}
-                                  onBlur={handleModalInputBlur}
-                                  onChange={(e) =>
-                                    handleUpdatePoItemLine(idx, 'unitCost', e.target.value)
-                                  }
-                                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white tabular-nums focus:outline-none focus:border-emerald-500"
-                                />
-                              </div>
-
-                              <div className="w-24 sm:w-28 text-right">
-                                <label className="block text-[10px] text-slate-400 mb-1">Total</label>
-                                <div className="text-xs font-bold text-emerald-400 pt-1.5 tabular-nums">
-                                  {formatMoney(lineTotal)}
-                                </div>
-                              </div>
-
+                            {showBarcodeUI && (
                               <button
                                 type="button"
-                                onClick={() => handleRemovePoItemLine(idx)}
-                                className="p-2 text-slate-500 hover:text-rose-400 cursor-pointer"
+                                onClick={() => {
+                                  setOpenRowMenuIdx(null);
+                                  setScannerTargetLineIndex(idx);
+                                  setShowBarcodeScannerModal(true);
+                                }}
+                                title="Scan QR code for this line"
+                                className="p-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-400 rounded-lg shrink-0 cursor-pointer"
                               >
-                                <Trash2 className="w-4 h-4" />
+                                <Scan className="w-3.5 h-3.5" />
                               </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenRowMenuIdx(null);
+                                openQuickAddProductForLine(idx);
+                              }}
+                              title="Create new catalog item pre-filled with search text & unit cost"
+                              className="px-2 py-1.5 bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer"
+                            >
+                              + New
+                            </button>
+
+                            {/* Subtle Row Actions Menu (Duplicate / Clear) */}
+                            <div className="relative shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenProductDropdown(null);
+                                  setOpenRowMenuIdx((prev) => (prev === idx ? null : idx));
+                                }}
+                                title="Row actions (Duplicate / Clear)"
+                                aria-label={`Row #${idx + 1} actions`}
+                                className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                                  openRowMenuIdx === idx
+                                    ? 'bg-slate-800 border-slate-600 text-white'
+                                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                                }`}
+                              >
+                                <MoreVertical className="w-3.5 h-3.5" />
+                              </button>
+
+                              {openRowMenuIdx === idx && (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="absolute right-0 top-full mt-1 w-36 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl py-1 z-50"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDuplicatePoItemLine(idx)}
+                                    className="w-full px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-700/80 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <Copy className="w-3.5 h-3.5 text-sky-400" />
+                                    <span>Duplicate</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleClearPoItemLine(idx)}
+                                    className="w-full px-3 py-1.5 text-left text-xs text-amber-300 hover:bg-slate-700/80 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>Clear Row</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePoItemLine(idx)}
+                              title={`Remove line #${idx + 1}`}
+                              aria-label={`Remove line #${idx + 1}`}
+                              className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 rounded-lg shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {/* Row 2: Compact Aligned Grid for Qty, Unit Cost, Total */}
+                          <div className="grid grid-cols-[76px_1fr_auto] sm:grid-cols-[96px_140px_1fr] items-center gap-2 pl-0 sm:pl-9">
+                            <div className="flex items-center gap-1.5">
+                              <label className="text-[10px] font-medium text-slate-400 uppercase tracking-wide shrink-0">
+                                Qty
+                              </label>
+                              <input
+                                type="number"
+                                min="1"
+                                value={line.quantityOrdered === 0 ? '' : line.quantityOrdered}
+                                placeholder="1"
+                                onFocus={(e) => handleModalInputFocus(e.currentTarget, true)}
+                                onBlur={handleModalInputBlur}
+                                onChange={(e) =>
+                                  handleUpdatePoItemLine(idx, 'quantityOrdered', e.target.value)
+                                }
+                                className="w-full min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white tabular-nums focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <label className="text-[10px] font-medium text-slate-400 uppercase tracking-wide shrink-0 whitespace-nowrap">
+                                Cost ({symbol})
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={line.unitCost === 0 ? '' : line.unitCost}
+                                placeholder="0"
+                                onFocus={(e) => handleModalInputFocus(e.currentTarget, true)}
+                                onBlur={handleModalInputBlur}
+                                onChange={(e) =>
+                                  handleUpdatePoItemLine(idx, 'unitCost', e.target.value)
+                                }
+                                className="w-full min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white placeholder-slate-600 tabular-nums focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-end gap-1.5 pl-1">
+                              <span className="text-[10px] text-slate-500 hidden sm:inline">Line Total:</span>
+                              <span className="text-xs font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                {formatMoney(lineTotal)}
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -3395,38 +3616,68 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 />
               )}
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-800">
-                <div className="text-sm font-bold text-white tabular-nums">
-                  Total:{' '}
-                  <span className="text-emerald-400">
-                    {formatMoney(poItems.reduce((s, l) => s + l.quantityOrdered * l.unitCost, 0))}
-                  </span>
+            </form>
+            </div>
+
+            {/* Sticky Bottom Bar — Running Totals + Instant + Add Line + Save */}
+            <div className="shrink-0 z-20 border-t border-slate-800 bg-slate-900/95 backdrop-blur-md px-3.5 sm:px-6 py-2.5 sm:py-3 shadow-[0_-8px_24px_rgba(0,0,0,0.45)]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center justify-between sm:justify-start gap-3 min-w-0">
+                  <div className="flex items-center gap-2 text-[11px] sm:text-xs text-slate-300 tabular-nums">
+                    <span className="font-semibold text-white">
+                      {poItems.length} {poItems.length === 1 ? 'line' : 'lines'}
+                    </span>
+                    <span className="text-slate-600">•</span>
+                    <span>
+                      {totalPoUnits} {totalPoUnits === 1 ? 'unit' : 'units'}
+                    </span>
+                  </div>
+                  <div className="text-sm sm:text-base font-bold text-white tabular-nums whitespace-nowrap">
+                    <span className="text-slate-400 text-xs font-medium mr-1">Total:</span>
+                    <span className="text-emerald-400">{formatMoney(modalTotalCost)}</span>
+                  </div>
                 </div>
-                <div className="flex items-center justify-end gap-3">
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleAddPoItemLine}
+                    className="px-3 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Line</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
                       setOpenProductDropdown(null);
+                      setOpenRowMenuIdx(null);
                       setIsModalInputFocused(false);
                       setShowCreatePoModal(false);
                     }}
-                    className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-medium cursor-pointer"
+                    className="hidden sm:inline-flex px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-medium cursor-pointer shrink-0"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className={`px-6 py-2 text-white rounded-xl text-sm font-semibold shadow-lg cursor-pointer ${
+                    form="po-create-form"
+                    className={`flex-1 sm:flex-initial px-4 sm:px-5 py-2 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg cursor-pointer whitespace-nowrap ${
                       createMode === 'bill'
                         ? 'bg-blue-600 hover:bg-blue-500'
                         : 'bg-emerald-600 hover:bg-emerald-500'
                     }`}
                   >
-                    {createMode === 'bill' ? 'Save Stock-In & Update Stock' : 'Submit Order From Supplier'}
+                    <span className="sm:hidden">
+                      {createMode === 'bill' ? 'Save / Receive' : 'Submit Order'}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {createMode === 'bill' ? 'Save Stock-In & Update Stock' : 'Submit Order From Supplier'}
+                    </span>
                   </button>
                 </div>
               </div>
-            </form>
+            </div>
           </div>
         </div>
       )}
@@ -4577,7 +4828,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               const nextIdx = poItems.length;
               setPoItems((prev) => [
                 ...prev,
-                { productId: existingProd.id, quantityOrdered: 1, unitCost: cost },
+                { rowKey: createPoRowKey(), productId: existingProd.id, quantityOrdered: 1, unitCost: cost },
               ]);
               setProductSearchQueries((prev) => ({ ...prev, [nextIdx]: existingProd.name }));
             }

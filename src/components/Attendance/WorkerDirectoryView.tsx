@@ -43,15 +43,19 @@ import {
 } from '../../utils/biometricAuth';
 import {
   DEFAULT_ROLE_WORKER_PERMISSIONS,
+  DEFAULT_FINANCIAL_PERMISSIONS,
   applyRoleToWorker,
   hasRole,
   getUserRoles,
   getCombinedPermissionsForRoles,
   getWorkerPermissions,
+  getWorkerFinancialPermissions,
+  syncLegacyPermissionsWithFinancial,
   formatRoleDisplayLabel,
   isProtectedOwnerAccount,
 } from '../../utils/permissions';
 import { AssignedRolesPermissionsSection } from '../Auth/AssignedRolesPermissionsSection';
+import { FinancialPermissionsEditor } from '../Auth/FinancialPermissionsEditor';
 import { useCurrency } from '../../utils/currency';
 import { findDuplicateWorker } from '../../utils/deduplicate';
 import {
@@ -307,6 +311,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
       commissionRate: Number(commissionRate) || 0,
       notes: notes.trim() || undefined,
       permissions: { ...DEFAULT_ROLE_WORKER_PERMISSIONS[role] },
+      financialPermissions: { ...DEFAULT_FINANCIAL_PERMISSIONS },
       updatedAt: new Date().toISOString(),
     };
 
@@ -879,6 +884,26 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                 )}
 
                 {/* Redesigned Scannable Assigned Roles & Permissions */}
+                {hasRole(currentUser, 'Admin') && !isProtectedOwnerAccount(u) && (
+                  <FinancialPermissionsEditor
+                    compact
+                    value={getWorkerFinancialPermissions(u)}
+                    onChange={(nextFp) => {
+                      if (!onUpdateUser) return;
+                      const nextPerms = syncLegacyPermissionsWithFinancial(
+                        getWorkerPermissions(u),
+                        nextFp
+                      );
+                      onUpdateUser({
+                        ...u,
+                        financialPermissions: nextFp,
+                        permissions: nextPerms,
+                      });
+                    }}
+                    onNotify={(msg) => showToast(msg, 'info')}
+                  />
+                )}
+
                 <AssignedRolesPermissionsSection
                   compact
                   roles={getUserRoles(u)}
@@ -888,12 +913,29 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                   canAssignAdmin={hasRole(currentUser, 'Admin')}
                   onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
                     if (!onUpdateUser) return;
+                    const prevCanAddExpenses = Boolean(u.permissions?.canAddExpenses);
+                    const nextCanAddExpenses = Boolean(nextPerms?.canAddExpenses);
+                    const currentFp = getWorkerFinancialPermissions(u);
+                    const nextFp =
+                      !isProtectedOwnerAccount(u) && nextCanAddExpenses !== prevCanAddExpenses
+                        ? {
+                            ...currentFp,
+                            canAddDailyExpense: nextCanAddExpenses,
+                            canManageExpenses: Boolean(
+                              nextCanAddExpenses ||
+                                currentFp.canViewOwnExpenses ||
+                                currentFp.canViewAllExpenses ||
+                                currentFp.canEditOrDeleteExpenses
+                            ),
+                          }
+                        : currentFp;
                     onUpdateUser({
                       ...u,
                       role: primaryRole,
                       roles: nextRoles,
                       assignedRoles: nextRoles,
-                      permissions: nextPerms,
+                      permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
+                      financialPermissions: nextFp,
                     });
                   }}
                   onNotify={(msg, type) => showToast(msg, type || 'info')}
@@ -1369,6 +1411,27 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                   />
                 </div>
 
+                {/* Financial & Reports + Split Expense Controls (Owner Only) */}
+                {hasRole(currentUser, 'Admin') && !isProtectedOwnerAccount(editingUser) && (
+                  <div className="col-span-1 sm:col-span-2">
+                    <FinancialPermissionsEditor
+                      value={getWorkerFinancialPermissions(editingUser)}
+                      onChange={(nextFp) => {
+                        const nextPerms = syncLegacyPermissionsWithFinancial(
+                          getWorkerPermissions(editingUser),
+                          nextFp
+                        );
+                        setEditingUser({
+                          ...editingUser,
+                          financialPermissions: nextFp,
+                          permissions: nextPerms,
+                        });
+                      }}
+                      onNotify={(msg) => showToast(msg, 'info')}
+                    />
+                  </div>
+                )}
+
                 {/* Redesigned Assigned Roles & Categorized Permissions */}
                 <div className="col-span-1 sm:col-span-2">
                   <AssignedRolesPermissionsSection
@@ -1378,12 +1441,29 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                     isOwnerProtected={isProtectedOwnerAccount(editingUser)}
                     canAssignAdmin={hasRole(currentUser, 'Admin')}
                     onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
+                      const prevCanAddExpenses = Boolean(editingUser.permissions?.canAddExpenses);
+                      const nextCanAddExpenses = Boolean(nextPerms?.canAddExpenses);
+                      const currentFp = getWorkerFinancialPermissions(editingUser);
+                      const nextFp =
+                        !isProtectedOwnerAccount(editingUser) && nextCanAddExpenses !== prevCanAddExpenses
+                          ? {
+                              ...currentFp,
+                              canAddDailyExpense: nextCanAddExpenses,
+                              canManageExpenses: Boolean(
+                                nextCanAddExpenses ||
+                                  currentFp.canViewOwnExpenses ||
+                                  currentFp.canViewAllExpenses ||
+                                  currentFp.canEditOrDeleteExpenses
+                              ),
+                            }
+                          : currentFp;
                       setEditingUser({
                         ...editingUser,
                         role: primaryRole,
                         roles: nextRoles,
                         assignedRoles: nextRoles,
-                        permissions: nextPerms,
+                        permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
+                        financialPermissions: nextFp,
                       });
                     }}
                     onNotify={(msg, type) => showToast(msg, type || 'info')}

@@ -1274,7 +1274,16 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                           const currentFp = getWorkerFinancialPermissions(u);
                           const nextFp =
                             !isProtectedOwnerAccount(u) && nextCanAddExpenses !== prevCanAddExpenses
-                              ? { ...currentFp, canManageExpenses: nextCanAddExpenses }
+                              ? {
+                                  ...currentFp,
+                                  canAddDailyExpense: nextCanAddExpenses,
+                                  canManageExpenses: Boolean(
+                                    nextCanAddExpenses ||
+                                      currentFp.canViewOwnExpenses ||
+                                      currentFp.canViewAllExpenses ||
+                                      currentFp.canEditOrDeleteExpenses
+                                  ),
+                                }
                               : currentFp;
                           onUpdateUser({
                             ...u,

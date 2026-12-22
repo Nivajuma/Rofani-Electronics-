@@ -99,14 +99,21 @@ export interface WorkerPermissions {
 }
 
 export interface WorkerFinancialPermissions {
+  // Financial & Reports
   canViewOwnSales: boolean;             // default: true  — receipts & items sold by themselves
   canViewTodayShiftTotal: boolean;      // default: true  — own cash/M-Pesa total for today
   canViewAllSales: boolean;             // default: false — all workers' sales and receipts
-  canManageExpenses: boolean;           // default: false — record/view daily shop expenses
   canViewBuyingPrices: boolean;         // default: false — item Buying Price (BP) in inventory & stock-in
   canViewProfitAndMargins: boolean;     // default: false — Bill Wise Profit, Profit Est., Stock Value
   canViewBankAndTillStatement: boolean; // default: false — Bank Statement / M-Pesa reconciliation
   canViewWagesAndCommissions: boolean;  // default: false — Workers Wages & Commissions report
+
+  // Split Expense Controls
+  canManageExpenses: boolean;           // legacy summary flag (true if any expense flag is enabled)
+  canAddDailyExpense: boolean;          // default: false — record new daily shop expenses
+  canViewOwnExpenses: boolean;          // default: false — view expenses personally recorded
+  canViewAllExpenses: boolean;          // default: false — view all workers' expenses
+  canEditOrDeleteExpenses: boolean;     // default: false — edit or delete expense entries
 }
 
 export interface User {
@@ -651,6 +658,8 @@ export interface Expense {
   bankAccountId?: string;
   bankAccountName?: string;
   recordedBy: string;
+  recordedById?: string;
+  recordedByEmail?: string;
   receiptNo?: string;
   recurringType?: RecurringFrequency;
   nextDueDate?: string;

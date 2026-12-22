@@ -34,6 +34,7 @@ export function isOwnerOnlyFinancialTab(tab: TabKey | string): boolean {
 
 export interface FinancialPermissionDefinition {
   key: keyof WorkerFinancialPermissions;
+  group: 'financial_reports' | 'expense_controls';
   label: string;
   description: string;
   defaultValue: boolean;
@@ -43,71 +44,108 @@ export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnSales: true,
   canViewTodayShiftTotal: true,
   canViewAllSales: false,
-  canManageExpenses: false,
   canViewBuyingPrices: false,
   canViewProfitAndMargins: false,
   canViewBankAndTillStatement: false,
   canViewWagesAndCommissions: false,
+  canManageExpenses: false,
+  canAddDailyExpense: false,
+  canViewOwnExpenses: false,
+  canViewAllExpenses: false,
+  canEditOrDeleteExpenses: false,
 };
 
 export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnSales: true,
   canViewTodayShiftTotal: true,
   canViewAllSales: true,
-  canManageExpenses: true,
   canViewBuyingPrices: true,
   canViewProfitAndMargins: true,
   canViewBankAndTillStatement: true,
   canViewWagesAndCommissions: true,
+  canManageExpenses: true,
+  canAddDailyExpense: true,
+  canViewOwnExpenses: true,
+  canViewAllExpenses: true,
+  canEditOrDeleteExpenses: true,
 };
 
 export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinition[] = [
   {
     key: 'canViewOwnSales',
+    group: 'financial_reports',
     label: 'My Sales & Receipts',
     description: 'Worker sees receipts & items sold by themselves (default: ON).',
     defaultValue: true,
   },
   {
     key: 'canViewTodayShiftTotal',
+    group: 'financial_reports',
     label: 'Today Shift Total (Cash / M-Pesa)',
     description: 'Worker sees their own cash/M-Pesa total for today to balance the till (default: ON).',
     defaultValue: true,
   },
   {
     key: 'canViewAllSales',
+    group: 'financial_reports',
     label: 'View All Store Sales',
     description: 'View all workers’ sales and receipts across the store.',
     defaultValue: false,
   },
   {
-    key: 'canManageExpenses',
-    label: 'Manage Expenses',
-    description: 'Record and view daily shop expenses.',
-    defaultValue: false,
-  },
-  {
     key: 'canViewBuyingPrices',
+    group: 'financial_reports',
     label: 'View Buying Prices (BP)',
     description: 'See item Buying Price (BP) in inventory and stock-in screens.',
     defaultValue: false,
   },
   {
     key: 'canViewProfitAndMargins',
+    group: 'financial_reports',
     label: 'Profit, Margins & Stock Value',
     description: 'Access Bill Wise Profit, Profit Est., P&L, and Stock Value.',
     defaultValue: false,
   },
   {
     key: 'canViewBankAndTillStatement',
+    group: 'financial_reports',
     label: 'Bank & Till Statement',
     description: 'Access Bank Statement, Cashflow, and M-Pesa reconciliation.',
     defaultValue: false,
   },
   {
     key: 'canViewWagesAndCommissions',
+    group: 'financial_reports',
     label: 'Wages & Commissions Report',
     description: 'Access Workers Wages & Commissions statement.',
+    defaultValue: false,
+  },
+  {
+    key: 'canAddDailyExpense',
+    group: 'expense_controls',
+    label: 'Add Daily Expense',
+    description: 'Log new daily shop expenses and petty cash entries.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewOwnExpenses',
+    group: 'expense_controls',
+    label: 'View Own Expenses',
+    description: 'See expenses recorded by this worker only.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewAllExpenses',
+    group: 'expense_controls',
+    label: 'View All Store Expenses',
+    description: 'See every worker’s and store overhead expense entries.',
+    defaultValue: false,
+  },
+  {
+    key: 'canEditOrDeleteExpenses',
+    group: 'expense_controls',
+    label: 'Edit or Delete Expenses',
+    description: 'Modify, deduplicate, or delete expense entries (default: OFF).',
     defaultValue: false,
   },
 ];
@@ -130,41 +168,53 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewOwnSales: true,
       canViewTodayShiftTotal: true,
       canViewAllSales: false,
-      canManageExpenses: false,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
       canViewBankAndTillStatement: false,
       canViewWagesAndCommissions: false,
+      canManageExpenses: false,
+      canAddDailyExpense: false,
+      canViewOwnExpenses: false,
+      canViewAllExpenses: false,
+      canEditOrDeleteExpenses: false,
     },
   },
   {
     id: 'senior_clerk',
     label: 'Senior Clerk',
-    description: 'Cashier + Manage Expenses',
+    description: 'Cashier + Add & View Own Expenses',
     permissions: {
       canViewOwnSales: true,
       canViewTodayShiftTotal: true,
       canViewAllSales: false,
-      canManageExpenses: true,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
       canViewBankAndTillStatement: false,
       canViewWagesAndCommissions: false,
+      canManageExpenses: true,
+      canAddDailyExpense: true,
+      canViewOwnExpenses: true,
+      canViewAllExpenses: false,
+      canEditOrDeleteExpenses: false,
     },
   },
   {
     id: 'store_manager',
     label: 'Store Manager',
-    description: 'Senior Clerk + View All Sales (profit/bank/wages OFF)',
+    description: 'Senior Clerk + View All Sales & All Expenses (profit/bank/wages & edit/delete OFF)',
     permissions: {
       canViewOwnSales: true,
       canViewTodayShiftTotal: true,
       canViewAllSales: true,
-      canManageExpenses: true,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
       canViewBankAndTillStatement: false,
       canViewWagesAndCommissions: false,
+      canManageExpenses: true,
+      canAddDailyExpense: true,
+      canViewOwnExpenses: true,
+      canViewAllExpenses: true,
+      canEditOrDeleteExpenses: false,
     },
   },
 ];
@@ -417,8 +467,8 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canAddExpenses: false,
     canGiveDiscounts: true,
     canGiveUnlimitedDiscounts: true,
-    canEditDailyEntries: true,
-    canDeleteDailyEntries: true,
+    canEditDailyEntries: false,
+    canDeleteDailyEntries: false,
     canBackdateEntries: true,
     canReturnStocks: true,
     canGenerateBarcode: true,
@@ -449,8 +499,8 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canAddExpenses: false,
     canGiveDiscounts: true,
     canGiveUnlimitedDiscounts: true,
-    canEditDailyEntries: true,
-    canDeleteDailyEntries: true,
+    canEditDailyEntries: false,
+    canDeleteDailyEntries: false,
     canBackdateEntries: true,
     canReturnStocks: true,
     canGenerateBarcode: true,
@@ -769,7 +819,7 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canAddExpenses: true,
     canGiveDiscounts: false,
     canGiveUnlimitedDiscounts: false,
-    canEditDailyEntries: true,
+    canEditDailyEntries: false,
     canDeleteDailyEntries: false,
     canBackdateEntries: false,
     canReturnStocks: false,
@@ -1708,6 +1758,18 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
       ? rawLegacy.canManageExpenses
       : rawLegacy?.canAddExpenses ?? (legacy.canManageExpenses || legacy.canAddExpenses)
   );
+  const canAddDailyExpense = pickBool(
+    'canAddDailyExpense',
+    typeof rawFp?.canManageExpenses === 'boolean' ? rawFp.canManageExpenses : legacyExpenses
+  );
+  const canViewOwnExpenses = pickBool(
+    'canViewOwnExpenses',
+    typeof rawFp?.canManageExpenses === 'boolean' ? rawFp.canManageExpenses : legacyExpenses
+  );
+  const canViewAllExpenses = pickBool('canViewAllExpenses', false);
+  const canEditOrDeleteExpenses = pickBool('canEditOrDeleteExpenses', false);
+  const canManageExpensesSummary =
+    canAddDailyExpense || canViewOwnExpenses || canViewAllExpenses || canEditOrDeleteExpenses;
 
   return {
     canViewOwnSales: pickBool(
@@ -1716,11 +1778,15 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
     ),
     canViewTodayShiftTotal: pickBool('canViewTodayShiftTotal', true),
     canViewAllSales: pickBool('canViewAllSales', Boolean(legacy.canViewAllSales)),
-    canManageExpenses: pickBool('canManageExpenses', legacyExpenses),
     canViewBuyingPrices: pickBool('canViewBuyingPrices', legacyBuyingOrProfit),
     canViewProfitAndMargins: pickBool('canViewProfitAndMargins', legacyBuyingOrProfit || legacyReports),
     canViewBankAndTillStatement: pickBool('canViewBankAndTillStatement', legacyReports),
     canViewWagesAndCommissions: pickBool('canViewWagesAndCommissions', legacyReports),
+    canManageExpenses: canManageExpensesSummary,
+    canAddDailyExpense,
+    canViewOwnExpenses,
+    canViewAllExpenses,
+    canEditOrDeleteExpenses,
   };
 }
 
@@ -1731,12 +1797,18 @@ export function syncLegacyPermissionsWithFinancial(
   perms: WorkerPermissions,
   fp: WorkerFinancialPermissions
 ): WorkerPermissions {
+  const anyExpenseAccess = Boolean(
+    fp.canAddDailyExpense ||
+      fp.canViewOwnExpenses ||
+      fp.canViewAllExpenses ||
+      fp.canEditOrDeleteExpenses
+  );
   return {
     ...perms,
     canViewOwnSales: fp.canViewOwnSales,
     canViewAllSales: fp.canViewAllSales,
-    canManageExpenses: fp.canManageExpenses,
-    canAddExpenses: fp.canManageExpenses,
+    canManageExpenses: anyExpenseAccess,
+    canAddExpenses: Boolean(fp.canAddDailyExpense),
     canViewBuyingPricesAndProfit: fp.canViewProfitAndMargins && fp.canViewBuyingPrices,
     canViewFinancialReports:
       fp.canViewProfitAndMargins || fp.canViewBankAndTillStatement || fp.canViewWagesAndCommissions,
@@ -1763,7 +1835,67 @@ export function canViewAllSalesPermission(user?: User | null): boolean {
 
 export function canManageExpensesPermission(user?: User | null): boolean {
   if (!user) return false;
-  return getWorkerFinancialPermissions(user).canManageExpenses;
+  const fp = getWorkerFinancialPermissions(user);
+  return Boolean(
+    fp.canAddDailyExpense ||
+      fp.canViewOwnExpenses ||
+      fp.canViewAllExpenses ||
+      fp.canEditOrDeleteExpenses ||
+      fp.canManageExpenses
+  );
+}
+
+export function canAddDailyExpensePermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canAddDailyExpense;
+}
+
+export function canViewOwnExpensesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canViewOwnExpenses;
+}
+
+export function canViewAllExpensesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canViewAllExpenses;
+}
+
+export function canEditOrDeleteExpensesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canEditOrDeleteExpenses;
+}
+
+/**
+ * Check whether an expense entry was recorded by the given worker.
+ */
+export function isExpenseRecordedByUser(
+  expense: {
+    recordedBy?: string;
+    recordedById?: string;
+    recordedByEmail?: string;
+  } | null | undefined,
+  user: User | null | undefined
+): boolean {
+  if (!expense || !user) return false;
+  const norm = (v?: string | null) => String(v || '').trim().toLowerCase();
+  const uid = norm(user.id);
+  const name = norm(user.name);
+  const username = norm(user.username);
+  const email = norm(user.email);
+
+  const recId = norm(expense.recordedById);
+  const recEmail = norm(expense.recordedByEmail);
+  const recBy = norm(expense.recordedBy);
+
+  if (uid && recId && recId === uid) return true;
+  if (email && recEmail && recEmail === email) return true;
+  if (recBy) {
+    if (name && recBy === name) return true;
+    if (username && recBy === username) return true;
+    if (email && recBy === email) return true;
+    if (uid && recBy === uid) return true;
+  }
+  return false;
 }
 
 export function canViewBuyingPricesPermission(user?: User | null): boolean {
@@ -2082,15 +2214,31 @@ export function canManageExpenses(
   isOwnerSession: boolean
 ): boolean {
   if (!user) return false;
-  if (isOwnerSession && isShopOwnerRole(user)) return true;
-  return canManageExpensesPermission(user);
+  const emailLow = String(user.email || '').trim().toLowerCase();
+  if (
+    (isOwnerSession && isShopOwnerRole(user)) ||
+    emailLow === 'nivajuma@gmail.com' ||
+    emailLow === 'rofanipos@gmail.com'
+  ) {
+    return true;
+  }
+  return canAddDailyExpensePermission(user);
 }
 
 export function canDeleteExpenses(
   user: User | null | undefined,
   isOwnerSession: boolean
 ): boolean {
-  return Boolean(isOwnerSession && user && isShopOwnerRole(user));
+  if (!user) return false;
+  const emailLow = String(user.email || '').trim().toLowerCase();
+  if (
+    (isOwnerSession && isShopOwnerRole(user)) ||
+    emailLow === 'nivajuma@gmail.com' ||
+    emailLow === 'rofanipos@gmail.com'
+  ) {
+    return true;
+  }
+  return canEditOrDeleteExpensesPermission(user);
 }
 
 export function canRestock(

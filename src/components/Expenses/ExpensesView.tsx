@@ -2,7 +2,14 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { DollarSign, Plus, Calendar, Tag, CreditCard, Trash2, X, TrendingDown, RefreshCw, Clock, Repeat, Sparkles, AlertTriangle, CheckCircle2, ShieldAlert, Settings2, Mic, MicOff, ChevronRight, RotateCcw } from 'lucide-react';
 import { BankAccount, Expense, PaymentMethod, User, RecurringFrequency } from '../../types';
 import { detectDuplicateExpenses, deduplicateExpenses, processDueRecurringExpenses, computeNextDueDate } from '../../utils/deduplicate';
-import { canManageExpensesPermission, hasWorkerPermission } from '../../utils/permissions';
+import {
+  canAddDailyExpensePermission,
+  canViewOwnExpensesPermission,
+  canViewAllExpensesPermission,
+  canEditOrDeleteExpensesPermission,
+  isExpenseRecordedByUser,
+  isShopOwnerRole,
+} from '../../utils/permissions';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { MonthlyExpenseCategoryChart } from './MonthlyExpenseCategoryChart';
 import { ExpenseCategoryManagerModal } from './ExpenseCategoryManagerModal';
@@ -57,10 +64,32 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
+  const emailLow = String(currentUser?.email || '').trim().toLowerCase();
+  const isOwnerOrSuperAdmin =
+    isShopOwnerRole(currentUser) ||
+    emailLow === 'nivajuma@gmail.com' ||
+    emailLow === 'rofanipos@gmail.com';
+  const canAddExpense = isOwnerOrSuperAdmin || canAddDailyExpensePermission(currentUser);
+  const canViewOwnExpenses = isOwnerOrSuperAdmin || canViewOwnExpensesPermission(currentUser);
+  const canViewAllExpenses =
+    isOwnerOrSuperAdmin ||
+    canViewAllExpensesPermission(currentUser) ||
+    canEditOrDeleteExpensesPermission(currentUser);
+  const canEditOrDeleteExpense =
+    isOwnerOrSuperAdmin || canEditOrDeleteExpensesPermission(currentUser);
+
+  const visibleExpenses = useMemo(() => {
+    if (canViewAllExpenses) return expenses;
+    if (canViewOwnExpenses) {
+      return expenses.filter((e) => isExpenseRecordedByUser(e, currentUser));
+    }
+    return [];
+  }, [expenses, canViewAllExpenses, canViewOwnExpenses, currentUser]);
+
   const [managedExpenseCategories, setManagedExpenseCategoriesLocal] = useExpenseCategories(activeStoreId);
   const allFilterCategories = useMemo(
-    () => mergeWithObservedExpenseCategories(managedExpenseCategories, expenses),
-    [managedExpenseCategories, expenses]
+    () => mergeWithObservedExpenseCategories(managedExpenseCategories, visibleExpenses),
+    [managedExpenseCategories, visibleExpenses]
   );
   const [showCategoryManagerModal, setShowCategoryManagerModal] = useState(false);
   const [isAddingCategoryInline, setIsAddingCategoryInline] = useState(false);
@@ -281,16 +310,19 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
   const todayStr = localTodayYmd;
 
-  // Duplicate expenses detection
-  const duplicateExpenseGroups = detectDuplicateExpenses(expenses);
+  // Duplicate expenses detection (scoped to visible expenses; only actionable for edit/delete permission)
+  const duplicateExpenseGroups = canEditOrDeleteExpense ? detectDuplicateExpenses(visibleExpenses) : [];
   const totalDuplicateExpensesCount = duplicateExpenseGroups.reduce((acc, g) => acc + g.duplicateExpenses.length, 0);
 
   // Due recurring expenses detection
-  const dueRecurringExpenses = expenses.filter(
-    (e) => e.recurringType && e.recurringType !== 'One-Time' && e.nextDueDate && e.nextDueDate <= todayStr
-  );
+  const dueRecurringExpenses = canAddExpense
+    ? visibleExpenses.filter(
+        (e) => e.recurringType && e.recurringType !== 'One-Time' && e.nextDueDate && e.nextDueDate <= todayStr
+      )
+    : [];
 
   const handleConfirmDeduplicate = () => {
+    if (!canEditOrDeleteExpense) return;
     const result = deduplicateExpenses(expenses);
     if (onBatchUpdateExpenses) {
       onBatchUpdateExpenses(result.cleanedExpenses);
@@ -305,16 +337,23 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   };
 
   const handleAutoProcessDueRecurring = () => {
-    const { newExpenses, processedCount } = processDueRecurringExpenses(expenses, currentUser.name);
+    if (!canAddExpense) return;
+    const { newExpenses, processedCount } = processDueRecurringExpenses(visibleExpenses, currentUser.name);
     if (processedCount > 0 && onBatchUpdateExpenses) {
-      onBatchUpdateExpenses(newExpenses);
+      const merged = canViewAllExpenses
+        ? newExpenses
+        : [
+            ...newExpenses.filter((ne) => !expenses.some((old) => old.id === ne.id)),
+            ...expenses.map((old) => newExpenses.find((ne) => ne.id === old.id) || old),
+          ];
+      onBatchUpdateExpenses(merged);
       setActionToast(`✨ Auto-processed ${processedCount} due recurring expense cycles and updated schedule dates!`);
     } else {
       setActionToast(`No due recurring expenses were pending processing.`);
     }
   };
 
-  const filteredExpenses = expenses.filter((e) => {
+  const filteredExpenses = visibleExpenses.filter((e) => {
     const matchesCat = filterCategory === 'All' || e.category === filterCategory;
     const matchesRec =
       filterRecurring === 'All' ||
@@ -326,7 +365,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   const totalExpenseAmount = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
 
   // Recurring stats
-  const recurringExpensesList = expenses.filter((e) => e.recurringType && e.recurringType !== 'One-Time');
+  const recurringExpensesList = visibleExpenses.filter((e) => e.recurringType && e.recurringType !== 'One-Time');
   const totalRecurringMonthlyEst = recurringExpensesList.reduce((sum, e) => {
     if (e.recurringType === 'Daily') return sum + e.amount * 30;
     if (e.recurringType === 'Monthly') return sum + e.amount;
@@ -335,7 +374,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   }, 0);
 
   // Expense breakdown by category
-  const categoryTotals: Record<string, number> = expenses.reduce((acc, e) => {
+  const categoryTotals: Record<string, number> = visibleExpenses.reduce((acc, e) => {
     acc[e.category] = (acc[e.category] || 0) + e.amount;
     return acc;
   }, {} as Record<string, number>);
@@ -371,6 +410,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       paymentMethod,
       ...(linkedBank ? { bankAccountId: linkedBank.id, bankAccountName: linkedBank.name } : {}),
       recordedBy: currentUser.name,
+      recordedById: currentUser.id,
+      ...(currentUser.email ? { recordedByEmail: currentUser.email } : {}),
       receiptNo: receiptNo.trim() || `REC-${Math.floor(100 + Math.random() * 900)}`,
       recurringType,
       isRecurring: isRec,
@@ -634,22 +675,24 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            id="btn-auto-delete-duplicate-expenses"
-            onClick={() => setShowDeduplicateModal(true)}
-            className="bg-amber-950/80 hover:bg-amber-900 border border-amber-600/80 text-amber-200 font-extrabold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg relative"
-            title="Scan expense logs for duplicate/repeated records and auto-delete redundant entries"
-          >
-            <Trash2 className="w-4 h-4 text-amber-400" />
-            <span>Auto Delete Repeated</span>
-            {duplicateExpenseGroups.length > 0 && (
-              <span className="bg-amber-500 text-slate-950 text-[10px] font-black px-1.5 py-0.2 rounded-full font-mono">
-                {duplicateExpenseGroups.length}
-              </span>
-            )}
-          </button>
+          {canEditOrDeleteExpense && (
+            <button
+              id="btn-auto-delete-duplicate-expenses"
+              onClick={() => setShowDeduplicateModal(true)}
+              className="bg-amber-950/80 hover:bg-amber-900 border border-amber-600/80 text-amber-200 font-extrabold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg relative"
+              title="Scan expense logs for duplicate/repeated records and auto-delete redundant entries"
+            >
+              <Trash2 className="w-4 h-4 text-amber-400" />
+              <span>Auto Delete Repeated</span>
+              {duplicateExpenseGroups.length > 0 && (
+                <span className="bg-amber-500 text-slate-950 text-[10px] font-black px-1.5 py-0.2 rounded-full font-mono">
+                  {duplicateExpenseGroups.length}
+                </span>
+              )}
+            </button>
+          )}
 
-          {dueRecurringExpenses.length > 0 && (
+          {canAddExpense && dueRecurringExpenses.length > 0 && (
             <button
               id="btn-auto-process-due-recurring"
               onClick={handleAutoProcessDueRecurring}
@@ -661,7 +704,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             </button>
           )}
 
-          {canManageExpensesPermission(currentUser) && (
+          {canAddExpense && (
             <>
               <button
                 type="button"
@@ -917,7 +960,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
       {/* Monthly Expense Breakdown Chart (Recharts Library) */}
       <MonthlyExpenseCategoryChart
-        expenses={expenses}
+        expenses={visibleExpenses}
         activeCategoryFilter={filterCategory}
         onCategoryFilterChange={setFilterCategory}
         activeStoreId={activeStoreId}
@@ -1030,7 +1073,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                   <td colSpan={8} className="p-8 text-center text-slate-500">
                     <div className="space-y-2">
                       <p>
-                        No expense records found{filterCategory !== 'All' ? ` for category "${filterCategory}"` : ''}.
+                        {!canViewAllExpenses && !canViewOwnExpenses
+                          ? 'Your account can add daily expenses, but viewing expense history is disabled.'
+                          : !canViewAllExpenses
+                          ? `No expenses recorded by you yet${filterCategory !== 'All' ? ` for category "${filterCategory}"` : ''}.`
+                          : `No expense records found${filterCategory !== 'All' ? ` for category "${filterCategory}"` : ''}.`}
                       </p>
                       {filterCategory !== 'All' && (
                         <button
@@ -1104,7 +1151,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                     </td>
 
                     <td className="p-3.5 text-right flex items-center justify-end gap-1.5">
-                      {exp.recurringType && exp.recurringType !== 'One-Time' && (
+                      {canAddExpense && exp.recurringType && exp.recurringType !== 'One-Time' && (
                         <button
                           onClick={() => handleProcessNextCycle(exp)}
                           className="px-2.5 py-1 bg-indigo-950 hover:bg-indigo-900 border border-indigo-800 text-indigo-300 rounded-lg text-[10px] font-bold transition flex items-center gap-1"
@@ -1114,7 +1161,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                           <span>Renew</span>
                         </button>
                       )}
-                      {hasWorkerPermission(currentUser, 'canDeleteDailyEntries') && (
+                      {canEditOrDeleteExpense && (
                         <button
                           onClick={() => onDeleteExpense(exp.id)}
                           className="p-1.5 hover:bg-slate-800 text-slate-500 hover:text-rose-400 rounded-lg transition"

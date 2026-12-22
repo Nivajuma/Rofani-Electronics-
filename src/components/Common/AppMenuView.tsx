@@ -81,6 +81,10 @@ import {
   canViewFinancialReportsPermission,
   canViewBankAndTillStatementPermission,
   canManageExpensesPermission,
+  canAddDailyExpensePermission,
+  canViewOwnExpensesPermission,
+  canViewAllExpensesPermission,
+  canEditOrDeleteExpensesPermission,
   canUserAccessTab,
 } from '../../utils/permissions';
 import {
@@ -583,7 +587,19 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const canSaleSection = allowTab('pos') || canMySalesRow || canUserAccessTab(currentUser, 'reports', isShopOwner);
   const canPurchaseSection = allowTab('purchasing');
   const canExpensesRow =
-    !currentUser || isShopOwner || canManageExpensesPermission(currentUser);
+    !currentUser ||
+    isShopOwner ||
+    canManageExpensesPermission(currentUser) ||
+    canAddDailyExpensePermission(currentUser) ||
+    canViewOwnExpensesPermission(currentUser) ||
+    canViewAllExpensesPermission(currentUser) ||
+    canEditOrDeleteExpensesPermission(currentUser);
+  const expenseAccessScopeLabel =
+    !currentUser || isShopOwner || canViewAllExpensesPermission(currentUser) || canEditOrDeleteExpensesPermission(currentUser)
+      ? 'All'
+      : canViewOwnExpensesPermission(currentUser)
+      ? 'Own'
+      : 'Add Only';
   const canOnlineStoreRow = allowTab('onlinestore');
   const canReportsRow =
     !currentUser ||
@@ -1233,10 +1249,18 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                 {canExpensesRow && (
                   <button
                     type="button"
+                    id="btn-menu-purchase-expenses-item"
                     onClick={() => onSelectTab('expenses')}
                     className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-slate-200 hover:text-[#38bdf8] transition cursor-pointer"
                   >
-                    <span className="font-medium">Expenses</span>
+                    <span className="font-medium flex items-center gap-2">
+                      <span>Expenses</span>
+                      {!isShopOwner && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-700/60 text-amber-300">
+                          {expenseAccessScopeLabel}
+                        </span>
+                      )}
+                    </span>
                     <ChevronRight className="w-4 h-4 text-slate-500" />
                   </button>
                 )}

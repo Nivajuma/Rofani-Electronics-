@@ -1098,7 +1098,16 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       : getWorkerFinancialPermissions(targetUser);
     const finalFp: WorkerFinancialPermissions =
       !isOwner && !next.financialPermissions && nextCanAddExpenses !== prevCanAddExpenses
-        ? { ...baseFp, canManageExpenses: nextCanAddExpenses }
+        ? {
+            ...baseFp,
+            canAddDailyExpense: nextCanAddExpenses,
+            canManageExpenses: Boolean(
+              nextCanAddExpenses ||
+                baseFp.canViewOwnExpenses ||
+                baseFp.canViewAllExpenses ||
+                baseFp.canEditOrDeleteExpenses
+            ),
+          }
         : baseFp;
 
     const syncedPerms: WorkerPermissions = isOwner

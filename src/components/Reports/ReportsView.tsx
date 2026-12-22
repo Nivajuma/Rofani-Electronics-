@@ -95,7 +95,18 @@ import {
   exportKRATaxReportPDF,
   exportReceiptPDF,
 } from '../../utils/pdfGenerator';
-import { hasWorkerPermission, canViewGrossProfit, isShopOwnerRole } from '../../utils/permissions';
+import {
+  hasWorkerPermission,
+  canViewGrossProfit,
+  isShopOwnerRole,
+  canViewFinancialReportsPermission,
+  canViewAllSalesPermission,
+  canViewBankAndTillStatementPermission,
+  canViewWagesAndCommissionsPermission,
+  canViewBuyingPricesPermission,
+  canManageExpensesPermission,
+  isSaleMadeByUser,
+} from '../../utils/permissions';
 import { resolveSellerNameFromFields } from '../../utils/seller';
 import { ReceiptModal } from '../POS/ReceiptModal';
 import { OwnerPinPromptModal } from '../Auth/OwnerPinPromptModal';
@@ -219,6 +230,7 @@ interface ReportsViewProps {
   onOpenCashInHand?: () => void;
   onAddCustomer?: (customer: Customer) => void;
   onOpenCustomerProfile?: (customerId?: string, customerName?: string) => void;
+  onOpenMySales?: () => void;
 }
 
 interface ReportItem {
@@ -229,7 +241,7 @@ interface ReportItem {
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
-  transactions,
+  transactions: rawTransactions,
   products,
   customers,
   suppliers,
@@ -264,6 +276,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onOpenCashInHand,
   onAddCustomer,
   onOpenCustomerProfile,
+  onOpenMySales,
 }) => {
   const { dir, t } = useI18n();
   const { symbol, formatMoney } = useCurrency();
@@ -271,7 +284,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [shopFeatures] = useShopFeatures(activeStoreId);
   const isTaxFeatureEnabled = Boolean(shopFeatures.enableTax);
   const isOwnerOrAdmin = !currentUser || isShopOwnerRole(currentUser);
-  const canViewTotalSales = !currentUser || hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
+  const canViewReportsTab = isOwnerOrAdmin || canViewFinancialReportsPermission(currentUser);
+  const canViewAllStoreSales = isOwnerOrAdmin || canViewAllSalesPermission(currentUser);
+  const canViewBankReports = isOwnerOrAdmin || canViewBankAndTillStatementPermission(currentUser);
+  const canViewWagesReports = isOwnerOrAdmin || canViewWagesAndCommissionsPermission(currentUser);
+  const canViewExpenseReports = isOwnerOrAdmin || canManageExpensesPermission(currentUser);
+  const canViewBuyingPrices = isOwnerOrAdmin || canViewBuyingPricesPermission(currentUser);
+  const transactions = useMemo(
+    () =>
+      canViewAllStoreSales
+        ? rawTransactions
+        : rawTransactions.filter((tx) => isSaleMadeByUser(tx as any, currentUser)),
+    [canViewAllStoreSales, rawTransactions, currentUser]
+  );
+  const canViewTotalSales =
+    !currentUser ||
+    isOwnerOrAdmin ||
+    canViewReportsTab ||
+    canViewAllStoreSales ||
+    hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
   const canReprint = !currentUser || hasWorkerPermission(currentUser, 'canReprintReceipt');
   const [ownerProfitUnlocked, setOwnerProfitUnlocked] = useState(false);
   const [pendingOwnerProfitAction, setPendingOwnerProfitAction] = useState<
@@ -285,6 +316,35 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     () => new Set(['profit_loss', 'bill_wise_profit', 'item_wise_profit_loss', 'party_wp_loss']),
     []
   );
+  const STOCK_VALUE_REPORT_IDS = useMemo(
+    () => new Set(['stock_summary_report', 'stock_summary_by_item_category']),
+    []
+  );
+  const BANK_REPORT_IDS = useMemo(
+    () => new Set(['bank_statement', 'cashflow', 'balance_sheet', 'trial_balance']),
+    []
+  );
+  const WAGES_REPORT_IDS = useMemo(
+    () => new Set(['workers_wages_commissions', 'loan_statement', 'loan_outstanding']),
+    []
+  );
+  const EXPENSE_REPORT_IDS = useMemo(
+    () => new Set(['expense_cat_report', 'expense_item_report', 'expense_tx_report']),
+    []
+  );
+
+  const isReportAllowed = (reportId: string): boolean => {
+    if (isOwnerOrAdmin) return true;
+    if (BANK_REPORT_IDS.has(reportId) && !canViewBankReports) return false;
+    if (WAGES_REPORT_IDS.has(reportId) && !canViewWagesReports) return false;
+    if (EXPENSE_REPORT_IDS.has(reportId) && !canViewExpenseReports) return false;
+    if (STOCK_VALUE_REPORT_IDS.has(reportId)) {
+      return canViewProfit || canViewBuyingPrices;
+    }
+    if (PROFIT_REPORT_IDS.has(reportId) && !canViewProfit) return false;
+    if (reportId === 'multi_branch_combined' && !canViewProfit) return false;
+    return true;
+  };
 
   useEffect(() => {
     setOwnerProfitUnlocked(false);
@@ -295,6 +355,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     report: ReportItem,
     metricDetail: 'revenue' | 'profit' | 'discounts' | 'netprofit' | null = null
   ) => {
+    if (!isOwnerOrAdmin && BANK_REPORT_IDS.has(report.id) && !canViewBankReports) {
+      triggerToast('Restricted: Bank & Till Statement permission is OFF.');
+      return;
+    }
+    if (!isOwnerOrAdmin && WAGES_REPORT_IDS.has(report.id) && !canViewWagesReports) {
+      triggerToast('Restricted: Wages & Commissions permission is OFF.');
+      return;
+    }
+    if (!isOwnerOrAdmin && EXPENSE_REPORT_IDS.has(report.id) && !canViewExpenseReports) {
+      triggerToast('Restricted: Manage Expenses permission is OFF.');
+      return;
+    }
+    if (
+      !isOwnerOrAdmin &&
+      STOCK_VALUE_REPORT_IDS.has(report.id) &&
+      !canViewProfit &&
+      !canViewBuyingPrices
+    ) {
+      triggerToast('Restricted: Profit & Margins or Buying Prices permission is OFF.');
+      return;
+    }
     const needsOwnerGate =
       !canViewProfit &&
       (PROFIT_REPORT_IDS.has(report.id) || metricDetail === 'profit' || metricDetail === 'netprofit');
@@ -813,19 +894,31 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     },
   ];
 
-  // Filter reports by search query
+  // Filter reports by split financial permissions AND search query
   const filteredGroups = useMemo(() => {
-    if (!searchQuery.trim()) return reportGroups;
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     return reportGroups
       .map((group) => ({
         ...group,
-        reports: group.reports.filter(
-          (r) => r.title.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)
-        ),
+        reports: group.reports.filter((r) => {
+          if (!isReportAllowed(r.id)) return false;
+          if (!q) return true;
+          return r.title.toLowerCase().includes(q) || r.description.toLowerCase().includes(q);
+        }),
       }))
       .filter((group) => group.reports.length > 0);
-  }, [searchQuery, groupBranches?.length, isTaxFeatureEnabled, t]);
+  }, [
+    searchQuery,
+    groupBranches?.length,
+    isTaxFeatureEnabled,
+    t,
+    isOwnerOrAdmin,
+    canViewProfit,
+    canViewBankReports,
+    canViewWagesReports,
+    canViewExpenseReports,
+    canViewBuyingPrices,
+  ]);
 
   useEffect(() => {
     if (!navIntent?.nonce) return;
@@ -1858,6 +1951,44 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       else if (status === 'whatsapp') triggerToast('💬 WhatsApp share opened!');
     });
   };
+
+  if (!canViewReportsTab && !canViewAllStoreSales) {
+    return (
+      <div className={`${inPhoneFrame ? 'min-h-full pb-24' : 'min-h-screen pb-32 lg:pb-16'} bg-slate-950 text-slate-100 p-4 sm:p-6 flex items-center justify-center`}>
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-300 flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-extrabold text-white">Owner/Admin Access Required</h2>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Full store financial reports require permission from the store owner. You can still review your own receipts in <strong className="text-emerald-300">My Sales</strong>.
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2 flex-wrap">
+            {onOpenMySales && (
+              <button
+                type="button"
+                onClick={onOpenMySales}
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                Open My Sales
+              </button>
+            )}
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                Go Back
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`${inPhoneFrame ? '-mx-3 -mt-1.5 sm:-mx-4 sm:-mt-2 min-h-full pb-24' : 'min-h-screen pb-32 lg:pb-24'} bg-slate-950 text-slate-100 font-sans`}>

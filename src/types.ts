@@ -89,6 +89,24 @@ export interface WorkerPermissions {
   canReturnStocks: boolean;
   canGenerateBarcode: boolean;
   canPreviewReceipt: boolean;
+
+  // PER-WORKER SALES & FINANCIAL ACCESS TOGGLES (Owner-controlled)
+  canViewOwnSales: boolean;              // default: true  — see own sales & receipts
+  canViewAllSales: boolean;              // default: false — see full store sales history
+  canViewFinancialReports: boolean;      // default: false — Bank Statement, Sale Report, Bill Wise Profit, Workers Wages
+  canViewBuyingPricesAndProfit: boolean; // default: false — BP, stock value, profit margins
+  canManageExpenses: boolean;            // default: false — add/view shop expenses
+}
+
+export interface WorkerFinancialPermissions {
+  canViewOwnSales: boolean;             // default: true  — receipts & items sold by themselves
+  canViewTodayShiftTotal: boolean;      // default: true  — own cash/M-Pesa total for today
+  canViewAllSales: boolean;             // default: false — all workers' sales and receipts
+  canManageExpenses: boolean;           // default: false — record/view daily shop expenses
+  canViewBuyingPrices: boolean;         // default: false — item Buying Price (BP) in inventory & stock-in
+  canViewProfitAndMargins: boolean;     // default: false — Bill Wise Profit, Profit Est., Stock Value
+  canViewBankAndTillStatement: boolean; // default: false — Bank Statement / M-Pesa reconciliation
+  canViewWagesAndCommissions: boolean;  // default: false — Workers Wages & Commissions report
 }
 
 export interface User {
@@ -111,6 +129,7 @@ export interface User {
   notes?: string;
   customRoleTitle?: string;
   permissions?: Partial<WorkerPermissions>;
+  financialPermissions?: Partial<WorkerFinancialPermissions>;
   commissionRate?: number; // percentage e.g. 5 for 5%
   commissionType?: CommissionType; // 'percentage' | 'tiered' | 'fixed_per_sale' | 'profit_share'
   fixedCommissionPerSale?: number; // e.g. KSh 50 per sale

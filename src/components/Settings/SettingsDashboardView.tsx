@@ -56,7 +56,7 @@ import {
   PanelLeftClose,
   Maximize2,
 } from 'lucide-react';
-import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, Role, WorkerPermissions, BusinessTypeId, ShopFeaturesConfig, StoreSubscriptionProfile } from '../../types';
+import { Product, Customer, Supplier, Transaction, Expense, AttendanceRecord, User, StoreLocation, Role, WorkerPermissions, WorkerFinancialPermissions, BusinessTypeId, ShopFeaturesConfig, StoreSubscriptionProfile } from '../../types';
 import {
   BUSINESS_TYPES,
   DEFAULT_BUSINESS_TYPE,
@@ -106,15 +106,20 @@ import {
   syncShopFeaturesToModuleSettings,
 } from '../../utils/shopFeatures';
 import { AssignedRolesPermissionsSection } from '../Auth/AssignedRolesPermissionsSection';
+import { FinancialPermissionsEditor } from '../Auth/FinancialPermissionsEditor';
 import {
+  ADMIN_FINANCIAL_PERMISSIONS,
   DEFAULT_EMPTY_PERMISSIONS,
+  DEFAULT_FINANCIAL_PERMISSIONS,
   DEFAULT_ROLE_WORKER_PERMISSIONS,
   formatRoleDisplayLabel,
   getCombinedPermissionsForRoles,
   getUserRoles,
+  getWorkerFinancialPermissions,
   getWorkerPermissions,
   isProtectedOwnerAccount,
   isShopOwnerRole,
+  syncLegacyPermissionsWithFinancial,
 } from '../../utils/permissions';
 
 interface SettingsDashboardViewProps {
@@ -932,6 +937,9 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [workerPermsObj, setWorkerPermsObj] = useState<WorkerPermissions>({
     ...DEFAULT_ROLE_WORKER_PERMISSIONS.Cashier,
   });
+  const [workerFinancialPermsObj, setWorkerFinancialPermsObj] = useState<WorkerFinancialPermissions>({
+    ...DEFAULT_FINANCIAL_PERMISSIONS,
+  });
   const [workerSearchQuery, setWorkerSearchQuery] = useState('');
   const [workerPendingDelete, setWorkerPendingDelete] = useState<{ id: string; name: string } | null>(null);
 
@@ -970,6 +978,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     setWorkerPin(createUniquePin(null));
     setWorkerPinError(null);
     setWorkerPermsObj({ ...DEFAULT_ROLE_WORKER_PERMISSIONS.Cashier });
+    setWorkerFinancialPermsObj({ ...DEFAULT_FINANCIAL_PERMISSIONS });
     setWorkerModalOpen(true);
   };
 
@@ -989,6 +998,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     setWorkerPin((u.pin || '').trim());
     setWorkerPinError(null);
     setWorkerPermsObj(getWorkerPermissions(u));
+    setWorkerFinancialPermsObj(getWorkerFinancialPermissions(u));
     setWorkerModalOpen(true);
   };
 
@@ -1048,7 +1058,12 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
 
   const handleInlineUserRolesChange = (
     targetUser: User,
-    next: { roles: Role[]; permissions: WorkerPermissions; primaryRole: Role }
+    next: {
+      roles: Role[];
+      permissions: WorkerPermissions;
+      primaryRole: Role;
+      financialPermissions?: WorkerFinancialPermissions;
+    }
   ) => {
     const isOwner = isProtectedOwnerAccount(targetUser);
     const cleanRoles = next.roles.filter((r) => r !== 'Custom');
@@ -1063,6 +1078,19 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     const resolvedStatus: 'active' | 'inactive' =
       targetUser.status === 'inactive' || targetUser.isActive === false ? 'inactive' : 'active';
 
+    const finalFp: WorkerFinancialPermissions = isOwner
+      ? { ...ADMIN_FINANCIAL_PERMISSIONS }
+      : next.financialPermissions
+      ? { ...next.financialPermissions }
+      : getWorkerFinancialPermissions(targetUser);
+
+    const syncedPerms: WorkerPermissions = isOwner
+      ? { ...DEFAULT_ROLE_WORKER_PERMISSIONS.Admin }
+      : syncLegacyPermissionsWithFinancial(
+          { ...DEFAULT_EMPTY_PERMISSIONS, ...next.permissions },
+          finalFp
+        );
+
     const updatedUser: User = {
       ...targetUser,
       role: finalPrimary,
@@ -1070,9 +1098,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       assignedRoles: finalRoles,
       status: resolvedStatus,
       isActive: resolvedStatus === 'active',
-      permissions: isOwner
-        ? { ...DEFAULT_ROLE_WORKER_PERMISSIONS.Admin }
-        : { ...DEFAULT_EMPTY_PERMISSIONS, ...next.permissions },
+      permissions: syncedPerms,
+      financialPermissions: finalFp,
       updatedAt: new Date().toISOString(),
     };
 
@@ -1182,9 +1209,15 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       ? finalRoles[0]
       : workerRole || 'Custom';
     const combinedPerms = getCombinedPermissionsForRoles(finalRoles);
+    const finalFinancialPerms: WorkerFinancialPermissions = isOwner
+      ? { ...ADMIN_FINANCIAL_PERMISSIONS }
+      : { ...DEFAULT_FINANCIAL_PERMISSIONS, ...workerFinancialPermsObj };
     const finalPermissions: WorkerPermissions = isOwner
       ? { ...DEFAULT_ROLE_WORKER_PERMISSIONS.Admin }
-      : { ...DEFAULT_EMPTY_PERMISSIONS, ...combinedPerms, ...workerPermsObj };
+      : syncLegacyPermissionsWithFinancial(
+          { ...DEFAULT_EMPTY_PERMISSIONS, ...combinedPerms, ...workerPermsObj },
+          finalFinancialPerms
+        );
 
     try {
       if (editingWorkerId) {
@@ -1202,6 +1235,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           commissionRate: Number(workerCommission) || 0,
           pin: trimmedPin,
           permissions: finalPermissions,
+          financialPermissions: finalFinancialPerms,
           status: workerStatus,
           isActive: workerStatus === 'active',
           hireDate: existing?.hireDate || new Date().toISOString().slice(0, 10),
@@ -1245,6 +1279,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           status: workerStatus,
           isActive: workerStatus === 'active',
           permissions: finalPermissions,
+          financialPermissions: finalFinancialPerms,
           hireDate: new Date().toISOString().slice(0, 10),
           updatedAt: new Date().toISOString(),
         };
@@ -3646,7 +3681,27 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                           </div>
 
                           {/* Redesigned Assigned Roles & Categorized Permissions */}
-                          <div className="pt-2 border-t border-slate-800/80">
+                          <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
+                            {canEditStoreSettings && !isProtectedOwnerAccount(u) && (
+                              <FinancialPermissionsEditor
+                                compact
+                                value={getWorkerFinancialPermissions(u)}
+                                onChange={(nextFp) => {
+                                  const nextPerms = syncLegacyPermissionsWithFinancial(
+                                    userPermissions,
+                                    nextFp
+                                  );
+                                  handleInlineUserRolesChange(u, {
+                                    roles: userRoles,
+                                    permissions: nextPerms,
+                                    financialPermissions: nextFp,
+                                    primaryRole: u.role || 'Cashier',
+                                  });
+                                }}
+                                onNotify={(msg) => triggerNotify(msg)}
+                              />
+                            )}
+
                             <AssignedRolesPermissionsSection
                               compact
                               roles={userRoles}
@@ -4067,6 +4122,23 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* Split Financial Permissions & One-Tap Presets (Owner Only) */}
+                {canEditStoreSettings &&
+                  !isProtectedOwnerAccount(
+                    editingWorkerId ? localStaffUsers.find((u) => u.id === editingWorkerId) : null
+                  ) && (
+                    <div className="pt-2 border-t border-slate-800">
+                      <FinancialPermissionsEditor
+                        value={workerFinancialPermsObj}
+                        onChange={(nextFp) => {
+                          setWorkerFinancialPermsObj(nextFp);
+                          setWorkerPermsObj((prev) => syncLegacyPermissionsWithFinancial(prev, nextFp));
+                        }}
+                        onNotify={(msg) => triggerNotify(msg)}
+                      />
+                    </div>
+                  )}
 
                 {/* Redesigned Assigned Roles & Categorized Permissions */}
                 <div className="pt-2 border-t border-slate-800">

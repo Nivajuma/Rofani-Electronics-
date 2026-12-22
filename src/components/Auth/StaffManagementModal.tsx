@@ -67,10 +67,13 @@ import {
   PRIMARY_ROLES,
   formatRoleDisplayLabel,
   isProtectedOwnerAccount,
+  getWorkerFinancialPermissions,
+  syncLegacyPermissionsWithFinancial,
 } from '../../utils/permissions';
 import { FlexibleWorkerPermissionsModal } from './FlexibleWorkerPermissionsModal';
 import { FlexibleRolesMatrixView } from './FlexibleRolesMatrixView';
 import { AssignedRolesPermissionsSection } from './AssignedRolesPermissionsSection';
+import { FinancialPermissionsEditor } from './FinancialPermissionsEditor';
 import { findDuplicateWorker } from '../../utils/deduplicate';
 
 interface StaffManagementModalProps {
@@ -1276,6 +1279,27 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                         }}
                         onNotify={(msg, type) => showNotification(msg, type || 'info')}
                       />
+
+                      {effectiveRole === 'Admin' && !isProtectedOwnerAccount(u) && (
+                        <div className="pt-2 border-t border-slate-800/80">
+                          <FinancialPermissionsEditor
+                            compact
+                            value={getWorkerFinancialPermissions(u)}
+                            onChange={(nextFp) => {
+                              const nextPerms = syncLegacyPermissionsWithFinancial(
+                                getWorkerPermissions(u),
+                                nextFp
+                              );
+                              onUpdateUser({
+                                ...u,
+                                financialPermissions: nextFp,
+                                permissions: nextPerms,
+                              });
+                            }}
+                            onNotify={(msg) => showNotification(msg, 'info')}
+                          />
+                        </div>
+                      )}
                     </div>
 
                     {/* Flexible Roles & Permissions Summary */}

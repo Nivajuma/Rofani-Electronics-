@@ -57,7 +57,7 @@ import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal
 import { AddEditProductModal } from './AddEditProductModal';
 import { BarcodeScannerModal } from '../POS/BarcodeScannerModal';
 import { DeliverySignaturePad, convertSignatureForWhitePaperPdf } from './DeliverySignaturePad';
-import { isShopOwnerRole } from '../../utils/permissions';
+import { isShopOwnerRole, canViewBuyingPricesPermission } from '../../utils/permissions';
 
 type PurchasingSubTab = 'pos_list' | 'purchase_bills' | 'payment_out' | 'purchase_returns' | 'suppliers';
 
@@ -133,6 +133,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 }) => {
   const { symbol, formatMoney } = useCurrency();
   const isShopOwner = isShopOwnerRole(currentUser);
+  const canSeeBuyingPrices = canViewBuyingPricesPermission(currentUser);
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [downloadModalTarget, setDownloadModalTarget] = useState<'list' | 'po_details' | 'return_details' | null>(null);
   const [itemSettings] = useItemSettings(activeStoreId);
@@ -3522,7 +3523,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                               SKU: {p.sku}
                                             </div>
                                             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums pt-0.5">
-                                              {isShopOwner && (
+                                              {canSeeBuyingPrices && (
                                                 <span className="text-slate-300 whitespace-nowrap">
                                                   BP: <span className="text-slate-100 font-medium">{formatMoney(bpValue)}</span>
                                                 </span>
@@ -4823,7 +4824,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
             setScannerTargetLineIndex(null);
           }}
           sampleBarcodes={products.slice(0, 8).map((p) => ({
-            name: isShopOwner ? `${p.name} (${formatMoney(p.costPrice || p.buyingPrice || 0)})` : p.name,
+            name: canSeeBuyingPrices ? `${p.name} (${formatMoney(p.costPrice || p.buyingPrice || 0)})` : p.name,
             barcode: p.barcode || p.sku,
           }))}
           products={products}

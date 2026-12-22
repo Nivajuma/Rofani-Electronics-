@@ -1,6 +1,6 @@
 import { Role, User } from '../types';
 import { safeSetRawItem } from './safeStorage';
-import { applyRoleToWorker, getWorkerPermissions } from './permissions';
+import { applyRoleToWorker, getWorkerFinancialPermissions, getWorkerPermissions } from './permissions';
 
 export interface PendingStaffInvite {
   storeId: string;
@@ -318,11 +318,14 @@ export function sanitizeStaffSessionUser(
   const currentPerms = getWorkerPermissions(resolvedBase);
   const isCashierLike = primaryRole.trim().toLowerCase() === 'cashier' || primaryRole.trim().toLowerCase() === 'staff' || primaryRole.trim().toLowerCase() === 'attendant';
 
+  const normalizedFinancialPermissions = getWorkerFinancialPermissions(resolvedBase);
+
   return {
     ...resolvedBase,
     role: primaryRole,
     roles: normalizedRoles,
     assignedRoles: normalizedRoles,
+    financialPermissions: normalizedFinancialPermissions,
     permissions: isCashierLike
       ? {
           ...currentPerms,

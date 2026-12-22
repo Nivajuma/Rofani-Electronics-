@@ -281,8 +281,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const canDoStockCounts = hasWorkerPermission(currentUser, 'canCountUpdateStockBalance');
   const canRecordBadStock = hasWorkerPermission(currentUser, 'canAddBadStock');
   const isShopOwner = Boolean(currentUser && isShopOwnerRole(currentUser));
-  const canViewProfit = isShopOwner && canViewGrossProfit(currentUser);
-  const canSeeCost = isShopOwner && (canViewGrossProfit(currentUser) || canEditCostPrices(currentUser));
+  const canViewProfit = Boolean(currentUser && canViewGrossProfit(currentUser));
+  const canSeeCost = Boolean(currentUser && canEditCostPrices(currentUser));
   const [activeInventoryTab, setActiveInventoryTab] = useState<'stock' | 'offers' | 'stock_counts' | 'bad_stock'>('stock');
   const [showExpiringOnly, setShowExpiringOnly] = useState(false);
 

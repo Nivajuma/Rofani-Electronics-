@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { DollarSign, Plus, Calendar, Tag, CreditCard, Trash2, X, TrendingDown, RefreshCw, Clock, Repeat, Sparkles, AlertTriangle, CheckCircle2, ShieldAlert, Settings2, Mic, MicOff, ChevronRight, RotateCcw } from 'lucide-react';
 import { BankAccount, Expense, PaymentMethod, User, RecurringFrequency } from '../../types';
 import { detectDuplicateExpenses, deduplicateExpenses, processDueRecurringExpenses, computeNextDueDate } from '../../utils/deduplicate';
-import { hasWorkerPermission } from '../../utils/permissions';
+import { canManageExpensesPermission, hasWorkerPermission } from '../../utils/permissions';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { MonthlyExpenseCategoryChart } from './MonthlyExpenseCategoryChart';
 import { ExpenseCategoryManagerModal } from './ExpenseCategoryManagerModal';
@@ -661,7 +661,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             </button>
           )}
 
-          {hasWorkerPermission(currentUser, 'canAddExpenses') && (
+          {canManageExpensesPermission(currentUser) && (
             <>
               <button
                 type="button"

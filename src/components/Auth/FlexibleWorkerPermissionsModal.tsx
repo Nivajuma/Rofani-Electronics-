@@ -15,16 +15,21 @@ import {
   Square,
   AlertCircle
 } from 'lucide-react';
-import { User, WorkerPermissions, Role } from '../../types';
+import { User, WorkerFinancialPermissions, WorkerPermissions, Role } from '../../types';
 import {
   PERMISSION_DEFINITIONS,
   DEFAULT_ROLE_WORKER_PERMISSIONS,
   DEFAULT_EMPTY_PERMISSIONS,
+  DEFAULT_FINANCIAL_PERMISSIONS,
   getWorkerPermissions,
+  getWorkerFinancialPermissions,
+  syncLegacyPermissionsWithFinancial,
   PermissionDefinition,
   ALL_21_GRANULAR_ROLES,
   getUserRoles,
+  isShopOwnerRole,
 } from '../../utils/permissions';
+import { FinancialPermissionsEditor } from './FinancialPermissionsEditor';
 
 interface FlexibleWorkerPermissionsModalProps {
   isOpen: boolean;
@@ -45,6 +50,9 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
   const [permissions, setPermissions] = useState<WorkerPermissions>(() =>
     worker ? getWorkerPermissions(worker) : { ...DEFAULT_EMPTY_PERMISSIONS }
   );
+  const [financialPermissions, setFinancialPermissions] = useState<WorkerFinancialPermissions>(() =>
+    worker ? getWorkerFinancialPermissions(worker) : { ...DEFAULT_FINANCIAL_PERMISSIONS }
+  );
   const [selectedRole, setSelectedRole] = useState<Role>(worker?.role || 'Cashier');
   const [customRoleTitle, setCustomRoleTitle] = useState<string>(
     worker?.customRoleTitle || ''
@@ -55,6 +63,7 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
   useEffect(() => {
     if (isOpen && worker) {
       setPermissions(getWorkerPermissions(worker));
+      setFinancialPermissions(getWorkerFinancialPermissions(worker));
       setSelectedRole(worker.role);
       setCustomRoleTitle(worker.customRoleTitle || '');
       setSavedSuccess(false);
@@ -64,10 +73,14 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
   if (!isOpen || !worker) return null;
 
   const togglePermission = (key: keyof WorkerPermissions) => {
-    setPermissions((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
+    setPermissions((prev) => {
+      const nextVal = !prev[key];
+      return {
+        ...prev,
+        [key]: nextVal,
+        ...(key === 'canManageExpenses' ? { canAddExpenses: nextVal } : {}),
+      };
+    });
   };
 
   const handleCategoryToggleAll = (
@@ -122,6 +135,11 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
         canReturnStocks: true,
         canGenerateBarcode: true,
         canPreviewReceipt: true,
+        canViewOwnSales: true,
+        canViewAllSales: false,
+        canViewFinancialReports: false,
+        canViewBuyingPricesAndProfit: false,
+        canManageExpenses: true,
       });
       return;
     }
@@ -151,7 +169,8 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
       role: selectedRole,
       roles: combinedRoles,
       assignedRoles: combinedRoles,
-      permissions: { ...permissions },
+      permissions: syncLegacyPermissionsWithFinancial(permissions, financialPermissions),
+      financialPermissions: { ...financialPermissions },
       customRoleTitle: customRoleTitle.trim() || undefined,
     };
     onUpdateWorker(updated);
@@ -168,6 +187,7 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
   const expensesPerms = PERMISSION_DEFINITIONS.filter((p) => p.category === 'expenses');
   const otherPerms = PERMISSION_DEFINITIONS.filter((p) => p.category === 'other');
 
+  const canEditFinancialToggles = isShopOwnerRole(currentLoggedInUser);
   const activeCount = Object.values(permissions).filter(Boolean).length;
   const totalCount = PERMISSION_DEFINITIONS.length;
 
@@ -454,6 +474,17 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
               Permissions take effect across the entire system immediately. Any toggled capability dynamically unlocks the corresponding buttons, navigation tabs, and operational workflows for this worker.
             </p>
           </div>
+
+          {/* 0. SPLIT SALES & FINANCIAL PERMISSIONS (Owner Only) */}
+          {canEditFinancialToggles && (
+            <FinancialPermissionsEditor
+              value={financialPermissions}
+              onChange={(nextFp) => {
+                setFinancialPermissions(nextFp);
+                setPermissions((prev) => syncLegacyPermissionsWithFinancial(prev, nextFp));
+              }}
+            />
+          )}
 
           {/* 1. SALES ROLE */}
           {renderCategorySection(

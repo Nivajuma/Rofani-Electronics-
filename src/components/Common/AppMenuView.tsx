@@ -75,6 +75,13 @@ import {
   canManageStaff,
   hasRole,
   isShopOwnerRole,
+  canViewOwnSalesPermission,
+  canViewTodayShiftTotalPermission,
+  canViewAllSalesPermission,
+  canViewFinancialReportsPermission,
+  canViewBankAndTillStatementPermission,
+  canManageExpensesPermission,
+  canUserAccessTab,
 } from '../../utils/permissions';
 import {
   BankAccount,
@@ -568,11 +575,21 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const canInventoryRow = allowTab('inventory');
   const canStocktakeRow = allowTab('stocktake');
   const canOnlineOrdersRow = allowTab('onlineorders');
-  const canSaleSection = allowTab('pos') || (isShopOwner && allowTab('reports'));
+  const canMySalesRow =
+    !currentUser ||
+    canViewOwnSalesPermission(currentUser) ||
+    canViewTodayShiftTotalPermission(currentUser) ||
+    canViewAllSalesPermission(currentUser);
+  const canSaleSection = allowTab('pos') || canMySalesRow || canUserAccessTab(currentUser, 'reports', isShopOwner);
   const canPurchaseSection = allowTab('purchasing');
-  const canExpensesRow = isShopOwner && allowTab('expenses');
+  const canExpensesRow =
+    !currentUser || isShopOwner || canManageExpensesPermission(currentUser);
   const canOnlineStoreRow = allowTab('onlinestore');
-  const canReportsRow = isShopOwner && allowTab('reports');
+  const canReportsRow =
+    !currentUser ||
+    isShopOwner ||
+    canViewFinancialReportsPermission(currentUser) ||
+    canViewAllSalesPermission(currentUser);
   const canWorkersLoansRow =
     allowTab('attendance') || (currentUser ? canManageStaff(currentUser) : false);
   const canContactsRow = allowTab('contacts');
@@ -588,7 +605,8 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     canOnlineOrdersRow ||
     canExpensesRow ||
     canOnlineStoreRow;
-  const canCashBankSection = isShopOwner && allowTab('cashmanagement');
+  const canCashBankSection =
+    !currentUser || isShopOwner || canViewBankAndTillStatementPermission(currentUser);
   const hasFinanceStaffSection =
     canCashBankSection ||
     canExpensesRow ||
@@ -1073,7 +1091,17 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
             </button>
             {accordions.sale && (
               <div className="bg-[#0f172a]/70 border-t border-slate-700/60 divide-y divide-slate-800/80 pl-11 pr-4">
-                {isShopOwner && allowTab('reports') && (
+                {canMySalesRow && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectTab('mysales')}
+                    className="w-full min-h-[44px] py-2.5 flex items-center justify-between text-emerald-300 hover:text-emerald-200 transition cursor-pointer"
+                  >
+                    <span className="font-semibold">My Sales / Own Receipts</span>
+                    <ChevronRight className="w-4 h-4 text-emerald-400" />
+                  </button>
+                )}
+                {canReportsRow && (
                   <button
                     type="button"
                     onClick={() => {

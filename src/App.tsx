@@ -63,7 +63,8 @@ import {
   CreditCard,
   HardDriveDownload,
   MessageCircle,
-  Calculator
+  Calculator,
+  Receipt
 } from 'lucide-react';
 import {
   Product,
@@ -139,6 +140,8 @@ import { CashInHandView } from './components/Finance/CashInHandView';
 import { BankAccountsView } from './components/Finance/BankAccountsView';
 import { AttendanceView } from './components/Attendance/AttendanceView';
 import { ReportsView } from './components/Reports/ReportsView';
+import { MySalesView } from './components/Reports/MySalesView';
+import { ReceiptModal } from './components/POS/ReceiptModal';
 import { AuditLogsView } from './components/Reports/AuditLogsView';
 import { DataManagementView } from './components/Settings/DataManagementView';
 import { MobileQuickToolsBar, MobileCartSummary } from './components/Tools/MobileQuickToolsBar';
@@ -224,6 +227,13 @@ import {
   canEditInventory,
   isShopOwnerRole,
   isOwnerOnlyFinancialTab,
+  canUserAccessTab,
+  canViewOwnSalesPermission,
+  canViewTodayShiftTotalPermission,
+  canViewAllSalesPermission,
+  canViewFinancialReportsPermission,
+  canViewBankAndTillStatementPermission,
+  canManageExpensesPermission,
   isProtectedOwnerAccount,
   isOwnerOnlyPendingSyncItem,
   getRoleBadgeStyle,
@@ -918,6 +928,7 @@ export default function App() {
     'expenses',
     'attendance',
     'reports',
+    'mysales',
     'onlinestore',
     'onlineorders',
     'settings',
@@ -973,7 +984,7 @@ export default function App() {
       const savedRawUser = safeGetJSON<User | null>('retail_pos_active_user', null);
       const initIsOwner =
         !hasStaffInit && (!savedRawUser || isShopOwnerRole(savedRawUser));
-      if (!initIsOwner) {
+      if (!initIsOwner && !canUserAccessTab(savedRawUser, savedTab, false)) {
         if (
           savedRawUser &&
           (hasRole(savedRawUser, 'Inventory Staff') ||
@@ -988,6 +999,7 @@ export default function App() {
     }
     return savedTab;
   });
+  const [mySalesReceiptTx, setMySalesReceiptTx] = useState<Transaction | null>(null);
   const [workspaceRecoveryNonce, setWorkspaceRecoveryNonce] = useState(0);
   const workspaceErrorActiveRef = useRef(false);
   const resetTransientSubViewsAndModalsRef = useRef<((options?: { goHome?: boolean }) => void) | null>(null);
@@ -1010,7 +1022,7 @@ export default function App() {
       const requestedTab = typeof nextOrUpdater === 'function' ? nextOrUpdater(prevTab) : nextOrUpdater;
       if (!VALID_TABS.includes(requestedTab)) return;
       let nextTab = requestedTab;
-      if (!isShopOwnerRef.current && isOwnerOnlyFinancialTab(requestedTab)) {
+      if (!canUserAccessTab(currentUserRef.current, requestedTab, isShopOwnerRef.current) && isOwnerOnlyFinancialTab(requestedTab)) {
         setReportsNavIntent(null);
         setCashbookNavIntent(null);
         notifyOwnerAccessRequired(requestedTab);
@@ -1038,7 +1050,11 @@ export default function App() {
     const history = viewHistoryRef.current;
     if (history.length > 0) {
       let idx = history.length - 1;
-      while (idx >= 0 && !isShopOwnerRef.current && isOwnerOnlyFinancialTab(history[idx])) {
+      while (
+        idx >= 0 &&
+        isOwnerOnlyFinancialTab(history[idx]) &&
+        !canUserAccessTab(currentUserRef.current, history[idx], isShopOwnerRef.current)
+      ) {
         idx -= 1;
       }
       if (idx >= 0) {
@@ -1797,13 +1813,15 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!isShopOwner && isOwnerOnlyFinancialTab(activeTab)) {
+    if (isOwnerOnlyFinancialTab(activeTab) && !canUserAccessTab(currentUser, activeTab, isShopOwner)) {
       const blockedTab = activeTab;
       const allowedHome = getAllowedWorkerHomeTab(currentUser);
       setReportsNavIntent(null);
       setCashbookNavIntent(null);
       setShow9PmSummaryModal(false);
-      setViewHistory((prev) => prev.filter((t) => !isOwnerOnlyFinancialTab(t)));
+      setViewHistory((prev) =>
+        prev.filter((t) => !isOwnerOnlyFinancialTab(t) || canUserAccessTab(currentUser, t, isShopOwner))
+      );
       if (activeTab !== allowedHome) {
         activeTabRef.current = allowedHome;
         setRawActiveTab(allowedHome);
@@ -5998,7 +6016,7 @@ export default function App() {
     };
 
     const runPageOpenLoad = async () => {
-      if (!isShopOwner && isOwnerOnlyFinancialTab(activeTab)) {
+      if (isOwnerOnlyFinancialTab(activeTab) && !canUserAccessTab(currentUser, activeTab, isShopOwner)) {
         return;
       }
       await hydrateSyncMetaFromIDB(storeId);
@@ -9101,8 +9119,8 @@ export default function App() {
     setIsTerminalLocked(false);
     setTemporarilyUnlockedTabs(new Set());
     const resolvedIsOwner = !isStaffInviteModeActive && isShopOwnerRole(resolvedUser);
-    if (!hasTabPermission(resolvedUser, activeTab as TabKey) || (!resolvedIsOwner && isOwnerOnlyFinancialTab(activeTab as TabKey))) {
-      if (!resolvedIsOwner && isOwnerOnlyFinancialTab(activeTab as TabKey)) {
+    if (!canUserAccessTab(resolvedUser, activeTab as TabKey, resolvedIsOwner)) {
+      if (isOwnerOnlyFinancialTab(activeTab as TabKey)) {
         notifyOwnerAccessRequired(activeTab as AppTab);
       }
       setActiveTab(getAllowedWorkerHomeTab(resolvedUser));
@@ -16235,6 +16253,7 @@ export default function App() {
     expenses: t('subpage.expenses'),
     attendance: t('subpage.attendance'),
     reports: t('subpage.reports'),
+    mysales: 'My Sales & Receipts',
     onlinestore: t('sidebar.onlineStore'),
     onlineorders: t('sidebar.ordersDeals'),
     settings: t('subpage.settings'),
@@ -16245,12 +16264,12 @@ export default function App() {
 
   // Helper function to render active tab view content
   const renderActiveTabContent = () => {
-    if (!isShopOwner && isOwnerOnlyFinancialTab(activeTab as TabKey)) {
+    if (isOwnerOnlyFinancialTab(activeTab as TabKey) && !canUserAccessTab(currentUser, activeTab as TabKey, isShopOwner)) {
       return null;
     }
 
     const isTabPermitted =
-      hasTabPermission(currentUser, activeTab as TabKey) ||
+      canUserAccessTab(currentUser, activeTab as TabKey, isShopOwner) ||
       temporarilyUnlockedTabs.has(activeTab as TabKey);
 
     if (!isTabPermitted) {
@@ -16739,7 +16758,41 @@ export default function App() {
           onOpenCashInHand={() => setActiveTab('cashinhand')}
           onAddCustomer={handleAddCustomer}
           onOpenCustomerProfile={handleOpenCustomerProfile}
+          onOpenMySales={() => setActiveTab('mysales')}
         />
+      )}
+
+      {activeTab === 'mysales' && (
+        <>
+          <MySalesView
+            transactions={transactions}
+            currentUser={currentUser}
+            currentUserEmail={firebaseUser?.email}
+            canViewOwnSales={isShopOwner || canViewOwnSalesPermission(currentUser)}
+            canViewTodayShiftTotal={isShopOwner || canViewTodayShiftTotalPermission(currentUser)}
+            canViewAllSales={isShopOwner || canViewAllSalesPermission(currentUser)}
+            onViewReceipt={(tx) => setMySalesReceiptTx(tx)}
+            onBack={navigateBack}
+            inPhoneFrame={deviceFormat === 'phone'}
+          />
+          {mySalesReceiptTx && (
+            <ReceiptModal
+              transaction={mySalesReceiptTx}
+              storeName={displayedStoreName}
+              activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
+              storeKraPin={storeProfile?.kraPin}
+              shopFeatures={storeProfile?.features}
+              customers={customers}
+              onOpenCustomerProfile={(custId, custName) => {
+                setMySalesReceiptTx(null);
+                handleOpenCustomerProfile(custId, custName);
+              }}
+              canReprint={true}
+              isReprint={true}
+              onClose={() => setMySalesReceiptTx(null)}
+            />
+          )}
+        </>
       )}
 
       {activeTab === 'auditlogs' && (
@@ -18128,18 +18181,26 @@ export default function App() {
           'px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500 select-none';
 
         const canPosTab = hasTabPermission(currentUser, 'pos');
+        const canMySalesTab =
+          isShopOwner ||
+          canViewOwnSalesPermission(currentUser) ||
+          canViewTodayShiftTotalPermission(currentUser) ||
+          canViewAllSalesPermission(currentUser);
         const canInventoryTab = hasTabPermission(currentUser, 'inventory');
         const canPurchasingTab = hasTabPermission(currentUser, 'purchasing');
         const canStocktakeTab = hasTabPermission(currentUser, 'stocktake');
         const canOnlineOrdersTab = hasTabPermission(currentUser, 'onlineorders');
         const hasOperationsSection =
-          canPosTab || canInventoryTab || canPurchasingTab || canStocktakeTab || canOnlineOrdersTab;
+          canPosTab || canMySalesTab || canInventoryTab || canPurchasingTab || canStocktakeTab || canOnlineOrdersTab;
 
-        const canCashMgmtTab = hasTabPermission(currentUser, 'cashmanagement');
-        const canExpensesTab = hasTabPermission(currentUser, 'expenses');
+        const canCashMgmtTab = isShopOwner || canViewBankAndTillStatementPermission(currentUser);
+        const canExpensesTab = isShopOwner || canManageExpensesPermission(currentUser);
         const canAttendanceTab = hasTabPermission(currentUser, 'attendance') || canManageStaff(currentUser);
         const canContactsTab = hasTabPermission(currentUser, 'contacts');
-        const canReportsTab = hasTabPermission(currentUser, 'reports');
+        const canReportsTab =
+          isShopOwner ||
+          canViewFinancialReportsPermission(currentUser) ||
+          canViewAllSalesPermission(currentUser);
         const canAuditLogsTab = hasTabPermission(currentUser, 'auditlogs');
         const hasFinanceSection =
           canCashMgmtTab || canExpensesTab || canAttendanceTab || canContactsTab || canReportsTab || canAuditLogsTab;
@@ -18280,6 +18341,23 @@ export default function App() {
                     </button>
                   )}
 
+                  {canMySalesTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('mysales');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      title="My Sales & Receipts"
+                      className={navRowClass(activeTab === 'mysales')}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Receipt className={`w-4 h-4 shrink-0 ${activeTab === 'mysales' ? 'text-white' : 'text-emerald-400'}`} />
+                        {showSidebarLabels && <span className="truncate whitespace-nowrap">My Sales</span>}
+                      </span>
+                    </button>
+                  )}
+
                   {canInventoryTab && (
                     <button
                       type="button"
@@ -18415,7 +18493,7 @@ export default function App() {
                     </button>
                   )}
 
-                  {isShopOwner && (
+                  {canCashMgmtTab && (
                     <button
                       type="button"
                       onClick={() => {

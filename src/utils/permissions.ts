@@ -1,4 +1,4 @@
-import { Role, User, WorkerPermissions } from '../types';
+import { Role, User, WorkerFinancialPermissions, WorkerPermissions } from '../types';
 
 export type TabKey =
   | 'pos'
@@ -12,6 +12,7 @@ export type TabKey =
   | 'expenses'
   | 'attendance'
   | 'reports'
+  | 'mysales'
   | 'onlinestore'
   | 'onlineorders'
   | 'settings'
@@ -30,6 +31,143 @@ export const OWNER_ONLY_FINANCIAL_TABS = new Set<TabKey>([
 export function isOwnerOnlyFinancialTab(tab: TabKey | string): boolean {
   return OWNER_ONLY_FINANCIAL_TABS.has(tab as TabKey);
 }
+
+export interface FinancialPermissionDefinition {
+  key: keyof WorkerFinancialPermissions;
+  label: string;
+  description: string;
+  defaultValue: boolean;
+}
+
+export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
+  canViewOwnSales: true,
+  canViewTodayShiftTotal: true,
+  canViewAllSales: false,
+  canManageExpenses: false,
+  canViewBuyingPrices: false,
+  canViewProfitAndMargins: false,
+  canViewBankAndTillStatement: false,
+  canViewWagesAndCommissions: false,
+};
+
+export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
+  canViewOwnSales: true,
+  canViewTodayShiftTotal: true,
+  canViewAllSales: true,
+  canManageExpenses: true,
+  canViewBuyingPrices: true,
+  canViewProfitAndMargins: true,
+  canViewBankAndTillStatement: true,
+  canViewWagesAndCommissions: true,
+};
+
+export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinition[] = [
+  {
+    key: 'canViewOwnSales',
+    label: 'My Sales & Receipts',
+    description: 'Worker sees receipts & items sold by themselves (default: ON).',
+    defaultValue: true,
+  },
+  {
+    key: 'canViewTodayShiftTotal',
+    label: 'Today Shift Total (Cash / M-Pesa)',
+    description: 'Worker sees their own cash/M-Pesa total for today to balance the till (default: ON).',
+    defaultValue: true,
+  },
+  {
+    key: 'canViewAllSales',
+    label: 'View All Store Sales',
+    description: 'View all workers’ sales and receipts across the store.',
+    defaultValue: false,
+  },
+  {
+    key: 'canManageExpenses',
+    label: 'Manage Expenses',
+    description: 'Record and view daily shop expenses.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewBuyingPrices',
+    label: 'View Buying Prices (BP)',
+    description: 'See item Buying Price (BP) in inventory and stock-in screens.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewProfitAndMargins',
+    label: 'Profit, Margins & Stock Value',
+    description: 'Access Bill Wise Profit, Profit Est., P&L, and Stock Value.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewBankAndTillStatement',
+    label: 'Bank & Till Statement',
+    description: 'Access Bank Statement, Cashflow, and M-Pesa reconciliation.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewWagesAndCommissions',
+    label: 'Wages & Commissions Report',
+    description: 'Access Workers Wages & Commissions statement.',
+    defaultValue: false,
+  },
+];
+
+export type FinancialRolePresetId = 'sales_cashier' | 'senior_clerk' | 'store_manager';
+
+export interface FinancialRolePreset {
+  id: FinancialRolePresetId;
+  label: string;
+  description: string;
+  permissions: WorkerFinancialPermissions;
+}
+
+export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
+  {
+    id: 'sales_cashier',
+    label: 'Sales Cashier',
+    description: 'Own sales & today shift total only',
+    permissions: {
+      canViewOwnSales: true,
+      canViewTodayShiftTotal: true,
+      canViewAllSales: false,
+      canManageExpenses: false,
+      canViewBuyingPrices: false,
+      canViewProfitAndMargins: false,
+      canViewBankAndTillStatement: false,
+      canViewWagesAndCommissions: false,
+    },
+  },
+  {
+    id: 'senior_clerk',
+    label: 'Senior Clerk',
+    description: 'Cashier + Manage Expenses',
+    permissions: {
+      canViewOwnSales: true,
+      canViewTodayShiftTotal: true,
+      canViewAllSales: false,
+      canManageExpenses: true,
+      canViewBuyingPrices: false,
+      canViewProfitAndMargins: false,
+      canViewBankAndTillStatement: false,
+      canViewWagesAndCommissions: false,
+    },
+  },
+  {
+    id: 'store_manager',
+    label: 'Store Manager',
+    description: 'Senior Clerk + View All Sales (profit/bank/wages OFF)',
+    permissions: {
+      canViewOwnSales: true,
+      canViewTodayShiftTotal: true,
+      canViewAllSales: true,
+      canManageExpenses: true,
+      canViewBuyingPrices: false,
+      canViewProfitAndMargins: false,
+      canViewBankAndTillStatement: false,
+      canViewWagesAndCommissions: false,
+    },
+  },
+];
 
 export interface PermissionDefinition {
   key: keyof WorkerPermissions;
@@ -253,6 +391,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: true,
     canGenerateBarcode: true,
     canPreviewReceipt: true,
+    canViewOwnSales: true,
+    canViewAllSales: true,
+    canViewFinancialReports: true,
+    canViewBuyingPricesAndProfit: true,
+    canManageExpenses: true,
   },
   Manager: {
     canMakeSales: true,
@@ -280,6 +423,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: true,
     canGenerateBarcode: true,
     canPreviewReceipt: true,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   'Branch Manager': {
     canMakeSales: true,
@@ -307,6 +455,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: true,
     canGenerateBarcode: true,
     canPreviewReceipt: true,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   Owner: {
     canMakeSales: true,
@@ -334,6 +487,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: true,
     canGenerateBarcode: true,
     canPreviewReceipt: true,
+    canViewOwnSales: true,
+    canViewAllSales: true,
+    canViewFinancialReports: true,
+    canViewBuyingPricesAndProfit: true,
+    canManageExpenses: true,
   },
   Cashier: {
     canMakeSales: true,
@@ -361,6 +519,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: false,
     canGenerateBarcode: false,
     canPreviewReceipt: true,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   Staff: {
     canMakeSales: true,
@@ -388,6 +551,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: false,
     canGenerateBarcode: false,
     canPreviewReceipt: true,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   Attendant: {
     canMakeSales: true,
@@ -415,6 +583,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: false,
     canGenerateBarcode: false,
     canPreviewReceipt: true,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   'Inventory Staff': {
     canMakeSales: false,
@@ -442,6 +615,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: true,
     canGenerateBarcode: true,
     canPreviewReceipt: false,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   Storekeeper: {
     canMakeSales: false,
@@ -469,6 +647,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: true,
     canGenerateBarcode: true,
     canPreviewReceipt: false,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   'Sales Role': {
     canMakeSales: true,
@@ -496,6 +679,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: false,
     canGenerateBarcode: false,
     canPreviewReceipt: true,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   'Stock Ins Role': {
     canMakeSales: false,
@@ -523,6 +711,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: true,
     canGenerateBarcode: false,
     canPreviewReceipt: false,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   'Stock Setup Role': {
     canMakeSales: false,
@@ -550,6 +743,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: false,
     canGenerateBarcode: true,
     canPreviewReceipt: false,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
   'Expenses Role': {
     canMakeSales: false,
@@ -577,6 +775,11 @@ export const DEFAULT_ROLE_WORKER_PERMISSIONS: Record<string, WorkerPermissions> 
     canReturnStocks: false,
     canGenerateBarcode: false,
     canPreviewReceipt: false,
+    canViewOwnSales: true,
+    canViewAllSales: false,
+    canViewFinancialReports: false,
+    canViewBuyingPricesAndProfit: false,
+    canManageExpenses: false,
   },
 };
 
@@ -1342,6 +1545,11 @@ export const DEFAULT_EMPTY_PERMISSIONS: WorkerPermissions = {
   canReturnStocks: false,
   canGenerateBarcode: false,
   canPreviewReceipt: false,
+  canViewOwnSales: true,
+  canViewAllSales: false,
+  canViewFinancialReports: false,
+  canViewBuyingPricesAndProfit: false,
+  canManageExpenses: false,
 };
 
 /**
@@ -1457,8 +1665,210 @@ export function getWorkerPermissions(user?: User | null): WorkerPermissions {
   if (typeof rawUser.view_total_sales_amount === 'boolean') {
     resolved.canViewTotalSalesAmount = rawUser.view_total_sales_amount;
   }
+  // Ensure existing workers without explicit canViewOwnSales default to TRUE
+  if (!rawPerms || typeof rawPerms !== 'object' || typeof rawPerms.canViewOwnSales !== 'boolean') {
+    resolved.canViewOwnSales = true;
+  }
 
   return resolved;
+}
+
+/**
+ * Resolve the normalized 8-flag split financialPermissions object for a worker.
+ * Owner / Super Admin (`nivajuma@gmail.com` / `rofanipos@gmail.com`) always have all flags TRUE.
+ * Seamlessly falls back to legacy `user.permissions` flags for existing Firestore worker documents.
+ */
+export function getWorkerFinancialPermissions(user?: User | null): WorkerFinancialPermissions {
+  if (!user) return { ...DEFAULT_FINANCIAL_PERMISSIONS };
+  const emailLow = String(user.email || '').trim().toLowerCase();
+  if (
+    isShopOwnerRole(user) ||
+    isProtectedOwnerAccount(user) ||
+    emailLow === 'nivajuma@gmail.com' ||
+    emailLow === 'rofanipos@gmail.com'
+  ) {
+    return { ...ADMIN_FINANCIAL_PERMISSIONS };
+  }
+
+  const rawFp = (user as any).financialPermissions;
+  const legacy = getWorkerPermissions(user);
+  const rawLegacy = (user as any).permissions;
+
+  const pickBool = (key: keyof WorkerFinancialPermissions, fallback: boolean): boolean => {
+    if (rawFp && typeof rawFp === 'object' && typeof rawFp[key] === 'boolean') {
+      return rawFp[key];
+    }
+    return fallback;
+  };
+
+  const legacyBuyingOrProfit = Boolean(rawLegacy?.canViewBuyingPricesAndProfit ?? legacy.canViewBuyingPricesAndProfit);
+  const legacyReports = Boolean(rawLegacy?.canViewFinancialReports ?? legacy.canViewFinancialReports);
+  const legacyExpenses = Boolean(
+    typeof rawLegacy?.canManageExpenses === 'boolean'
+      ? rawLegacy.canManageExpenses
+      : rawLegacy?.canAddExpenses ?? (legacy.canManageExpenses || legacy.canAddExpenses)
+  );
+
+  return {
+    canViewOwnSales: pickBool(
+      'canViewOwnSales',
+      typeof rawLegacy?.canViewOwnSales === 'boolean' ? rawLegacy.canViewOwnSales : true
+    ),
+    canViewTodayShiftTotal: pickBool('canViewTodayShiftTotal', true),
+    canViewAllSales: pickBool('canViewAllSales', Boolean(legacy.canViewAllSales)),
+    canManageExpenses: pickBool('canManageExpenses', legacyExpenses),
+    canViewBuyingPrices: pickBool('canViewBuyingPrices', legacyBuyingOrProfit),
+    canViewProfitAndMargins: pickBool('canViewProfitAndMargins', legacyBuyingOrProfit || legacyReports),
+    canViewBankAndTillStatement: pickBool('canViewBankAndTillStatement', legacyReports),
+    canViewWagesAndCommissions: pickBool('canViewWagesAndCommissions', legacyReports),
+  };
+}
+
+/**
+ * Keep legacy `permissions` booleans aligned whenever split `financialPermissions` change.
+ */
+export function syncLegacyPermissionsWithFinancial(
+  perms: WorkerPermissions,
+  fp: WorkerFinancialPermissions
+): WorkerPermissions {
+  return {
+    ...perms,
+    canViewOwnSales: fp.canViewOwnSales,
+    canViewAllSales: fp.canViewAllSales,
+    canManageExpenses: fp.canManageExpenses,
+    canAddExpenses: fp.canManageExpenses,
+    canViewBuyingPricesAndProfit: fp.canViewProfitAndMargins && fp.canViewBuyingPrices,
+    canViewFinancialReports:
+      fp.canViewProfitAndMargins || fp.canViewBankAndTillStatement || fp.canViewWagesAndCommissions,
+  };
+}
+
+/**
+ * Per-worker split Financial Permission helpers (Owner / Super Admin always retain full access).
+ */
+export function canViewOwnSalesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canViewOwnSales;
+}
+
+export function canViewTodayShiftTotalPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canViewTodayShiftTotal;
+}
+
+export function canViewAllSalesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canViewAllSales;
+}
+
+export function canManageExpensesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canManageExpenses;
+}
+
+export function canViewBuyingPricesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canViewBuyingPrices;
+}
+
+export function canViewProfitAndMarginsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canViewProfitAndMargins;
+}
+
+export function canViewBankAndTillStatementPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canViewBankAndTillStatement;
+}
+
+export function canViewWagesAndCommissionsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  return getWorkerFinancialPermissions(user).canViewWagesAndCommissions;
+}
+
+export function canViewFinancialReportsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  const fp = getWorkerFinancialPermissions(user);
+  return (
+    fp.canViewProfitAndMargins ||
+    fp.canViewBankAndTillStatement ||
+    fp.canViewWagesAndCommissions
+  );
+}
+
+export function canViewBuyingPricesAndProfitPermission(user?: User | null): boolean {
+  if (!user) return false;
+  const fp = getWorkerFinancialPermissions(user);
+  return fp.canViewBuyingPrices || fp.canViewProfitAndMargins;
+}
+
+export function canUserAccessTab(
+  user: User | null | undefined,
+  tab: TabKey | string,
+  isOwnerSession: boolean = false
+): boolean {
+  if (tab === 'about' || tab === 'menu') return true;
+  if (!user) return false;
+  if (isOwnerSession || isShopOwnerRole(user)) return true;
+  if (tab === 'mysales') {
+    return (
+      canViewOwnSalesPermission(user) ||
+      canViewTodayShiftTotalPermission(user) ||
+      canViewAllSalesPermission(user)
+    );
+  }
+  if (tab === 'reports') {
+    return canViewFinancialReportsPermission(user) || canViewAllSalesPermission(user);
+  }
+  if (tab === 'expenses') {
+    return canManageExpensesPermission(user);
+  }
+  if (tab === 'cashmanagement' || tab === 'cashinhand' || tab === 'bankaccounts') {
+    return canViewBankAndTillStatementPermission(user);
+  }
+  return hasTabPermission(user, tab as TabKey);
+}
+
+/**
+ * Check whether a transaction/receipt was sold by the given worker.
+ * Matches soldBy, staffId, cashierId, workerId, salesRepId against user.id,
+ * OR soldBy/staffName/cashierName/workerName/salesRepName against user name/username/email.
+ */
+export function isSaleMadeByUser(
+  tx: {
+    soldBy?: string;
+    staffId?: string;
+    staffName?: string;
+    cashierId?: string;
+    cashierName?: string;
+    workerId?: string;
+    workerName?: string;
+    salesRepId?: string;
+    salesRepName?: string;
+  } | null | undefined,
+  user: User | null | undefined,
+  fallbackEmail?: string | null
+): boolean {
+  if (!tx || !user) return false;
+  const norm = (v?: string | null) => String(v || '').trim().toLowerCase();
+  const uid = norm(user.id);
+  const name = norm(user.name);
+  const username = norm(user.username);
+  const email = norm(user.email);
+  const fbEmail = norm(fallbackEmail);
+
+  const idCandidates = [tx.soldBy, tx.staffId, tx.cashierId, tx.workerId, tx.salesRepId].map(norm).filter(Boolean);
+  if (uid && idCandidates.includes(uid)) return true;
+  if (email && idCandidates.includes(email)) return true;
+  if (fbEmail && idCandidates.includes(fbEmail)) return true;
+
+  const nameCandidates = [tx.soldBy, tx.staffName, tx.cashierName, tx.workerName, tx.salesRepName].map(norm).filter(Boolean);
+  if (name && nameCandidates.includes(name)) return true;
+  if (username && nameCandidates.includes(username)) return true;
+  if (email && nameCandidates.includes(email)) return true;
+  if (fbEmail && nameCandidates.includes(fbEmail)) return true;
+
+  return false;
 }
 
 /**
@@ -1491,6 +1901,18 @@ export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean 
   }
 
   const user = roleOrUser;
+  if (tab === 'mysales') {
+    return canViewOwnSalesPermission(user) || canViewAllSalesPermission(user);
+  }
+  if (tab === 'reports') {
+    return isShopOwnerRole(user) || canViewFinancialReportsPermission(user) || canViewAllSalesPermission(user);
+  }
+  if (tab === 'expenses') {
+    return isShopOwnerRole(user) || canManageExpensesPermission(user);
+  }
+  if (tab === 'cashmanagement' || tab === 'cashinhand' || tab === 'bankaccounts') {
+    return isShopOwnerRole(user) || canViewFinancialReportsPermission(user);
+  }
   if (isOwnerOnlyFinancialTab(tab)) {
     return isShopOwnerRole(user);
   }
@@ -1523,14 +1945,10 @@ export function hasTabPermission(roleOrUser: Role | User, tab: TabKey): boolean 
       return perms.canCountUpdateStockBalance;
     case 'contacts':
       return perms.canViewManageCustomers || perms.canViewManageSupplies || perms.canManageSupplierOrders;
-    case 'expenses':
-      return false;
     case 'onlineorders':
       return perms.canManageCustomerOrders || perms.canUpdateSalesOrderStatus;
     case 'attendance':
       return perms.canEnableSalesCommission;
-    case 'reports':
-      return false;
     case 'auditlogs':
       return isShopOwnerRole(user);
     case 'settings':
@@ -1567,7 +1985,7 @@ export function canViewStaffPins(roleOrUser: Role | User): boolean {
  */
 export function canViewGrossProfit(roleOrUser: Role | User): boolean {
   if (typeof roleOrUser === 'object') {
-    return isShopOwnerRole(roleOrUser);
+    return isShopOwnerRole(roleOrUser) || canViewProfitAndMarginsPermission(roleOrUser);
   }
   const norm = roleOrUser.toString().trim().toLowerCase();
   return norm === 'admin' || norm === 'owner';
@@ -1620,7 +2038,7 @@ export function canEditInventory(roleOrUser: Role | User): boolean {
  */
 export function canEditCostPrices(roleOrUser: Role | User): boolean {
   if (typeof roleOrUser === 'object') {
-    return isShopOwnerRole(roleOrUser);
+    return isShopOwnerRole(roleOrUser) || canViewBuyingPricesPermission(roleOrUser);
   }
   const norm = roleOrUser.toString().trim().toLowerCase();
   return norm === 'admin' || norm === 'owner';
@@ -1665,7 +2083,7 @@ export function canManageExpenses(
 ): boolean {
   if (!user) return false;
   if (isOwnerSession && isShopOwnerRole(user)) return true;
-  return hasWorkerPermission(user, 'canAddExpenses');
+  return canManageExpensesPermission(user);
 }
 
 export function canDeleteExpenses(
@@ -2032,6 +2450,7 @@ export const TAB_LABELS: Record<TabKey, string> = {
   expenses: 'Business Expenses',
   attendance: 'Staff Attendance & Commissions',
   reports: 'Financial Reports & Analytics',
+  mysales: 'My Sales & Own Receipts',
   onlinestore: 'Online Storefront',
   onlineorders: 'Online Orders & Delivery',
   settings: 'System & KRA Fiscal Settings',

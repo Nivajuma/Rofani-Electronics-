@@ -781,9 +781,47 @@ export interface FirestoreErrorInfo {
 export const FIREBASE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
 export const CLOUD_QUOTA_CHANGED_EVENT = 'rofani:cloud-quota-changed';
 const QUOTA_LOCK_STORAGE_KEY = 'rofani_firestore_quota_lock_v1';
+export const QUOTA_LOCK_TTL_MS = 20 * 60 * 1000; // Auto-expire & re-test after 20 minutes
+
+export interface QuotaLockInfo {
+  isLocked: boolean;
+  quotaLockedAt: number | null;
+  utcDate: string | null;
+  pacificDate: string | null;
+  ageMs: number;
+  isExpired: boolean;
+  needsResetProbe: boolean;
+}
 
 function getCurrentUtcDateKey(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function getCurrentPacificDateKey(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return getCurrentUtcDateKey();
+  }
+}
+
+let hadExpiredQuotaLockToProbe = false;
+
+function isParsedQuotaLockExpired(parsed: any): boolean {
+  if (!parsed || typeof parsed !== 'object') return true;
+  const lockedAt = Number(parsed.quotaLockedAt ?? parsed.reachedAt ?? 0);
+  if (!Number.isFinite(lockedAt) || lockedAt <= 0) return true;
+  const utcDate = typeof parsed.utcDate === 'string' ? parsed.utcDate : '';
+  const pacificDate = typeof parsed.pacificDate === 'string' ? parsed.pacificDate : '';
+  if (utcDate && utcDate !== getCurrentUtcDateKey()) return true;
+  if (pacificDate && pacificDate !== getCurrentPacificDateKey()) return true;
+  if (Date.now() - lockedAt >= QUOTA_LOCK_TTL_MS) return true;
+  return false;
 }
 
 function readPersistedQuotaLock(): boolean {
@@ -792,28 +830,81 @@ function readPersistedQuotaLock(): boolean {
     const raw = window.localStorage.getItem(QUOTA_LOCK_STORAGE_KEY);
     if (!raw) return false;
     const parsed = JSON.parse(raw);
-    if (parsed?.utcDate === getCurrentUtcDateKey()) {
-      return true;
+    if (isParsedQuotaLockExpired(parsed)) {
+      // Stale lock (older than 20 min, missing timestamp, or new UTC/Pacific day) -> auto clear & flag 1-doc probe
+      window.localStorage.removeItem(QUOTA_LOCK_STORAGE_KEY);
+      hadExpiredQuotaLockToProbe = true;
+      return false;
     }
-    // Past UTC midnight -> auto reset stale lock
-    window.localStorage.removeItem(QUOTA_LOCK_STORAGE_KEY);
-    return false;
+    return true;
   } catch {
+    try {
+      window.localStorage.removeItem(QUOTA_LOCK_STORAGE_KEY);
+    } catch {}
     return false;
   }
 }
 
 let isQuotaExceededFlag = readPersistedQuotaLock();
 let hasLoggedQuotaNotice = false;
+let activeQuotaProbePromise: Promise<{
+  cleared: boolean;
+  stillQuotaExceeded: boolean;
+  offline?: boolean;
+  error?: string;
+}> | null = null;
+
+export function getQuotaLockInfo(): QuotaLockInfo {
+  const now = Date.now();
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(QUOTA_LOCK_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const lockedAt = Number(parsed?.quotaLockedAt ?? parsed?.reachedAt ?? 0) || null;
+        const expired = isParsedQuotaLockExpired(parsed);
+        return {
+          isLocked: !expired,
+          quotaLockedAt: lockedAt,
+          utcDate: typeof parsed?.utcDate === 'string' ? parsed.utcDate : null,
+          pacificDate: typeof parsed?.pacificDate === 'string' ? parsed.pacificDate : null,
+          ageMs: lockedAt ? Math.max(0, now - lockedAt) : Number.POSITIVE_INFINITY,
+          isExpired: expired,
+          needsResetProbe: expired || hadExpiredQuotaLockToProbe,
+        };
+      }
+    } catch {}
+  }
+  return {
+    isLocked: isQuotaExceededFlag,
+    quotaLockedAt: null,
+    utcDate: null,
+    pacificDate: null,
+    ageMs: 0,
+    isExpired: false,
+    needsResetProbe: hadExpiredQuotaLockToProbe,
+  };
+}
+
+export function needsQuotaResetProbe(): boolean {
+  return hadExpiredQuotaLockToProbe || (isQuotaExceededFlag && getQuotaLockInfo().isExpired);
+}
 
 export function markQuotaExceeded(): void {
   const wasExceeded = isQuotaExceededFlag;
+  const now = Date.now();
   isQuotaExceededFlag = true;
+  hadExpiredQuotaLockToProbe = false;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(
         QUOTA_LOCK_STORAGE_KEY,
-        JSON.stringify({ utcDate: getCurrentUtcDateKey(), reachedAt: Date.now() })
+        JSON.stringify({
+          quotaLockedAt: now,
+          reachedAt: now,
+          utcDate: getCurrentUtcDateKey(),
+          pacificDate: getCurrentPacificDateKey(),
+        })
       );
     }
   } catch {}
@@ -828,6 +919,7 @@ export function clearQuotaExceeded(): void {
   const wasExceeded = isQuotaExceededFlag;
   isQuotaExceededFlag = false;
   hasLoggedQuotaNotice = false;
+  hadExpiredQuotaLockToProbe = false;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(QUOTA_LOCK_STORAGE_KEY);
@@ -842,18 +934,25 @@ export function clearQuotaExceeded(): void {
 
 export function getIsQuotaExceeded(): boolean {
   if (isQuotaExceededFlag) {
-    // Re-validate UTC date in case app stayed open past midnight UTC
+    // Re-validate TTL (20 min) and UTC/Pacific day in case app stayed open across a reset
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
         const raw = window.localStorage.getItem(QUOTA_LOCK_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed?.utcDate && parsed.utcDate !== getCurrentUtcDateKey()) {
-            clearQuotaExceeded();
-            return false;
-          }
+        if (!raw) {
+          clearQuotaExceeded();
+          return false;
         }
-      } catch {}
+        const parsed = JSON.parse(raw);
+        if (isParsedQuotaLockExpired(parsed)) {
+          hadExpiredQuotaLockToProbe = true;
+          clearQuotaExceeded();
+          hadExpiredQuotaLockToProbe = true;
+          return false;
+        }
+      } catch {
+        clearQuotaExceeded();
+        return false;
+      }
     }
     return true;
   }
@@ -862,6 +961,176 @@ export function getIsQuotaExceeded(): boolean {
     isQuotaExceededFlag = true;
   }
   return isQuotaExceededFlag;
+}
+
+/**
+ * Clears a stale/forced quota lock and performs EXACTLY 1 lightweight Firestore document read
+ * (`stores/{storeId}`) to verify whether daily quota has reset.
+ * Never touches IndexedDB, local caches, or pending offline sync queues.
+ */
+export async function verifyAndClearQuotaLock(options?: {
+  force?: boolean;
+  storeId?: string;
+}): Promise<{
+  cleared: boolean;
+  stillQuotaExceeded: boolean;
+  offline?: boolean;
+  error?: string;
+}> {
+  if (activeQuotaProbePromise) {
+    return activeQuotaProbePromise;
+  }
+
+  const runProbe = async (): Promise<{
+    cleared: boolean;
+    stillQuotaExceeded: boolean;
+    offline?: boolean;
+    error?: string;
+  }> => {
+    const force = Boolean(options?.force);
+    const info = getQuotaLockInfo();
+
+    if (!force && info.isLocked && !info.isExpired) {
+      return { cleared: false, stillQuotaExceeded: true };
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (force) {
+        return {
+          cleared: false,
+          stillQuotaExceeded: getIsQuotaExceeded(),
+          offline: true,
+          error: 'Device is offline. Connect to Wi-Fi or mobile data and retry.',
+        };
+      }
+      return { cleared: false, stillQuotaExceeded: getIsQuotaExceeded(), offline: true };
+    }
+
+    // Clear stale local lock before probing so resumeFirestoreNetwork & the single read can run
+    clearQuotaExceeded();
+
+    if (!isCloudSessionAuthenticated(auth.currentUser)) {
+      return {
+        cleared: false,
+        stillQuotaExceeded: false,
+        error: 'Sign in with Google or Staff PIN to verify cloud connectivity.',
+      };
+    }
+
+    const uid = auth.currentUser!.uid;
+    const storeId =
+      (options?.storeId || '').trim() ||
+      getStoreIdForUser(auth.currentUser) ||
+      getStaffPinSession()?.storeId ||
+      uid;
+
+    await resumeFirestoreNetwork();
+
+    try {
+      const fetchDoc = getDocFromServer(doc(db, 'stores', storeId));
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Quota probe timeout')), 4500)
+      );
+      await Promise.race([fetchDoc, timeout]);
+      markFirestoreConnectionVerified(uid);
+      return { cleared: true, stillQuotaExceeded: false };
+    } catch (sdkErr: any) {
+      if (isQuotaExceededError(sdkErr)) {
+        markQuotaExceeded();
+        return {
+          cleared: false,
+          stillQuotaExceeded: true,
+          error: 'Cloud Firestore daily quota is still exhausted. Local Cache Mode stays active.',
+        };
+      }
+      const sdkCode = typeof sdkErr?.code === 'string' ? sdkErr.code.toLowerCase() : '';
+      // A permission-denied or not-found response proves Firestore answered and quota is NOT exhausted
+      if (sdkCode === 'permission-denied' || sdkCode === 'not-found') {
+        markFirestoreConnectionVerified(uid);
+        return { cleared: true, stillQuotaExceeded: false };
+      }
+
+      // Single lightweight HTTPS REST GET fallback if WebChannel stalled/timed out
+      try {
+        const idToken = await auth.currentUser!.getIdToken();
+        if (idToken) {
+          const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId);
+          const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            firebaseConfig.projectId
+          )}/databases/${dbId}/documents/stores/${encodeURIComponent(
+            storeId
+          )}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 5000);
+          try {
+            const res = await fetch(endpoint, {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${idToken}` },
+              signal: controller.signal,
+            });
+            if (res.status === 429) {
+              markQuotaExceeded();
+              return {
+                cleared: false,
+                stillQuotaExceeded: true,
+                error: 'Cloud Firestore daily quota is still exhausted (HTTP 429).',
+              };
+            }
+            if (!res.ok) {
+              let bodyText = '';
+              try {
+                bodyText = await res.text();
+              } catch {}
+              if (isQuotaExceededError(bodyText)) {
+                markQuotaExceeded();
+                return {
+                  cleared: false,
+                  stillQuotaExceeded: true,
+                  error: 'Cloud Firestore daily quota is still exhausted.',
+                };
+              }
+              // 403/404 proves Firestore is reachable and quota has reset
+              if (res.status === 403 || res.status === 404) {
+                markFirestoreConnectionVerified(uid);
+                return { cleared: true, stillQuotaExceeded: false };
+              }
+              return {
+                cleared: false,
+                stillQuotaExceeded: false,
+                offline: true,
+                error: `Cloud check returned HTTP ${res.status}. Your local data remains safe.`,
+              };
+            }
+            markFirestoreConnectionVerified(uid);
+            return { cleared: true, stillQuotaExceeded: false };
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      } catch (restErr: any) {
+        if (isQuotaExceededError(restErr)) {
+          markQuotaExceeded();
+          return {
+            cleared: false,
+            stillQuotaExceeded: true,
+            error: 'Cloud Firestore daily quota is still exhausted.',
+          };
+        }
+      }
+
+      return {
+        cleared: false,
+        stillQuotaExceeded: false,
+        offline: true,
+        error: 'Could not reach Cloud Firestore right now. Stale quota flag cleared; retry when online.',
+      };
+    }
+  };
+
+  activeQuotaProbePromise = runProbe().finally(() => {
+    activeQuotaProbePromise = null;
+  });
+  return activeQuotaProbePromise;
 }
 
 export function subscribeToQuotaExceeded(cb: (quotaExceeded: boolean) => void): () => void {
@@ -893,7 +1162,7 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     if (!hasLoggedQuotaNotice) {
       hasLoggedQuotaNotice = true;
       console.warn(
-        `[Firestore Quota Notice] Daily quota reached (${path || 'store'}). Switched cleanly to Local Cache Mode until midnight UTC. Upgrade URL: ${FIREBASE_UPGRADE_URL}`
+        `[Firestore Quota Notice] Daily quota reached (${path || 'store'}). Switched cleanly to Local Cache Mode (auto re-tests after 20m or midnight Pacific). Upgrade URL: ${FIREBASE_UPGRADE_URL}`
       );
     }
     return errInfo;

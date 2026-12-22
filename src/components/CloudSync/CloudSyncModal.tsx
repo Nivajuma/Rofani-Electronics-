@@ -53,6 +53,8 @@ import {
   isAuthorizedCloudUser,
   isQuotaExceededError,
   getIsQuotaExceeded,
+  getQuotaLockInfo,
+  verifyAndClearQuotaLock,
   markQuotaExceeded,
   clearQuotaExceeded,
   signInWithGoogleForCloud,
@@ -108,6 +110,12 @@ interface CloudSyncModalProps {
     usersCount?: number;
   } | void>;
   onSyncDelta?: () => Promise<{ syncedDocsCount?: number; skipped?: boolean } | void>;
+  onRetryCloudSyncCheck?: () => Promise<{
+    ok: boolean;
+    stillQuotaExceeded?: boolean;
+    offline?: boolean;
+    message: string;
+  } | void>;
   onEmergencyRestore?: (sourceKey?: string) => Promise<boolean> | boolean;
   masterPin?: string;
   requirePinOnStartup?: boolean;
@@ -142,6 +150,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   onPullFromCloud,
   onFullResync,
   onSyncDelta,
+  onRetryCloudSyncCheck,
   onEmergencyRestore,
   masterPin = '',
   requirePinOnStartup = true,
@@ -162,6 +171,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [isPulling, setIsPulling] = useState(false);
   const [isSyncingDelta, setIsSyncingDelta] = useState(false);
   const [isRetryingPending, setIsRetryingPending] = useState(false);
+  const [isRetryingQuotaCheck, setIsRetryingQuotaCheck] = useState(false);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [showRedirectOption, setShowRedirectOption] = useState(false);
@@ -846,6 +856,76 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     }
   };
 
+  const handleRetryCloudSyncFromQuota = async () => {
+    if (isRetryingQuotaCheck || isSyncingDelta || isPulling || isUploading) return;
+    setIsRetryingQuotaCheck(true);
+    setSyncFeedback(null);
+    try {
+      if (onRetryCloudSyncCheck) {
+        const res = await onRetryCloudSyncCheck();
+        if (res && typeof res === 'object') {
+          setSyncFeedback({
+            type: res.ok ? 'success' : res.stillQuotaExceeded ? 'warning' : 'error',
+            title: res.ok
+              ? 'Cloud Sync Restored!'
+              : res.stillQuotaExceeded
+              ? 'Daily Quota Still Exhausted'
+              : res.offline
+              ? 'Device Still Offline'
+              : 'Cloud Check Incomplete',
+            details: res.message,
+            timestamp: new Date().toLocaleTimeString(),
+          });
+        } else {
+          setSyncFeedback({
+            type: 'success',
+            title: 'Cloud Check Completed',
+            details: 'Stale quota flag cleared and Cloud Firestore re-tested safely.',
+            timestamp: new Date().toLocaleTimeString(),
+          });
+        }
+        return;
+      }
+
+      const probe = await verifyAndClearQuotaLock({ force: true, storeId: activeStoreId });
+      if (probe.cleared) {
+        setSyncFeedback({
+          type: 'success',
+          title: 'Cloud Sync Restored!',
+          details: 'Single-document check succeeded. Local Cache Mode exited and normal delta sync resumed without touching your offline queue.',
+          timestamp: new Date().toLocaleTimeString(),
+        });
+        if (onSyncCatalogComplete) onSyncCatalogComplete();
+      } else if (probe.stillQuotaExceeded) {
+        setSyncFeedback({
+          type: 'warning',
+          title: 'Daily Quota Still Exhausted',
+          details: probe.error || 'Firestore is still returning quota exceeded. Your offline queue and local records remain safe.',
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      } else {
+        setSyncFeedback({
+          type: 'warning',
+          title: probe.offline ? 'Could Not Reach Cloud' : 'Quota Lock Cleared',
+          details: probe.error || 'Stale quota flag cleared. Reconnect to Wi-Fi/data to finish syncing.',
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      }
+    } catch (err: any) {
+      setSyncFeedback({
+        type: 'error',
+        title: 'Cloud Check Failed',
+        details: err?.message || 'Could not test Firestore right now. Your offline queue remains safe.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+    } finally {
+      setIsRetryingQuotaCheck(false);
+    }
+  };
+
+  const quotaLockInfo = getQuotaLockInfo();
+  const isCurrentlyQuotaLocked = cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded || getIsQuotaExceeded();
+
   return (
     <div className="fixed inset-0 z-[110] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
       <div className="bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[94vh] my-auto">
@@ -943,6 +1023,36 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   Unlock Sync &amp; Pairing Hub
                 </button>
               </form>
+              {isCurrentlyQuotaLocked && (
+                <div className="max-w-xs mx-auto pt-3 border-t border-slate-800 space-y-2">
+                  <p className="text-[11px] text-amber-300/90">
+                    Stuck in Local Cache Mode after a daily quota reset? Run a single 1-document check without losing any offline sales.
+                  </p>
+                  <button
+                    type="button"
+                    id="btn-worker-retry-cloud-sync-now"
+                    onClick={handleRetryCloudSyncFromQuota}
+                    disabled={isRetryingQuotaCheck}
+                    className="w-full py-2 px-3 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRetryingQuotaCheck ? 'animate-spin' : ''}`} />
+                    <span>{isRetryingQuotaCheck ? 'Checking Cloud...' : 'Retry Cloud Sync Now'}</span>
+                  </button>
+                  {syncFeedback && (
+                    <div
+                      role="status"
+                      className={`text-[11px] rounded-xl px-2.5 py-2 border text-left ${
+                        syncFeedback.type === 'success'
+                          ? 'bg-emerald-950/70 border-emerald-600/70 text-emerald-100'
+                          : 'bg-amber-950/70 border-amber-600/70 text-amber-100'
+                      }`}
+                    >
+                      <strong className="block">{syncFeedback.title}</strong>
+                      <span>{syncFeedback.details}</span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         ) : (
@@ -1000,7 +1110,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
           )}
 
           {/* Quota Exceeded Alert Banner (if applicable) */}
-          {(cloudSyncStatus === 'quota_exceeded' || isQuotaExceeded) && (
+          {isCurrentlyQuotaLocked && (
             <div className="bg-amber-950/80 border border-amber-700/80 p-3.5 sm:p-4 rounded-2xl space-y-3">
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
@@ -1014,7 +1124,11 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <p className="text-xs text-amber-200/90 leading-relaxed">
                     {isSuperAdmin ? (
                       <>
-                        The Google Cloud free tier daily read limit (50,000 reads/day) has been reached for this project. <strong>Store POS terminal remains 100% active in Offline Local Storage Mode</strong>. All sales, receipts, worker loans, and inventory continue saving safely to this device.
+                        The Google Cloud free tier daily read limit (50,000 reads/day) was flagged on this device
+                        {quotaLockInfo.quotaLockedAt
+                          ? ` at ${new Date(quotaLockInfo.quotaLockedAt).toLocaleTimeString()}`
+                          : ''}
+                        . <strong>Store POS terminal remains 100% active in Offline Local Storage Mode</strong>. All sales, receipts, worker loans, and inventory continue saving safely to this device.
                       </>
                     ) : (
                       <>
@@ -1022,26 +1136,35 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       </>
                     )}
                   </p>
-                  {isSuperAdmin ? (
-                    <>
-                      <p className="text-[11px] text-amber-300/80">
-                        Free quota resets automatically tomorrow at midnight UTC. To enable unlimited continuous sync now, upgrade to the Blaze pay-as-you-go plan in the Firebase Console.
-                      </p>
-                      <div className="pt-1">
-                        <a
-                          href={FIREBASE_UPGRADE_URL}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>Upgrade Plan in Firebase Console</span>
-                        </a>
-                      </div>
-                    </>
-                  ) : (
+                  <p className="text-[11px] text-amber-300/80">
+                    The local quota lock automatically expires after <strong>20 minutes</strong> or at <strong>midnight Pacific</strong>. If your quota has already reset, tap below to run <strong>one lightweight cloud check</strong> (1 document read) without clearing IndexedDB or losing any offline sales.
+                  </p>
+                  <div className="pt-1 flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      id="btn-retry-cloud-sync-now"
+                      onClick={handleRetryCloudSyncFromQuota}
+                      disabled={isRetryingQuotaCheck || isSyncingDelta || isPulling || isUploading}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 active:scale-95 disabled:opacity-60 text-slate-950 rounded-xl text-xs font-extrabold transition shadow-sm cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isRetryingQuotaCheck ? 'animate-spin' : ''}`} />
+                      <span>{isRetryingQuotaCheck ? 'Checking Cloud...' : 'Retry Cloud Sync Now'}</span>
+                    </button>
+                    {isSuperAdmin && (
+                      <a
+                        href={FIREBASE_UPGRADE_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Upgrade Plan in Firebase Console</span>
+                      </a>
+                    )}
+                  </div>
+                  {!isSuperAdmin && (
                     <p className="text-[11px] text-amber-300/80">
-                      Cloud sync will resume automatically once daily cloud capacity resets. Need immediate support? Contact +254 734 128 888 or rofanipos@gmail.com.
+                      Need immediate support? Contact +254 734 128 888 or rofanipos@gmail.com.
                     </p>
                   )}
                 </div>

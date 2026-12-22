@@ -467,6 +467,9 @@ import {
   isFirestoreConnectionRecentlyVerified,
   isQuotaExceededError,
   getIsQuotaExceeded,
+  getQuotaLockInfo,
+  needsQuotaResetProbe,
+  verifyAndClearQuotaLock,
   markQuotaExceeded,
   clearQuotaExceeded,
   subscribeToQuotaExceeded,
@@ -542,6 +545,7 @@ import {
   addSyncHistoryEntry,
   recordAutoSyncFailure,
   resetSyncBackoffState,
+  getSyncBackoffState,
   useNetworkStatus,
   MANUAL_RETRY_COOLDOWN_MS,
   MANUAL_SYNC_ONLY,
@@ -1866,6 +1870,9 @@ export default function App() {
         setCloudSyncStatus('quota_exceeded');
         setShowQuotaBanner(true);
       } else {
+        if (getSyncBackoffState().pauseReason === 'quota') {
+          resetSyncBackoffState();
+        }
         setCloudSyncStatus((prev) =>
           prev === 'quota_exceeded'
             ? typeof navigator !== 'undefined' && !navigator.onLine
@@ -7808,6 +7815,100 @@ export default function App() {
     [effectiveCloudStoreId, applySettingsBundleIncremental]
   );
 
+  // On app startup, if a previous quota lock expired (>20m or new UTC/Pacific day), run ONE lightweight
+  // document read to verify quota has reset and resume normal delta sync automatically.
+  const hasProbedExpiredQuotaOnBootRef = useRef(false);
+  useEffect(() => {
+    if (hasProbedExpiredQuotaOnBootRef.current) return;
+    if (isClientDemoMode || !isFirebaseAuthReady || !isCloudAuthReady || !isIdbProductsHydrated) return;
+    if (!isNetworkOnlineForListeners) return;
+    if (!needsQuotaResetProbe()) return;
+
+    hasProbedExpiredQuotaOnBootRef.current = true;
+    const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
+    const storeId = targetSid && targetSid !== UNAUTHENTICATED_SCOPE_ID ? targetSid : undefined;
+    let cancelled = false;
+
+    verifyAndClearQuotaLock({ storeId })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.cleared) {
+          if (getSyncBackoffState().pauseReason === 'quota') {
+            resetSyncBackoffState();
+          }
+          setIsCloudQuotaExceeded(false);
+          setCloudSyncStatus('synced');
+          void handleSyncDeltaFromCloud(false, { skipProducts: !storeId });
+        } else if (res.stillQuotaExceeded) {
+          setIsCloudQuotaExceeded(true);
+          setCloudSyncStatus('quota_exceeded');
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isClientDemoMode,
+    isFirebaseAuthReady,
+    isCloudAuthReady,
+    isIdbProductsHydrated,
+    isNetworkOnlineForListeners,
+    effectiveCloudStoreId,
+    handleSyncDeltaFromCloud,
+  ]);
+
+  // Manual "Retry Cloud Sync Now" action inside the Quota Details modal:
+  // clears the stale quota flag, performs 1 lightweight Firestore read, and resumes delta sync
+  // WITHOUT clearing IndexedDB or losing any pending offline sales.
+  const handleRetryQuotaCloudCheck = useCallback(async (): Promise<{
+    ok: boolean;
+    stillQuotaExceeded?: boolean;
+    offline?: boolean;
+    message: string;
+  }> => {
+    if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return {
+        ok: false,
+        offline: true,
+        message: 'Device is offline. Connect to Wi-Fi or mobile data and tap Retry Cloud Sync Now again. Your offline queue is safe.',
+      };
+    }
+
+    const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
+    const storeId = targetSid && targetSid !== UNAUTHENTICATED_SCOPE_ID ? targetSid : undefined;
+
+    const probe = await verifyAndClearQuotaLock({ force: true, storeId });
+    if (probe.cleared) {
+      resetSyncBackoffState();
+      setIsCloudQuotaExceeded(false);
+      setCloudSyncStatus('synced');
+      await resumeFirestoreNetwork();
+      const deltaRes = await handleSyncDeltaFromCloud(true, { skipProducts: !storeId });
+      const msg =
+        deltaRes.syncedDocsCount > 0
+          ? `Quota reset confirmed! Exited Local Cache Mode and pulled ${deltaRes.syncedDocsCount} updated record(s) via delta sync. All offline queued items remain intact.`
+          : 'Quota reset confirmed! Exited Local Cache Mode and resumed normal delta sync. All offline queued items remain intact.';
+      pushActivityAlert('info', 'Cloud Sync Restored', msg);
+      return { ok: true, message: msg };
+    }
+    if (probe.stillQuotaExceeded) {
+      setIsCloudQuotaExceeded(true);
+      setCloudSyncStatus('quota_exceeded');
+      return {
+        ok: false,
+        stillQuotaExceeded: true,
+        message: probe.error || 'Cloud Firestore daily quota is still exhausted. Local Cache Mode stays active and offline sales remain safe.',
+      };
+    }
+    return {
+      ok: false,
+      offline: probe.offline,
+      message: probe.error || 'Stale quota flag cleared. Reconnect to Wi-Fi/data to finish syncing.',
+    };
+  }, [effectiveCloudStoreId, handleSyncDeltaFromCloud, pushActivityAlert]);
+
   const MANUAL_SYNC_COOLDOWN_MS = 10000;
   const lastManualRefreshAtRef = useRef<number>(0);
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
@@ -7847,11 +7948,38 @@ export default function App() {
       pushActivityAlert('warning', 'Offline Mode', 'No internet connection. Your local sales and items are safe.');
       return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
     }
-    if (getIsQuotaExceeded()) {
-      setIsCloudQuotaExceeded(true);
-      setCloudSyncStatus('quota_exceeded');
-      pushActivityAlert('warning', 'Cloud Quota Reached', 'Running safely from local cache until midnight UTC.');
-      return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
+    if (getIsQuotaExceeded() || needsQuotaResetProbe()) {
+      const lockInfo = getQuotaLockInfo();
+      if (lockInfo.isExpired || !lockInfo.isLocked || needsQuotaResetProbe()) {
+        const probeSid = effectiveCloudStoreId || getActiveTenantStoreId();
+        const probeRes = await verifyAndClearQuotaLock({
+          storeId: probeSid && probeSid !== UNAUTHENTICATED_SCOPE_ID ? probeSid : undefined,
+        });
+        if (probeRes.cleared) {
+          resetSyncBackoffState();
+          setIsCloudQuotaExceeded(false);
+          setCloudSyncStatus('synced');
+        } else if (probeRes.stillQuotaExceeded) {
+          setIsCloudQuotaExceeded(true);
+          setCloudSyncStatus('quota_exceeded');
+          pushActivityAlert(
+            'warning',
+            'Cloud Quota Still Reached',
+            'Running safely from local cache. Auto re-tests after 20 minutes or midnight Pacific.'
+          );
+          return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
+        }
+      } else {
+        setIsCloudQuotaExceeded(true);
+        setCloudSyncStatus('quota_exceeded');
+        const minsLeft = Math.max(1, Math.ceil((20 * 60 * 1000 - lockInfo.ageMs) / 60000));
+        pushActivityAlert(
+          'warning',
+          'Cloud Quota Reached',
+          `Running safely from local cache (auto re-tests in ~${minsLeft}m). Open Details to run a manual check now.`
+        );
+        return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
+      }
     }
 
     lastManualRefreshAtRef.current = nowMs;
@@ -17570,6 +17698,7 @@ export default function App() {
           onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
           onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
           onSyncDelta={() => handleSyncDeltaFromCloud(true)}
+          onRetryCloudSyncCheck={handleRetryQuotaCloudCheck}
           onEmergencyRestore={handleRestoreEmergencyBackup}
           masterPin={masterPin}
           requirePinOnStartup={requirePinOnStartup}
@@ -19024,7 +19153,7 @@ export default function App() {
               <span>
                 {isSuperAdmin ? (
                   <>
-                    Firebase daily free read units limit reached (resets tomorrow at midnight UTC). <strong>POS is running safely in Offline Local Storage Mode</strong>.
+                    Firebase daily free read units limit flagged (auto re-tests after 20m or midnight Pacific). <strong>POS is running safely in Offline Local Storage Mode</strong>.
                   </>
                 ) : (
                   <>
@@ -20279,6 +20408,7 @@ export default function App() {
         onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
         onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
         onSyncDelta={() => handleSyncDeltaFromCloud(true)}
+        onRetryCloudSyncCheck={handleRetryQuotaCloudCheck}
         onEmergencyRestore={handleRestoreEmergencyBackup}
         masterPin={masterPin}
         requirePinOnStartup={requirePinOnStartup}

@@ -206,6 +206,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [dismissTarget, setDismissTarget] = useState<{ id: string; type: string; description: string } | null>(null);
   const [dismissPinInput, setDismissPinInput] = useState('');
   const [dismissPinError, setDismissPinError] = useState('');
+  const lastModalSyncAtRef = useRef<number>(0);
+  const [confirmFullResync, setConfirmFullResync] = useState(false);
 
   const hasOwnerAccess =
     Boolean(isSuperAdmin) ||
@@ -621,9 +623,6 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       setIsUploading(false);
     }
   };
-
-  const lastModalSyncAtRef = useRef<number>(0);
-  const [confirmFullResync, setConfirmFullResync] = useState(false);
 
   const handleFullResyncFromCloud = async () => {
     if (!onFullResync) return;

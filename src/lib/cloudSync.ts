@@ -2547,7 +2547,7 @@ export async function fetchTransactionsFromCloud(
 
   let salesSubcolLoaded: Transaction[] = [];
   if (
-    (options?.forceRefresh || (loaded.length === 0 && !hasLocalCacheMarker(sid, 'transactions'))) &&
+    (options?.fullRebuild || (loaded.length === 0 && !hasLocalCacheMarker(sid, 'transactions'))) &&
     !hasFetchedThisSession(sid, 'sales_subcol_fallback')
   ) {
     salesSubcolLoaded = await fetchCollectionWithFallback<Transaction>(
@@ -2557,7 +2557,7 @@ export async function fetchTransactionsFromCloud(
         limitCount: effectiveLimit ?? DEFAULT_TRANSACTIONS_FETCH_LIMIT,
         orderByField: 'date',
         bypassQuotaLock: options?.bypassQuotaLock,
-        forceRefresh: options?.forceRefresh,
+        forceRefresh: options?.fullRebuild || options?.forceRefresh,
       }
     )
       .then((docs) => {
@@ -8087,7 +8087,7 @@ export function subscribeToCustomerReturns(
 
 export async function fetchSecondaryCustomerLedgersFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean }
 ): Promise<{
   deposits: CustomerDepositRecord[];
   complaints: CustomerComplaint[];
@@ -8100,6 +8100,7 @@ export async function fetchSecondaryCustomerLedgersFromCloud(
 
   if (
     !options?.forceRefresh &&
+    !options?.fullRebuild &&
     (hasFetchedThisSession(sid, 'secondary_customer_ledgers') ||
       hasLocalCacheMarker(sid, 'secondary_customer_ledgers'))
   ) {
@@ -8112,6 +8113,7 @@ export async function fetchSecondaryCustomerLedgersFromCloud(
 
   const fetchOpts: CloudFetchOptions = {
     forceRefresh: options?.forceRefresh,
+    fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: 100,
@@ -8172,7 +8174,7 @@ export async function saveCustomerReturnToCloud(
 
 export async function fetchInventoryLedgersFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean }
 ): Promise<{
   offers: OfferDeal[];
   stockAudits: StockCountAudit[];
@@ -8185,6 +8187,7 @@ export async function fetchInventoryLedgersFromCloud(
 
   if (
     !options?.forceRefresh &&
+    !options?.fullRebuild &&
     (hasFetchedThisSession(sid, 'inventory_ledgers') ||
       hasLocalCacheMarker(sid, 'inventory_ledgers'))
   ) {
@@ -8197,6 +8200,7 @@ export async function fetchInventoryLedgersFromCloud(
 
   const fetchOpts: CloudFetchOptions = {
     forceRefresh: options?.forceRefresh,
+    fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: 150,
@@ -8336,7 +8340,7 @@ export async function deleteBadStockRecordFromCloud(
 
 export async function fetchPurchaseLedgersFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean }
 ): Promise<{
   purchaseOrders: PurchaseOrder[];
   purchaseReturns: PurchaseReturnRecord[];
@@ -8347,6 +8351,7 @@ export async function fetchPurchaseLedgersFromCloud(
 
   if (
     !options?.forceRefresh &&
+    !options?.fullRebuild &&
     (hasFetchedThisSession(sid, 'purchase_ledgers') ||
       hasLocalCacheMarker(sid, 'purchase_ledgers'))
   ) {
@@ -8358,6 +8363,7 @@ export async function fetchPurchaseLedgersFromCloud(
 
   const fetchOpts: CloudFetchOptions = {
     forceRefresh: options?.forceRefresh,
+    fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: 200,
@@ -8472,13 +8478,14 @@ export async function deletePurchaseReturnFromCloud(
 
 export async function fetchCashTransactionsFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean }
 ): Promise<CashTransaction[]> {
   const sid = resolveCloudStoreId(storeId);
   const localCash = readCachedLocalArray<CashTransaction>('retail_pos_cash_transactions', sid);
 
   if (
     !options?.forceRefresh &&
+    !options?.fullRebuild &&
     (hasFetchedThisSession(sid, 'cash_transactions') ||
       hasLocalCacheMarker(sid, 'cash_transactions'))
   ) {
@@ -8487,6 +8494,7 @@ export async function fetchCashTransactionsFromCloud(
 
   const fetchOpts: CloudFetchOptions = {
     forceRefresh: options?.forceRefresh,
+    fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: 300,
@@ -8551,13 +8559,14 @@ export async function deleteCashTransactionFromCloud(
 
 export async function fetchBankAccountsFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean }
 ): Promise<BankAccount[]> {
   const sid = resolveCloudStoreId(storeId);
   const localAccounts = readCachedLocalArray<BankAccount>('retail_pos_bank_accounts', sid);
 
   if (
     !options?.forceRefresh &&
+    !options?.fullRebuild &&
     (hasFetchedThisSession(sid, 'bankAccounts') ||
       hasLocalCacheMarker(sid, 'bankAccounts'))
   ) {
@@ -8566,6 +8575,7 @@ export async function fetchBankAccountsFromCloud(
 
   const fetchOpts: CloudFetchOptions = {
     forceRefresh: options?.forceRefresh,
+    fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: 100,
@@ -8632,13 +8642,14 @@ export async function deleteBankAccountFromCloud(
 
 export async function fetchRecycleBinFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean }
 ): Promise<RecycleBinEntry[]> {
   const sid = resolveCloudStoreId(storeId);
   const localEntries = readCachedLocalArray<RecycleBinEntry>('retail_pos_recycle_bin', sid);
 
   if (
     !options?.forceRefresh &&
+    !options?.fullRebuild &&
     (hasFetchedThisSession(sid, 'recycleBin') || hasLocalCacheMarker(sid, 'recycleBin'))
   ) {
     return localEntries;
@@ -8646,6 +8657,7 @@ export async function fetchRecycleBinFromCloud(
 
   const fetchOpts: CloudFetchOptions = {
     forceRefresh: options?.forceRefresh,
+    fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: 200,
@@ -8711,13 +8723,14 @@ export async function deleteRecycleBinEntryFromCloud(
 
 export async function fetchClosedFinancialYearsFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean }
 ): Promise<ClosedFinancialYear[]> {
   const sid = resolveCloudStoreId(storeId);
   const localYears = readCachedLocalArray<ClosedFinancialYear>('retail_pos_closed_fy', sid);
 
   if (
     !options?.forceRefresh &&
+    !options?.fullRebuild &&
     (hasFetchedThisSession(sid, 'closedFinancialYears') ||
       hasLocalCacheMarker(sid, 'closedFinancialYears'))
   ) {
@@ -8726,6 +8739,7 @@ export async function fetchClosedFinancialYearsFromCloud(
 
   const fetchOpts: CloudFetchOptions = {
     forceRefresh: options?.forceRefresh,
+    fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: 50,

@@ -463,6 +463,34 @@ function enrichRecordFields<T extends Record<string, any>>(
       merged.imageUrl = secValid ? secImg : '';
     }
   }
+  if (recordType === 'user') {
+    const primFp =
+      merged.financialPermissions && typeof merged.financialPermissions === 'object'
+        ? merged.financialPermissions
+        : null;
+    const secFp =
+      secondary?.financialPermissions && typeof secondary.financialPermissions === 'object'
+        ? secondary.financialPermissions
+        : null;
+    if (primFp || secFp) {
+      merged.financialPermissions = {
+        ...(secFp || {}),
+        ...(primFp || {}),
+      };
+    }
+    const primPerms =
+      merged.permissions && typeof merged.permissions === 'object' ? merged.permissions : null;
+    const secPerms =
+      secondary?.permissions && typeof secondary.permissions === 'object'
+        ? secondary.permissions
+        : null;
+    if (primPerms || secPerms) {
+      merged.permissions = {
+        ...(secPerms || {}),
+        ...(primPerms || {}),
+      };
+    }
+  }
   return merged as T;
 }
 

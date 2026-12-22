@@ -1269,12 +1269,20 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                         isOwnerProtected={isProtectedOwnerAccount(u)}
                         canAssignAdmin={effectiveRole === 'Admin'}
                         onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
+                          const prevCanAddExpenses = Boolean(u.permissions?.canAddExpenses);
+                          const nextCanAddExpenses = Boolean(nextPerms?.canAddExpenses);
+                          const currentFp = getWorkerFinancialPermissions(u);
+                          const nextFp =
+                            !isProtectedOwnerAccount(u) && nextCanAddExpenses !== prevCanAddExpenses
+                              ? { ...currentFp, canManageExpenses: nextCanAddExpenses }
+                              : currentFp;
                           onUpdateUser({
                             ...u,
                             role: primaryRole,
                             roles: nextRoles,
                             assignedRoles: nextRoles,
-                            permissions: nextPerms,
+                            permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
+                            financialPermissions: nextFp,
                           });
                         }}
                         onNotify={(msg, type) => showNotification(msg, type || 'info')}

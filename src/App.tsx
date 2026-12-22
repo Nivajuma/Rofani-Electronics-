@@ -248,7 +248,7 @@ import {
   computeProductDiff,
 } from './utils/auditLogger';
 import { AccessRestrictedView } from './components/Auth/AccessRestrictedView';
-import { getEffectiveBranchStatus } from './utils/branchLicensing';
+import { getEffectiveBranchStatus, isMasterOwnerStore } from './utils/branchLicensing';
 import {
   getScopedSettingKey,
   hydrateUnifiedStoreSettingsFromIDB,
@@ -667,7 +667,8 @@ function haveUserListsChanged(a: User[], b: User[]): boolean {
       u1.status !== u2.status ||
       JSON.stringify(u1.roles || []) !== JSON.stringify(u2.roles || []) ||
       JSON.stringify(u1.assignedRoles || []) !== JSON.stringify(u2.assignedRoles || []) ||
-      JSON.stringify(u1.permissions || {}) !== JSON.stringify(u2.permissions || {})
+      JSON.stringify(u1.permissions || {}) !== JSON.stringify(u2.permissions || {}) ||
+      JSON.stringify(u1.financialPermissions || {}) !== JSON.stringify(u2.financialPermissions || {})
     ) {
       return true;
     }
@@ -1425,7 +1426,17 @@ export default function App() {
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState<boolean>(() => Boolean(auth.currentUser));
   const [hasAuthSettledFromFirebase, setHasAuthSettledFromFirebase] = useState<boolean>(() => Boolean(auth.currentUser));
   const [isRedirectResultLoading, setIsRedirectResultLoading] = useState<boolean>(() => isGoogleRedirectPending());
-  const [allowOfflineOwnerMode, setAllowOfflineOwnerMode] = useState<boolean>(false);
+  const [allowOfflineOwnerMode, setAllowOfflineOwnerMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const allowOfflineOwnerModeRef = useRef<boolean>(allowOfflineOwnerMode);
+  allowOfflineOwnerModeRef.current = allowOfflineOwnerMode;
+  const [resolvedProfileCheckUid, setResolvedProfileCheckUid] = useState<string | null>(null);
   const [pendingStaffInvite, setPendingStaffInvite] = useState<PendingStaffInvite | null>(() => {
     const fromUrl = parseStaffInviteFromUrl();
     if (fromUrl) {
@@ -1697,7 +1708,7 @@ export default function App() {
           } catch {}
         }
         const ownerFlag = isOwnerCloudUser(user);
-        if (isSuperAdminEmail(user.email) && user.emailVerified) {
+        if (isSuperAdminEmail(user.email)) {
           // Super Admin always takes precedence over any stale worker/PIN cache (offline data untouched)
           clearStaffPinSession();
           clearStaffInviteLockStoreId();
@@ -1711,17 +1722,18 @@ export default function App() {
         const sessionSnapshot = {
           uid: user.uid,
           email: user.email,
-          isOwner: ownerFlag,
+          isOwner: ownerFlag || isSuperAdminEmail(user.email),
         };
         setCachedCloudSession(sessionSnapshot);
         safeSetJSON(CACHED_CLOUD_SESSION_KEY, sessionSnapshot);
-        if (ownerFlag) {
+        if (ownerFlag || isSuperAdminEmail(user.email)) {
           try {
             localStorage.setItem(OFFLINE_OWNER_CACHE_AVAILABLE_KEY, '1');
+            localStorage.setItem(VERIFIED_OWNER_CACHE_KEY, '1');
           } catch {}
         }
         setAllowOfflineOwnerMode(false);
-      } else if (user === null && !isGoogleRedirectPending()) {
+      } else if (user === null && !isGoogleRedirectPending() && !allowOfflineOwnerModeRef.current) {
         setCachedCloudSession(null);
         safeSetJSON(CACHED_CLOUD_SESSION_KEY, undefined);
       }
@@ -1734,20 +1746,20 @@ export default function App() {
     };
   }, []);
 
+  const isSuperAdminEmailActive = Boolean(
+    !isClientDemoMode && firebaseUser && isSuperAdminEmail(firebaseUser.email)
+  );
   const isSuperAdminFirebaseUser = Boolean(
-    !isClientDemoMode &&
-      firebaseUser &&
-      isSuperAdminEmail(firebaseUser.email) &&
-      firebaseUser.emailVerified
+    isSuperAdminEmailActive && firebaseUser && firebaseUser.emailVerified
   );
   const isStaffInviteModeActive = Boolean(
     !isClientDemoMode &&
-      !isSuperAdminFirebaseUser &&
+      !isSuperAdminEmailActive &&
       (pendingStaffInvite || staffPinSession || staffInviteLockStoreId)
   );
   const isOwnerAccount =
     !isClientDemoMode &&
-    (isSuperAdminFirebaseUser ||
+    (isSuperAdminEmailActive ||
       (!isStaffInviteModeActive &&
         (isOwnerCloudUser(firebaseUser) ||
           (!hasAuthSettledFromFirebase && Boolean(cachedCloudSession?.isOwner)) ||
@@ -1755,7 +1767,7 @@ export default function App() {
             typeof window !== 'undefined' &&
             localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1'))));
   const isShopOwner =
-    isSuperAdminFirebaseUser ||
+    isSuperAdminEmailActive ||
     (!isStaffInviteModeActive && isShopOwnerRole(currentUser));
   isShopOwnerRef.current = isShopOwner;
   const isSuperAdmin = Boolean(isOwnerAccount && isShopOwner);
@@ -1841,6 +1853,7 @@ export default function App() {
     : staffPinSession?.storeId ||
       staffInviteLockStoreId ||
       getStoreIdForUser(firebaseUser) ||
+      (isSuperAdminEmailActive ? firebaseUser?.uid || cachedCloudSession?.uid || OWNER_PRIMARY_STORE_ID : null) ||
       (firebaseUser &&
       storeProfile?.id &&
       storeProfile.ownerUid === firebaseUser.uid &&
@@ -1850,6 +1863,7 @@ export default function App() {
       (cachedCloudSession?.isOwner
         ? cachedCloudSession.uid
         : getMappedStoreIdForUid(cachedCloudSession?.uid)) ||
+      (allowOfflineOwnerMode && storeProfile?.id ? storeProfile.id : null) ||
       null;
   const activeCloudStoreId = primaryCloudStoreId;
   const effectiveCloudStoreId = activeBranchStoreId || primaryCloudStoreId;
@@ -2292,13 +2306,17 @@ export default function App() {
     const isStaffInviteSession = Boolean(
       !isSuperAdminNow && (pendingStaffInvite || staffPinSession || staffInviteLockStoreId)
     );
-    const isOwnerFirebaseUser = Boolean(isAuthorized && !isStaffInviteSession && isOwnerCloudUser(firebaseUser));
+    const isOwnerFirebaseUser = Boolean(
+      isAuthorized && !isStaffInviteSession && (isOwnerCloudUser(firebaseUser) || isSuperAdminNow)
+    );
     if (
       isAuthorized &&
       firebaseUser &&
       !isStaffInviteSession &&
+      !isSuperAdminNow &&
       storeProfile?.ownerUid &&
-      storeProfile.ownerUid !== firebaseUser.uid
+      storeProfile.ownerUid !== firebaseUser.uid &&
+      storeProfile.id !== OWNER_PRIMARY_STORE_ID
     ) {
       setStoreProfile(null);
       safeSetJSON('rofani_pos_store_profile', undefined);
@@ -2893,15 +2911,26 @@ export default function App() {
               applyStoreProfileToWorkspace(ownedProf);
             }
             setIsCheckingStoreProfile(false);
+            setResolvedProfileCheckUid(firebaseUser.uid);
             runReferralReconciliation(ownedProf.id);
           } else {
-            setStoreProfile(null);
-            safeSetJSON('rofani_pos_store_profile', undefined);
+            const cachedProf = safeGetJSON<StoreSubscriptionProfile | null>('rofani_pos_store_profile', null);
+            const hasCachedMatch = Boolean(
+              cachedProf && (!cachedProf.ownerUid || cachedProf.ownerUid === firebaseUser.uid)
+            );
+            if (!hasCachedMatch) {
+              setStoreProfile(null);
+              safeSetJSON('rofani_pos_store_profile', undefined);
+            }
+            setResolvedProfileCheckUid(firebaseUser.uid);
             setIsCheckingStoreProfile(false);
           }
         })
         .catch(() => {
-          if (!cancelled) setIsCheckingStoreProfile(false);
+          if (!cancelled) {
+            setIsCheckingStoreProfile(false);
+            setResolvedProfileCheckUid(firebaseUser.uid);
+          }
         });
 
       return () => {
@@ -3045,6 +3074,9 @@ export default function App() {
                 applyStoreProfileToWorkspace(prof);
               }
               setIsCheckingStoreProfile(false);
+              if (firebaseUser?.uid) {
+                setResolvedProfileCheckUid(firebaseUser.uid);
+              }
               if (prof) {
                 runReferralReconciliation(nextCloudStoreId);
               }
@@ -9045,18 +9077,25 @@ export default function App() {
       ...updatedUser,
       roles: updatedUser.roles && updatedUser.roles.length > 0 ? updatedUser.roles : roles,
       assignedRoles: updatedUser.roles && updatedUser.roles.length > 0 ? updatedUser.roles : roles,
+      ...(updatedUser.financialPermissions
+        ? { financialPermissions: { ...updatedUser.financialPermissions } }
+        : {}),
       updatedAt: new Date().toISOString(),
     };
     const targetStoreId = effectiveCloudStoreId || primaryCloudStoreId || undefined;
-    setAllUsers((prev) => {
-      const updated = prev.map((u) => (u.id === sanitizedUser.id ? sanitizedUser : u));
-      safeSetJSON('retail_pos_users', updated);
-      if (targetStoreId) {
-        cacheTenantArrayLocally('retail_pos_users', targetStoreId, updated, 'users');
-      }
-      return updated;
-    });
+    const prevList = allUsersRef.current.length > 0 ? allUsersRef.current : allUsers;
+    const nextList = prevList.some((u) => u.id === sanitizedUser.id)
+      ? prevList.map((u) => (u.id === sanitizedUser.id ? sanitizedUser : u))
+      : [...prevList, sanitizedUser];
+    allUsersRef.current = nextList;
+    setAllUsers(nextList);
+    safeSetJSON('retail_pos_users', nextList);
+    safeSetJSON('pos_store_staff_users', nextList);
+    if (targetStoreId) {
+      cacheTenantArrayLocally('retail_pos_users', targetStoreId, nextList, 'users');
+    }
     if (currentUser.id === sanitizedUser.id) {
+      currentUserRef.current = sanitizedUser;
       setCurrentUser(sanitizedUser);
       safeSetJSON('retail_pos_active_user', sanitizedUser);
     }
@@ -9066,6 +9105,7 @@ export default function App() {
           clearPendingSyncItemsForRecord('user', sanitizedUser.id);
         })
         .catch(() => {
+          // Non-fatal background sync error: keep optimistic local state & queue offline
           addPendingSyncItem({ type: 'user', description: `Update Staff: ${sanitizedUser.name}`, data: sanitizedUser });
         });
     } else {
@@ -10029,11 +10069,14 @@ export default function App() {
     const updatedTarget = existingTarget
       ? { ...existingTarget, commissionRate: newRate, updatedAt: nowIso }
       : null;
-    setAllUsers((prev) => {
-      const next = prev.map((u) => (u.id === userId ? { ...u, commissionRate: newRate, updatedAt: nowIso } : u));
-      safeSetJSON('retail_pos_users', next);
-      return next;
-    });
+    const prevList = allUsersRef.current.length > 0 ? allUsersRef.current : allUsers;
+    const nextList = prevList.map((u) => (u.id === userId ? { ...u, commissionRate: newRate, updatedAt: nowIso } : u));
+    allUsersRef.current = nextList;
+    setAllUsers(nextList);
+    safeSetJSON('retail_pos_users', nextList);
+    if (targetStoreId) {
+      cacheTenantArrayLocally('retail_pos_users', targetStoreId, nextList, 'users');
+    }
     if (updatedTarget) {
       if (canAutoSyncCloud()) {
         saveUserToCloud(updatedTarget, targetStoreId)
@@ -10054,17 +10097,19 @@ export default function App() {
     const updatedTarget = existingTarget
       ? { ...existingTarget, ...settings, updatedAt: nowIso }
       : null;
-    setAllUsers((prev) => {
-      const next = prev.map((u) => (u.id === userId ? { ...u, ...settings, updatedAt: nowIso } : u));
-      safeSetJSON('retail_pos_users', next);
-      return next;
-    });
+    const prevList = allUsersRef.current.length > 0 ? allUsersRef.current : allUsers;
+    const nextList = prevList.map((u) => (u.id === userId ? { ...u, ...settings, updatedAt: nowIso } : u));
+    allUsersRef.current = nextList;
+    setAllUsers(nextList);
+    safeSetJSON('retail_pos_users', nextList);
+    if (targetStoreId) {
+      cacheTenantArrayLocally('retail_pos_users', targetStoreId, nextList, 'users');
+    }
     if (currentUser.id === userId) {
-      setCurrentUser((prev) => {
-        const nextUser = { ...prev, ...settings, updatedAt: nowIso };
-        safeSetJSON('retail_pos_active_user', nextUser);
-        return nextUser;
-      });
+      const nextUser = { ...currentUser, ...settings, updatedAt: nowIso };
+      currentUserRef.current = nextUser;
+      setCurrentUser(nextUser);
+      safeSetJSON('retail_pos_active_user', nextUser);
     }
     if (updatedTarget) {
       if (canAutoSyncCloud()) {
@@ -10123,17 +10168,19 @@ export default function App() {
     const updatedTarget = existingTarget
       ? { ...existingTarget, ...settings, updatedAt: nowIso }
       : null;
-    setAllUsers((prev) => {
-      const next = prev.map((u) => (u.id === userId ? { ...u, ...settings, updatedAt: nowIso } : u));
-      safeSetJSON('retail_pos_users', next);
-      return next;
-    });
+    const prevList = allUsersRef.current.length > 0 ? allUsersRef.current : allUsers;
+    const nextList = prevList.map((u) => (u.id === userId ? { ...u, ...settings, updatedAt: nowIso } : u));
+    allUsersRef.current = nextList;
+    setAllUsers(nextList);
+    safeSetJSON('retail_pos_users', nextList);
+    if (targetStoreId) {
+      cacheTenantArrayLocally('retail_pos_users', targetStoreId, nextList, 'users');
+    }
     if (currentUser.id === userId) {
-      setCurrentUser((prev) => {
-        const nextUser = { ...prev, ...settings, updatedAt: nowIso };
-        safeSetJSON('retail_pos_active_user', nextUser);
-        return nextUser;
-      });
+      const nextUser = { ...currentUser, ...settings, updatedAt: nowIso };
+      currentUserRef.current = nextUser;
+      setCurrentUser(nextUser);
+      safeSetJSON('retail_pos_active_user', nextUser);
     }
     if (updatedTarget) {
       if (canAutoSyncCloud()) {
@@ -17235,6 +17282,8 @@ export default function App() {
     localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1';
   const hasOfflineOwnerCacheAvailable =
     hasCachedOwnerAccess ||
+    Boolean(cachedCloudSession?.uid) ||
+    Boolean(storeProfile?.id) ||
     (typeof window !== 'undefined' &&
       localStorage.getItem(OFFLINE_OWNER_CACHE_AVAILABLE_KEY) === '1');
   const hasCachedVerifiedSession =
@@ -17263,12 +17312,13 @@ export default function App() {
     );
   }
 
-  // Never log out an active cached session just because the 3s Firebase Auth hydration timer fired early.
+  // Never log out an active cached session just because the Firebase Auth hydration timer fired early.
   // Only show MerchantAuthScreen when Firebase Auth has genuinely settled as signed-out (or for unauthenticated cold starts),
   // OR when a ?staffStore= invite link requires verifying staff authorization for that store.
   const isWaitingForCachedAuthHydration = !hasAuthSettledFromFirebase && hasCachedVerifiedSession;
   const needsStaffInviteAuthScreen = Boolean(
     !isClientDemoMode &&
+      !isSuperAdminEmailActive &&
       pendingStaffInvite &&
       verifiedStaffStoreId !== pendingStaffInvite.storeId &&
       staffPinSession?.storeId !== pendingStaffInvite.storeId
@@ -17334,7 +17384,8 @@ export default function App() {
     !isRedirectResultLoading &&
     !isWaitingForCachedAuthHydration &&
     !isAuthorizedCloudUser(firebaseUser) &&
-    !allowOfflineOwnerMode
+    !allowOfflineOwnerMode &&
+    !hasCachedOwnerAccess
   ) {
     return (
       <MerchantAuthScreen
@@ -17346,27 +17397,54 @@ export default function App() {
         onContinueOfflineOwner={() => {
           try {
             localStorage.setItem(VERIFIED_OWNER_CACHE_KEY, '1');
+            localStorage.setItem(OFFLINE_OWNER_CACHE_AVAILABLE_KEY, '1');
           } catch {}
-          setActiveTenantStoreId(OWNER_PRIMARY_STORE_ID);
+          const fallbackScope =
+            storeProfile?.id && storeProfile.id !== UNAUTHENTICATED_SCOPE_ID
+              ? storeProfile.id
+              : OWNER_PRIMARY_STORE_ID;
+          setActiveTenantStoreId(fallbackScope);
           setAllowOfflineOwnerMode(true);
         }}
       />
     );
   }
 
-  if (
+  const isWaitingForInitialProfile = Boolean(
     isAuthorizedCloudUser(firebaseUser) &&
-    !isOwnerAccount &&
-    !isStaffInviteModeActive &&
-    isCheckingStoreProfile &&
-    !storeProfile
-  ) {
+      !isOwnerAccount &&
+      !isSuperAdminEmailActive &&
+      !isStaffInviteModeActive &&
+      !storeProfile &&
+      !allowOfflineOwnerMode &&
+      (isCheckingStoreProfile ||
+        (Boolean(firebaseUser?.uid) &&
+          resolvedProfileCheckUid !== firebaseUser?.uid &&
+          canAttemptCloudRead()))
+  );
+
+  if (isWaitingForInitialProfile) {
     return (
       <div className="min-h-screen bg-[#0f172a] text-slate-100 flex items-center justify-center p-6 font-sans">
-        <div className="bg-[#1e293b] border border-slate-700/80 rounded-2xl p-6 flex flex-col items-center gap-3 shadow-xl">
+        <div className="bg-[#1e293b] border border-slate-700/80 rounded-2xl p-6 flex flex-col items-center gap-3 shadow-xl max-w-sm w-full text-center">
           <RefreshCw className="w-6 h-6 text-sky-400 animate-spin" />
           <p className="text-sm font-bold text-white">Setting Up Store Workspace...</p>
           <p className="text-xs text-slate-400">Checking your cloud store profile</p>
+          {hasOfflineOwnerCacheAvailable && (
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  localStorage.setItem(VERIFIED_OWNER_CACHE_KEY, '1');
+                } catch {}
+                setAllowOfflineOwnerMode(true);
+                setIsCheckingStoreProfile(false);
+              }}
+              className="mt-1 text-[11px] font-semibold text-slate-400 hover:text-sky-300 underline underline-offset-4 transition cursor-pointer"
+            >
+              Continue with cached Rofani POS offline terminal
+            </button>
+          )}
         </div>
       </div>
     );
@@ -17375,9 +17453,12 @@ export default function App() {
   if (
     isAuthorizedCloudUser(firebaseUser) &&
     !isOwnerAccount &&
+    !isSuperAdminEmailActive &&
     !isStaffInviteModeActive &&
     !isCheckingStoreProfile &&
-    !storeProfile
+    !storeProfile &&
+    !allowOfflineOwnerMode &&
+    resolvedProfileCheckUid === firebaseUser?.uid
   ) {
     const onboardingScopeId = firebaseUser?.uid ? `onboarding_${firebaseUser.uid}` : 'onboarding';
     return (
@@ -17502,12 +17583,15 @@ export default function App() {
     plansTargetBranch || activeBranchProfile || storeProfile;
 
   const lockedBranchTarget = activeBranchProfile || storeProfile;
+  const isSuperAdminPaywallBypass = Boolean(
+    isOwnerAccount || isSuperAdminEmailActive || isMasterOwnerStore(lockedBranchTarget)
+  );
   const effectiveActiveBranchStatus = lockedBranchTarget
-    ? getEffectiveBranchStatus(lockedBranchTarget, isOwnerAccount)
+    ? getEffectiveBranchStatus(lockedBranchTarget, isSuperAdminPaywallBypass)
     : 'trial';
   const isSubscriptionExpired =
     !isClientDemoMode &&
-    !isOwnerAccount &&
+    !isSuperAdminPaywallBypass &&
     Boolean(lockedBranchTarget) &&
     (effectiveActiveBranchStatus === 'expired' ||
       effectiveActiveBranchStatus === 'suspended' ||
@@ -17515,6 +17599,7 @@ export default function App() {
 
   if (
     !isClientDemoMode &&
+    !isSuperAdminPaywallBypass &&
     (isAuthorizedCloudUser(firebaseUser) || Boolean(staffPinSession)) &&
     isSubscriptionExpired &&
     lockedBranchTarget

@@ -4217,9 +4217,29 @@ function mergeWorkerRecordLists(...lists: User[][]): User[] {
       }
       const prevTs = prev.updatedAt ? Date.parse(prev.updatedAt) : 0;
       const nextTs = item.updatedAt ? Date.parse(item.updatedAt) : 0;
-      if (!Number.isNaN(nextTs) && (Number.isNaN(prevTs) || nextTs >= prevTs)) {
-        byId.set(fallbackId, item);
-      }
+      const pickItem = !Number.isNaN(nextTs) && (Number.isNaN(prevTs) || nextTs >= prevTs);
+      const winner = pickItem ? item : prev;
+      const loser = pickItem ? prev : item;
+      const mergedFinancialPerms =
+        winner.financialPermissions || loser.financialPermissions
+          ? {
+              ...(loser.financialPermissions || {}),
+              ...(winner.financialPermissions || {}),
+            }
+          : undefined;
+      const mergedPerms =
+        winner.permissions || loser.permissions
+          ? {
+              ...(loser.permissions || {}),
+              ...(winner.permissions || {}),
+            }
+          : undefined;
+      byId.set(fallbackId, {
+        ...loser,
+        ...winner,
+        ...(mergedPerms ? { permissions: mergedPerms } : {}),
+        ...(mergedFinancialPerms ? { financialPermissions: mergedFinancialPerms } : {}),
+      });
     }
   }
   return Array.from(byId.values());
@@ -4248,6 +4268,7 @@ function buildCompactStoreWorkersArray(users: User[]): Array<Record<string, any>
       assignedRoles: roles,
       status: u.status === 'inactive' ? 'inactive' : 'active',
       ...(u.permissions ? { permissions: u.permissions } : {}),
+      ...(u.financialPermissions ? { financialPermissions: u.financialPermissions } : {}),
       ...(u.commissionRate !== undefined ? { commissionRate: u.commissionRate } : {}),
       ...(u.commissionType ? { commissionType: u.commissionType } : {}),
       ...(u.payType ? { payType: u.payType } : {}),

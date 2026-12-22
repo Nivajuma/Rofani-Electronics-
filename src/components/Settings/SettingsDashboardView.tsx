@@ -908,9 +908,21 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     return Array.isArray(fromStorage) ? fromStorage : [];
   });
 
+  const [dirtyInlineWorkerIds, setDirtyInlineWorkerIds] = useState<Record<string, boolean>>({});
+  const dirtyInlineWorkerIdsRef = useRef<Record<string, boolean>>({});
+  dirtyInlineWorkerIdsRef.current = dirtyInlineWorkerIds;
+
   useEffect(() => {
     if (allUsers && allUsers.length > 0) {
-      setLocalStaffUsers(allUsers);
+      setLocalStaffUsers((prev) => {
+        const dirtyMapState = dirtyInlineWorkerIdsRef.current;
+        const dirtyIds = Object.keys(dirtyMapState);
+        if (dirtyIds.length === 0) return allUsers;
+        const dirtyMap = new Map(
+          prev.filter((u) => dirtyMapState[u.id]).map((u) => [u.id, u])
+        );
+        return allUsers.map((u) => dirtyMap.get(u.id) || u);
+      });
     }
   }, [allUsers]);
 
@@ -932,7 +944,6 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [workerPin, setWorkerPin] = useState('');
   const [workerPinError, setWorkerPinError] = useState<string | null>(null);
   const [isSavingWorker, setIsSavingWorker] = useState(false);
-  const [dirtyInlineWorkerIds, setDirtyInlineWorkerIds] = useState<Record<string, boolean>>({});
   const [isSavingDirectory, setIsSavingDirectory] = useState(false);
   const [workerPermsObj, setWorkerPermsObj] = useState<WorkerPermissions>({
     ...DEFAULT_ROLE_WORKER_PERMISSIONS.Cashier,
@@ -1078,11 +1089,17 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     const resolvedStatus: 'active' | 'inactive' =
       targetUser.status === 'inactive' || targetUser.isActive === false ? 'inactive' : 'active';
 
-    const finalFp: WorkerFinancialPermissions = isOwner
+    const prevCanAddExpenses = Boolean(targetUser.permissions?.canAddExpenses);
+    const nextCanAddExpenses = Boolean(next.permissions?.canAddExpenses);
+    const baseFp: WorkerFinancialPermissions = isOwner
       ? { ...ADMIN_FINANCIAL_PERMISSIONS }
       : next.financialPermissions
       ? { ...next.financialPermissions }
       : getWorkerFinancialPermissions(targetUser);
+    const finalFp: WorkerFinancialPermissions =
+      !isOwner && !next.financialPermissions && nextCanAddExpenses !== prevCanAddExpenses
+        ? { ...baseFp, canManageExpenses: nextCanAddExpenses }
+        : baseFp;
 
     const syncedPerms: WorkerPermissions = isOwner
       ? { ...DEFAULT_ROLE_WORKER_PERMISSIONS.Admin }

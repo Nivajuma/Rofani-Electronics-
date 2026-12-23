@@ -1943,11 +1943,22 @@ export default function App() {
     ownerMode: boolean,
     profileOverride?: StoreSubscriptionProfile | null
   ) => {
+    const prevScope = getActiveTenantStoreId();
     const isDemoScope =
       targetScope === CLIENT_DEMO_STORE_ID ||
       targetScope.startsWith(`${CLIENT_DEMO_STORE_ID}_br_`);
     const isOwnerScope = targetScope === OWNER_PRIMARY_STORE_ID || ownerMode;
     const isUnauthScope = targetScope === UNAUTHENTICATED_SCOPE_ID || !targetScope;
+    const prevWasOwnerAlias =
+      !isDemoScope &&
+      !isUnauthScope &&
+      Boolean(prevScope) &&
+      prevScope !== UNAUTHENTICATED_SCOPE_ID &&
+      !isClientDemoScope(prevScope) &&
+      (prevScope === targetScope ||
+        (ownerMode &&
+          ((prevScope === OWNER_PRIMARY_STORE_ID && Boolean(firebaseUser?.uid) && targetScope === firebaseUser?.uid) ||
+            (targetScope === OWNER_PRIMARY_STORE_ID && Boolean(firebaseUser?.uid) && prevScope === firebaseUser?.uid))));
 
     setActiveTenantStoreId(targetScope);
     setSyncConflicts([]);
@@ -2075,7 +2086,13 @@ export default function App() {
     transactionsRef.current = nextSales;
     setTransactionsState(nextSales);
 
-    const nextCustomers = loadArr<Customer>('retail_pos_customers', INITIAL_CUSTOMERS);
+    const loadedCustomers = loadArr<Customer>('retail_pos_customers', INITIAL_CUSTOMERS);
+    const nextCustomers =
+      loadedCustomers.length > 0
+        ? loadedCustomers
+        : prevWasOwnerAlias && customersRef.current.length > 0
+        ? customersRef.current
+        : [];
     customersRef.current = nextCustomers;
     setCustomersState(nextCustomers);
 
@@ -2098,7 +2115,13 @@ export default function App() {
       )
     );
 
-    const nextSuppliers = loadArr<Supplier>('retail_pos_suppliers', INITIAL_SUPPLIERS);
+    const loadedSuppliers = loadArr<Supplier>('retail_pos_suppliers', INITIAL_SUPPLIERS);
+    const nextSuppliers =
+      loadedSuppliers.length > 0
+        ? loadedSuppliers
+        : prevWasOwnerAlias && suppliersRef.current.length > 0
+        ? suppliersRef.current
+        : [];
     suppliersRef.current = nextSuppliers;
     setSuppliersState(nextSuppliers);
 
@@ -3555,6 +3578,12 @@ export default function App() {
         setCustomersState(finalCustomers);
         safeSetJSON('retail_pos_customers', finalCustomers);
       }
+      if (
+        finalCustomers.length > 0 &&
+        (!Array.isArray(idbCustomers) || idbCustomers.length === 0)
+      ) {
+        saveToIDB(resolveTenantStorageKey('retail_pos_customers', activeScope), finalCustomers).catch(() => {});
+      }
 
       // 5. Suppliers (check primary activeScope IDB, then alias scopes so cached suppliers survive scope switches)
       let resolvedIdbSuppliers: Supplier[] = Array.isArray(idbSuppliers)
@@ -3600,6 +3629,12 @@ export default function App() {
         suppliersRef.current = finalSuppliers;
         setSuppliersState(finalSuppliers);
         safeSetJSON('retail_pos_suppliers', finalSuppliers);
+      }
+      if (
+        finalSuppliers.length > 0 &&
+        (!Array.isArray(idbSuppliers) || idbSuppliers.length === 0)
+      ) {
+        saveToIDB(resolveTenantStorageKey('retail_pos_suppliers', activeScope), finalSuppliers).catch(() => {});
       }
 
       // 6. Staff / Users
@@ -4412,7 +4447,10 @@ export default function App() {
     setCustomersState((prev) => {
       const next = typeof newVal === 'function' ? newVal(prev) : newVal;
       customersRef.current = next;
-      safeSetJSON('retail_pos_customers', next);
+      if (next.length > 0) {
+        safeSetJSON('retail_pos_customers', next);
+        saveToIDB(resolveTenantStorageKey('retail_pos_customers'), next).catch(() => {});
+      }
       return next;
     });
   };
@@ -4438,7 +4476,10 @@ export default function App() {
     setSuppliersState((prev) => {
       const next = typeof newVal === 'function' ? newVal(prev) : newVal;
       suppliersRef.current = next;
-      safeSetJSON('retail_pos_suppliers', next);
+      if (next.length > 0) {
+        safeSetJSON('retail_pos_suppliers', next);
+        saveToIDB(resolveTenantStorageKey('retail_pos_suppliers'), next).catch(() => {});
+      }
       return next;
     });
   };
@@ -4536,8 +4577,12 @@ export default function App() {
       safeSetJSON('retail_pos_transactions', transactionsRef.current);
       safeSetJSON('pos_store_sales', transactionsRef.current);
       safeSetJSON('retail_pos_expenses', expensesRef.current);
-      safeSetJSON('retail_pos_customers', customersRef.current);
-      safeSetJSON('retail_pos_suppliers', suppliersRef.current);
+      if (customersRef.current.length > 0) {
+        safeSetJSON('retail_pos_customers', customersRef.current);
+      }
+      if (suppliersRef.current.length > 0) {
+        safeSetJSON('retail_pos_suppliers', suppliersRef.current);
+      }
       safeSetJSON('retail_pos_users', allUsersRef.current);
       safeSetJSON('pos_store_staff_users', allUsersRef.current);
       safeSetJSON('retail_pos_bank_accounts', bankAccountsRef.current);
@@ -5207,7 +5252,11 @@ export default function App() {
 
   useEffect(() => {
     if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
+    if (customers.length === 0) return;
     safeSetJSON('retail_pos_customers', customers);
+    if (!isClientDemoMode) {
+      saveToIDB(resolveTenantStorageKey('retail_pos_customers'), customers).catch(() => {});
+    }
   }, [customers, isClientDemoMode]);
 
   useEffect(() => {
@@ -5242,7 +5291,11 @@ export default function App() {
 
   useEffect(() => {
     if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
+    if (suppliers.length === 0) return;
     safeSetJSON('retail_pos_suppliers', suppliers);
+    if (!isClientDemoMode) {
+      saveToIDB(resolveTenantStorageKey('retail_pos_suppliers'), suppliers).catch(() => {});
+    }
   }, [suppliers, isClientDemoMode]);
 
   useEffect(() => {
@@ -5356,8 +5409,12 @@ export default function App() {
             safeSetJSON('retail_pos_products', productsRef.current);
             safeSetJSON('retail_pos_transactions', transactionsRef.current);
             safeSetJSON('pos_store_sales', transactionsRef.current);
-            safeSetJSON('retail_pos_customers', customersRef.current);
-            safeSetJSON('retail_pos_suppliers', suppliersRef.current);
+            if (customersRef.current.length > 0) {
+              safeSetJSON('retail_pos_customers', customersRef.current);
+            }
+            if (suppliersRef.current.length > 0) {
+              safeSetJSON('retail_pos_suppliers', suppliersRef.current);
+            }
             safeSetJSON('retail_pos_expenses', expensesRef.current);
             safeSetJSON('retail_pos_users', allUsersRef.current);
             safeSetJSON('pos_store_staff_users', allUsersRef.current);
@@ -6108,6 +6165,20 @@ export default function App() {
 
     const hydrateContactsFromIDB = async () => {
       try {
+        const readSnapshotFallback = async (field: 'customers' | 'suppliers'): Promise<any[]> => {
+          for (const scope of candidateScopes) {
+            for (const snapBaseKey of ['rofani_pos_last_snapshot', 'rofani_pos_auto_backup']) {
+              try {
+                const snap = (await getFromIDB(resolveTenantStorageKey(snapBaseKey, scope)).catch(() => null)) as any;
+                if (snap && Array.isArray(snap[field]) && snap[field].length > 0) {
+                  return snap[field];
+                }
+              } catch {}
+            }
+          }
+          return [];
+        };
+
         if (activeTab === 'contacts') {
           let idbCust: Customer[] = [];
           for (const scope of candidateScopes) {
@@ -6122,6 +6193,19 @@ export default function App() {
               idbCust = cached;
               break;
             }
+            try {
+              const raw = readTenantStorageRaw('retail_pos_customers', scope);
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                  idbCust = parsed as Customer[];
+                  break;
+                }
+              }
+            } catch {}
+          }
+          if (idbCust.length === 0) {
+            idbCust = (await readSnapshotFallback('customers')) as Customer[];
           }
           if (!cancelled && idbCust.length > 0) {
             const mergedCust = mergeLocalSnapshotsPreferringNewest<Customer>(
@@ -6134,6 +6218,9 @@ export default function App() {
               customersRef.current = mergedCust;
               setCustomersState(mergedCust);
               safeSetJSON('retail_pos_customers', mergedCust);
+            }
+            if (mergedCust.length > 0) {
+              saveToIDB(resolveTenantStorageKey('retail_pos_customers', activeScope), mergedCust).catch(() => {});
             }
           }
         }
@@ -6151,6 +6238,19 @@ export default function App() {
             idbSupp = cached;
             break;
           }
+          try {
+            const raw = readTenantStorageRaw('retail_pos_suppliers', scope);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                idbSupp = parsed as Supplier[];
+                break;
+              }
+            }
+          } catch {}
+        }
+        if (idbSupp.length === 0) {
+          idbSupp = (await readSnapshotFallback('suppliers')) as Supplier[];
         }
         if (!cancelled && idbSupp.length > 0) {
           const deletedSupplierIds: Set<string> = new Set(
@@ -6170,6 +6270,9 @@ export default function App() {
             suppliersRef.current = mergedSupp;
             setSuppliersState(mergedSupp);
             safeSetJSON('retail_pos_suppliers', mergedSupp);
+          }
+          if (mergedSupp.length > 0) {
+            saveToIDB(resolveTenantStorageKey('retail_pos_suppliers', activeScope), mergedSupp).catch(() => {});
           }
         }
       } finally {
@@ -6294,7 +6397,12 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-        if (!isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS) && !hasLocalCacheMarker(storeId, 'suppliers')) {
+        if (
+          !hasFetchedThisSession(storeId, 'suppliers') &&
+          (suppliersRef.current.length === 0 ||
+            (!isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS) &&
+              !hasLocalCacheMarker(storeId, 'suppliers')))
+        ) {
           fetchSuppliersFromCloud(storeId)
             .then((cloudSuppliers) => {
               if (cancelled || !cloudSuppliers || cloudSuppliers.length === 0) return;
@@ -6306,10 +6414,13 @@ export default function App() {
                 resolvedFingerprints: resolvedConflictFingerprintsRef.current,
                 sourceLabel: 'Page-Open Suppliers Sync',
               });
-              if (merged.length >= suppliersRef.current.length) {
+              if (merged.length > 0 && merged.length >= suppliersRef.current.length) {
                 suppliersRef.current = merged;
                 setSuppliers(merged);
                 safeSetJSON('retail_pos_suppliers', merged);
+                for (const scope of resolveLocalStorageScopesForCloud(storeId)) {
+                  saveToIDB(resolveTenantStorageKey('retail_pos_suppliers', scope), merged).catch(() => {});
+                }
               }
             })
             .catch(handleQuotaOrWarn);
@@ -6429,9 +6540,10 @@ export default function App() {
         }
       } else if (activeTab === 'contacts') {
         if (
-          !hasLocalCacheMarker(storeId, 'customers') &&
           !hasFetchedThisSession(storeId, 'customers') &&
-          !isStoreChannelCacheFresh('customers', storeId, TWO_HOURS_CACHE_TTL_MS)
+          (customersRef.current.length === 0 ||
+            (!hasLocalCacheMarker(storeId, 'customers') &&
+              !isStoreChannelCacheFresh('customers', storeId, TWO_HOURS_CACHE_TTL_MS)))
         ) {
           fetchCustomersFromCloud(storeId)
             .then((cloudCustomers) => {
@@ -6444,18 +6556,22 @@ export default function App() {
                 resolvedFingerprints: resolvedConflictFingerprintsRef.current,
                 sourceLabel: 'Page-Open Customers Sync',
               });
-              if (merged.length >= customersRef.current.length) {
+              if (merged.length > 0 && merged.length >= customersRef.current.length) {
                 customersRef.current = merged;
                 setCustomers(merged);
                 safeSetJSON('retail_pos_customers', merged);
+                for (const scope of resolveLocalStorageScopesForCloud(storeId)) {
+                  saveToIDB(resolveTenantStorageKey('retail_pos_customers', scope), merged).catch(() => {});
+                }
               }
             })
             .catch(handleQuotaOrWarn);
         }
         if (
-          !hasLocalCacheMarker(storeId, 'suppliers') &&
           !hasFetchedThisSession(storeId, 'suppliers') &&
-          !isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS)
+          (suppliersRef.current.length === 0 ||
+            (!hasLocalCacheMarker(storeId, 'suppliers') &&
+              !isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS)))
         ) {
           fetchSuppliersFromCloud(storeId)
             .then((cloudSuppliers) => {
@@ -6468,10 +6584,13 @@ export default function App() {
                 resolvedFingerprints: resolvedConflictFingerprintsRef.current,
                 sourceLabel: 'Page-Open Suppliers Sync',
               });
-              if (merged.length >= suppliersRef.current.length) {
+              if (merged.length > 0 && merged.length >= suppliersRef.current.length) {
                 suppliersRef.current = merged;
                 setSuppliers(merged);
                 safeSetJSON('retail_pos_suppliers', merged);
+                for (const scope of resolveLocalStorageScopesForCloud(storeId)) {
+                  saveToIDB(resolveTenantStorageKey('retail_pos_suppliers', scope), merged).catch(() => {});
+                }
               }
             })
             .catch(handleQuotaOrWarn);
@@ -7740,10 +7859,13 @@ export default function App() {
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
           sourceLabel: 'Manual Cloud Pull',
         });
-        if (merged.length >= customersRef.current.length) {
+        if (merged.length > 0 && merged.length >= customersRef.current.length) {
           customersRef.current = merged;
           setCustomers(merged);
           safeSetJSON('retail_pos_customers', merged);
+          for (const scope of resolveLocalStorageScopesForCloud(targetPullStoreId)) {
+            saveToIDB(resolveTenantStorageKey('retail_pos_customers', scope), merged).catch(() => {});
+          }
           pullConflicts.push(...conflicts);
         }
       }
@@ -7760,10 +7882,13 @@ export default function App() {
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
           sourceLabel: 'Manual Cloud Pull',
         });
-        if (merged.length >= suppliersRef.current.length) {
+        if (merged.length > 0 && merged.length >= suppliersRef.current.length) {
           suppliersRef.current = merged;
           setSuppliers(merged);
           safeSetJSON('retail_pos_suppliers', merged);
+          for (const scope of resolveLocalStorageScopesForCloud(targetPullStoreId)) {
+            saveToIDB(resolveTenantStorageKey('retail_pos_suppliers', scope), merged).catch(() => {});
+          }
           pullConflicts.push(...conflicts);
         }
       }
@@ -10706,7 +10831,16 @@ export default function App() {
   };
 
   const handleDeleteCustomer = (customerId: string) => {
-    setCustomers((prev) => prev.filter((c) => c.id !== customerId));
+    setCustomers((prev) => {
+      const updated = prev.filter((c) => c.id !== customerId);
+      saveToIDB(resolveTenantStorageKey('retail_pos_customers'), updated).catch(() => {});
+      if (updated.length === 0) {
+        try {
+          localStorage.removeItem(resolveTenantStorageKey('retail_pos_customers'));
+        } catch {}
+      }
+      return updated;
+    });
     if (!canAutoSyncCloud()) {
       addPendingSyncItem({
         type: 'customer',
@@ -10782,7 +10916,14 @@ export default function App() {
 
     setSuppliers((prev) => {
       const updated = prev.filter((s) => s.id !== supplierId);
-      safeSetJSON('retail_pos_suppliers', updated);
+      if (updated.length > 0) {
+        safeSetJSON('retail_pos_suppliers', updated);
+      } else {
+        try {
+          localStorage.removeItem(resolveTenantStorageKey('retail_pos_suppliers'));
+        } catch {}
+      }
+      saveToIDB(resolveTenantStorageKey('retail_pos_suppliers'), updated).catch(() => {});
       return updated;
     });
 

@@ -851,6 +851,15 @@ export function safeSetJSON(key: string, value: any): boolean {
   const isPendingQueue = isPendingSyncQueueKey(key);
   const isIdbOnly = IDB_ONLY_LARGE_KEYS.has(key);
 
+  // Never let an empty array from an unhydrated render, scope switch, or failed fetch wipe cached contacts
+  if (
+    (key === 'retail_pos_customers' || key === 'retail_pos_suppliers') &&
+    Array.isArray(value) &&
+    value.length === 0
+  ) {
+    return true;
+  }
+
   // Always mirror mission-critical business collections, pending queues, settings, and backups directly into IndexedDB!
   if (
     isCoreCollectionKey ||

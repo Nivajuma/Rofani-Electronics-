@@ -892,18 +892,22 @@ function subscribeOneShotCollection<T extends { id: string }>(params: {
     return () => {};
   }
 
+  const isContactsCollection =
+    params.subCollectionName === 'customers' || params.subCollectionName === 'suppliers';
   // Cross-tab local cache check: skip Firestore read when already cached locally or synced within 2 hours
+  // For customers/suppliers, never short-circuit on a stale marker when local cache is empty
   const localArr = readCachedLocalArray<T>(params.localStorageKey, sid);
   if (
     localArr.length > 0 ||
-    hasLocalCacheMarker(sid, params.subCollectionName) ||
-    isCollectionCacheFresh(sid, params.subCollectionName, TWO_HOURS_CACHE_TTL_MS)
+    (!isContactsCollection &&
+      (hasLocalCacheMarker(sid, params.subCollectionName) ||
+        isCollectionCacheFresh(sid, params.subCollectionName, TWO_HOURS_CACHE_TTL_MS)))
   ) {
     return () => {};
   }
 
   // Session guard: at most one automatic fetch per session unless user explicitly pulls
-  if (hasFetchedThisSession(sid, params.subCollectionName)) {
+  if (hasFetchedThisSession(sid, params.subCollectionName) && (!isContactsCollection || localArr.length > 0)) {
     return () => {};
   }
 
@@ -920,8 +924,6 @@ function subscribeOneShotCollection<T extends { id: string }>(params: {
       }
     )
       .then((loaded) => {
-        const isContactsCollection =
-          params.subCollectionName === 'customers' || params.subCollectionName === 'suppliers';
         const rawList =
           isContactsCollection && loaded.length === 0 && localArr.length > 0
             ? localArr
@@ -929,19 +931,21 @@ function subscribeOneShotCollection<T extends { id: string }>(params: {
         const finalList = params.sortLoaded ? params.sortLoaded(rawList) : rawList;
         markFirestoreConnectionVerified();
         markFetchedThisSession(sid, params.subCollectionName);
-        markLocalCachePresent(sid, params.subCollectionName);
-        markCollectionSynced(sid, params.subCollectionName);
-        setMemoryCachedCollection(sid, params.subCollectionName, finalList);
+        if (!isContactsCollection || finalList.length > 0) {
+          markLocalCachePresent(sid, params.subCollectionName);
+          markCollectionSynced(sid, params.subCollectionName);
+          setMemoryCachedCollection(sid, params.subCollectionName, finalList);
+          recordDeltaCursor(
+            sid,
+            params.subCollectionName,
+            finalList.length > 0 ? (finalList as any[]) : new Date().toISOString()
+          );
+        }
         if (isContactsCollection && finalList.length > 0) {
           for (const scope of resolveLocalStorageScopesForCloud(sid)) {
             saveToIDB(resolveTenantStorageKey(params.localStorageKey, scope), finalList).catch(() => {});
           }
         }
-        recordDeltaCursor(
-          sid,
-          params.subCollectionName,
-          finalList.length > 0 ? (finalList as any[]) : new Date().toISOString()
-        );
         return finalList;
       })
       .finally(() => {
@@ -1655,6 +1659,8 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
     cachedLocal = readCachedLocalArray<T>(localStorageKey, sid);
   }
 
+  const isContactsCollection =
+    subCollectionName === 'customers' || subCollectionName === 'suppliers';
   const isFreshInStorage = isCollectionCacheFresh(sid, subCollectionName, maxAgeMs);
 
   // Serve directly from memory / localStorage / IndexedDB cache if quota-locked, hidden, offline, or fetched within TTL
@@ -1665,11 +1671,15 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
     !options?.forceRefresh &&
     !options?.fullRebuild &&
     ((isFreshInStorage &&
-      (subCollectionName !== 'products' ||
-        cachedLocal.length > 0 ||
-        hasLocalCacheMarker(sid, 'products'))) ||
+      (isContactsCollection
+        ? cachedLocal.length > 0
+        : subCollectionName !== 'products' ||
+          cachedLocal.length > 0 ||
+          hasLocalCacheMarker(sid, 'products'))) ||
       (hasFetchedThisSession(sid, subCollectionName) &&
-        (cachedLocal.length > 0 || hasLocalCacheMarker(sid, subCollectionName))))
+        (isContactsCollection
+          ? cachedLocal.length > 0
+          : cachedLocal.length > 0 || hasLocalCacheMarker(sid, subCollectionName))))
   ) {
     if (cachedLocal.length > 0) {
       setMemoryCachedCollection(sid, subCollectionName, cachedLocal);
@@ -1679,8 +1689,10 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
 
   // Incremental delta sync (`updatedAt > lastSyncAt`):
   // When local cache already exists, NEVER run a full-collection getDocs() unless options.fullRebuild is explicitly requested!
-  const hasExistingLocalCache =
-    cachedLocal.length > 0 || hasLocalCacheMarker(sid, subCollectionName);
+  // For customers/suppliers, require non-empty cachedLocal before using a delta-only query so an empty device never stays trapped at 0.
+  const hasExistingLocalCache = isContactsCollection
+    ? cachedLocal.length > 0
+    : cachedLocal.length > 0 || hasLocalCacheMarker(sid, subCollectionName);
   if (!options?.fullRebuild && hasExistingLocalCache) {
     const lastSyncIso =
       subCollectionName === 'products'
@@ -1718,8 +1730,10 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
           : rawMerged;
       setMemoryCachedCollection(sid, subCollectionName, mergedList);
       markFetchedThisSession(sid, subCollectionName);
-      markLocalCachePresent(sid, subCollectionName);
-      markCollectionSynced(sid, subCollectionName);
+      if (!isContactsCollection || mergedList.length > 0) {
+        markLocalCachePresent(sid, subCollectionName);
+        markCollectionSynced(sid, subCollectionName);
+      }
       if (deltaItems.length > 0) {
         if (subCollectionName === 'products') {
           saveAllProductImagesToIndexedDB(mergedList as any[]).catch(() => {});
@@ -1750,8 +1764,6 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
       forceRefresh: options?.forceRefresh || options?.fullRebuild,
     }
   );
-  const isContactsCollection =
-    subCollectionName === 'customers' || subCollectionName === 'suppliers';
   const rawFinalList =
     isContactsCollection && loaded.length === 0 && cachedLocal.length > 0
       ? cachedLocal
@@ -1763,15 +1775,22 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
       ? (normalizeProductsList(rawFinalList as any[]) as unknown as T[])
       : rawFinalList;
 
-  setMemoryCachedCollection(sid, subCollectionName, finalList);
   markFetchedThisSession(sid, subCollectionName);
-  markLocalCachePresent(sid, subCollectionName);
-  markCollectionSynced(sid, subCollectionName);
+  if (!isContactsCollection || finalList.length > 0) {
+    setMemoryCachedCollection(sid, subCollectionName, finalList);
+    markLocalCachePresent(sid, subCollectionName);
+    markCollectionSynced(sid, subCollectionName);
+    recordDeltaCursor(
+      sid,
+      subCollectionName,
+      loaded.length > 0 ? (loaded as any[]) : new Date().toISOString()
+    );
+  }
   if (subCollectionName === 'products' || isContactsCollection) {
     if (subCollectionName === 'products') {
       saveAllProductImagesToIndexedDB(finalList as any[]).catch(() => {});
     }
-    if (finalList.length > 0 || cachedLocal.length === 0) {
+    if (finalList.length > 0 || (!isContactsCollection && cachedLocal.length === 0)) {
       for (const scope of resolveLocalStorageScopesForCloud(sid)) {
         saveToIDB(resolveTenantStorageKey(localStorageKey, scope), finalList).catch(() => {});
       }
@@ -1780,11 +1799,6 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
       recordLastCatalogSync(sid, finalList.length > 0 ? (finalList as any[]) : new Date().toISOString());
     }
   }
-  recordDeltaCursor(
-    sid,
-    subCollectionName,
-    loaded.length > 0 ? (loaded as any[]) : new Date().toISOString()
-  );
   return finalList;
 }
 

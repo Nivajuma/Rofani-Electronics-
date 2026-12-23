@@ -44,6 +44,8 @@ import { calculateProfitMargin } from '../../utils/margin';
 import { useItemSettings } from '../../utils/itemSettings';
 import { computeProductHistoryAnalysis } from '../../utils/productHistory';
 import { isShopOwnerRole } from '../../utils/permissions';
+import { getFromIDB } from '../../utils/idbStorage';
+import { getActiveTenantStoreId, resolveTenantStorageKey, UNAUTHENTICATED_SCOPE_ID } from '../../utils/tenantScope';
 
 export interface ItemHistoryModalProps {
   isOpen: boolean;
@@ -131,6 +133,17 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
   const [batchNo, setBatchNo] = useState('');
   const [notes, setNotes] = useState('');
 
+  // Local IndexedDB cache hydration so Product History opens reliably offline or while waiting on Firestore
+  const [cachedTransactions, setCachedTransactions] = useState<Transaction[]>([]);
+  const [cachedRestocks, setCachedRestocks] = useState<RestockRecord[]>([]);
+  const [cachedPurchaseOrders, setCachedPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [cachedBadStock, setCachedBadStock] = useState<BadStockRecord[]>([]);
+  const [cachedCustomerReturns, setCachedCustomerReturns] = useState<CustomerReturnRecord[]>([]);
+  const [cachedPurchaseReturns, setCachedPurchaseReturns] = useState<PurchaseReturnRecord[]>([]);
+  const [isLoadingLocalHistory, setIsLoadingLocalHistory] = useState(false);
+  const [historyLoadError, setHistoryLoadError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+
   useEffect(() => {
     if (!isOpen || !product) return;
     setSelectedYear(currentYear);
@@ -141,32 +154,238 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
     setSupplierName(product.supplierName || '');
     setBatchNo('');
     setNotes('');
+    setHistoryLoadError(null);
   }, [isOpen, product?.id, currentYear]);
 
-  const analysis = useMemo(() => {
-    if (!product) return null;
-    return computeProductHistoryAnalysis({
-      product,
-      selectedYear,
-      transactions,
-      restockRecords,
-      purchaseOrders,
-      badStockRecords,
-      customerReturns,
-      purchaseReturns,
-    });
+  useEffect(() => {
+    if (!isOpen || !product) return;
+    let cancelled = false;
+
+    const loadCachedHistoryFromIDB = async () => {
+      const tenantScope = (getActiveTenantStoreId() || activeStoreId || '').trim();
+      if (!tenantScope || tenantScope === UNAUTHENTICATED_SCOPE_ID) {
+        return;
+      }
+      setIsLoadingLocalHistory(true);
+      setHistoryLoadError(null);
+      try {
+        const readList = async <T,>(baseKey: string): Promise<T[]> => {
+          const val = await getFromIDB(resolveTenantStorageKey(baseKey, tenantScope));
+          return Array.isArray(val) ? (val as T[]) : [];
+        };
+
+        const [
+          txPrimary,
+          txSecondary,
+          restocksIdb,
+          posIdb,
+          badIdb,
+          custRetIdb,
+          purchRetIdb,
+          lastSnap,
+        ] = await Promise.all([
+          readList<Transaction>('retail_pos_transactions'),
+          readList<Transaction>('pos_store_sales'),
+          readList<RestockRecord>('retail_pos_restock_records'),
+          readList<PurchaseOrder>('retail_pos_purchase_orders'),
+          readList<BadStockRecord>('retail_pos_bad_stock'),
+          readList<CustomerReturnRecord>('retail_pos_customer_returns'),
+          readList<PurchaseReturnRecord>('retail_pos_purchase_returns'),
+          getFromIDB(resolveTenantStorageKey('rofani_pos_last_snapshot', tenantScope)).catch(() => null),
+        ]);
+
+        if (cancelled) return;
+
+        const snapObj = lastSnap && typeof lastSnap === 'object' ? (lastSnap as Record<string, any>) : null;
+        const snapSales = Array.isArray(snapObj?.sales)
+          ? (snapObj.sales as Transaction[])
+          : Array.isArray(snapObj?.transactions)
+          ? (snapObj.transactions as Transaction[])
+          : [];
+
+        const txMap = new Map<string, Transaction>();
+        [...txPrimary, ...txSecondary, ...(txPrimary.length === 0 && txSecondary.length === 0 ? snapSales : [])].forEach(
+          (item, idx) => {
+            if (!item) return;
+            const key = item.id || `snap-tx-${idx}`;
+            if (!txMap.has(key)) txMap.set(key, item);
+          }
+        );
+
+        setCachedTransactions(Array.from(txMap.values()));
+        setCachedRestocks(restocksIdb);
+        setCachedPurchaseOrders(posIdb);
+        setCachedBadStock(badIdb);
+        setCachedCustomerReturns(custRetIdb);
+        setCachedPurchaseReturns(purchRetIdb);
+      } catch (err: any) {
+        if (!cancelled) {
+          setHistoryLoadError(
+            err?.message
+              ? `Could not read local cached history: ${err.message}`
+              : 'Could not read local cached history from IndexedDB. Showing in-memory records.'
+          );
+        }
+      } finally {
+        if (!cancelled) setIsLoadingLocalHistory(false);
+      }
+    };
+
+    void loadCachedHistoryFromIDB();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, product?.id, activeStoreId, retryNonce]);
+
+  const mergeById = <T extends { id?: string }>(primary: T[], secondary: T[]): T[] => {
+    const safePrimary = Array.isArray(primary) ? primary : [];
+    const safeSecondary = Array.isArray(secondary) ? secondary : [];
+    if (safeSecondary.length === 0) return safePrimary;
+    if (safePrimary.length === 0) return safeSecondary;
+    const seen = new Set<string>();
+    const out: T[] = [];
+    for (const item of safePrimary) {
+      if (!item) continue;
+      if (item.id) seen.add(String(item.id));
+      out.push(item);
+    }
+    for (const item of safeSecondary) {
+      if (!item) continue;
+      if (item.id && seen.has(String(item.id))) continue;
+      if (item.id) seen.add(String(item.id));
+      out.push(item);
+    }
+    return out;
+  };
+
+  const mergedTransactions = useMemo(
+    () => mergeById(transactions, cachedTransactions),
+    [transactions, cachedTransactions]
+  );
+  const mergedRestockRecords = useMemo(
+    () => mergeById(restockRecords, cachedRestocks),
+    [restockRecords, cachedRestocks]
+  );
+  const mergedPurchaseOrders = useMemo(
+    () => mergeById(purchaseOrders, cachedPurchaseOrders),
+    [purchaseOrders, cachedPurchaseOrders]
+  );
+  const mergedBadStockRecords = useMemo(
+    () => mergeById(badStockRecords, cachedBadStock),
+    [badStockRecords, cachedBadStock]
+  );
+  const mergedCustomerReturns = useMemo(
+    () => mergeById(customerReturns, cachedCustomerReturns),
+    [customerReturns, cachedCustomerReturns]
+  );
+  const mergedPurchaseReturns = useMemo(
+    () => mergeById(purchaseReturns, cachedPurchaseReturns),
+    [purchaseReturns, cachedPurchaseReturns]
+  );
+
+  const analysisResult = useMemo(() => {
+    if (!product) return { data: null, error: null as string | null };
+    try {
+      return {
+        data: computeProductHistoryAnalysis({
+          product,
+          selectedYear,
+          transactions: mergedTransactions,
+          restockRecords: mergedRestockRecords,
+          purchaseOrders: mergedPurchaseOrders,
+          badStockRecords: mergedBadStockRecords,
+          customerReturns: mergedCustomerReturns,
+          purchaseReturns: mergedPurchaseReturns,
+        }),
+        error: null,
+      };
+    } catch (err: any) {
+      return {
+        data: null,
+        error: err?.message
+          ? `Failed to compute product history: ${err.message}`
+          : 'Failed to compute product history for this item.',
+      };
+    }
   }, [
     product,
     selectedYear,
-    transactions,
-    restockRecords,
-    purchaseOrders,
-    badStockRecords,
-    customerReturns,
-    purchaseReturns,
+    mergedTransactions,
+    mergedRestockRecords,
+    mergedPurchaseOrders,
+    mergedBadStockRecords,
+    mergedCustomerReturns,
+    mergedPurchaseReturns,
   ]);
 
-  if (!isOpen || !product || !analysis) return null;
+  if (!isOpen || !product) return null;
+
+  const analysis = analysisResult.data;
+  const displayError = historyLoadError || analysisResult.error;
+  const hasAnyRecordedHistory = Boolean(
+    analysis &&
+      (analysis.yearSales.length > 0 ||
+        analysis.yearIns.length > 0 ||
+        analysis.yearBads.length > 0 ||
+        analysis.totalSoldQty > 0 ||
+        analysis.totalInQty > 0 ||
+        analysis.totalBadQty > 0)
+  );
+  const hasOtherYearsAvailable = Boolean(
+    analysis && selectedYear !== 'all' && analysis.availableYears.length > 1
+  );
+
+  if (!analysis) {
+    return (
+      <div
+        className="fixed inset-0 z-[250] bg-slate-950 text-slate-100 flex flex-col overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${product.name} Product History`}
+      >
+        <header className="sticky top-0 z-30 bg-slate-900 border-b border-slate-800 px-3 sm:px-6 py-2.5 shrink-0">
+          <div className="max-w-6xl mx-auto flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Back to Items"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 transition cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <h1 className="text-sm sm:text-base font-bold text-white truncate">
+              {product.name} · History
+            </h1>
+          </div>
+        </header>
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-slate-900 border border-rose-500/40 rounded-2xl p-6 text-center space-y-3">
+            <AlertTriangle className="w-10 h-10 text-rose-400 mx-auto" />
+            <h2 className="text-base font-bold text-white">Unable to load product history</h2>
+            <p className="text-xs text-rose-300">
+              {displayError || 'An unexpected error occurred while reading local item history.'}
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   const yearLabel = selectedYear === 'all' ? 'All Years' : String(selectedYear);
   const marginInfo = calculateProfitMargin(product.costPrice, product.sellingPrice);
@@ -284,7 +503,12 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
   }));
 
   return (
-    <div className="fixed inset-0 z-[120] bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
+    <div
+      className="fixed inset-0 z-[250] bg-slate-950 text-slate-100 flex flex-col overflow-hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${product.name} Product History`}
+    >
       {/* Top Sticky Bar */}
       <header className="sticky top-0 z-30 bg-slate-900 border-b border-slate-800 px-3 sm:px-6 py-2.5 shrink-0">
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
@@ -433,9 +657,48 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
       {/* Main Scrollable Content */}
       <main className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-6 pb-28">
         <div className="max-w-6xl mx-auto space-y-5">
+          {displayError && (
+            <div className="bg-rose-950/60 border border-rose-500/40 rounded-2xl p-3.5 flex items-start justify-between gap-3 text-xs text-rose-200">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="break-words">{displayError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="px-2.5 py-1 rounded-lg bg-rose-900/70 hover:bg-rose-800 text-rose-100 font-bold shrink-0 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* TAB 1: STATUS / STATS */}
           {activeTab === 'status' && (
             <>
+              {!isLoadingLocalHistory && !hasAnyRecordedHistory && (
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center space-y-2">
+                  <History className="w-9 h-9 text-slate-500 mx-auto" />
+                  <p className="text-sm font-bold text-slate-100">
+                    No history recorded yet for this item
+                  </p>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    {hasOtherYearsAvailable
+                      ? `No sales, stock-ins, or bad stock entries were recorded in ${yearLabel}.`
+                      : 'POS sales, restocks, purchase orders, and bad stock entries for this item will appear here automatically (including cached offline records).'}
+                  </p>
+                  {hasOtherYearsAvailable && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedYear('all')}
+                      className="mt-1 min-h-[38px] px-4 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition cursor-pointer"
+                    >
+                      Show All Years
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Availability & Profit Cards */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {/* Available Stock Card */}
@@ -706,8 +969,8 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="h-64 w-full min-w-0">
-                      <ResponsiveContainer width="100%" height="100%">
+                    <div className="h-64 w-full min-w-0 min-h-[220px]">
+                      <ResponsiveContainer width="100%" height="100%" minHeight={220}>
                         {chartMode === 'bar' ? (
                           <BarChart data={chartSeriesData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                             <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />

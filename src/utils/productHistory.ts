@@ -132,8 +132,9 @@ function matchesProductLine(
   lineProductId?: string,
   lineSku?: string
 ): boolean {
-  if (lineProductId && product.id && lineProductId === product.id) return true;
-  if (!lineProductId && lineSku && product.sku && lineSku.trim() === product.sku.trim()) return true;
+  if (!product) return false;
+  if (lineProductId && product.id && String(lineProductId) === String(product.id)) return true;
+  if (!lineProductId && lineSku && product.sku && String(lineSku).trim() === String(product.sku).trim()) return true;
   return false;
 }
 
@@ -150,23 +151,24 @@ export function computeProductMovementMap(
   const outByProd = new Map<string, number>();
   const badByProd = new Map<string, number>();
 
-  for (const r of restockRecords) {
+  for (const r of Array.isArray(restockRecords) ? restockRecords : []) {
     if (!r?.productId) continue;
     inByProd.set(r.productId, (inByProd.get(r.productId) || 0) + Math.max(0, Number(r.quantityAdded) || 0));
   }
 
-  for (const po of purchaseOrders) {
+  for (const po of Array.isArray(purchaseOrders) ? purchaseOrders : []) {
     if (!po || po.status !== 'Received') continue;
-    for (const item of po.items || []) {
+    for (const item of Array.isArray(po.items) ? po.items : []) {
       if (!item?.productId) continue;
       const qty = Math.max(0, Number(item.quantityReceived || item.quantityOrdered) || 0);
       inByProd.set(item.productId, (inByProd.get(item.productId) || 0) + qty);
     }
   }
 
-  for (const tx of transactions) {
-    for (const item of tx.items || []) {
-      const pid = item?.product?.id;
+  for (const tx of Array.isArray(transactions) ? transactions : []) {
+    if (!tx) continue;
+    for (const item of Array.isArray(tx.items) ? tx.items : []) {
+      const pid = item?.product?.id || (item as any)?.productId;
       if (!pid) continue;
       const qty = Math.max(0, Number(item.quantity) || 0);
       outByProd.set(pid, (outByProd.get(pid) || 0) + qty);
@@ -236,11 +238,16 @@ export function computeProductHistoryAnalysis(params: {
 
   // 1. Collect all Sales (OUT)
   const allSales: (ProductSaleEntry & { _timeMs: number })[] = [];
-  for (const tx of transactions) {
+  for (const tx of Array.isArray(transactions) ? transactions : []) {
+    if (!tx) continue;
     const parts = getDateParts(tx.saleDate || tx.date);
-    for (let idx = 0; idx < (tx.items || []).length; idx++) {
-      const it = tx.items[idx];
-      if (!matchesProductLine(product, it?.product?.id, it?.product?.sku)) continue;
+    const items = Array.isArray(tx.items) ? tx.items : [];
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx];
+      if (!it) continue;
+      const lineProdId = it?.product?.id || (it as any)?.productId;
+      const lineSku = it?.product?.sku || (it as any)?.sku;
+      if (!matchesProductLine(product, lineProdId, lineSku)) continue;
       const qtySold = Math.max(0, Number(it.quantity) || 0);
       const unitPrice = Number(it.unitPrice ?? product.sellingPrice ?? 0) || 0;
       const unitCost = Number(it.product?.costPrice ?? it.product?.buyingPrice ?? fallbackCost) || 0;
@@ -248,9 +255,9 @@ export function computeProductHistoryAnalysis(params: {
       const totalCost = unitCost * qtySold;
       yearSet.add(parts.year);
       allSales.push({
-        id: `${tx.id}-${idx}`,
-        transactionId: tx.id,
-        receiptNumber: tx.receiptNumber || tx.id,
+        id: `${tx.id || 'tx'}-${idx}`,
+        transactionId: tx.id || `tx-${idx}`,
+        receiptNumber: tx.receiptNumber || tx.id || `REC-${idx}`,
         date: parts.iso,
         year: parts.year,
         monthIndex: parts.monthIndex,
@@ -270,8 +277,8 @@ export function computeProductHistoryAnalysis(params: {
 
   // 2. Collect all Stock-Ins (IN: RestockRecords + Received PurchaseOrders/Direct Bills)
   const allIns: (ProductInEntry & { _timeMs: number })[] = [];
-  for (const r of restockRecords) {
-    if (!matchesProductLine(product, r.productId)) continue;
+  for (const r of Array.isArray(restockRecords) ? restockRecords : []) {
+    if (!r || !matchesProductLine(product, r.productId)) continue;
     const parts = getDateParts(r.date);
     const qtyAdded = Math.max(0, Number(r.quantityAdded) || 0);
     const unitCost = Number(r.unitCost ?? fallbackCost) || 0;
@@ -294,22 +301,23 @@ export function computeProductHistoryAnalysis(params: {
     });
   }
 
-  for (const po of purchaseOrders) {
+  for (const po of Array.isArray(purchaseOrders) ? purchaseOrders : []) {
     if (!po || po.status !== 'Received') continue;
     const parts = getDateParts(po.receivedAt || po.orderDate || po.createdAt);
-    for (let idx = 0; idx < (po.items || []).length; idx++) {
-      const it = po.items[idx];
-      if (!matchesProductLine(product, it.productId, it.sku)) continue;
+    const poItems = Array.isArray(po.items) ? po.items : [];
+    for (let idx = 0; idx < poItems.length; idx++) {
+      const it = poItems[idx];
+      if (!it || !matchesProductLine(product, it.productId, it.sku)) continue;
       const qtyAdded = Math.max(0, Number(it.quantityReceived || it.quantityOrdered) || 0);
       const unitCost = Number(it.unitCost ?? fallbackCost) || 0;
       const totalCost = Number(it.totalCost ?? qtyAdded * unitCost) || 0;
       yearSet.add(parts.year);
       allIns.push({
-        id: `${po.id}-${idx}`,
+        id: `${po.id || 'po'}-${idx}`,
         date: parts.iso,
         year: parts.year,
         monthIndex: parts.monthIndex,
-        ref: po.billNumber || po.poNumber || po.id,
+        ref: po.billNumber || po.poNumber || po.id || `PO-${idx}`,
         source: po.recordType === 'bill' ? 'Direct Purchase' : 'Purchase Order',
         supplierName: po.supplierName || 'Walk-in / Cash Supplier',
         qtyAdded,
@@ -324,19 +332,19 @@ export function computeProductHistoryAnalysis(params: {
 
   // 3. Collect all Bad Stock / Damaged Returns / Supplier Returns (BAD)
   const allBads: (ProductBadEntry & { _timeMs: number })[] = [];
-  for (const b of badStockRecords) {
-    if (!matchesProductLine(product, b.productId, b.sku)) continue;
+  for (const b of Array.isArray(badStockRecords) ? badStockRecords : []) {
+    if (!b || !matchesProductLine(product, b.productId, b.sku)) continue;
     const parts = getDateParts(b.date);
     const qty = Math.max(0, Number(b.quantity) || 0);
     const unitCost = Number(b.unitCost ?? fallbackCost) || 0;
     const totalLoss = Number(b.totalCostLoss ?? qty * unitCost) || 0;
     yearSet.add(parts.year);
     allBads.push({
-      id: b.id,
+      id: b.id || `bad-${allBads.length}`,
       date: parts.iso,
       year: parts.year,
       monthIndex: parts.monthIndex,
-      ref: b.id.slice(0, 12).toUpperCase(),
+      ref: String(b.id || 'BAD').slice(0, 12).toUpperCase(),
       source: 'Bad Stock',
       reason: b.reason || 'Damaged',
       qty,
@@ -348,11 +356,13 @@ export function computeProductHistoryAnalysis(params: {
     });
   }
 
-  for (const ret of customerReturns) {
+  for (const ret of Array.isArray(customerReturns) ? customerReturns : []) {
+    if (!ret) continue;
     const parts = getDateParts(ret.date);
-    for (let idx = 0; idx < (ret.items || []).length; idx++) {
-      const it = ret.items[idx];
-      if (!matchesProductLine(product, it.productId, it.sku)) continue;
+    const retItems = Array.isArray(ret.items) ? ret.items : [];
+    for (let idx = 0; idx < retItems.length; idx++) {
+      const it = retItems[idx];
+      if (!it || !matchesProductLine(product, it.productId, it.sku)) continue;
       if (it.restockCondition !== 'damaged') continue;
       const qty = Math.max(0, Number(it.quantityReturned) || 0);
       const unitCost = fallbackCost || Number(it.unitPrice || 0);
@@ -376,11 +386,13 @@ export function computeProductHistoryAnalysis(params: {
     }
   }
 
-  for (const pr of purchaseReturns) {
+  for (const pr of Array.isArray(purchaseReturns) ? purchaseReturns : []) {
+    if (!pr) continue;
     const parts = getDateParts(pr.date);
-    for (let idx = 0; idx < (pr.items || []).length; idx++) {
-      const it = pr.items[idx];
-      if (!matchesProductLine(product, it.productId, it.sku)) continue;
+    const prItems = Array.isArray(pr.items) ? pr.items : [];
+    for (let idx = 0; idx < prItems.length; idx++) {
+      const it = prItems[idx];
+      if (!it || !matchesProductLine(product, it.productId, it.sku)) continue;
       const qty = Math.max(0, Number(it.quantityReturned) || 0);
       const unitCost = Number(it.unitCost ?? fallbackCost) || 0;
       const totalLoss = Number(it.totalAmount ?? qty * unitCost) || 0;

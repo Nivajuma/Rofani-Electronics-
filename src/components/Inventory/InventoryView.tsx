@@ -520,6 +520,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   }, [products, currentUser, movementMap]);
 
   const [actionSheetProduct, setActionSheetProduct] = useState<Product | null>(null);
+  const [deleteConfirmProduct, setDeleteConfirmProduct] = useState<Product | null>(null);
+  const [deletePermissionNotice, setDeletePermissionNotice] = useState<string | null>(null);
+  const isOwnerOrAdmin = isShopOwnerRole(currentUser);
 
   // AI Predictive Replenishment & Stock Velocity Runway Analysis
   const replenishmentAnalysis = React.useMemo(() => {
@@ -2614,9 +2617,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const paginatedProducts =
     itemsPerPage > 0 ? filteredProducts.slice(startIndex, startIndex + itemsPerPage) : filteredProducts;
 
-  // Role-checked Delete Product Handler
-  const handleDeleteProductWithRoleCheck = (productId: string, productName: string) => {
-    onDeleteProduct(productId);
+  // Role-checked Delete Product Handler (never deletes immediately — requires Owner/Admin + confirmation modal)
+  const handleDeleteProductWithRoleCheck = (productId: string, productName?: string) => {
+    if (!isShopOwnerRole(currentUser)) {
+      setDeletePermissionNotice(
+        `Access Denied: Only Owner or Admin accounts can delete "${productName || 'catalog items'}".`
+      );
+      return;
+    }
+    const target = products.find((p) => p.id === productId);
+    if (!target) {
+      setDeletePermissionNotice('Could not find this item to delete. Please refresh the inventory list.');
+      return;
+    }
+    setDeletePermissionNotice(null);
+    setDeleteConfirmProduct(target);
   };
 
   // Open modal for NEW item
@@ -7757,7 +7772,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
       {/* Item Audit Mini-Page Terminal (showing history, current stock level, and recent restock batches) */}
       {localAuditProduct && (
-        <div className="fixed inset-0 z-[110] bg-slate-950 overflow-y-auto pb-28 sm:pb-6 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[245] bg-slate-950 overflow-y-auto pb-28 sm:pb-6 animate-in fade-in duration-200">
           <ItemAuditMiniPage
             product={localAuditProduct}
             restockRecords={restockRecords || []}
@@ -8046,11 +8061,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   onClick={() => {
                     const target = sheetProd;
                     setActionSheetProduct(null);
-                    if (onViewProductHistory) {
-                      onViewProductHistory(target);
-                    } else {
-                      setLocalAuditProduct(target);
-                    }
+                    setDeletePermissionNotice(null);
+                    window.requestAnimationFrame(() => {
+                      try {
+                        if (onViewProductHistory) {
+                          onViewProductHistory(target);
+                        } else {
+                          setLocalAuditProduct(target);
+                        }
+                      } catch (err: any) {
+                        setDeletePermissionNotice(
+                          err?.message
+                            ? `Could not open Product History: ${err.message}`
+                            : 'Could not open Product History for this item.'
+                        );
+                      }
+                    });
                   }}
                   className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left flex items-center justify-between gap-3 transition cursor-pointer"
                 >
@@ -8121,26 +8147,153 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     setActionSheetProduct(null);
                     handleDeleteProductWithRoleCheck(target.id, target.name);
                   }}
-                  className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-rose-950/50 hover:bg-rose-950 border border-rose-800/70 text-left flex items-center justify-between gap-3 transition cursor-pointer"
+                  className={`w-full min-h-[48px] px-4 py-3 rounded-2xl border text-left flex items-center justify-between gap-3 transition cursor-pointer ${
+                    isOwnerOrAdmin
+                      ? 'bg-rose-950/50 hover:bg-rose-950 border-rose-800/70'
+                      : 'bg-slate-800/60 hover:bg-slate-800 border-slate-700/80 opacity-80'
+                  }`}
                 >
                   <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center">
+                    <div
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center ${
+                        isOwnerOrAdmin
+                          ? 'bg-rose-500/15 border-rose-500/30 text-rose-400'
+                          : 'bg-slate-700/50 border-slate-600/50 text-slate-400'
+                      }`}
+                    >
                       <Trash2 className="w-4 h-4" />
                     </div>
                     <div>
-                      <span className="text-sm font-bold text-rose-300 block">Delete</span>
-                      <span className="text-[11px] text-rose-400/80">
-                        Remove item from active store catalog
+                      <span
+                        className={`text-sm font-bold block ${
+                          isOwnerOrAdmin ? 'text-rose-300' : 'text-slate-300'
+                        }`}
+                      >
+                        Delete
+                      </span>
+                      <span
+                        className={`text-[11px] ${
+                          isOwnerOrAdmin ? 'text-rose-400/80' : 'text-slate-400'
+                        }`}
+                      >
+                        {isOwnerOrAdmin
+                          ? 'Remove item from active store catalog'
+                          : 'Owner / Admin permission required'}
                       </span>
                     </div>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-rose-400" />
+                  <ChevronRight
+                    className={`w-4 h-4 ${isOwnerOrAdmin ? 'text-rose-400' : 'text-slate-500'}`}
+                  />
                 </button>
               </div>
             </div>
           </div>
         );
       })()}
+
+      {/* Dark-Mode Delete Confirmation Safeguard Modal (Owner/Admin Only) */}
+      {deleteConfirmProduct && (() => {
+        const confirmProd = deleteConfirmProduct;
+        const confirmBalance =
+          movementMap[confirmProd.id]?.balance ??
+          (Number(confirmProd.stockQuantity ?? confirmProd.stock ?? 0) || 0);
+        const confirmUnit = confirmProd.unit || 'pcs';
+        return (
+          <div
+            className="fixed inset-0 z-[260] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setDeleteConfirmProduct(null)}
+          >
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="delete-product-confirm-title"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-slate-900 border border-rose-500/40 rounded-3xl p-5 sm:p-6 space-y-4 text-slate-100 shadow-2xl"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 id="delete-product-confirm-title" className="text-base font-bold text-white">
+                    Confirm Item Deletion
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Are you sure you want to remove this item from your active store catalog?
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmProduct(null)}
+                  aria-label="Cancel deletion"
+                  className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-1.5">
+                <div className="text-sm font-bold text-white break-words">{confirmProd.name}</div>
+                <div className="text-xs font-mono text-amber-400 tabular-nums font-bold">
+                  BAL {confirmBalance} {confirmUnit}
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  This item will be moved out of active sales and inventory lists.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmProduct(null)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isShopOwnerRole(currentUser)) {
+                      setDeleteConfirmProduct(null);
+                      setDeletePermissionNotice(
+                        `Access Denied: Only Owner or Admin accounts can delete "${confirmProd.name}".`
+                      );
+                      return;
+                    }
+                    const targetId = confirmProd.id;
+                    setDeleteConfirmProduct(null);
+                    onDeleteProduct(targetId);
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Yes, Delete Item</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Visible Permission / Action Error Notice */}
+      {deletePermissionNotice && (
+        <div
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-[270] w-[calc(100%-2rem)] max-w-md bg-slate-900 border border-rose-500/60 text-rose-200 rounded-2xl p-3.5 shadow-2xl flex items-start gap-3 text-xs"
+          role="alert"
+        >
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <span className="flex-1 break-words">{deletePermissionNotice}</span>
+          <button
+            type="button"
+            onClick={() => setDeletePermissionNotice(null)}
+            aria-label="Dismiss notice"
+            className="text-slate-400 hover:text-white shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Permanently Mounted Hidden File Inputs for Device Camera & File Picker */}
       <input

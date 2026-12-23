@@ -86,7 +86,7 @@ export default defineConfig(({command}) => {
       tailwindcss(),
       rofaniVersionManifestPlugin(appVersion, buildId),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         filename: 'sw.js',
         manifestFilename: 'manifest.json',
         includeAssets: [
@@ -133,14 +133,26 @@ export default defineConfig(({command}) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/version.json', '**/manifest.json', '**/index.html'],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           clientsClaim: true,
-          skipWaiting: true,
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /\/version\.json$/],
+          skipWaiting: false,
+          navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({request}) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'rofani-html-pages',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 5,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+              },
+            },
             {
               urlPattern: /\.(?:png|jpg|jpeg|svg|gif|webp|woff2?)$/i,
               handler: 'CacheFirst',

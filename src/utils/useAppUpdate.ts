@@ -17,12 +17,12 @@ export interface UseAppUpdateResult {
 }
 
 const MIN_CHECK_INTERVAL_MS = 30 * 1000; // 30s throttle between version checks
-const RELOAD_LOOP_GUARD_MS = 20 * 1000; // Block immediate double reloads
-const APPLIED_BUILD_GRACE_MS = 30 * 60 * 1000; // Avoid re-prompting same build during CDN/SW propagation
+const POST_RELOAD_COOLDOWN_MS = 30 * 1000; // 30s modal & reload suppression right after update reload
 
+const LAST_APPLIED_VERSION_KEY = 'lastAppliedVersion';
+const UPDATE_RELOADED_AT_KEY = 'updateReloadedAt';
 const APPLIED_BUILD_STORAGE_KEY = 'rofani_applied_build_id';
 const DISMISSED_BUILD_STORAGE_KEY = 'rofani_dismissed_build_id';
-const RELOAD_TIMESTAMP_STORAGE_KEY = 'rofani_sw_reloading_at';
 
 export const ROFANI_FLUSH_DRAFTS_EVENT = 'rofani:flush-pending-drafts';
 
@@ -32,12 +32,25 @@ interface StoredBuildRecord {
   at: number;
 }
 
-// Module-level single-flight guards so re-renders / StrictMode / multiple consumers never stack checks or listeners
-let inFlightVersionCheck: Promise<{ hasUpdate: boolean; version: string | null; buildKey: string | null }> | null = null;
+interface UpdateCheckResult {
+  hasUpdate: boolean;
+  version: string | null;
+  buildKey: string | null;
+}
+
+// Module-level single-flight & singleton listener guards (never stack across mounts, StrictMode, or re-renders)
+let inFlightVersionCheck: Promise<UpdateCheckResult> | null = null;
 let lastGlobalCheckAt = 0;
-let globalReloadInFlight = false;
+let swListenersInitialized = false;
+let tabInitiatedRefresh = false;
+let tabReloadExecuted = false;
+let activeWaitingWorker: ServiceWorker | null = null;
+let pendingRemoteVersion: string | null = null;
+let pendingRemoteBuildKey: string | null = null;
 const attachedRegistrations = new WeakSet<ServiceWorkerRegistration>();
 const attachedWorkers = new WeakSet<ServiceWorker>();
+const controllerChangeSubscribers = new Set<() => void>();
+const swWaitingSubscribers = new Set<() => void>();
 
 const getCurrentBuildKey = (): string => APP_BUILD_ID || APP_VERSION;
 
@@ -56,11 +69,32 @@ const shouldSkipVersionCheck = (): boolean => {
   return false;
 };
 
-const readStoredBuildRecord = (key: string): StoredBuildRecord | null => {
+const safeReadStorage = (key: string): string | null => {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage?.getItem(key) || window.sessionStorage?.getItem(key);
-    if (!raw) return null;
+    return window.localStorage?.getItem(key) ?? window.sessionStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+};
+
+const safeWriteStorage = (key: string, value: string): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem(key, value);
+  } catch {
+    try {
+      window.sessionStorage?.setItem(key, value);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+};
+
+const readStoredBuildRecord = (key: string): StoredBuildRecord | null => {
+  const raw = safeReadStorage(key);
+  if (!raw) return null;
+  try {
     const parsed = JSON.parse(raw) as Partial<StoredBuildRecord>;
     if (typeof parsed?.buildKey === 'string' && parsed.buildKey.trim()) {
       return {
@@ -70,44 +104,67 @@ const readStoredBuildRecord = (key: string): StoredBuildRecord | null => {
       };
     }
   } catch {
-    // Ignore storage errors
+    // Ignore malformed entries
   }
   return null;
 };
 
 const writeStoredBuildRecord = (key: string, buildKey: string, version?: string): void => {
-  if (typeof window === 'undefined' || !buildKey) return;
-  const payload = JSON.stringify({
-    buildKey: buildKey.trim(),
-    ...(version ? { version: version.trim() } : {}),
-    at: Date.now(),
-  });
-  try {
-    window.localStorage?.setItem(key, payload);
-  } catch {
-    try {
-      window.sessionStorage?.setItem(key, payload);
-    } catch {
-      // Ignore storage errors
-    }
-  }
+  if (!buildKey) return;
+  safeWriteStorage(
+    key,
+    JSON.stringify({
+      buildKey: buildKey.trim(),
+      ...(version ? { version: version.trim() } : {}),
+      at: Date.now(),
+    })
+  );
 };
 
-const isBuildAlreadyAppliedOrCurrent = (buildKey: string, remoteVersion?: string | null): boolean => {
+const getUpdateReloadedAt = (): number => {
+  const raw = safeReadStorage(UPDATE_RELOADED_AT_KEY);
+  const ts = Number(raw || 0);
+  return Number.isFinite(ts) && ts > 0 ? ts : 0;
+};
+
+const isInPostReloadCooldown = (): boolean => {
+  const reloadedAt = getUpdateReloadedAt();
+  if (!reloadedAt) return false;
+  const elapsed = Date.now() - reloadedAt;
+  return elapsed >= 0 && elapsed < POST_RELOAD_COOLDOWN_MS;
+};
+
+const isBuildOrVersionAlreadyApplied = (
+  buildKey?: string | null,
+  remoteVersion?: string | null
+): boolean => {
+  const cleanBuild = (buildKey || '').trim();
+  const cleanRemoteVer = (remoteVersion || '').trim();
   const currentKey = getCurrentBuildKey();
-  if (buildKey && currentKey && buildKey === currentKey) {
+
+  if (cleanBuild && currentKey && cleanBuild === currentKey) {
     return true;
   }
-  if (remoteVersion && !buildKey && remoteVersion === APP_VERSION) {
+  if (cleanRemoteVer && cleanRemoteVer === APP_VERSION) {
     return true;
   }
-  const applied = readStoredBuildRecord(APPLIED_BUILD_STORAGE_KEY);
-  if (applied && buildKey && applied.buildKey === buildKey) {
-    const elapsed = Date.now() - applied.at;
-    if (Number.isFinite(elapsed) && elapsed >= 0 && elapsed < APPLIED_BUILD_GRACE_MS) {
+
+  // Latch check: never re-prompt if remoteVersion === lastAppliedVersion
+  const lastAppliedVersion = (safeReadStorage(LAST_APPLIED_VERSION_KEY) || '').trim();
+  if (lastAppliedVersion && cleanRemoteVer && cleanRemoteVer === lastAppliedVersion) {
+    return true;
+  }
+
+  const appliedRecord = readStoredBuildRecord(APPLIED_BUILD_STORAGE_KEY);
+  if (appliedRecord) {
+    if (cleanBuild && appliedRecord.buildKey === cleanBuild) {
+      return true;
+    }
+    if (cleanRemoteVer && appliedRecord.version && appliedRecord.version === cleanRemoteVer) {
       return true;
     }
   }
+
   return false;
 };
 
@@ -117,37 +174,74 @@ const isBuildDismissed = (buildKey: string): boolean => {
   return Boolean(dismissed && dismissed.buildKey === buildKey);
 };
 
-const canTriggerReloadNow = (): boolean => {
-  if (typeof window === 'undefined' || globalReloadInFlight) return false;
-  try {
-    const raw =
-      window.localStorage?.getItem(RELOAD_TIMESTAMP_STORAGE_KEY) ||
-      window.sessionStorage?.getItem(RELOAD_TIMESTAMP_STORAGE_KEY);
-    if (raw) {
-      const lastAt = Number(raw);
-      const elapsed = Date.now() - lastAt;
-      if (Number.isFinite(elapsed) && elapsed >= 0 && elapsed < RELOAD_LOOP_GUARD_MS) {
-        return false;
-      }
-    }
-  } catch {
-    // Allow reload if storage is inaccessible
+const latchAppliedUpdateBeforeReload = (buildKey?: string | null, version?: string | null): void => {
+  const cleanVer = (version || pendingRemoteVersion || APP_VERSION).trim();
+  const cleanBuild = (buildKey || pendingRemoteBuildKey || cleanVer).trim();
+
+  if (cleanVer) {
+    safeWriteStorage(LAST_APPLIED_VERSION_KEY, cleanVer);
   }
-  return true;
+  if (cleanBuild && cleanBuild !== 'sw-waiting') {
+    writeStoredBuildRecord(APPLIED_BUILD_STORAGE_KEY, cleanBuild, cleanVer || undefined);
+  }
+  safeWriteStorage(UPDATE_RELOADED_AT_KEY, String(Date.now()));
 };
 
-const markReloadTimestamp = (): void => {
-  if (typeof window === 'undefined') return;
-  const nowStr = String(Date.now());
-  try {
-    window.localStorage?.setItem(RELOAD_TIMESTAMP_STORAGE_KEY, nowStr);
-  } catch {
-    try {
-      window.sessionStorage?.setItem(RELOAD_TIMESTAMP_STORAGE_KEY, nowStr);
-    } catch {
-      // Ignore storage errors
-    }
+const ensureGlobalServiceWorkerListeners = (): void => {
+  if (swListenersInitialized || typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return;
   }
+  swListenersInitialized = true;
+
+  const watchInstallingWorker = (
+    installing: ServiceWorker | null | undefined,
+    reg: ServiceWorkerRegistration
+  ) => {
+    if (!installing || attachedWorkers.has(installing)) return;
+    attachedWorkers.add(installing);
+    installing.addEventListener('statechange', () => {
+      if (
+        installing.state === 'installed' &&
+        typeof navigator !== 'undefined' &&
+        navigator.serviceWorker.controller
+      ) {
+        activeWaitingWorker = reg.waiting || installing;
+        // Never trigger skipWaiting automatically before the user clicks Update/Reload
+        if (!isInPostReloadCooldown()) {
+          swWaitingSubscribers.forEach((cb) => cb());
+        }
+      }
+    });
+  };
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (shouldSkipVersionCheck()) return;
+    // Ignore duplicate controllerchange events from other tabs or background activations
+    if (!tabInitiatedRefresh || tabReloadExecuted) return;
+    controllerChangeSubscribers.forEach((cb) => cb());
+  });
+
+  navigator.serviceWorker
+    .getRegistration()
+    .then((reg) => {
+      if (!reg) return;
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        activeWaitingWorker = reg.waiting;
+        if (!isInPostReloadCooldown()) {
+          swWaitingSubscribers.forEach((cb) => cb());
+        }
+      }
+      if (!attachedRegistrations.has(reg)) {
+        attachedRegistrations.add(reg);
+        reg.addEventListener('updatefound', () => {
+          watchInstallingWorker(reg.installing, reg);
+        });
+      }
+      if (reg.installing) {
+        watchInstallingWorker(reg.installing, reg);
+      }
+    })
+    .catch(() => {});
 };
 
 export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult {
@@ -160,66 +254,64 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
   onBeforeReloadRef.current = options?.onBeforeReload;
 
   const isReloadingRef = useRef<boolean>(false);
-  const waitingWorkerRef = useRef<ServiceWorker | null>(null);
-  const userInitiatedRefreshRef = useRef<boolean>(false);
-  const pendingBuildKeyRef = useRef<string | null>(null);
-  const pendingVersionRef = useRef<string | null>(null);
   const updateAvailableRef = useRef<boolean>(false);
   updateAvailableRef.current = updateAvailable;
 
-  // Clear applied-build marker once the newly loaded bundle matches it cleanly
-  useEffect(() => {
-    const currentKey = getCurrentBuildKey();
-    const applied = readStoredBuildRecord(APPLIED_BUILD_STORAGE_KEY);
-    if (applied && currentKey && applied.buildKey === currentKey) {
-      try {
-        window.localStorage?.removeItem(APPLIED_BUILD_STORAGE_KEY);
-      } catch {
-        // Ignore
+  const markUpdateDetected = useCallback(
+    (remoteVersion?: string | null, remoteBuildKey?: string | null): boolean => {
+      // Suppress update modal completely during the 30-second post-reload cooldown
+      if (isInPostReloadCooldown()) {
+        return false;
       }
-    }
-  }, []);
 
-  const markUpdateDetected = useCallback((remoteVersion?: string | null, remoteBuildKey?: string | null) => {
-    const cleanVersion = (remoteVersion || '').trim() || null;
-    const resolvedKey = (remoteBuildKey || '').trim() || cleanVersion || 'sw-waiting';
+      const cleanVersion = (remoteVersion || '').trim() || null;
+      const resolvedKey = (remoteBuildKey || '').trim() || cleanVersion || 'sw-waiting';
 
-    // Never re-prompt an already applied or currently running build
-    if (resolvedKey !== 'sw-waiting' && isBuildAlreadyAppliedOrCurrent(resolvedKey, cleanVersion)) {
-      return false;
-    }
+      // Never re-prompt if remoteVersion === lastAppliedVersion or already applied/current
+      if (resolvedKey !== 'sw-waiting' && isBuildOrVersionAlreadyApplied(resolvedKey, cleanVersion)) {
+        return false;
+      }
+      if (resolvedKey === 'sw-waiting' && isBuildOrVersionAlreadyApplied(pendingRemoteBuildKey, pendingRemoteVersion)) {
+        return false;
+      }
 
-    pendingBuildKeyRef.current = resolvedKey;
-    if (cleanVersion) {
-      pendingVersionRef.current = cleanVersion;
-      setLatestVersion(cleanVersion);
-    }
-    setUpdateAvailable(true);
-    setDismissed(isBuildDismissed(resolvedKey));
-    return true;
-  }, []);
+      pendingRemoteBuildKey = resolvedKey;
+      if (cleanVersion) {
+        pendingRemoteVersion = cleanVersion;
+        setLatestVersion(cleanVersion);
+      }
+      setUpdateAvailable(true);
+      setDismissed(isBuildDismissed(resolvedKey));
+      return true;
+    },
+    []
+  );
 
   const performSafeReload = useCallback(async (targetBuildKey?: string | null) => {
-    if (isReloadingRef.current || !canTriggerReloadNow()) return;
+    if (isReloadingRef.current || tabReloadExecuted) return;
 
-    isReloadingRef.current = true;
-    globalReloadInFlight = true;
-    setIsRefreshing(true);
-    markReloadTimestamp();
-
-    const appliedKey = (targetBuildKey || pendingBuildKeyRef.current || '').trim();
-    if (appliedKey && appliedKey !== 'sw-waiting') {
-      writeStoredBuildRecord(APPLIED_BUILD_STORAGE_KEY, appliedKey, pendingVersionRef.current || undefined);
+    // Enforce cooldown if another reload happened < 30s ago
+    if (isInPostReloadCooldown()) {
+      return;
     }
 
+    isReloadingRef.current = true;
+    tabInitiatedRefresh = true;
+    setIsRefreshing(true);
+
+    // 1. Latch lastAppliedVersion + updateReloadedAt BEFORE skipWaiting() / reload()
+    latchAppliedUpdateBeforeReload(targetBuildKey, pendingRemoteVersion);
+
     const executeSingleReload = () => {
+      if (tabReloadExecuted) return;
+      tabReloadExecuted = true;
       if (typeof window !== 'undefined') {
         window.location.reload();
       }
     };
 
     try {
-      // 1. Synchronously flush all app & POS selling drafts/caches BEFORE reload.
+      // 2. Synchronously flush all app & POS selling drafts/caches BEFORE reload.
       // Never clear localStorage or IndexedDB store data.
       try {
         onBeforeReloadRef.current?.();
@@ -234,7 +326,7 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
 
       await new Promise((resolve) => window.setTimeout(resolve, 75));
 
-      // 2. Purge stale HTTP asset/HTML caches so the reload fetches the fresh Vercel build
+      // 3. Purge stale HTTP/SW asset & HTML caches so the reload pulls fresh Vercel assets
       // (never touch localStorage or IndexedDB).
       if (typeof window !== 'undefined' && 'caches' in window) {
         try {
@@ -254,14 +346,14 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
         }
       }
 
-      // 3. Activate any waiting Service Worker via SKIP_WAITING and reload EXACTLY ONCE
-      // when controllerchange fires (or after a short fallback timeout).
-      let waiting = waitingWorkerRef.current;
+      // 4. Activate waiting Service Worker via SKIP_WAITING and reload EXACTLY ONCE
+      let waiting = activeWaitingWorker;
       if (!waiting && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         try {
           const reg = await navigator.serviceWorker.getRegistration();
           if (reg?.waiting) {
             waiting = reg.waiting;
+            activeWaitingWorker = reg.waiting;
           }
         } catch {
           // Ignore
@@ -269,22 +361,17 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
       }
 
       if (waiting && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-        userInitiatedRefreshRef.current = true;
-        let reloaded = false;
         let fallbackTimer: number | null = null;
-
         const finishOnce = () => {
-          if (reloaded) return;
-          reloaded = true;
           if (fallbackTimer !== null) {
             window.clearTimeout(fallbackTimer);
             fallbackTimer = null;
           }
-          navigator.serviceWorker.removeEventListener('controllerchange', finishOnce);
+          controllerChangeSubscribers.delete(finishOnce);
           executeSingleReload();
         };
 
-        navigator.serviceWorker.addEventListener('controllerchange', finishOnce, { once: true });
+        controllerChangeSubscribers.add(finishOnce);
         try {
           waiting.postMessage({ type: 'SKIP_WAITING' });
         } catch {
@@ -307,13 +394,13 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
       const reg = await navigator.serviceWorker.getRegistration();
       if (!reg) return false;
       if (reg.waiting && navigator.serviceWorker.controller) {
-        waitingWorkerRef.current = reg.waiting;
+        activeWaitingWorker = reg.waiting;
         return true;
       }
       if (triggerUpdateCheck) {
         await reg.update().catch(() => {});
         if (reg.waiting && navigator.serviceWorker.controller) {
-          waitingWorkerRef.current = reg.waiting;
+          activeWaitingWorker = reg.waiting;
           return true;
         }
       }
@@ -326,6 +413,13 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
   const checkForUpdates = useCallback(
     async (force = false): Promise<boolean> => {
       if (shouldSkipVersionCheck()) return false;
+
+      // Always suppress checks & banner during the 30s post-reload cooldown
+      if (isInPostReloadCooldown()) {
+        setUpdateAvailable(false);
+        return false;
+      }
+
       const now = Date.now();
       if (!force && now - lastGlobalCheckAt < MIN_CHECK_INTERVAL_MS) {
         return updateAvailableRef.current;
@@ -335,7 +429,7 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
         if (shared.hasUpdate) {
           return markUpdateDetected(shared.version, shared.buildKey);
         }
-        return updateAvailableRef.current;
+        return false;
       }
 
       lastGlobalCheckAt = now;
@@ -357,7 +451,11 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
               const versionChanged = Boolean(remoteVersion && remoteVersion !== APP_VERSION);
               const buildChanged = Boolean(remoteBuildId && APP_BUILD_ID && remoteBuildId !== APP_BUILD_ID);
 
-              if ((versionChanged || buildChanged) && !isBuildAlreadyAppliedOrCurrent(remoteBuildKey, remoteVersion)) {
+              // If remoteVersion matches lastAppliedVersion, never re-prompt
+              if (
+                (versionChanged || buildChanged) &&
+                !isBuildOrVersionAlreadyApplied(remoteBuildKey, remoteVersion)
+              ) {
                 void probeServiceWorkerWaiting(true);
                 return {
                   hasUpdate: true,
@@ -365,6 +463,9 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
                   buildKey: remoteBuildKey,
                 };
               }
+
+              // Remote matches running or already-applied version -> do not trigger banner from stale SW
+              return { hasUpdate: false, version: null, buildKey: null };
             }
           }
         } catch {
@@ -372,11 +473,11 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
         }
 
         const swWaiting = await probeServiceWorkerWaiting(force);
-        if (swWaiting) {
+        if (swWaiting && !isBuildOrVersionAlreadyApplied(pendingRemoteBuildKey, pendingRemoteVersion)) {
           return {
             hasUpdate: true,
-            version: pendingVersionRef.current || null,
-            buildKey: pendingBuildKeyRef.current || 'sw-waiting',
+            version: pendingRemoteVersion || null,
+            buildKey: pendingRemoteBuildKey || 'sw-waiting',
           };
         }
         return { hasUpdate: false, version: null, buildKey: null };
@@ -395,97 +496,59 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
     [markUpdateDetected, probeServiceWorkerWaiting]
   );
 
-  // Single-mount lifecycle watcher (never depends on updateAvailable so detecting an update never re-runs it)
+  // Mount-once lifecycle setup using singleton SW listener registration
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    void checkForUpdates(true);
+    ensureGlobalServiceWorkerListeners();
 
-    let activeReg: ServiceWorkerRegistration | null = null;
+    // Sync dismiss / applied latch across open tabs
     const handleStorageSync = (e: StorageEvent) => {
-      if (e.key === DISMISSED_BUILD_STORAGE_KEY && pendingBuildKeyRef.current) {
-        setDismissed(isBuildDismissed(pendingBuildKeyRef.current));
-      } else if (e.key === APPLIED_BUILD_STORAGE_KEY && pendingBuildKeyRef.current) {
-        if (isBuildAlreadyAppliedOrCurrent(pendingBuildKeyRef.current, pendingVersionRef.current)) {
-          setUpdateAvailable(false);
-          setDismissed(true);
-        }
+      if (e.key === DISMISSED_BUILD_STORAGE_KEY && pendingRemoteBuildKey) {
+        setDismissed(isBuildDismissed(pendingRemoteBuildKey));
+      } else if (
+        (e.key === LAST_APPLIED_VERSION_KEY ||
+          e.key === APPLIED_BUILD_STORAGE_KEY ||
+          e.key === UPDATE_RELOADED_AT_KEY) &&
+        (isInPostReloadCooldown() ||
+          isBuildOrVersionAlreadyApplied(pendingRemoteBuildKey, pendingRemoteVersion))
+      ) {
+        setUpdateAvailable(false);
+        setDismissed(true);
       }
     };
 
-    const watchInstallingWorker = (installing: ServiceWorker | null | undefined, reg: ServiceWorkerRegistration) => {
-      if (!installing || attachedWorkers.has(installing)) return;
-      attachedWorkers.add(installing);
-      installing.addEventListener('statechange', () => {
-        if (
-          installing.state === 'installed' &&
-          typeof navigator !== 'undefined' &&
-          navigator.serviceWorker.controller
-        ) {
-          waitingWorkerRef.current = reg.waiting || installing;
-          // Do NOT call skipWaiting automatically before user clicks Refresh — avoid mid-session bundle skew
-          void checkForUpdates(true);
-        }
-      });
-    };
-
-    const handleUpdateFound = () => {
-      if (!activeReg) return;
-      watchInstallingWorker(activeReg.installing, activeReg);
-    };
-
-    const handleControllerChange = () => {
-      if (shouldSkipVersionCheck()) return;
-      // Only reload when explicitly initiated by user and never double-reload inside guard window
-      if (userInitiatedRefreshRef.current && !isReloadingRef.current && canTriggerReloadNow()) {
-        void performSafeReload(pendingBuildKeyRef.current);
+    const handleSwWaiting = () => {
+      if (!isInPostReloadCooldown()) {
+        void checkForUpdates(true);
       }
     };
 
     window.addEventListener('storage', handleStorageSync);
+    swWaitingSubscribers.add(handleSwWaiting);
 
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
-      navigator.serviceWorker
-        .getRegistration()
-        .then((reg) => {
-          if (!reg) return;
-          activeReg = reg;
-          if (reg.waiting && navigator.serviceWorker.controller) {
-            waitingWorkerRef.current = reg.waiting;
-            void checkForUpdates(false);
-          }
-          if (!attachedRegistrations.has(reg)) {
-            attachedRegistrations.add(reg);
-            reg.addEventListener('updatefound', handleUpdateFound);
-          }
-          if (reg.installing) {
-            watchInstallingWorker(reg.installing, reg);
-          }
-        })
-        .catch(() => {});
+    if (!isInPostReloadCooldown()) {
+      void checkForUpdates(true);
     }
 
     return () => {
       window.removeEventListener('storage', handleStorageSync);
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
-      }
+      swWaitingSubscribers.delete(handleSwWaiting);
     };
-  }, [checkForUpdates, performSafeReload]);
+  }, [checkForUpdates]);
 
   const dismissUpdate = useCallback(() => {
-    const key = pendingBuildKeyRef.current || getCurrentBuildKey();
+    const key = pendingRemoteBuildKey || getCurrentBuildKey();
     if (key) {
-      writeStoredBuildRecord(DISMISSED_BUILD_STORAGE_KEY, key, pendingVersionRef.current || undefined);
+      writeStoredBuildRecord(DISMISSED_BUILD_STORAGE_KEY, key, pendingRemoteVersion || undefined);
     }
     setDismissed(true);
   }, []);
 
   const triggerSafeRefresh = useCallback(async () => {
-    if (isRefreshing || isReloadingRef.current) return;
-    userInitiatedRefreshRef.current = true;
-    await performSafeReload(pendingBuildKeyRef.current);
+    if (isRefreshing || isReloadingRef.current || tabReloadExecuted) return;
+    tabInitiatedRefresh = true;
+    await performSafeReload(pendingRemoteBuildKey);
   }, [isRefreshing, performSafeReload]);
 
   return {

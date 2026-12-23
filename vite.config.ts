@@ -142,6 +142,10 @@ export default defineConfig(({command}) => {
           navigateFallback: null,
           runtimeCaching: [
             {
+              urlPattern: /\/version\.json(?:\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
+            {
               urlPattern: ({request}) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {

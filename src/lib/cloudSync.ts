@@ -656,6 +656,11 @@ export function invalidateStoreSyncCache(storeId?: string, channel?: string): vo
     clearDeltaCursors(sid);
     clearSessionFetchGuards(sid);
     clearLocalCacheMarker(sid);
+    for (const key of Array.from(liveTodaySalesCursorMap.keys())) {
+      if (key.startsWith(`live_today_sales::${sid}::`)) {
+        liveTodaySalesCursorMap.delete(key);
+      }
+    }
     try {
       if (typeof window !== 'undefined') {
         if (window.localStorage) {
@@ -852,6 +857,7 @@ interface SharedListenerEntry<T = any> {
 
 const sharedListenerHub = new Map<string, SharedListenerEntry<any>>();
 const inFlightOneShotReads = new Map<string, Promise<any>>();
+const liveTodaySalesCursorMap = new Map<string, string>();
 
 export function tearDownAllCloudListeners(): void {
   for (const [, entry] of sharedListenerHub.entries()) {
@@ -914,12 +920,23 @@ function subscribeOneShotCollection<T extends { id: string }>(params: {
       }
     )
       .then((loaded) => {
-        const finalList = params.sortLoaded ? params.sortLoaded(loaded) : loaded;
+        const isContactsCollection =
+          params.subCollectionName === 'customers' || params.subCollectionName === 'suppliers';
+        const rawList =
+          isContactsCollection && loaded.length === 0 && localArr.length > 0
+            ? localArr
+            : loaded;
+        const finalList = params.sortLoaded ? params.sortLoaded(rawList) : rawList;
         markFirestoreConnectionVerified();
         markFetchedThisSession(sid, params.subCollectionName);
         markLocalCachePresent(sid, params.subCollectionName);
         markCollectionSynced(sid, params.subCollectionName);
         setMemoryCachedCollection(sid, params.subCollectionName, finalList);
+        if (isContactsCollection && finalList.length > 0) {
+          for (const scope of resolveLocalStorageScopesForCloud(sid)) {
+            saveToIDB(resolveTenantStorageKey(params.localStorageKey, scope), finalList).catch(() => {});
+          }
+        }
         recordDeltaCursor(
           sid,
           params.subCollectionName,
@@ -1733,8 +1750,12 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
       forceRefresh: options?.forceRefresh || options?.fullRebuild,
     }
   );
+  const isContactsCollection =
+    subCollectionName === 'customers' || subCollectionName === 'suppliers';
   const rawFinalList =
-    !options?.fullRebuild && effectiveLimit && cachedLocal.length > 0
+    isContactsCollection && loaded.length === 0 && cachedLocal.length > 0
+      ? cachedLocal
+      : !options?.fullRebuild && effectiveLimit && cachedLocal.length > 0
       ? mergeUniqueById(cachedLocal, loaded)
       : loaded;
   const finalList =
@@ -1746,12 +1767,18 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   markFetchedThisSession(sid, subCollectionName);
   markLocalCachePresent(sid, subCollectionName);
   markCollectionSynced(sid, subCollectionName);
-  if (subCollectionName === 'products') {
-    saveAllProductImagesToIndexedDB(finalList as any[]).catch(() => {});
-    for (const scope of resolveLocalStorageScopesForCloud(sid)) {
-      saveToIDB(resolveTenantStorageKey(localStorageKey, scope), finalList).catch(() => {});
+  if (subCollectionName === 'products' || isContactsCollection) {
+    if (subCollectionName === 'products') {
+      saveAllProductImagesToIndexedDB(finalList as any[]).catch(() => {});
     }
-    recordLastCatalogSync(sid, finalList.length > 0 ? (finalList as any[]) : new Date().toISOString());
+    if (finalList.length > 0 || cachedLocal.length === 0) {
+      for (const scope of resolveLocalStorageScopesForCloud(sid)) {
+        saveToIDB(resolveTenantStorageKey(localStorageKey, scope), finalList).catch(() => {});
+      }
+    }
+    if (subCollectionName === 'products') {
+      recordLastCatalogSync(sid, finalList.length > 0 ? (finalList as any[]) : new Date().toISOString());
+    }
   }
   recordDeltaCursor(
     sid,
@@ -2639,18 +2666,38 @@ export function subscribeToLiveTodaySales(
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
   const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
   const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const hubKey = `live_today_sales::${sid}::${todayKey}`;
+  const hubPrefix = `live_today_sales::${sid}::`;
+  const hubKey = `${hubPrefix}${todayKey}`;
+
+  // Midnight rollover guard: detach any stale previous-day live sales listener for this store
+  for (const [existingKey, existingEntry] of Array.from(sharedListenerHub.entries())) {
+    if (existingKey.startsWith(hubPrefix) && existingKey !== hubKey) {
+      try {
+        existingEntry.unsubscribeFirestore();
+      } catch {}
+      sharedListenerHub.delete(existingKey);
+      liveTodaySalesCursorMap.delete(existingKey);
+    }
+  }
 
   let entry = sharedListenerHub.get(hubKey) as SharedListenerEntry<Transaction[]> | undefined;
   if (!entry) {
     const colRef = getScopedCollectionRef('transactions', sid);
-    const todayQuery = query(
-      colRef,
-      where('date', '>=', todayStart.toISOString()),
-      where('date', '<=', todayEnd.toISOString()),
-      orderBy('date', 'desc'),
-      limit(LIVE_TODAY_SALES_LIMIT)
-    );
+    const deltaCursor = liveTodaySalesCursorMap.get(hubKey) || null;
+    // On reconnects within the same day, stream lightweight updatedAt > lastCursor deltas instead of re-reading all today's docs
+    const todayQuery = deltaCursor
+      ? query(
+          colRef,
+          where('updatedAt', '>', deltaCursor),
+          limit(LIVE_TODAY_SALES_LIMIT)
+        )
+      : query(
+          colRef,
+          where('date', '>=', todayStart.toISOString()),
+          where('date', '<=', todayEnd.toISOString()),
+          orderBy('date', 'desc'),
+          limit(LIVE_TODAY_SALES_LIMIT)
+        );
     const newEntry: SharedListenerEntry<Transaction[]> = {
       unsubscribeFirestore: () => {},
       listeners: new Set(),
@@ -2667,12 +2714,21 @@ export function subscribeToLiveTodaySales(
         });
         const normalized = normalizeTransactionsList(docs);
         normalized.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        const nextCursor = computeMaxUpdatedAtIso(normalized as any[]) || new Date().toISOString();
+        const prevCursor = liveTodaySalesCursorMap.get(hubKey);
+        if (!prevCursor || Date.parse(nextCursor) >= Date.parse(prevCursor)) {
+          liveTodaySalesCursorMap.set(hubKey, nextCursor);
+        }
         newEntry.hasLastValue = true;
         newEntry.lastValue = normalized;
         markFirestoreConnectionVerified();
         newEntry.listeners.forEach((cb) => cb(normalized));
       },
       (err) => {
+        if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
+          tearDownAllCloudListeners();
+        }
         handleFirestoreError(err, OperationType.LIST, `stores/${sid}/transactions`);
         newEntry.errorListeners.forEach((cb) => cb(err));
       }
@@ -5964,6 +6020,10 @@ export function subscribeToLiveStoreSummaryDoc(
         newEntry.listeners.forEach((cb) => cb(merged));
       },
       (err) => {
+        if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
+          tearDownAllCloudListeners();
+        }
         handleFirestoreError(err, OperationType.GET, `stores/${sid}`);
         newEntry.errorListeners.forEach((cb) => cb(err));
       }
@@ -9038,6 +9098,9 @@ export async function syncStoreIncrementalDeltaFromCloud(
     hasLocalCacheMarker(sid, 'users') ||
     Boolean(getDeltaCursor(sid, 'users'));
 
+  const localTransactionsArr = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
+  const localExpensesArr = readCachedLocalArray<Expense>('retail_pos_expenses', sid);
+  const localUsersArr = readCachedLocalArray<User>('retail_pos_users', sid);
   const prodCursor =
     getLastCatalogSync(sid) ||
     getDeltaCursor(sid, 'products') ||
@@ -9046,13 +9109,19 @@ export async function syncStoreIncrementalDeltaFromCloud(
     (hasLocalProducts ? new Date().toISOString() : null);
   const txCursor =
     getDeltaCursor(sid, 'transactions') ||
-    (hasLocalTransactions ? options?.fallbackCursors?.transactions || null : null);
+    (hasLocalTransactions ? options?.fallbackCursors?.transactions : null) ||
+    (localTransactionsArr.length > 0 ? computeMaxUpdatedAtIso(localTransactionsArr) : null) ||
+    (hasLocalTransactions ? new Date().toISOString() : null);
   const expCursor =
     getDeltaCursor(sid, 'expenses') ||
-    (hasLocalExpenses ? options?.fallbackCursors?.expenses || null : null);
+    (hasLocalExpenses ? options?.fallbackCursors?.expenses : null) ||
+    (localExpensesArr.length > 0 ? computeMaxUpdatedAtIso(localExpensesArr) : null) ||
+    (hasLocalExpenses ? new Date().toISOString() : null);
   const usrCursor =
     getDeltaCursor(sid, 'users') ||
-    (hasLocalUsers ? options?.fallbackCursors?.users || null : null);
+    (hasLocalUsers ? options?.fallbackCursors?.users : null) ||
+    (localUsersArr.length > 0 ? computeMaxUpdatedAtIso(localUsersArr) : null) ||
+    (hasLocalUsers ? new Date().toISOString() : null);
 
   const skipProductsForFreshCache =
     Boolean(options?.skipProducts) ||

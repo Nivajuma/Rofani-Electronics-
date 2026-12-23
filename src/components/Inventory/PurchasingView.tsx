@@ -103,6 +103,9 @@ interface PurchasingViewProps {
     statusFilter?: 'all' | 'Pending' | 'Received' | 'Cancelled';
     showPayablesDueOnly?: boolean;
   } | null;
+  isQuotaExceeded?: boolean;
+  isOffline?: boolean;
+  isHydratingSuppliers?: boolean;
 }
 
 export const PurchasingView: React.FC<PurchasingViewProps> = ({
@@ -130,10 +133,16 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   onOpenCategoryManager,
   bankAccounts = [],
   navIntent,
+  isQuotaExceeded = false,
+  isOffline = false,
+  isHydratingSuppliers = false,
 }) => {
   const { symbol, formatMoney } = useCurrency();
   const isShopOwner = isShopOwnerRole(currentUser);
   const canSeeBuyingPrices = canViewBuyingPricesPermission(currentUser);
+  const isSuppliersWaitingForSync =
+    Boolean(isQuotaExceeded || isOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) &&
+    suppliers.length === 0;
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [downloadModalTarget, setDownloadModalTarget] = useState<'list' | 'po_details' | 'return_details' | null>(null);
   const [itemSettings] = useItemSettings(activeStoreId);
@@ -2018,7 +2027,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
             { id: 'purchase_bills' as const, label: `Stock-Ins / Bills (${purchaseBills.length})` },
             { id: 'payment_out' as const, label: `Payment - Out (${supplierPayOuts.length})` },
             { id: 'purchase_returns' as const, label: `Purchase Return / Debit Note (${purchaseReturns.length})` },
-            { id: 'suppliers' as const, label: `Suppliers (${suppliers.length})` },
+            { id: 'suppliers' as const, label: isSuppliersWaitingForSync ? 'Suppliers (—)' : `Suppliers (${suppliers.length})` },
           ].map((t) => (
             <button
               key={t.id}
@@ -2077,7 +2086,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                All ({suppliers.length})
+                {isSuppliersWaitingForSync ? 'All (—)' : `All (${suppliers.length})`}
               </button>
               <button
                 type="button"
@@ -2732,10 +2741,20 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 sm:p-12 text-center space-y-3 shadow-xl">
             <Wallet className="w-12 h-12 text-slate-600 mx-auto" />
             <h3 className="text-lg font-medium text-white">
-              {showPayablesDueOnly ? 'No Supplier Payables Due' : 'No Suppliers Found'}
+              {isHydratingSuppliers && suppliers.length === 0
+                ? 'Loading cached suppliers...'
+                : isSuppliersWaitingForSync
+                ? 'Contacts waiting for cloud sync (data is safe in cloud)'
+                : showPayablesDueOnly
+                ? 'No Supplier Payables Due'
+                : 'No Suppliers Found'}
             </h3>
             <p className="text-sm text-slate-400">
-              {showPayablesDueOnly
+              {isHydratingSuppliers && suppliers.length === 0
+                ? 'Checking local IndexedDB cache first.'
+                : isSuppliersWaitingForSync
+                ? 'Your supplier records are safely stored in the cloud and will appear automatically once cloud sync resumes.'
+                : showPayablesDueOnly
                 ? 'All supplier accounts are currently settled (KSh 0.00 balance due).'
                 : 'Try adjusting your search or add a new supplier.'}
             </p>

@@ -380,6 +380,7 @@ import {
   CATALOG_DELTA_CACHE_TTL_MS,
   markCollectionSynced,
   commitQueuedSyncBatchToCloud,
+  resolveLocalStorageScopesForCloud,
 } from './lib/cloudSync';
 import {
   PendingStaffInvite,
@@ -1894,6 +1895,7 @@ export default function App() {
   );
   const [showQuotaBanner, setShowQuotaBanner] = useState<boolean>(true);
   const [lastSyncedTime, setLastSyncedTime] = useState<string | null>(null);
+  const [isContactsCacheHydrating, setIsContactsCacheHydrating] = useState<boolean>(false);
 
   useEffect(() => {
     return subscribeToQuotaExceeded((exceeded) => {
@@ -1966,12 +1968,12 @@ export default function App() {
       transactionsRef.current = [];
       setTransactionsState([]);
       customersRef.current = [];
-      setCustomers([]);
+      setCustomersState([]);
       setCustomerDeposits([]);
       setCustomerComplaints([]);
       setCustomerReturns([]);
       suppliersRef.current = [];
-      setSuppliers([]);
+      setSuppliersState([]);
       expensesRef.current = [];
       setExpensesState([]);
       setAttendanceRecords([]);
@@ -2075,7 +2077,7 @@ export default function App() {
 
     const nextCustomers = loadArr<Customer>('retail_pos_customers', INITIAL_CUSTOMERS);
     customersRef.current = nextCustomers;
-    setCustomers(nextCustomers);
+    setCustomersState(nextCustomers);
 
     setCustomerDeposits(
       loadArr<CustomerDepositRecord>(
@@ -2098,7 +2100,7 @@ export default function App() {
 
     const nextSuppliers = loadArr<Supplier>('retail_pos_suppliers', INITIAL_SUPPLIERS);
     suppliersRef.current = nextSuppliers;
-    setSuppliers(nextSuppliers);
+    setSuppliersState(nextSuppliers);
 
     const nextExpenses = normalizeExpensesList(
       loadArr<Expense>(
@@ -3508,12 +3510,31 @@ export default function App() {
         safeSetJSON('retail_pos_expenses', finalExpenses);
       }
 
-      // 4. Customers
+      // 4. Customers (check primary activeScope IDB, then alias scopes so cached contacts survive scope switches)
+      const aliasContactScopes = resolveLocalStorageScopesForCloud(
+        effectiveCloudStoreId || activeScope
+      ).filter((s) => s && s !== activeScope);
+      let resolvedIdbCustomers: Customer[] = Array.isArray(idbCustomers)
+        ? (idbCustomers as Customer[])
+        : [];
+      if (resolvedIdbCustomers.length === 0 && aliasContactScopes.length > 0) {
+        for (const aliasScope of aliasContactScopes) {
+          try {
+            const alt = (await getFromIDB(
+              resolveTenantStorageKey('retail_pos_customers', aliasScope)
+            )) as Customer[] | null;
+            if (Array.isArray(alt) && alt.length > 0) {
+              resolvedIdbCustomers = alt;
+              break;
+            }
+          } catch {}
+        }
+      }
       const pendingCustMap = getPendingRecordMap<Customer>('customer');
       const localCustomers = parseLocalArray('retail_pos_customers') as Customer[];
       const rawIdbCustomers =
-        Array.isArray(idbCustomers) && idbCustomers.length > 0
-          ? idbCustomers
+        resolvedIdbCustomers.length > 0
+          ? resolvedIdbCustomers
           : localCustomers.length === 0 && Array.isArray(latestSnapshot?.customers)
           ? latestSnapshot.customers
           : [];
@@ -3529,21 +3550,37 @@ export default function App() {
         rawIdbCustomers as Customer[],
         { pendingMap: pendingCustMap, preferSecondaryOnTie: false }
       );
-      if (haveIdTimestampListsChanged(customersRef.current, finalCustomers)) {
+      if (finalCustomers.length > 0 && haveIdTimestampListsChanged(customersRef.current, finalCustomers)) {
         customersRef.current = finalCustomers;
         setCustomersState(finalCustomers);
         safeSetJSON('retail_pos_customers', finalCustomers);
       }
 
-      // 5. Suppliers
+      // 5. Suppliers (check primary activeScope IDB, then alias scopes so cached suppliers survive scope switches)
+      let resolvedIdbSuppliers: Supplier[] = Array.isArray(idbSuppliers)
+        ? (idbSuppliers as Supplier[])
+        : [];
+      if (resolvedIdbSuppliers.length === 0 && aliasContactScopes.length > 0) {
+        for (const aliasScope of aliasContactScopes) {
+          try {
+            const alt = (await getFromIDB(
+              resolveTenantStorageKey('retail_pos_suppliers', aliasScope)
+            )) as Supplier[] | null;
+            if (Array.isArray(alt) && alt.length > 0) {
+              resolvedIdbSuppliers = alt;
+              break;
+            }
+          } catch {}
+        }
+      }
       const deletedSupplierIds: Set<string> = new Set(
         safeGetJSON<string[]>('retail_pos_deleted_suppliers', [])
       );
       const pendingSuppMap = getPendingRecordMap<Supplier>('supplier');
       const localSuppliers = parseLocalArray('retail_pos_suppliers') as Supplier[];
       const rawIdbSuppliers =
-        Array.isArray(idbSuppliers) && idbSuppliers.length > 0
-          ? idbSuppliers
+        resolvedIdbSuppliers.length > 0
+          ? resolvedIdbSuppliers
           : localSuppliers.length === 0 && Array.isArray(latestSnapshot?.suppliers)
           ? latestSnapshot.suppliers
           : [];
@@ -3559,7 +3596,7 @@ export default function App() {
         rawIdbSuppliers as Supplier[],
         { deletedIds: deletedSupplierIds, pendingMap: pendingSuppMap, preferSecondaryOnTie: false }
       );
-      if (haveIdTimestampListsChanged(suppliersRef.current, finalSuppliers)) {
+      if (finalSuppliers.length > 0 && haveIdTimestampListsChanged(suppliersRef.current, finalSuppliers)) {
         suppliersRef.current = finalSuppliers;
         setSuppliersState(finalSuppliers);
         safeSetJSON('retail_pos_suppliers', finalSuppliers);
@@ -5896,9 +5933,8 @@ export default function App() {
     };
   }, [isNetworkOnlineForListeners]);
 
-  // Top-level scoped real-time listeners (mounted ONCE per active storeId, paused when hidden/offline):
-  // 1. Single stores/{storeId} summary document
-  // 2. Strictly today's active sales (where('date', '>=', todayStart) && where('date', '<=', todayEnd))
+  // Top-level scoped real-time listener #1 (mounted ONCE per active storeId, paused when hidden/offline):
+  // Single stores/{storeId} summary document (decoupled from isShopOwner so role resolution never re-attaches it)
   useEffect(() => {
     const storeId = topLevelCloudListenerStoreId;
     if (!storeId || !isNetworkOnlineForListeners || !isPageVisibleForListeners || getIsQuotaExceeded()) {
@@ -5987,41 +6023,167 @@ export default function App() {
       handleScopedQuotaOrWarn
     );
 
-    const unsubTodaySales = isShopOwner
-      ? subscribeToLiveTodaySales(
-          storeId,
-          (liveTodaySales) => {
-            if (!liveTodaySales || liveTodaySales.length === 0) return;
-            const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
-              recordType: 'transaction',
-              localRecords: transactionsRef.current,
-              incomingRecords: liveTodaySales,
-              pendingMap: getPendingRecordMap<Transaction>('sale'),
-              resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-              sourceLabel: 'Live Today Sales Sync',
-            });
-            merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-            if (haveTransactionListsChanged(transactionsRef.current, merged)) {
-              transactionsRef.current = merged;
-              setTransactions(merged);
-              safeSetJSON('retail_pos_transactions', merged);
-              safeSetJSON('pos_store_sales', merged);
-            }
-            if (conflicts.length > 0) {
-              enqueueSyncConflicts(conflicts, false);
-            }
-            setCloudSyncStatus('synced');
-            setLastSyncedTime(new Date().toLocaleTimeString());
-          },
-          handleScopedQuotaOrWarn
-        )
-      : () => {};
-
     return () => {
       unsubStoreSummary();
+    };
+  }, [topLevelCloudListenerStoreId, isNetworkOnlineForListeners, isPageVisibleForListeners]);
+
+  // Top-level scoped real-time listener #2 (owner only, paused when hidden/offline):
+  // Strictly today's active sales / delta updates since last cursor (never full collection)
+  useEffect(() => {
+    const storeId = topLevelCloudListenerStoreId;
+    if (
+      !isShopOwner ||
+      !storeId ||
+      !isNetworkOnlineForListeners ||
+      !isPageVisibleForListeners ||
+      getIsQuotaExceeded()
+    ) {
+      return;
+    }
+    if (!canAttemptCloudRead()) {
+      return;
+    }
+
+    const handleScopedQuotaOrWarn = (err: any) => {
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
+        recordAutoSyncFailure('quota', 'Cloud Firestore daily free quota limit reached.');
+        setIsCloudQuotaExceeded(true);
+        setCloudSyncStatus('quota_exceeded');
+        tearDownAllCloudListeners();
+      }
+    };
+
+    const unsubTodaySales = subscribeToLiveTodaySales(
+      storeId,
+      (liveTodaySales) => {
+        if (!liveTodaySales || liveTodaySales.length === 0) return;
+        const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+          recordType: 'transaction',
+          localRecords: transactionsRef.current,
+          incomingRecords: liveTodaySales,
+          pendingMap: getPendingRecordMap<Transaction>('sale'),
+          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+          sourceLabel: 'Live Today Sales Sync',
+        });
+        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+          transactionsRef.current = merged;
+          setTransactions(merged);
+          safeSetJSON('retail_pos_transactions', merged);
+          safeSetJSON('pos_store_sales', merged);
+        }
+        if (conflicts.length > 0) {
+          enqueueSyncConflicts(conflicts, false);
+        }
+        setCloudSyncStatus('synced');
+        setLastSyncedTime(new Date().toLocaleTimeString());
+      },
+      handleScopedQuotaOrWarn
+    );
+
+    return () => {
       unsubTodaySales();
     };
   }, [topLevelCloudListenerStoreId, isNetworkOnlineForListeners, isPageVisibleForListeners, isShopOwner]);
+
+  // Always hydrate customers & suppliers directly from IndexedDB on screen open (even offline or in daily quota mode)
+  useEffect(() => {
+    if (activeTab !== 'contacts' && activeTab !== 'purchasing') return;
+    const activeScope = getActiveTenantStoreId();
+    if (!activeScope || activeScope === UNAUTHENTICATED_SCOPE_ID) return;
+    let cancelled = false;
+    const needsCust = activeTab === 'contacts' && customersRef.current.length === 0;
+    const needsSupp = suppliersRef.current.length === 0;
+    if (needsCust || needsSupp) {
+      setIsContactsCacheHydrating(true);
+    }
+    const candidateScopes = Array.from(
+      new Set([
+        activeScope,
+        ...resolveLocalStorageScopesForCloud(effectiveCloudStoreId || activeScope),
+      ])
+    ).filter(Boolean);
+
+    const hydrateContactsFromIDB = async () => {
+      try {
+        if (activeTab === 'contacts') {
+          let idbCust: Customer[] = [];
+          for (const scope of candidateScopes) {
+            const key = resolveTenantStorageKey('retail_pos_customers', scope);
+            const staged = getPendingIDBMigrationValue(key);
+            if (Array.isArray(staged) && staged.length > 0) {
+              idbCust = staged as Customer[];
+              break;
+            }
+            const cached = (await getFromIDB(key).catch(() => null)) as Customer[] | null;
+            if (Array.isArray(cached) && cached.length > 0) {
+              idbCust = cached;
+              break;
+            }
+          }
+          if (!cancelled && idbCust.length > 0) {
+            const mergedCust = mergeLocalSnapshotsPreferringNewest<Customer>(
+              'customer',
+              customersRef.current,
+              idbCust,
+              { pendingMap: getPendingRecordMap<Customer>('customer'), preferSecondaryOnTie: false }
+            );
+            if (mergedCust.length > 0 && haveIdTimestampListsChanged(customersRef.current, mergedCust)) {
+              customersRef.current = mergedCust;
+              setCustomersState(mergedCust);
+              safeSetJSON('retail_pos_customers', mergedCust);
+            }
+          }
+        }
+
+        let idbSupp: Supplier[] = [];
+        for (const scope of candidateScopes) {
+          const key = resolveTenantStorageKey('retail_pos_suppliers', scope);
+          const staged = getPendingIDBMigrationValue(key);
+          if (Array.isArray(staged) && staged.length > 0) {
+            idbSupp = staged as Supplier[];
+            break;
+          }
+          const cached = (await getFromIDB(key).catch(() => null)) as Supplier[] | null;
+          if (Array.isArray(cached) && cached.length > 0) {
+            idbSupp = cached;
+            break;
+          }
+        }
+        if (!cancelled && idbSupp.length > 0) {
+          const deletedSupplierIds: Set<string> = new Set(
+            safeGetJSON<string[]>('retail_pos_deleted_suppliers', [])
+          );
+          const mergedSupp = mergeLocalSnapshotsPreferringNewest<Supplier>(
+            'supplier',
+            suppliersRef.current,
+            idbSupp,
+            {
+              deletedIds: deletedSupplierIds,
+              pendingMap: getPendingRecordMap<Supplier>('supplier'),
+              preferSecondaryOnTie: false,
+            }
+          );
+          if (mergedSupp.length > 0 && haveIdTimestampListsChanged(suppliersRef.current, mergedSupp)) {
+            suppliersRef.current = mergedSupp;
+            setSuppliersState(mergedSupp);
+            safeSetJSON('retail_pos_suppliers', mergedSupp);
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          setIsContactsCacheHydrating(false);
+        }
+      }
+    };
+
+    void hydrateContactsFromIDB();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, effectiveCloudStoreId]);
 
   // One-time get() on page open (activeTab) with strict 2-hour IndexedDB/local cache + lastCatalogSync incremental delta
   useEffect(() => {
@@ -6144,9 +6306,11 @@ export default function App() {
                 resolvedFingerprints: resolvedConflictFingerprintsRef.current,
                 sourceLabel: 'Page-Open Suppliers Sync',
               });
-              suppliersRef.current = merged;
-              setSuppliers(merged);
-              safeSetJSON('retail_pos_suppliers', merged);
+              if (merged.length >= suppliersRef.current.length) {
+                suppliersRef.current = merged;
+                setSuppliers(merged);
+                safeSetJSON('retail_pos_suppliers', merged);
+              }
             })
             .catch(handleQuotaOrWarn);
         }
@@ -6280,9 +6444,11 @@ export default function App() {
                 resolvedFingerprints: resolvedConflictFingerprintsRef.current,
                 sourceLabel: 'Page-Open Customers Sync',
               });
-              customersRef.current = merged;
-              setCustomers(merged);
-              safeSetJSON('retail_pos_customers', merged);
+              if (merged.length >= customersRef.current.length) {
+                customersRef.current = merged;
+                setCustomers(merged);
+                safeSetJSON('retail_pos_customers', merged);
+              }
             })
             .catch(handleQuotaOrWarn);
         }
@@ -6302,9 +6468,11 @@ export default function App() {
                 resolvedFingerprints: resolvedConflictFingerprintsRef.current,
                 sourceLabel: 'Page-Open Suppliers Sync',
               });
-              suppliersRef.current = merged;
-              setSuppliers(merged);
-              safeSetJSON('retail_pos_suppliers', merged);
+              if (merged.length >= suppliersRef.current.length) {
+                suppliersRef.current = merged;
+                setSuppliers(merged);
+                safeSetJSON('retail_pos_suppliers', merged);
+              }
             })
             .catch(handleQuotaOrWarn);
         }
@@ -16568,6 +16736,9 @@ export default function App() {
           onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
           bankAccounts={bankAccounts}
           navIntent={purchasingNavIntent}
+          isQuotaExceeded={isCloudQuotaExceeded}
+          isOffline={!isNetworkOnlineForListeners}
+          isHydratingSuppliers={isContactsCacheHydrating}
         />
       )}
 
@@ -16617,6 +16788,10 @@ export default function App() {
           }}
           onBack={navigateBack}
           navIntent={contactsNavIntent}
+          isQuotaExceeded={isCloudQuotaExceeded}
+          isOffline={!isNetworkOnlineForListeners}
+          isHydratingContacts={isContactsCacheHydrating}
+          onRetryCloudSync={handleRetryQuotaCloudCheck}
         />
       )}
 

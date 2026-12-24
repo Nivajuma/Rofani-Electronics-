@@ -176,7 +176,13 @@ interface InventoryViewProps {
     unitCost: number,
     supplierName: string,
     batchNo: string,
-    notes: string
+    notes: string,
+    options?: {
+      costUpdateMode?: 'keep' | 'replace' | 'weighted';
+      supplierId?: string;
+      receiptRef?: string;
+      skipExpense?: boolean;
+    }
   ) => void;
   onAdjustStockQuantity?: (productId: string, newQuantity: number, reason: string) => void;
   onOpenItemAuditMiniPage?: (product: Product) => void;
@@ -6185,6 +6191,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           if (onAddSupplier) onAddSupplier(sup);
           setSelectedScanSupplierId(sup.id);
         }}
+        onAddRestock={onAddRestock}
         onOpenCategoryManager={onOpenCategoryManager}
         closeOnSelectExisting={false}
         onSelectExistingProduct={(existingProd) => {

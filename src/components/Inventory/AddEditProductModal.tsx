@@ -29,13 +29,20 @@ import {
 import { Product, Supplier, User, BusinessTypeId } from '../../types';
 import { DEFAULT_BUSINESS_TYPE, getCombinedBusinessTypeExperience } from '../../utils/businessTypes';
 import { generateAutoBarcode, printBarcodeLabels, printBatchBarcodes } from '../../utils/barcode';
-import { hasWorkerPermission, canViewGrossProfit, canEditCostPrices, isShopOwnerRole } from '../../utils/permissions';
+import {
+  hasWorkerPermission,
+  canViewGrossProfit,
+  canEditCostPrices,
+  isShopOwnerRole,
+  canViewBuyingPricesPermission,
+} from '../../utils/permissions';
 import { ImageGeneratorModal } from './ImageGeneratorModal';
 import {
   optimizeImageFile,
   optimizeProductPhotoForCloud,
   compressVideoFrameForCloud,
   compressImageDataUrlForCloud,
+  captureResizedVideoFrame,
 } from '../../utils/imageOptimizer';
 import {
   formatFriendlyAiError,
@@ -57,6 +64,14 @@ import {
   normalizeCodeForMatch,
   normalizeMatchText,
 } from '../../utils/deduplicate';
+import {
+  CostUpdateMode,
+  ReceiptCatalogMatch,
+  RestockOptions,
+  computeUpdatedBuyingPrice,
+  loadCachedProductsFromIDB,
+  matchReceiptLineToProduct,
+} from '../../utils/receiptMatcher';
 
 interface AddEditProductModalProps {
   isOpen: boolean;
@@ -81,6 +96,15 @@ interface AddEditProductModalProps {
   allowStockEntryForNewItem?: boolean;
   onSaveProduct: (product: Product, options?: { addToCart: boolean }) => void;
   onAddSupplier?: (supplier: Supplier) => void;
+  onAddRestock?: (
+    productId: string,
+    quantityAdded: number,
+    unitCost: number,
+    supplierName: string,
+    batchNo: string,
+    notes: string,
+    options?: RestockOptions
+  ) => void;
   onOpenCategoryManager?: () => void;
   onSelectExistingProduct?: (existingProduct: Product) => void;
   closeOnSelectExisting?: boolean;
@@ -122,6 +146,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   allowStockEntryForNewItem = false,
   onSaveProduct,
   onAddSupplier,
+  onAddRestock,
   onOpenCategoryManager,
   onSelectExistingProduct,
   closeOnSelectExisting = true,
@@ -229,6 +254,17 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     sourceFileName?: string;
   } | null>(null);
 
+  const [aiToastDismissed, setAiToastDismissed] = useState(false);
+  const [aiRestockQty, setAiRestockQty] = useState('');
+  const [aiRestockUnitCost, setAiRestockUnitCost] = useState('');
+  const [aiRestockCostMode, setAiRestockCostMode] = useState<CostUpdateMode>('weighted');
+  const [aiRestockSupplierRef, setAiRestockSupplierRef] = useState('');
+  const [aiRestockReceiptRef, setAiRestockReceiptRef] = useState('');
+  const [aiLineActionMode, setAiLineActionMode] = useState<'restock' | 'new'>('new');
+
+  const canSeeBuyingPrices =
+    isShopOwnerRole(currentUser) || canViewBuyingPricesPermission(currentUser);
+
   const [aiModalReview, setAiModalReview] = useState<{
     name: string;
     category: string;
@@ -238,12 +274,70 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     unit: string;
     costPrice: string;
     sellingPrice: string;
+    qty: string;
+    applyQty: boolean;
     notes: string;
     attachThumbnail: boolean;
     thumbnailDataUrl: string;
     clarityWarning?: string;
     existingMatchName?: string;
+    lineItems: Array<{
+      name: string;
+      qty: number;
+      unitCost: number;
+      skuHint: string;
+      barcode?: string;
+      unit?: string;
+      category?: string;
+      suggestedPriceKSh?: number;
+      match?: ReceiptCatalogMatch | null;
+      restocked?: boolean;
+    }>;
+    selectedLineIndex: number;
   } | null>(null);
+
+  // Detect mobile/touch PWA devices where desktop getUserMedia webcams are unavailable or unnecessary
+  const [canShowWebcamButton, setCanShowWebcamButton] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+    const hasMedia = Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+    if (!hasMedia) return false;
+    const ua = navigator.userAgent || '';
+    const isMobileUa = /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile|BlackBerry/i.test(ua);
+    const isCoarsePointer =
+      typeof window.matchMedia === 'function' &&
+      (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(hover: none)').matches);
+    const isTouchStandalone =
+      (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as any)?.standalone === true) &&
+      (navigator.maxTouchPoints || 0) > 0;
+    return !isMobileUa && !isCoarsePointer && !isTouchStandalone;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+    const evaluateWebcamSupport = () => {
+      const hasMedia = Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+      if (!hasMedia) {
+        setCanShowWebcamButton(false);
+        return;
+      }
+      const ua = navigator.userAgent || '';
+      const isMobileUa = /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile|BlackBerry/i.test(ua);
+      const isCoarsePointer =
+        typeof window.matchMedia === 'function' &&
+        (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(hover: none)').matches);
+      const isTouchStandalone =
+        (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as any)?.standalone === true) &&
+        (navigator.maxTouchPoints || 0) > 0;
+      setCanShowWebcamButton(!isMobileUa && !isCoarsePointer && !isTouchStandalone);
+    };
+    evaluateWebcamSupport();
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+    if (mq?.addEventListener) {
+      mq.addEventListener('change', evaluateWebcamSupport);
+      return () => mq.removeEventListener('change', evaluateWebcamSupport);
+    }
+    return undefined;
+  }, []);
 
   const [isDragOverPhoto, setIsDragOverPhoto] = useState(false);
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
@@ -609,6 +703,21 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     return u || 'pcs';
   };
 
+  const sanitizeDetectedCode = (raw: unknown): string => {
+    const cleaned = String(raw ?? '')
+      .replace(/[^0-9A-Za-z\-_]/g, '')
+      .trim();
+    if (!cleaned) return '';
+    if (
+      /^(n\/?a|none|null|undefined|unknown|auto|auto[-_]?gen|auto[-_]?sku|placeholder|sample|tbd|not[-_]?visible|no[-_]?barcode|no[-_]?sku|sku|barcode|0+|-+|_+)$/i.test(
+        cleaned
+      )
+    ) {
+      return '';
+    }
+    return cleaned;
+  };
+
   const runModalAiScanFromDataUrl = async (
     visionImageDataUrl: string,
     thumbnailDataUrl: string,
@@ -619,15 +728,26 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     if (now - lastAiScanTapRef.current < 800) return;
 
     lastAiScanTapRef.current = now;
-    aiScanInFlightRef.current = true;
-    setIsAiIdentifying(true);
     setAiIdentifyError(null);
+    setAiToastDismissed(false);
     setAiIdentifyResult(null);
+    // Clear any prior review card immediately so stale items never persist during a new receipt scan
+    setAiModalReview(null);
     lastFailedScanRef.current = {
       visionImageDataUrl,
       thumbnailDataUrl,
       sourceFileName,
     };
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setAiIdentifyError(
+        'You appear to be offline. Receipt AI scanning requires an internet connection—reconnect and tap Retry, or enter details manually.'
+      );
+      return;
+    }
+
+    aiScanInFlightRef.current = true;
+    setIsAiIdentifying(true);
 
     try {
       const storeCategories = Array.from(
@@ -638,7 +758,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       );
 
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 45000);
       let response: Response;
       try {
         response = await fetch('/api/ai/identify-product', {
@@ -670,7 +790,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
       const parsed = await parseAiHttpResponse<any>(
         response,
-        'Could not scan photo with AI. Ensure clear lighting or fill in the item fields manually.',
+        'Could not scan receipt/photo with AI. Ensure clear lighting or fill in the item fields manually.',
         RATE_LIMIT_SCANNER_MESSAGE
       );
       if (!parsed.ok || !parsed.data) {
@@ -678,37 +798,156 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
           setAiCooldownSeconds(5);
         }
         setAiIdentifyError(parsed.errorMessage);
+        setAiToastDismissed(false);
         return;
       }
 
       const data = parsed.data;
       lastFailedScanRef.current = null;
 
+      // Merge tenant-scoped IndexedDB cached products with in-memory products (zero Firestore reads)
+      const idbProducts = await loadCachedProductsFromIDB(activeStoreId);
+      const catalogPoolMap = new Map<string, Product>();
+      for (const p of Array.isArray(products) ? products : []) {
+        if (p?.id) catalogPoolMap.set(p.id, p);
+      }
+      for (const p of idbProducts) {
+        if (p?.id && !catalogPoolMap.has(p.id)) catalogPoolMap.set(p.id, p);
+      }
+      const localCatalogPool = Array.from(catalogPoolMap.values());
+
+      const rawLineItems = Array.isArray(data.lineItems) ? data.lineItems : [];
+      const fallbackTopName = String(data.suggestedName || data.name || '').trim();
+      const normalizedSourceItems =
+        rawLineItems.length > 0
+          ? rawLineItems
+          : fallbackTopName
+          ? [
+              {
+                name: fallbackTopName,
+                qty: 1,
+                unitCost: Number(data.suggestedCostKSh) || 0,
+                skuHint: data.suggestedSku || '',
+                barcode: data.suggestedBarcode || '',
+                unit: data.suggestedUnit || data.unit || 'pcs',
+                category: data.suggestedCategory || data.category || '',
+                suggestedPriceKSh: Number(data.suggestedPriceKSh) || 0,
+              },
+            ]
+          : [];
+
+      const lineItems = normalizedSourceItems
+        .map((item: any) => {
+          const itemName = String(item?.name || '').trim();
+          if (!itemName) return null;
+          const qtyRaw = Number(item?.qty);
+          const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw * 100) / 100 : 1;
+          const unitCostRaw = Number(item?.unitCost);
+          const unitCost =
+            Number.isFinite(unitCostRaw) && unitCostRaw > 0 ? Math.round(unitCostRaw * 100) / 100 : 0;
+          const spRaw = Number(item?.suggestedPriceKSh);
+          const suggestedPriceKSh =
+            Number.isFinite(spRaw) && spRaw > 0 ? Math.round(spRaw * 100) / 100 : 0;
+          const skuHint = sanitizeDetectedCode(item?.skuHint);
+          const barcode = sanitizeDetectedCode(item?.barcode);
+          const match = matchReceiptLineToProduct(
+            { name: itemName, skuHint, barcode },
+            localCatalogPool
+          );
+          return {
+            name: itemName,
+            qty,
+            unitCost,
+            skuHint,
+            barcode,
+            unit: item?.unit ? normalizeAiUnit(item.unit) : undefined,
+            category: item?.category ? String(item.category).trim() : undefined,
+            suggestedPriceKSh,
+            match,
+            restocked: false,
+          };
+        })
+        .filter(Boolean) as Array<{
+        name: string;
+        qty: number;
+        unitCost: number;
+        skuHint: string;
+        barcode?: string;
+        unit?: string;
+        category?: string;
+        suggestedPriceKSh?: number;
+        match?: ReceiptCatalogMatch | null;
+        restocked?: boolean;
+      }>;
+
+      const firstItem = lineItems[0];
+
+      const matchedCatRaw = String(firstItem?.category || data.suggestedCategory || data.category || '').trim();
       const matchedCat =
-        storeCategories.find(
-          (c) => c.toLowerCase() === String(data.suggestedCategory || data.category || '').trim().toLowerCase()
-        ) ||
-        String(data.suggestedCategory || data.category || '').trim() ||
+        storeCategories.find((c) => c.toLowerCase() === matchedCatRaw.toLowerCase()) ||
+        matchedCatRaw ||
         editingProduct?.category ||
         storeCategories[0] ||
         'Electronics';
 
-      const matchedProductObj = data.matchedProductId
-        ? products.find((p) => p.id === data.matchedProductId)
-        : undefined;
+      const matchedProductObj =
+        firstItem?.match?.product ||
+        (data.matchedProductId ? localCatalogPool.find((p) => p.id === data.matchedProductId) : undefined);
 
-      const parsedPrice = Number(data.suggestedPriceKSh);
-      const parsedCost = Number(data.suggestedCostKSh);
+      // Ensure first line item carries explicit backend match if local similarity missed it
+      if (firstItem && !firstItem.match && matchedProductObj) {
+        firstItem.match = {
+          product: matchedProductObj,
+          matchReason: 'Name & Brand Match',
+          score: 0.9,
+        };
+      }
+
+      const parsedPrice = Number(
+        firstItem?.suggestedPriceKSh && firstItem.suggestedPriceKSh > 0
+          ? firstItem.suggestedPriceKSh
+          : data.suggestedPriceKSh
+      );
+      const parsedCost = Number(
+        firstItem?.unitCost && firstItem.unitCost > 0 ? firstItem.unitCost : data.suggestedCostKSh
+      );
+      const isNewItem = !editingProduct?.id || editingProduct.id.startsWith('new-');
+      const defaultSupplierObj =
+        suppliers.find((s) => s.id === (editingProduct?.supplierId || defaultSupplierId)) || null;
+      const defaultReceiptRef = `RCPT-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.floor(
+        100 + Math.random() * 900
+      )}`;
+
+      setAiRestockSupplierRef(
+        matchedProductObj?.supplierName || defaultSupplierObj?.name || 'Supplier Receipt'
+      );
+      setAiRestockReceiptRef(defaultReceiptRef);
+
+      if (firstItem?.match) {
+        const curCost = Number(firstItem.match.product.costPrice ?? firstItem.match.product.buyingPrice ?? 0) || 0;
+        const rcptCost = firstItem.unitCost > 0 ? firstItem.unitCost : 0;
+        setAiLineActionMode('restock');
+        setAiRestockQty(String(firstItem.qty > 0 ? firstItem.qty : 1));
+        setAiRestockUnitCost(rcptCost > 0 ? String(Math.round(rcptCost)) : curCost > 0 ? String(Math.round(curCost)) : '');
+        setAiRestockCostMode(curCost > 0 && rcptCost > 0 ? 'weighted' : rcptCost > 0 ? 'replace' : 'keep');
+      } else {
+        setAiLineActionMode('new');
+        setAiRestockQty(firstItem && firstItem.qty > 0 ? String(firstItem.qty) : '1');
+        setAiRestockUnitCost(Number.isFinite(parsedCost) && parsedCost > 0 ? String(Math.round(parsedCost)) : '');
+        setAiRestockCostMode('weighted');
+      }
 
       setAiModalReview({
-        name: String(data.suggestedName || data.name || '').trim(),
+        name: String(firstItem?.name || data.suggestedName || data.name || '').trim(),
         category: matchedCat,
         subcategory: String(data.subcategory || '').trim() || editingProduct?.subcategory || 'General',
-        barcode: String(data.suggestedBarcode || '').replace(/[^0-9A-Za-z\-]/g, '').trim(),
-        sku: String(data.suggestedSku || '').trim(),
-        unit: normalizeAiUnit(data.suggestedUnit || data.unit || editingProduct?.unit),
+        barcode: sanitizeDetectedCode(firstItem?.barcode || data.suggestedBarcode),
+        sku: sanitizeDetectedCode(firstItem?.skuHint || data.suggestedSku),
+        unit: normalizeAiUnit(firstItem?.unit || data.suggestedUnit || data.unit || editingProduct?.unit),
         costPrice: Number.isFinite(parsedCost) && parsedCost > 0 ? String(Math.round(parsedCost)) : '',
         sellingPrice: Number.isFinite(parsedPrice) && parsedPrice > 0 ? String(Math.round(parsedPrice)) : '',
+        qty: firstItem && firstItem.qty > 0 ? String(firstItem.qty) : '',
+        applyQty: Boolean(firstItem && firstItem.qty > 0 && isNewItem),
         notes: String(data.suggestedNotes || data.description || '').trim(),
         attachThumbnail: Boolean(thumbnailDataUrl && thumbnailDataUrl.length < 350000),
         thumbnailDataUrl: thumbnailDataUrl || '',
@@ -717,6 +956,8 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
             'Photo looks blurry or obscured. Review or edit the fields below before applying, or retake a clearer photo.'
           : undefined,
         existingMatchName: matchedProductObj?.name,
+        lineItems,
+        selectedLineIndex: 0,
       });
     } catch (err: any) {
       const msg = String(err?.message || '');
@@ -724,11 +965,15 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       if (hitRateLimit) {
         setAiCooldownSeconds(5);
       }
+      const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+      setAiToastDismissed(false);
       setAiIdentifyError(
-        hitRateLimit
+        isOfflineNow
+          ? 'Connection lost while scanning receipt. Reconnect and tap Retry, or enter details manually.'
+          : hitRateLimit
           ? RATE_LIMIT_SCANNER_MESSAGE
           : err?.name === 'AbortError'
-          ? 'AI image scan timed out. Tap Retry or enter item details manually.'
+          ? 'AI receipt scan timed out. Tap Retry or enter item details manually.'
           : formatFriendlyAiError(
               err,
               'Unable to scan photo right now. Check your connection or enter item details manually.',
@@ -818,22 +1063,30 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
     setIsAiIdentifying(true);
     setAiIdentifyError(null);
+    setAiToastDismissed(false);
     setAiIdentifyResult(null);
 
     try {
-      const [visionDataUrl, thumbnailDataUrl] = await Promise.all([
-        optimizeImageFile(file, 1024, 0.75),
+      // Compress receipt/product photos client-side to max 1600px JPEG for crisp OCR and fast Gemini uploads
+      let [visionDataUrl, thumbnailDataUrl] = await Promise.all([
+        optimizeImageFile(file, 1600, 0.82),
         optimizeImageFile(file, 300, 0.7),
       ]);
+
+      // Secondary safeguard for ultra-dense thermal receipts exceeding ~3.5MB base64
+      if (visionDataUrl && visionDataUrl.length > 3500000) {
+        visionDataUrl = await optimizeImageFile(file, 1400, 0.72);
+      }
 
       if (!visionDataUrl || visionDataUrl.length < 50) {
         throw new Error('Could not read the selected photo.');
       }
 
-      await runModalAiScanFromDataUrl(visionDataUrl, thumbnailDataUrl || visionDataUrl, file.name);
+      await runModalAiScanFromDataUrl(visionDataUrl, thumbnailDataUrl || '', file.name);
     } catch (err) {
       setIsAiIdentifying(false);
-      setAiIdentifyError('Could not process this image file. Please try taking a clearer photo.');
+      setAiToastDismissed(false);
+      setAiIdentifyError('Could not process this image file. Please try taking a clearer photo or tap Retry.');
     }
   };
 
@@ -863,17 +1116,22 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
   const captureLiveCameraSnap = () => {
     if (!videoRef.current) return;
-    const dataUrl = compressVideoFrameForCloud(videoRef.current);
+    const activeMode = liveCameraMode;
+    const visionSnap =
+      activeMode === 'ai'
+        ? captureResizedVideoFrame(videoRef.current, 1600, 0.82)
+        : '';
+    const thumbSnap = compressVideoFrameForCloud(videoRef.current);
+    const dataUrl = activeMode === 'ai' ? visionSnap || thumbSnap : thumbSnap;
     if (!dataUrl) {
       setCameraStreamError('Camera is still focusing/loading. Please wait a second and tap capture again.');
       return;
     }
 
-    const activeMode = liveCameraMode;
     stopLiveCamera();
     if (dataUrl.length > 100) {
       if (activeMode === 'ai') {
-        runModalAiScanFromDataUrl(dataUrl, dataUrl, `Camera_Product_${Date.now()}`);
+        void runModalAiScanFromDataUrl(dataUrl, thumbSnap, `Camera_Product_${Date.now()}`);
       } else {
         setEditingProduct((prev) => (prev ? { ...prev, imageUrl: dataUrl } : prev));
         setPhotoError(null);
@@ -894,6 +1152,181 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     setIsUploadingPhoto(false);
   };
 
+  const handleSelectAiLineItem = (idx: number) => {
+    const selectedItem = aiModalReview?.lineItems[idx];
+    if (selectedItem?.match) {
+      const curCost =
+        Number(selectedItem.match.product.costPrice ?? selectedItem.match.product.buyingPrice ?? 0) || 0;
+      const rcptCost = selectedItem.unitCost > 0 ? selectedItem.unitCost : 0;
+      setAiLineActionMode('restock');
+      setAiRestockQty(String(selectedItem.qty > 0 ? selectedItem.qty : 1));
+      setAiRestockUnitCost(
+        rcptCost > 0 ? String(Math.round(rcptCost)) : curCost > 0 ? String(Math.round(curCost)) : ''
+      );
+      setAiRestockCostMode(curCost > 0 && rcptCost > 0 ? 'weighted' : rcptCost > 0 ? 'replace' : 'keep');
+      if (selectedItem.match.product.supplierName) {
+        setAiRestockSupplierRef(selectedItem.match.product.supplierName);
+      }
+    } else {
+      setAiLineActionMode('new');
+    }
+
+    setAiModalReview((prev) => {
+      if (!prev || !prev.lineItems[idx]) return prev;
+      const item = prev.lineItems[idx];
+      const matchedCat = item.category
+        ? consolidatedCategories.find((c) => c.name.toLowerCase() === item.category!.toLowerCase())?.name ||
+          item.category
+        : prev.category;
+      return {
+        ...prev,
+        selectedLineIndex: idx,
+        existingMatchName: item.match?.product?.name,
+        name: item.name || '',
+        category: matchedCat,
+        unit: item.unit ? normalizeAiUnit(item.unit) : prev.unit,
+        costPrice: item.unitCost > 0 ? String(Math.round(item.unitCost)) : '',
+        sellingPrice:
+          item.suggestedPriceKSh && item.suggestedPriceKSh > 0
+            ? String(Math.round(item.suggestedPriceKSh))
+            : '',
+        qty: item.qty > 0 ? String(item.qty) : '',
+        sku: sanitizeDetectedCode(item.skuHint),
+        barcode: sanitizeDetectedCode(item.barcode),
+      };
+    });
+  };
+
+  const handleRestockMatchedAiLine = () => {
+    if (!aiModalReview) return;
+    const activeLine = aiModalReview.lineItems[aiModalReview.selectedLineIndex];
+    const match = activeLine?.match;
+    if (!match) return;
+
+    const latestProd = products.find((p) => p.id === match.product.id) || match.product;
+    const qtyToAdd = Math.max(0, Number(aiRestockQty) || 0);
+    if (qtyToAdd <= 0) {
+      setAiToastDismissed(false);
+      setAiIdentifyError('Enter a valid positive quantity to restock.');
+      return;
+    }
+
+    const currentStock = Math.max(0, Number(latestProd.stockQuantity ?? latestProd.stock ?? 0) || 0);
+    const currentBp = Math.max(0, Number(latestProd.costPrice ?? latestProd.buyingPrice ?? 0) || 0);
+    const enteredUnitCost = Math.max(0, Number(aiRestockUnitCost) || 0);
+    const nextBp = computeUpdatedBuyingPrice(
+      currentStock,
+      currentBp,
+      qtyToAdd,
+      enteredUnitCost,
+      aiRestockCostMode
+    );
+    const nextBal = currentStock + qtyToAdd;
+    const supplierLabel = aiRestockSupplierRef.trim() || latestProd.supplierName || 'Supplier Receipt';
+    const receiptRef = aiRestockReceiptRef.trim() || `RCPT-${Date.now().toString().slice(-6)}`;
+    const matchedSup = suppliers.find((s) => s.name.toLowerCase() === supplierLabel.toLowerCase());
+    const notesText = `AI Receipt Restock IN (${match.matchReason}) · Ref: ${receiptRef}`;
+
+    if (onAddRestock) {
+      onAddRestock(
+        latestProd.id,
+        qtyToAdd,
+        enteredUnitCost > 0 ? enteredUnitCost : currentBp,
+        supplierLabel,
+        receiptRef,
+        notesText,
+        {
+          costUpdateMode: aiRestockCostMode,
+          supplierId: matchedSup?.id || latestProd.supplierId,
+          receiptRef,
+        }
+      );
+    } else {
+      // Safe fallback that updates the existing product without creating a duplicate
+      onSaveProduct({
+        ...latestProd,
+        stockQuantity: nextBal,
+        stock: nextBal,
+        costPrice: nextBp,
+        supplierName: supplierLabel || latestProd.supplierName,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const syncHint = isOffline
+      ? ' Saved locally & queued in offline sync queue.'
+      : ' Saved locally (syncs with cloud queue).';
+
+    setAiIdentifyError(null);
+    setAiToastDismissed(true);
+    setAiIdentifyResult(
+      `Restocked IN +${qtyToAdd} ${latestProd.unit || 'pcs'} to "${latestProd.name}" (BAL ${currentStock} → ${nextBal}).${syncHint}`
+    );
+
+    const hasMoreLines = aiModalReview.lineItems.length > 1;
+    if (hasMoreLines) {
+      const updatedLines = aiModalReview.lineItems.map((line, i) =>
+        i === aiModalReview.selectedLineIndex
+          ? {
+              ...line,
+              restocked: true,
+              match: line.match
+                ? {
+                    ...line.match,
+                    product: {
+                      ...latestProd,
+                      stockQuantity: nextBal,
+                      stock: nextBal,
+                      costPrice: nextBp,
+                    },
+                  }
+                : null,
+            }
+          : line
+      );
+      const nextPendingIdx = updatedLines.findIndex((l, i) => i !== aiModalReview.selectedLineIndex && !l.restocked);
+      setAiModalReview((prev) => (prev ? { ...prev, lineItems: updatedLines } : prev));
+      if (nextPendingIdx >= 0) {
+        const nextLine = updatedLines[nextPendingIdx];
+        if (nextLine.match) {
+          const nCost = Number(nextLine.match.product.costPrice ?? nextLine.match.product.buyingPrice ?? 0) || 0;
+          const nRcpt = nextLine.unitCost > 0 ? nextLine.unitCost : 0;
+          setAiLineActionMode('restock');
+          setAiRestockQty(String(nextLine.qty > 0 ? nextLine.qty : 1));
+          setAiRestockUnitCost(nRcpt > 0 ? String(Math.round(nRcpt)) : nCost > 0 ? String(Math.round(nCost)) : '');
+          setAiRestockCostMode(nCost > 0 && nRcpt > 0 ? 'weighted' : nRcpt > 0 ? 'replace' : 'keep');
+        } else {
+          setAiLineActionMode('new');
+        }
+        setAiModalReview((prev) =>
+          prev
+            ? {
+                ...prev,
+                lineItems: updatedLines,
+                selectedLineIndex: nextPendingIdx,
+                existingMatchName: nextLine.match?.product?.name,
+                name: nextLine.name || '',
+                unit: nextLine.unit ? normalizeAiUnit(nextLine.unit) : prev.unit,
+                costPrice: nextLine.unitCost > 0 ? String(Math.round(nextLine.unitCost)) : '',
+                sellingPrice:
+                  nextLine.suggestedPriceKSh && nextLine.suggestedPriceKSh > 0
+                    ? String(Math.round(nextLine.suggestedPriceKSh))
+                    : '',
+                qty: nextLine.qty > 0 ? String(nextLine.qty) : '',
+                sku: sanitizeDetectedCode(nextLine.skuHint),
+                barcode: sanitizeDetectedCode(nextLine.barcode),
+              }
+            : prev
+        );
+      } else {
+        setAiModalReview(null);
+      }
+    } else {
+      setAiModalReview(null);
+    }
+  };
+
   const handleApplyAiReviewToForm = () => {
     if (!aiModalReview) return;
     const catName = aiModalReview.category.trim();
@@ -908,8 +1341,12 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
 
     const parsedCost = parseFloat(aiModalReview.costPrice);
     const parsedSelling = parseFloat(aiModalReview.sellingPrice);
+    const parsedQty = parseFloat(aiModalReview.qty);
     const hasCost = Number.isFinite(parsedCost) && parsedCost > 0;
     const hasSelling = Number.isFinite(parsedSelling) && parsedSelling > 0;
+    const hasQty = aiModalReview.applyQty && Number.isFinite(parsedQty) && parsedQty > 0;
+    const cleanBarcode = sanitizeDetectedCode(aiModalReview.barcode);
+    const cleanSku = sanitizeDetectedCode(aiModalReview.sku);
 
     setEditingProduct((prev) => {
       if (!prev) return prev;
@@ -939,11 +1376,13 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
           prev.subcategory ||
           'General',
         unit: aiModalReview.unit || prev.unit || 'pcs',
-        barcode: aiModalReview.barcode.trim() || prev.barcode || '',
-        sku: aiModalReview.sku.trim() || prev.sku || '',
+        // Keep barcode / QR Item Code unchanged (or blank) when not genuinely detected — never write placeholders
+        barcode: cleanBarcode || prev.barcode || '',
+        sku: cleanSku || prev.sku || '',
         costPrice: nextCost,
         sellingPrice: nextSelling,
         profitMargin: nextMargin,
+        stockQuantity: hasQty ? parsedQty : prev.stockQuantity,
         description: aiModalReview.notes.trim() || prev.description || '',
         imageUrl:
           showImageUI && aiModalReview.attachThumbnail && aiModalReview.thumbnailDataUrl
@@ -955,6 +1394,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     const appliedLabel = aiModalReview.name.trim() || 'AI suggested fields';
     setAiModalReview(null);
     setAiIdentifyError(null);
+    setAiToastDismissed(true);
     setAiIdentifyResult(`Applied verified AI details for "${appliedLabel}" to the form.`);
   };
 
@@ -1531,16 +1971,18 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                       <Upload className="w-3.5 h-3.5 shrink-0 text-sky-400" />
                       <span>Upload Photo</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={isAiIdentifying || aiCooldownSeconds > 0}
-                      onClick={() => startLiveCamera('environment', 'ai')}
-                      className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 disabled:opacity-50 rounded-xl px-2.5 py-2 flex items-center gap-1 text-xs font-semibold whitespace-nowrap cursor-pointer transition"
-                      title="Open live camera viewfinder with AI extraction"
-                    >
-                      <Video className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                      <span>Webcam</span>
-                    </button>
+                    {canShowWebcamButton && (
+                      <button
+                        type="button"
+                        disabled={isAiIdentifying || aiCooldownSeconds > 0}
+                        onClick={() => startLiveCamera('environment', 'ai')}
+                        className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 disabled:opacity-50 rounded-xl px-2.5 py-2 flex items-center gap-1 text-xs font-semibold whitespace-nowrap cursor-pointer transition"
+                        title="Open live camera viewfinder with AI extraction"
+                      >
+                        <Video className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                        <span>Webcam</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1627,6 +2069,249 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                       </div>
                     )}
 
+                    {aiModalReview.lineItems.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-200">
+                            {aiModalReview.lineItems.length > 1
+                              ? `Detected Receipt Line Items (${aiModalReview.lineItems.length}) — tap one to load`
+                              : 'Detected Line Item (tap to reload)'}
+                          </span>
+                          <span className="text-[10px] font-mono text-sky-400">
+                            #{aiModalReview.selectedLineIndex + 1} of {aiModalReview.lineItems.length}
+                          </span>
+                        </div>
+                        <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                          {aiModalReview.lineItems.map((line, idx) => {
+                            const isSelected = idx === aiModalReview.selectedLineIndex;
+                            const lineMatch = line.match?.product;
+                            return (
+                              <button
+                                key={`${line.name}-${idx}`}
+                                type="button"
+                                onClick={() => handleSelectAiLineItem(idx)}
+                                className={`w-full text-left rounded-lg px-2.5 py-2 border transition cursor-pointer flex items-center justify-between gap-2 ${
+                                  line.restocked
+                                    ? 'bg-emerald-950/35 border-emerald-700/50 text-emerald-200'
+                                    : isSelected
+                                    ? 'bg-blue-950/70 border-blue-500 text-white'
+                                    : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-xs font-semibold truncate">{line.name}</span>
+                                    {line.restocked ? (
+                                      <span className="text-[10px] font-bold text-emerald-400">
+                                        Restocked ✓
+                                      </span>
+                                    ) : lineMatch ? (
+                                      <span className="text-[10px] font-semibold text-emerald-300">
+                                        Matched · BAL {Number(lineMatch.stockQuantity ?? lineMatch.stock ?? 0) || 0}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="text-[10px] font-mono text-slate-400 flex flex-wrap items-center gap-x-2">
+                                    <span>Qty: {line.qty}</span>
+                                    {canSeeBuyingPrices && (
+                                      <span>
+                                        Cost: {line.unitCost > 0 ? `${symbol} ${line.unitCost}` : '—'}
+                                      </span>
+                                    )}
+                                    {line.skuHint && <span>SKU: {line.skuHint}</span>}
+                                  </div>
+                                </div>
+                                {isSelected ? (
+                                  <Check className="w-4 h-4 text-blue-400 shrink-0" />
+                                ) : (
+                                  <span className="text-[10px] font-semibold text-sky-400 shrink-0">
+                                    Select
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Matched Existing Item Banner (Default: Restock Existing instead of creating duplicates) */}
+                    {(() => {
+                      const activeLine = aiModalReview.lineItems[aiModalReview.selectedLineIndex];
+                      const activeMatch = activeLine?.match;
+                      if (!activeMatch) return null;
+                      const matchedProd = products.find((p) => p.id === activeMatch.product.id) || activeMatch.product;
+                      const curBal = Math.max(0, Number(matchedProd.stockQuantity ?? matchedProd.stock ?? 0) || 0);
+                      const curBp = Math.max(0, Number(matchedProd.costPrice ?? matchedProd.buyingPrice ?? 0) || 0);
+                      const addQtyNum = Math.max(0, Number(aiRestockQty) || 0);
+                      const rcptCostNum = Math.max(0, Number(aiRestockUnitCost) || 0);
+                      const projectedBal = curBal + addQtyNum;
+                      const projectedBp = computeUpdatedBuyingPrice(
+                        curBal,
+                        curBp,
+                        addQtyNum,
+                        rcptCostNum,
+                        aiRestockCostMode
+                      );
+
+                      return (
+                        <div className="bg-emerald-950/45 border border-emerald-500/50 rounded-xl p-3 space-y-3">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                                <Layers className="w-3.5 h-3.5 shrink-0" />
+                                <span>Matched Existing Item</span>
+                                <span className="text-[10px] font-normal text-emerald-200/80">
+                                  ({activeMatch.matchReason})
+                                </span>
+                              </div>
+                              <div className="text-xs font-semibold text-white truncate mt-0.5">
+                                {matchedProd.name}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums">
+                              <span className="text-amber-300 font-bold">
+                                BAL {curBal} {matchedProd.unit || 'pcs'}
+                              </span>
+                              {canSeeBuyingPrices && (
+                                <span className="text-sky-300 font-bold">
+                                  BP {formatMoney(curBp)}
+                                </span>
+                              )}
+                              <span className="text-emerald-300 font-bold">
+                                Receipt: +{activeLine.qty}
+                                {canSeeBuyingPrices && activeLine.unitCost > 0
+                                  ? ` @ ${formatMoney(activeLine.unitCost)}`
+                                  : ''}
+                              </span>
+                            </div>
+                          </div>
+
+                          {aiLineActionMode === 'restock' ? (
+                            <div className="space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                                    Receipt Qty to Add (IN)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min="0.01"
+                                    step="any"
+                                    value={aiRestockQty}
+                                    onChange={(e) => setAiRestockQty(e.target.value)}
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                                  />
+                                </div>
+
+                                {canSeeBuyingPrices && (
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                                      Receipt Unit Cost / BP ({symbol})
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={aiRestockUnitCost}
+                                      onChange={(e) => setAiRestockUnitCost(e.target.value)}
+                                      placeholder={curBp > 0 ? String(curBp) : '0'}
+                                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                                    />
+                                  </div>
+                                )}
+
+                                {canSeeBuyingPrices && (
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                                      Buying Price (BP) Update
+                                    </label>
+                                    <select
+                                      value={aiRestockCostMode}
+                                      onChange={(e) => setAiRestockCostMode(e.target.value as CostUpdateMode)}
+                                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                                    >
+                                      <option value="weighted">Weighted Average Cost</option>
+                                      <option value="keep">Keep Current BP ({formatMoney(curBp)})</option>
+                                      <option value="replace">Use Receipt Unit Cost</option>
+                                    </select>
+                                  </div>
+                                )}
+
+                                <div>
+                                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                                    Supplier Name
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={aiRestockSupplierRef}
+                                    onChange={(e) => setAiRestockSupplierRef(e.target.value)}
+                                    placeholder="Supplier from receipt"
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                                  />
+                                </div>
+
+                                <div className={canSeeBuyingPrices ? 'sm:col-span-2' : ''}>
+                                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                                    Receipt Reference / Batch No.
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={aiRestockReceiptRef}
+                                    onChange={(e) => setAiRestockReceiptRef(e.target.value)}
+                                    placeholder="e.g. RCPT-2026-001"
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-emerald-500"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-2 font-mono tabular-nums">
+                                <span>
+                                  New BAL: <strong className="text-emerald-400">{projectedBal} {matchedProd.unit || 'pcs'}</strong>
+                                </span>
+                                {canSeeBuyingPrices && (
+                                  <span>
+                                    New BP: <strong className="text-sky-300">{formatMoney(projectedBp)}</strong>
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setAiLineActionMode('new')}
+                                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer transition"
+                                >
+                                  Create as New Item
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleRestockMatchedAiLine}
+                                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Restock Existing (+{addQtyNum})</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                              <span>Creating as a separate new catalog item (variant / pack size).</span>
+                              <button
+                                type="button"
+                                onClick={() => setAiLineActionMode('restock')}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/50 text-emerald-200 font-bold cursor-pointer transition"
+                              >
+                                Switch back to Restock Existing
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {(!aiModalReview.lineItems[aiModalReview.selectedLineIndex]?.match ||
+                      aiLineActionMode === 'new') && (
+                    <>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div className="sm:col-span-2">
                         <label className="block text-[11px] font-semibold text-slate-300 mb-1">
@@ -1699,7 +2384,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                         <input
                           type="text"
                           value={aiModalReview.barcode}
-                          placeholder="Keep existing if blank"
+                          placeholder="Leave blank to keep existing"
                           onChange={(e) =>
                             setAiModalReview((prev) => (prev ? { ...prev, barcode: e.target.value } : prev))
                           }
@@ -1768,6 +2453,38 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                           className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
                         />
                       </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                          Detected Qty
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={aiModalReview.qty}
+                          placeholder="Optional"
+                          onChange={(e) =>
+                            setAiModalReview((prev) => (prev ? { ...prev, qty: e.target.value } : prev))
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+
+                      <div className="flex items-end pb-1">
+                        <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={aiModalReview.applyQty}
+                            onChange={(e) =>
+                              setAiModalReview((prev) =>
+                                prev ? { ...prev, applyQty: e.target.checked } : prev
+                              )
+                            }
+                            className="rounded border-slate-600 bg-slate-950 text-blue-500"
+                          />
+                          <span>Apply qty to stock count</span>
+                        </label>
+                      </div>
                     </div>
 
                     {showImageUI && aiModalReview.thumbnailDataUrl && (
@@ -1800,9 +2517,11 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                         className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
                       >
                         <Check className="w-3.5 h-3.5" />
-                        <span>Apply to Item Form</span>
+                        <span>Apply to Form</span>
                       </button>
                     </div>
+                    </>
+                    )}
                   </div>
                 )}
               </div>
@@ -3588,6 +4307,41 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         className="hidden"
         onChange={handleModalAiFileSelected}
       />
+
+      {/* Explicit Floating AI Error / Offline / Retry Toast */}
+      {aiIdentifyError && !isAiIdentifying && !aiToastDismissed &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="alert"
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[320] w-[calc(100%-2rem)] max-w-md bg-slate-900 border border-rose-500/60 text-rose-100 rounded-2xl p-3.5 shadow-2xl flex items-start gap-3 text-xs"
+          >
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="flex-1 min-w-0 space-y-2">
+              <p className="leading-relaxed break-words">{aiIdentifyError}</p>
+              {lastFailedScanRef.current && (
+                <button
+                  type="button"
+                  onClick={handleRetryFailedAiScan}
+                  disabled={aiCooldownSeconds > 0 || isAiIdentifying}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>{aiCooldownSeconds > 0 ? `Retry in ${aiCooldownSeconds}s` : 'Retry Scan'}</span>
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setAiToastDismissed(true)}
+              aria-label="Dismiss scan error toast"
+              className="text-slate-400 hover:text-white p-0.5 shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>,
+          document.body
+        )}
     </>
   );
 };

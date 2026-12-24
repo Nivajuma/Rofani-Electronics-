@@ -88,11 +88,26 @@ function mapGeminiError(err: any, fallbackMessage: string): { status: number; er
   };
 }
 
+function sanitizeDetectedCode(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[^0-9A-Za-z\-_]/g, '')
+    .trim();
+  if (!cleaned) return '';
+  if (
+    /^(n\/?a|none|null|undefined|unknown|auto|auto[-_]?gen|auto[-_]?sku|placeholder|sample|tbd|not[-_]?visible|no[-_]?barcode|no[-_]?sku|sku|barcode|0+|-+|_+)$/i.test(
+      cleaned
+    )
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
 async function generateWithFallback(
   ai: GoogleGenAI,
   requestParams: { contents: any; config?: any }
 ) {
-  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
   let lastError: any = null;
 
   for (const model of candidateModels) {
@@ -159,7 +174,13 @@ export default async function handler(req: any, res: any) {
 
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-    const { imageBase64, existingProducts, fileName, storeCategories } = body;
+    const {
+      imageBase64,
+      existingProducts,
+      fileName,
+      storeCategories,
+      allowPartialOnUnclear = false,
+    } = body;
 
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       res.status(400).json({ error: 'imageBase64 is required' });
@@ -231,28 +252,46 @@ export default async function handler(req: any, res: any) {
       catalogContextStr = `\nExisting Local Product Catalog (Total: ${existingProducts.length} items):\n${sample}\n\nIf the photographed item clearly matches an existing item above, set "isExistingMatch": true, "matchedProductId" to its ID, and match its exact name/price unless a new price sticker is visible.\n`;
     }
 
-    const prompt = `Inspect this product photo carefully for a retail shop in Kenya ("Rofani Electronics & Boutique").
-Read EVERY visible word, brand logo, model number, size/volume/wattage/capacity label, barcode digits, and price sticker in the image.
+    const prompt = `Inspect this image carefully for a retail shop in Kenya ("Rofani POS").
+It may be either:
+(A) a SINGLE product/packaging photo, OR
+(B) a printed thermal/handwritten supplier RECEIPT, invoice, delivery note, or multi-item shelf photo containing multiple items.
+
+Read EVERY visible word, brand logo, model number, size/volume/wattage/capacity label, barcode/QR digits, SKU codes, quantities, and unit prices.
 
 Choose "category" strictly from this store category list:
 ${allowedCategories.map((c) => `- ${c}`).join('\n')}
 ${catalogContextStr}
 ${fileName && !/^(Camera_Product|IMG|PXL|PHOTO|Screenshot)/i.test(fileName) ? `Filename hint: "${fileName}"\n` : ''}
 OUTPUT REQUIREMENTS:
-1. "name": Exact, specific product name including brand, model, variant, color, or capacity visible in the photo (e.g., "Samsung 25W USB-C Super Fast Wall Charger", "Oraimo FreePods 4 ANC Earbuds - Black", "Nivea Perfect & Radiant Body Lotion 400ml", "Ramtons RM/329 Electric Kettle 1.7L", "Men Slim Fit Stretch Jeans - Dark Blue").
-   NEVER return vague labels like "Household Product", "New Product", "Scanned Item", or "Unknown Product".
-2. "category": One exact category from the list above matching what is actually shown in the photo.
-3. "subcategory": Specific subcategory (e.g. "Audio & Earbuds", "Chargers & Cables", "Skincare & Lotions", "Kitchen Appliances", "Footwear").
-4. "sizeCapacity": Exact size, capacity, wattage, storage, volume, or clothing/shoe size visible or standard for the item (e.g. "400ml", "1.7L", "25W", "128GB", "Size 42", "Standard").
-5. "unit": Retail selling unit (e.g. "pcs", "pack", "bottle", "pair", "box").
-6. "suggestedPriceKSh": If a price tag/sticker is visible in the photo, use that exact number. Otherwise estimate a realistic Kenyan retail selling price in KSh specifically for THIS exact item and brand (e.g., USB cable ~350, 400ml lotion ~650, electric kettle ~2500, smartphone ~18500 — DO NOT default everything to 1200). Must be a positive integer.
-7. "suggestedCostKSh": Realistic wholesale buying cost in KSh (roughly 65-75% of suggestedPriceKSh). Must be a positive integer.
-8. "description": 1-2 concrete sentences describing the visible product specifications, brand/model, material, color, capacity/size, and usage based strictly on what is seen in the image.
-9. "suggestedSku": Clean uppercase stock SKU code tailored to the product (e.g., "ROF-SAM-25W").
-10. "suggestedBarcode": Exact numeric barcode if clearly readable in the photo, otherwise empty string "".
-11. "confidenceScore": Number from 0.0 to 1.0.
-12. "isExistingMatch": Boolean.
-13. "matchedProductId": Matched product ID string if isExistingMatch is true, otherwise "".`;
+1. "lineItems": Array of ALL distinct purchasable product line items visible in the image (up to 40 items — keep entries concise so long thermal receipts never truncate).
+   For each line item include:
+   - "name": Exact product name (concise, specific, no generic labels like "Item" or "Scanned Item").
+   - "qty": Quantity purchased/shown (positive number, default 1 if not shown).
+   - "unitCost": Unit buying cost in KSh as shown on receipt (if only line total is shown, divide by qty). Use 0 if not visible.
+   - "skuHint": Printed item code / SKU / barcode / model code ONLY if clearly visible on that line; otherwise empty string "". NEVER write "N/A", "none", "auto", or placeholders.
+   - "barcode": Exact barcode/QR digits ONLY if clearly printed and readable; otherwise "".
+   - "unit": Retail selling unit (e.g. "pcs", "box", "pack", "kg", "m", "liters", "pair", "bottle").
+   - "category": Best matching category from the store category list above.
+   - "suggestedPriceKSh": Visible retail price tag if shown, else 0.
+   Ignore subtotal, VAT, tax, cash tendered, change, discount, phone number, and receipt footer lines.
+   If the image is a single product photo, put that single item as the sole entry in "lineItems".
+2. Top-level summary fields (populate from the primary/first clearly readable item):
+   - "name": Exact, specific product name (NEVER vague labels like "Household Product", "New Product", "Scanned Item", or "Unknown Product"). If image is unreadable/blurry, leave "" and set "isUnclearImage": true.
+   - "category": One exact category from the list above matching what is shown.
+   - "subcategory": Specific subcategory (e.g. "Audio & Earbuds", "Chargers & Cables", "Skincare & Lotions", "Kitchen Appliances", "Footwear").
+   - "sizeCapacity": Exact size, capacity, wattage, storage, volume, or apparel/shoe size visible, else "Standard".
+   - "unit": Retail selling unit ("pcs", "pack", "bottle", "pair", "box", "kg", "m", "liters").
+   - "suggestedPriceKSh": Visible price tag/sticker if shown, otherwise realistic Kenyan retail selling price in KSh (or 0 if unclear).
+   - "suggestedCostKSh": On a receipt use the item's unit cost; otherwise realistic wholesale buying cost in KSh (~65-75% of suggestedPriceKSh, or 0 if unclear).
+   - "description": 1-2 short sentences describing the visible product specifications or receipt context (e.g. supplier/date if readable on receipt).
+   - "suggestedSku": Printed SKU/item code if visible, otherwise clean uppercase hint like "ROF-SAM-25W", or "" if unclear.
+   - "suggestedBarcode": Exact numeric barcode/QR digits ONLY if clearly readable in the photo, otherwise "". NEVER invent placeholder text.
+   - "confidenceScore": Number from 0.0 to 1.0.
+   - "isExistingMatch": Boolean.
+   - "matchedProductId": Matched product ID string if isExistingMatch is true, otherwise "".
+   - "isUnclearImage": Boolean true if the image is too blurry, dark, cropped, or unreadable.
+   - "clarityMessage": Friendly 1-sentence guidance if isUnclearImage is true, otherwise "".`;
 
     const response = await generateWithFallback(ai, {
       contents: {
@@ -284,6 +323,25 @@ OUTPUT REQUIREMENTS:
             confidenceScore: { type: Type.NUMBER },
             isExistingMatch: { type: Type.BOOLEAN },
             matchedProductId: { type: Type.STRING },
+            isUnclearImage: { type: Type.BOOLEAN },
+            clarityMessage: { type: Type.STRING },
+            lineItems: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  qty: { type: Type.NUMBER },
+                  unitCost: { type: Type.NUMBER },
+                  skuHint: { type: Type.STRING },
+                  barcode: { type: Type.STRING },
+                  unit: { type: Type.STRING },
+                  category: { type: Type.STRING },
+                  suggestedPriceKSh: { type: Type.NUMBER },
+                },
+                required: ['name', 'qty', 'unitCost', 'skuHint'],
+              },
+            },
           },
           required: [
             'name',
@@ -292,7 +350,7 @@ OUTPUT REQUIREMENTS:
             'suggestedPriceKSh',
             'suggestedCostKSh',
             'description',
-            'suggestedSku',
+            'lineItems',
           ],
         },
       },
@@ -300,38 +358,124 @@ OUTPUT REQUIREMENTS:
 
     const replyText = (response.text || '').trim();
     if (!replyText) {
+      if (allowPartialOnUnclear) {
+        res.status(200).json({
+          isUnclearImage: true,
+          clarityMessage: 'Photo could not be read clearly. Fill in the item fields manually or retake the photo.',
+          name: '',
+          suggestedName: '',
+          category: allowedCategories[0] || 'Electronics',
+          suggestedCategory: allowedCategories[0] || 'Electronics',
+          subcategory: 'General',
+          unit: 'pcs',
+          suggestedUnit: 'pcs',
+          suggestedBarcode: '',
+          suggestedSku: '',
+          suggestedPriceKSh: 0,
+          suggestedCostKSh: 0,
+          description: '',
+          suggestedNotes: '',
+          lineItems: [],
+          needsNameReview: true,
+        });
+        return;
+      }
       res.status(502).json({ error: 'Gemini AI returned an empty response. Please try a clearer photo.' });
       return;
     }
 
     const parsed = JSON.parse(replyText);
-    const cleanName = String(parsed.name || '').trim();
-    if (!cleanName || /^(new\s+household\s+product|scanned\s+item|unknown\s+product|item)$/i.test(cleanName)) {
+
+    const normalizedLineItems = (Array.isArray(parsed.lineItems) ? parsed.lineItems : [])
+      .map((item: any) => {
+        const itemName = String(item?.name || '').trim();
+        if (
+          !itemName ||
+          /^(new\s+household\s+product|scanned\s+item|unknown\s+product|unknown|item|subtotal|total|tax|vat|cash|change|discount)$/i.test(
+            itemName
+          )
+        ) {
+          return null;
+        }
+        const qtyRaw = Number(item?.qty);
+        const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw * 100) / 100 : 1;
+        const unitCostRaw = Number(item?.unitCost);
+        const unitCost = Number.isFinite(unitCostRaw) && unitCostRaw > 0 ? Math.round(unitCostRaw * 100) / 100 : 0;
+        const priceRaw = Number(item?.suggestedPriceKSh);
+        const suggestedPrice =
+          Number.isFinite(priceRaw) && priceRaw > 0 ? Math.round(priceRaw * 100) / 100 : 0;
+        const skuHint = sanitizeDetectedCode(item?.skuHint);
+        const barcode = sanitizeDetectedCode(item?.barcode);
+        return {
+          name: itemName,
+          qty,
+          unitCost,
+          skuHint,
+          barcode,
+          unit: String(item?.unit || parsed.unit || 'pcs').trim().toLowerCase() || 'pcs',
+          category: String(item?.category || parsed.category || allowedCategories[0] || 'Electronics').trim(),
+          suggestedPriceKSh: suggestedPrice,
+        };
+      })
+      .filter(Boolean);
+
+    const rawName = String(parsed.name || normalizedLineItems[0]?.name || '').trim();
+    const isVague =
+      !rawName ||
+      /^(new\s+household\s+product|scanned\s+item|unknown\s+product|unknown|item)$/i.test(rawName);
+    const isUnclear = Boolean(parsed.isUnclearImage) || (isVague && normalizedLineItems.length === 0);
+
+    if (isVague && normalizedLineItems.length === 0 && !allowPartialOnUnclear) {
       res.status(422).json({
-        error: 'Could not clearly identify the product from this image. Please capture a sharper photo showing the item or label.',
+        error: 'Could not clearly identify the product from this image. Please capture a sharper photo showing the item or receipt.',
       });
       return;
     }
 
-    const sellingPrice = Math.max(1, Math.round(Number(parsed.suggestedPriceKSh) || 0));
-    const costPrice = Math.max(
-      1,
-      Math.round(Number(parsed.suggestedCostKSh) || Math.round(sellingPrice * 0.7))
-    );
+    const finalName = isVague ? '' : rawName;
+    const finalBarcode = sanitizeDetectedCode(parsed.suggestedBarcode || normalizedLineItems[0]?.barcode);
+    const finalSku = sanitizeDetectedCode(parsed.suggestedSku || normalizedLineItems[0]?.skuHint);
+    const rawSelling = Number(parsed.suggestedPriceKSh);
+    const sellingPrice =
+      Number.isFinite(rawSelling) && rawSelling > 0
+        ? Math.round(rawSelling)
+        : isUnclear
+        ? 0
+        : 0;
+    const rawCost = Number(parsed.suggestedCostKSh || normalizedLineItems[0]?.unitCost);
+    const costPrice =
+      Number.isFinite(rawCost) && rawCost > 0
+        ? Math.round(rawCost)
+        : sellingPrice > 0
+        ? Math.round(sellingPrice * 0.7)
+        : 0;
 
     res.status(200).json({
       ...parsed,
-      name: cleanName,
+      name: finalName,
+      suggestedName: finalName,
+      category: String(parsed.category || '').trim() || allowedCategories[0] || 'Electronics',
+      suggestedCategory: String(parsed.category || '').trim() || allowedCategories[0] || 'Electronics',
+      unit: String(parsed.unit || normalizedLineItems[0]?.unit || 'pcs').trim().toLowerCase() || 'pcs',
+      suggestedUnit: String(parsed.unit || normalizedLineItems[0]?.unit || 'pcs').trim().toLowerCase() || 'pcs',
+      suggestedBarcode: finalBarcode,
+      suggestedSku: finalSku,
       suggestedPriceKSh: sellingPrice,
       suggestedCostKSh: costPrice,
+      lineItems: normalizedLineItems,
       matchedProductId: parsed.isExistingMatch && parsed.matchedProductId ? parsed.matchedProductId : null,
-      needsNameReview: false,
+      isUnclearImage: isUnclear,
+      clarityMessage: isUnclear
+        ? String(parsed.clarityMessage || '').trim() ||
+          'Photo looks blurry or obscured. Review or type any missing fields below before applying.'
+        : '',
+      needsNameReview: isUnclear,
     });
   } catch (err: any) {
     console.error('Product identification error:', err?.message || err);
     const mapped = mapGeminiError(
       err,
-      'AI vision service failed to analyze the product photo. Please retry.'
+      'AI vision service failed to analyze the photo or receipt. Please retry.'
     );
     res.status(mapped.status).json({ error: mapped.error });
   }

@@ -12627,7 +12627,13 @@ export default function App() {
     unitCost: number,
     supplierName: string,
     batchNo: string,
-    notes: string
+    notes: string,
+    options?: {
+      costUpdateMode?: 'keep' | 'replace' | 'weighted';
+      supplierId?: string;
+      receiptRef?: string;
+      skipExpense?: boolean;
+    }
   ) => {
     if (!canRestock(currentUser, isShopOwner)) {
       blockRestrictedWorkerAction('cannot restock inventory');
@@ -12636,40 +12642,78 @@ export default function App() {
     const prod = products.find((p) => p.id === productId);
     if (!prod) return;
 
-    const totalCost = quantityAdded * unitCost;
+    const safeQty = Math.max(0, Number(quantityAdded) || 0);
+    if (safeQty <= 0) return;
+    const prevStock = Math.max(0, Number(prod.stockQuantity ?? prod.stock ?? 0) || 0);
+    const prevCost = Math.max(0, Number(prod.costPrice ?? prod.buyingPrice ?? 0) || 0);
+    const safeUnitCost = Math.max(0, Number(unitCost) || 0);
+    const effectiveCostMode = options?.costUpdateMode || 'replace';
+
+    const nextCostPrice =
+      effectiveCostMode === 'keep'
+        ? prevCost > 0
+          ? Math.round(prevCost)
+          : Math.round(safeUnitCost)
+        : effectiveCostMode === 'weighted'
+        ? prevStock <= 0 || prevCost <= 0
+          ? Math.round(safeUnitCost || prevCost)
+          : safeUnitCost <= 0
+          ? Math.round(prevCost)
+          : Math.round((prevStock * prevCost + safeQty * safeUnitCost) / (prevStock + safeQty))
+        : safeUnitCost > 0
+        ? Math.round(safeUnitCost)
+        : Math.round(prevCost);
+
+    const recordUnitCost = safeUnitCost > 0 ? safeUnitCost : prevCost;
+    const totalCost = safeQty * recordUnitCost;
+    const nowIso = new Date().toISOString();
+    const resolvedBatch =
+      (options?.receiptRef || batchNo || '').trim() ||
+      `BATCH-${Math.floor(1000 + Math.random() * 9000)}`;
+    const resolvedSupplier = (supplierName || prod.supplierName || 'General Supplier').trim();
+    const newStock = prevStock + safeQty;
 
     const newRestock: RestockRecord = {
-      id: `rst-${Date.now()}`,
+      id: `rst-${Date.now()}-${Math.floor(Math.random() * 100)}`,
       productId,
       productName: prod.name,
-      quantityAdded,
-      unitCost,
+      quantityAdded: safeQty,
+      unitCost: recordUnitCost,
       totalCost,
-      supplierName,
-      supplierId: prod.supplierId,
-      date: new Date().toISOString(),
+      supplierName: resolvedSupplier,
+      supplierId: options?.supplierId || prod.supplierId,
+      date: nowIso,
       receivedBy: `${currentUser.name} (${currentUser.role})`,
-      batchNo: batchNo || `BATCH-${Math.floor(1000 + Math.random() * 9000)}`,
-      notes
+      batchNo: resolvedBatch,
+      notes,
+      movementType: 'IN',
+      receiptRef: options?.receiptRef || resolvedBatch,
+      previousStock: prevStock,
+      newStock,
+      previousUnitCost: prevCost,
+      costUpdateMode: effectiveCostMode,
     };
 
     setRestockRecords((prev) => [newRestock, ...prev]);
     if (canAutoSyncCloud()) {
       saveRestockRecordToCloud(newRestock).catch(() => {
-        addPendingSyncItem({ type: 'restock', description: `Restock Batch: ${prod.name}`, data: newRestock });
+        addPendingSyncItem({ type: 'restock', description: `Restock IN: ${prod.name}`, data: newRestock });
       });
     } else {
-      addPendingSyncItem({ type: 'restock', description: `Restock Batch: ${prod.name}`, data: newRestock });
+      addPendingSyncItem({ type: 'restock', description: `Restock IN: ${prod.name}`, data: newRestock });
     }
 
     const activeItemSettings = loadItemSettings(resolvedSettingsStoreId);
-    const applyZeroMarginPrice = activeItemSettings.autoSetSellingPriceZeroMargin && unitCost > 0;
+    const applyZeroMarginPrice = activeItemSettings.autoSetSellingPriceZeroMargin && nextCostPrice > 0;
     const updatedProd: Product = {
       ...prod,
-      stockQuantity: prod.stockQuantity + quantityAdded,
-      costPrice: unitCost,
-      ...(applyZeroMarginPrice ? { sellingPrice: unitCost, profitMargin: 0 } : {}),
-      updatedAt: new Date().toISOString()
+      stockQuantity: newStock,
+      stock: newStock,
+      costPrice: nextCostPrice,
+      supplierName: resolvedSupplier || prod.supplierName,
+      supplierId: options?.supplierId || prod.supplierId,
+      ...(applyZeroMarginPrice ? { sellingPrice: nextCostPrice, profitMargin: 0 } : {}),
+      updatedAt: nowIso,
     };
 
     setProducts((prev) =>
@@ -12691,26 +12735,28 @@ export default function App() {
       });
     }
 
-    const restockExp: Expense = {
-      id: `exp-rst-${Date.now()}`,
-      date: new Date().toISOString().slice(0, 10),
-      category: 'Restock',
-      description: `Restock Order: ${quantityAdded}x ${prod.name} (${supplierName})`,
-      amount: totalCost,
-      paymentMethod: 'mpesa',
-      recordedBy: currentUser.name,
-      receiptNo: batchNo || `RST-${Math.floor(100 + Math.random() * 900)}`,
-      recurringType: 'One-Time',
-      status: 'Paid',
-      updatedAt: new Date().toISOString(),
-    };
-    setExpenses((prev) => [restockExp, ...prev]);
-    if (canAutoSyncCloud()) {
-      saveExpenseToCloud(restockExp).catch(() => {
+    if (!options?.skipExpense && totalCost > 0) {
+      const restockExp: Expense = {
+        id: `exp-rst-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+        date: nowIso.slice(0, 10),
+        category: 'Restock',
+        description: `Restock Order: ${safeQty}x ${prod.name} (${resolvedSupplier})`,
+        amount: totalCost,
+        paymentMethod: 'mpesa',
+        recordedBy: currentUser.name,
+        receiptNo: resolvedBatch,
+        recurringType: 'One-Time',
+        status: 'Paid',
+        updatedAt: nowIso,
+      };
+      setExpenses((prev) => [restockExp, ...prev]);
+      if (canAutoSyncCloud()) {
+        saveExpenseToCloud(restockExp).catch(() => {
+          addPendingSyncItem({ type: 'expense', description: `Restock Expense: ${prod.name}`, data: restockExp });
+        });
+      } else {
         addPendingSyncItem({ type: 'expense', description: `Restock Expense: ${prod.name}`, data: restockExp });
-      });
-    } else {
-      addPendingSyncItem({ type: 'expense', description: `Restock Expense: ${prod.name}`, data: restockExp });
+      }
     }
   };
 

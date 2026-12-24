@@ -685,6 +685,12 @@ export interface RestockRecord {
   receivedBy: string;
   batchNo?: string;
   notes?: string;
+  movementType?: 'IN';
+  receiptRef?: string;
+  previousStock?: number;
+  newStock?: number;
+  previousUnitCost?: number;
+  costUpdateMode?: 'keep' | 'replace' | 'weighted';
 }
 
 export interface AttendanceRecord {

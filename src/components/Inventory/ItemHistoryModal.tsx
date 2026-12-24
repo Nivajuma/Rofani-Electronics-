@@ -163,7 +163,14 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
 
     const loadCachedHistoryFromIDB = async () => {
       const tenantScope = (getActiveTenantStoreId() || activeStoreId || '').trim();
+      setCachedTransactions([]);
+      setCachedRestocks([]);
+      setCachedPurchaseOrders([]);
+      setCachedBadStock([]);
+      setCachedCustomerReturns([]);
+      setCachedPurchaseReturns([]);
       if (!tenantScope || tenantScope === UNAUTHENTICATED_SCOPE_ID) {
+        setIsLoadingLocalHistory(false);
         return;
       }
       setIsLoadingLocalHistory(true);
@@ -332,7 +339,9 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
         analysis.totalBadQty > 0)
   );
   const hasOtherYearsAvailable = Boolean(
-    analysis && selectedYear !== 'all' && analysis.availableYears.length > 1
+    analysis &&
+      selectedYear !== 'all' &&
+      analysis.availableYears.some((y) => y !== selectedYear)
   );
 
   if (!analysis) {

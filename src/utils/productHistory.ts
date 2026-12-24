@@ -175,13 +175,14 @@ export function computeProductMovementMap(
     }
   }
 
-  for (const b of badStockRecords) {
+  for (const b of Array.isArray(badStockRecords) ? badStockRecords : []) {
     if (!b?.productId) continue;
     badByProd.set(b.productId, (badByProd.get(b.productId) || 0) + Math.max(0, Number(b.quantity) || 0));
   }
 
-  for (const ret of customerReturns) {
-    for (const item of ret.items || []) {
+  for (const ret of Array.isArray(customerReturns) ? customerReturns : []) {
+    if (!ret) continue;
+    for (const item of Array.isArray(ret.items) ? ret.items : []) {
       if (!item?.productId || item.restockCondition !== 'damaged') continue;
       badByProd.set(
         item.productId,
@@ -190,8 +191,9 @@ export function computeProductMovementMap(
     }
   }
 
-  for (const pr of purchaseReturns) {
-    for (const item of pr.items || []) {
+  for (const pr of Array.isArray(purchaseReturns) ? purchaseReturns : []) {
+    if (!pr) continue;
+    for (const item of Array.isArray(pr.items) ? pr.items : []) {
       if (!item?.productId) continue;
       badByProd.set(
         item.productId,
@@ -201,7 +203,8 @@ export function computeProductMovementMap(
   }
 
   const map: Record<string, ProductMovementSummary> = {};
-  for (const p of products) {
+  for (const p of Array.isArray(products) ? products : []) {
+    if (!p?.id) continue;
     map[p.id] = {
       inQty: inByProd.get(p.id) || 0,
       outQty: outByProd.get(p.id) || 0,

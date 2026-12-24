@@ -7478,6 +7478,9 @@ export default function App() {
   // - Explicit { fullRebuild: true }: only invoked by the "Full Re-Sync" button in Settings / Cloud Sync.
   const handlePullFromCloud = async (options?: { fullRebuild?: boolean }) => {
     const isFullRebuild = Boolean(options?.fullRebuild);
+    if (pullInFlightRef.current) {
+      throw new Error('A cloud sync is already in progress. Please wait a moment.');
+    }
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setCloudSyncStatus('offline');
       throw new Error('Device is offline. Please reconnect to internet and try pulling again.');
@@ -7487,6 +7490,18 @@ export default function App() {
       throw new Error('Sign in with your verified Google account or Staff PIN first before pulling from Cloud Firestore.');
     }
 
+    const nowPullMs = Date.now();
+    if (
+      !isFullRebuild &&
+      lastManualRefreshAtRef.current > 0 &&
+      nowPullMs - lastManualRefreshAtRef.current < MANUAL_SYNC_COOLDOWN_MS
+    ) {
+      const waitSec = Math.max(1, Math.ceil((MANUAL_SYNC_COOLDOWN_MS - (nowPullMs - lastManualRefreshAtRef.current)) / 1000));
+      throw new Error(`Please wait ${waitSec}s before pulling from Cloud again.`);
+    }
+
+    pullInFlightRef.current = true;
+    lastManualRefreshAtRef.current = nowPullMs;
     setCloudSyncStatus('syncing');
     try {
       // 1. Always record a complete local rollback snapshot (products, sales, expenses, customers, staff)
@@ -7537,22 +7552,14 @@ export default function App() {
       } catch {}
 
       const targetPullStoreId = effectiveCloudStoreId || undefined;
-      const nowPullMs = Date.now();
-      if (
-        lastManualRefreshAtRef.current > 0 &&
-        nowPullMs - lastManualRefreshAtRef.current < 10000
-      ) {
-        const waitSec = Math.max(1, Math.ceil((10000 - (nowPullMs - lastManualRefreshAtRef.current)) / 1000));
-        throw new Error(`Please wait ${waitSec}s before pulling from Cloud again.`);
+      if (targetPullStoreId) {
+        await hydrateSyncMetaFromIDB(targetPullStoreId);
       }
-      lastManualRefreshAtRef.current = nowPullMs;
 
-      // Only clear cache metadata on explicit Full Re-Sync OR when device has zero local products cached yet;
-      // otherwise preserve lastSyncAt cursors so pulls run strictly incremental delta-only (saves 799+ reads per pull).
-      if (isFullRebuild || localProductsSnapshot.length === 0) {
-        if (isFullRebuild) {
-          invalidateStoreSyncCache(targetPullStoreId);
-        }
+      // Only clear cache metadata on explicit Full Re-Sync; otherwise preserve lastSyncAt cursors
+      // so normal pulls run strictly incremental delta-only (0-few reads instead of 800+).
+      if (isFullRebuild) {
+        invalidateStoreSyncCache(targetPullStoreId);
       }
 
       // 2. Fetch delta/bounded collections from Cloud Firestore, tracking per-collection failures cleanly
@@ -7583,12 +7590,10 @@ export default function App() {
 
       const productPullOpts = isFullRebuild
         ? { forceRefresh: true, fullRebuild: true, bypassQuotaLock: true }
-        : localProductsSnapshot.length > 0
-        ? { forceRefresh: true, fullRebuild: false, bypassQuotaLock: true }
-        : { forceRefresh: false, fullRebuild: false, bypassQuotaLock: true };
+        : { forceRefresh: false, fullRebuild: false, bypassQuotaLock: false };
       const pullFetchOpts = isFullRebuild
         ? { forceRefresh: true, fullRebuild: true, bypassQuotaLock: true }
-        : { forceRefresh: true, fullRebuild: false, bypassQuotaLock: true };
+        : { forceRefresh: false, fullRebuild: false, bypassQuotaLock: false };
       const allowFinancialPull = isShopOwnerRef.current;
       const [
         cloudProducts,
@@ -7987,6 +7992,9 @@ export default function App() {
         errorDetails: err instanceof Error ? err.message : String(err),
       });
       throw err;
+    } finally {
+      pullInFlightRef.current = false;
+      lastManualRefreshAtRef.current = Date.now();
     }
   };
 
@@ -8252,8 +8260,9 @@ export default function App() {
     };
   }, [effectiveCloudStoreId, handleSyncDeltaFromCloud, pushActivityAlert]);
 
-  const MANUAL_SYNC_COOLDOWN_MS = 10000;
+  const MANUAL_SYNC_COOLDOWN_MS = 30000;
   const lastManualRefreshAtRef = useRef<number>(0);
+  const pullInFlightRef = useRef<boolean>(false);
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const [manualSyncCooldownSec, setManualSyncCooldownSec] = useState(0);
   const { pendingCount: pendingSyncBadgeCount } = useNetworkStatus();
@@ -15084,7 +15093,7 @@ export default function App() {
     let cloudIds: string[] = [];
     if (targetCloudStoreId && targetCloudStoreId !== '__unauthenticated__' && isAuthorizedCloudUser(firebaseUser) && canAttemptCloudRead()) {
       try {
-        const remoteProds = await fetchProductsFromCloud(targetCloudStoreId, { forceRefresh: true });
+        const remoteProds = await fetchProductsFromCloud(targetCloudStoreId, { forceRefresh: false });
         cloudIds = remoteProds.map((p) => p.id).filter(Boolean);
       } catch {}
     }

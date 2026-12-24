@@ -11,6 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { recordDevFirestoreRead } from './devReadCounter';
 import {
   auth,
   db,
@@ -405,6 +406,12 @@ export async function fetchMyFeatureRequests(options?: {
   try {
     const q = query(collection(db, COLLECTION_NAME), where('ownerUid', '==', user.uid), limit(50));
     const snap = await withFirestoreTimeout(getDocs(q), 'loading your feature requests', 10000);
+    recordDevFirestoreRead({
+      collection: COLLECTION_NAME,
+      docsCount: snap.size,
+      source: 'fetchMyFeatureRequests',
+      mode: 'bounded',
+    });
     const cloudItems: FeatureRequest[] = [];
     snap.forEach((d) => {
       cloudItems.push(normalizeDocSnapshot(d.id, d.data() as Record<string, any>));
@@ -490,6 +497,12 @@ export async function fetchAllFeatureRequestsForAdmin(options?: {
       'fetching all client feature requests',
       12000
     );
+    recordDevFirestoreRead({
+      collection: COLLECTION_NAME,
+      docsCount: snap.size,
+      source: 'fetchAllFeatureRequestsForAdmin',
+      mode: 'bounded',
+    });
     const list: FeatureRequest[] = [];
     snap.forEach((d) => {
       list.push(normalizeDocSnapshot(d.id, d.data() as Record<string, any>));

@@ -692,8 +692,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const handlePullFromCloud = async () => {
     if (!onPullFromCloud) return;
     const nowMs = Date.now();
-    if (lastModalSyncAtRef.current > 0 && nowMs - lastModalSyncAtRef.current < 10000) {
-      const waitSec = Math.max(1, Math.ceil((10000 - (nowMs - lastModalSyncAtRef.current)) / 1000));
+    if (lastModalSyncAtRef.current > 0 && nowMs - lastModalSyncAtRef.current < 30000) {
+      const waitSec = Math.max(1, Math.ceil((30000 - (nowMs - lastModalSyncAtRef.current)) / 1000));
       setSyncFeedback({
         type: 'warning',
         title: 'Recently Synced',
@@ -783,8 +783,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const handleSyncDelta = async () => {
     if (isSyncingDelta || isPulling || isUploading) return;
     const nowMs = Date.now();
-    if (lastModalSyncAtRef.current > 0 && nowMs - lastModalSyncAtRef.current < 10000) {
-      const waitSec = Math.max(1, Math.ceil((10000 - (nowMs - lastModalSyncAtRef.current)) / 1000));
+    if (lastModalSyncAtRef.current > 0 && nowMs - lastModalSyncAtRef.current < 30000) {
+      const waitSec = Math.max(1, Math.ceil((30000 - (nowMs - lastModalSyncAtRef.current)) / 1000));
       setSyncFeedback({
         type: 'warning',
         title: 'Recently Synced',

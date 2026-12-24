@@ -231,13 +231,20 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
     safeSetJSON('retail_pos_contacts_active_tab', activeTab);
   }, [activeTab]);
 
-  // Search & Filters
+  // Search & Filters (debounce filtering & storage writes while keeping input instant)
   const [searchQuery, setSearchQuery] = useState(() =>
     safeGetJSON<string>('retail_pos_contacts_search', '', (val) => typeof val === 'string')
   );
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(searchQuery);
   useEffect(() => {
-    safeSetJSON('retail_pos_contacts_search', searchQuery);
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [searchQuery]);
+  useEffect(() => {
+    safeSetJSON('retail_pos_contacts_search', debouncedSearchQuery);
+  }, [debouncedSearchQuery]);
 
   const [customerFilter, setCustomerFilter] = useState<'all' | 'debt' | 'clear' | 'vip' | 'wholesaler' | 'corporate'>(() =>
     safeGetJSON('retail_pos_contacts_cust_filter', 'all')
@@ -477,12 +484,12 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   const filteredCustomers = useMemo(() => {
     let result = [...customers];
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
+    if (debouncedSearchQuery.trim()) {
+      const q = debouncedSearchQuery.toLowerCase().trim();
       result = result.filter(
         (c) =>
-          c.name.toLowerCase().includes(q) ||
-          c.phone.toLowerCase().includes(q) ||
+          (c.name || '').toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q) ||
           (c.email && c.email.toLowerCase().includes(q)) ||
           (c.address && c.address.toLowerCase().includes(q)) ||
           (c.kraPin && c.kraPin.toLowerCase().includes(q))
@@ -515,20 +522,20 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
 
     // Sort
     result.sort((a, b) => {
-      if (sortBy === 'name') return a.name.localeCompare(b.name);
+      if (sortBy === 'name') return (a.name || '').localeCompare(b.name || '');
       if (sortBy === 'debt') return (b.currentBalanceDue || 0) - (a.currentBalanceDue || 0);
       if (sortBy === 'volume') return (b.totalPurchases || 0) - (a.totalPurchases || 0);
       return 0;
     });
 
     return result;
-  }, [customers, searchQuery, customerFilter, activeLetter, sortBy]);
+  }, [customers, debouncedSearchQuery, customerFilter, activeLetter, sortBy]);
 
   // Reset pagination to page 1 whenever search, category filter, letter, or sort changes
   useEffect(() => {
     setCurrentPage(1);
     setJumpPageInput('');
-  }, [searchQuery, customerFilter, activeLetter, sortBy, pageSize]);
+  }, [debouncedSearchQuery, customerFilter, activeLetter, sortBy, pageSize]);
 
   // Pagination Window Slice (Crucial for 1,600+ contacts performance)
   const totalFilteredCustomers = filteredCustomers.length;
@@ -636,15 +643,15 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   const filteredSuppliers = useMemo(() => {
     let result = [...suppliers];
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
+    if (debouncedSearchQuery.trim()) {
+      const q = debouncedSearchQuery.toLowerCase().trim();
       result = result.filter(
         (s) =>
-          s.name.toLowerCase().includes(q) ||
-          s.contactPerson.toLowerCase().includes(q) ||
-          s.phone.toLowerCase().includes(q) ||
-          s.email.toLowerCase().includes(q) ||
-          s.address.toLowerCase().includes(q) ||
+          (s.name || '').toLowerCase().includes(q) ||
+          (s.contactPerson || '').toLowerCase().includes(q) ||
+          (s.phone || '').toLowerCase().includes(q) ||
+          (s.email || '').toLowerCase().includes(q) ||
+          (s.address || '').toLowerCase().includes(q) ||
           (s.categorySpecialty && s.categorySpecialty.toLowerCase().includes(q))
       );
     }
@@ -657,14 +664,14 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
 
     // Sort
     result.sort((a, b) => {
-      if (sortBy === 'name') return a.name.localeCompare(b.name);
+      if (sortBy === 'name') return (a.name || '').localeCompare(b.name || '');
       if (sortBy === 'debt') return (b.currentBalanceDue || 0) - (a.currentBalanceDue || 0);
       if (sortBy === 'volume') return (b.totalSuppliedValue || 0) - (a.totalSuppliedValue || 0);
       return 0;
     });
 
     return result;
-  }, [suppliers, searchQuery, supplierFilter, sortBy]);
+  }, [suppliers, debouncedSearchQuery, supplierFilter, sortBy]);
 
   const sanitizePhoneForDial = (phone?: string): string => {
     if (!phone || phone === 'N/A') return '';

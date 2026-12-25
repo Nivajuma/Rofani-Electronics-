@@ -206,6 +206,7 @@ export interface Product {
 }
 
 export interface CartItem {
+  lineId?: string; // Unique key per cart line (e.g. `${productId}::${unitPrice}`) so split prices stay separate
   product: Product;
   quantity: number;
   unitPrice: number;

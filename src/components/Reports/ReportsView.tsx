@@ -502,12 +502,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     setIsSyncingRange(true);
     try {
       if (onSyncDateRangeFromCloud) {
-        const res = await onSyncDateRangeFromCloud(startIso, endIso, { forceRefresh: true });
+        const res = await onSyncDateRangeFromCloud(startIso, endIso, { forceRefresh: false });
         triggerToast(`Synced ${res.salesCount} sale(s) & ${res.expensesCount} expense(s) for ${startIso} – ${endIso}.`);
       } else {
         const [s, e] = await Promise.all([
-          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso, { forceRefresh: true }),
-          fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso, { forceRefresh: true }),
+          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso, { forceRefresh: false, limitCount: 50 }),
+          fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso, { forceRefresh: false, limitCount: 50 }),
         ]);
         triggerToast(`Loaded ${s.length} sale(s) & ${e.length} expense(s) for ${startIso} – ${endIso}.`);
       }
@@ -623,11 +623,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const executeDeleteReceiptDirect = (tx: Transaction) => {
     const updatedProducts = products.map((p) => {
-      const match = tx.items.find((it) => it.product?.id === p.id);
-      if (!match) return p;
+      const totalToRestore = tx.items.reduce((sum, it) => {
+        if (it.product?.id !== p.id) return sum;
+        return sum + it.quantity + (it.freeQuantity || 0);
+      }, 0);
+      if (totalToRestore <= 0) return p;
       return {
         ...p,
-        stockQuantity: p.stockQuantity + match.quantity + (match.freeQuantity || 0),
+        stockQuantity: p.stockQuantity + totalToRestore,
         updatedAt: new Date().toISOString(),
       };
     });

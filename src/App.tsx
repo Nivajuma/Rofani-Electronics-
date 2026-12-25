@@ -7628,35 +7628,43 @@ export default function App() {
           if (isQuotaExceededError(err)) quotaErrorHit = true;
           return null;
         }),
-        fetchSecondaryCustomerLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
-          if (isQuotaExceededError(err)) quotaErrorHit = true;
-          return null;
-        }),
-        fetchInventoryLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
-          if (isQuotaExceededError(err)) quotaErrorHit = true;
-          return null;
-        }),
-        fetchPurchaseLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
-          if (isQuotaExceededError(err)) quotaErrorHit = true;
-          return null;
-        }),
-        allowFinancialPull
+        isFullRebuild
+          ? fetchSecondaryCustomerLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+              if (isQuotaExceededError(err)) quotaErrorHit = true;
+              return null;
+            })
+          : Promise.resolve(null),
+        isFullRebuild
+          ? fetchInventoryLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+              if (isQuotaExceededError(err)) quotaErrorHit = true;
+              return null;
+            })
+          : Promise.resolve(null),
+        isFullRebuild
+          ? fetchPurchaseLedgersFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+              if (isQuotaExceededError(err)) quotaErrorHit = true;
+              return null;
+            })
+          : Promise.resolve(null),
+        isFullRebuild && allowFinancialPull
           ? fetchCashTransactionsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
               if (isQuotaExceededError(err)) quotaErrorHit = true;
               return null;
             })
           : Promise.resolve(null),
-        allowFinancialPull
+        isFullRebuild && allowFinancialPull
           ? fetchBankAccountsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
               if (isQuotaExceededError(err)) quotaErrorHit = true;
               return null;
             })
           : Promise.resolve(null),
-        fetchRecycleBinFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
-          if (isQuotaExceededError(err)) quotaErrorHit = true;
-          return null;
-        }),
-        allowFinancialPull
+        isFullRebuild
+          ? fetchRecycleBinFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
+              if (isQuotaExceededError(err)) quotaErrorHit = true;
+              return null;
+            })
+          : Promise.resolve(null),
+        isFullRebuild && allowFinancialPull
           ? fetchClosedFinancialYearsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
               if (isQuotaExceededError(err)) quotaErrorHit = true;
               return null;

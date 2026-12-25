@@ -526,19 +526,24 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       const changedSuppliers = filterChangedRecordsSinceCursor(suppliers, suppliersCursor);
       const changedExpenses = filterChangedRecordsSinceCursor(expenses, expensesCursor).slice(0, 100);
 
+      const targetSid = sid || undefined;
       let prodCount = 0;
       if (changedProducts.length > 0) {
         setUploadProgress({
           label: `Step 1/5: Uploading ${changedProducts.length} changed product(s)...`,
           percent: 15,
         });
-        prodCount = await batchSaveProductsToCloud(changedProducts, (uploaded, total, batch, totalBatches) => {
-          const pct = Math.min(55, 15 + Math.round((uploaded / Math.max(total, 1)) * 40));
-          setUploadProgress({
-            label: `Step 1/5: Uploaded batch ${batch}/${totalBatches} (${uploaded}/${total} changed products)`,
-            percent: pct,
-          });
-        });
+        prodCount = await batchSaveProductsToCloud(
+          changedProducts,
+          (uploaded, total, batch, totalBatches) => {
+            const pct = Math.min(55, 15 + Math.round((uploaded / Math.max(total, 1)) * 40));
+            setUploadProgress({
+              label: `Step 1/5: Uploaded batch ${batch}/${totalBatches} (${uploaded}/${total} changed products)`,
+              percent: pct,
+            });
+          },
+          targetSid
+        );
       }
 
       let usersCount = 0;
@@ -547,7 +552,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
           label: `Step 2/5: Syncing ${changedUsers.length} changed staff account(s)...`,
           percent: 62,
         });
-        usersCount = await bulkUploadUsersToCloud(changedUsers);
+        usersCount = await bulkUploadUsersToCloud(changedUsers, targetSid);
       }
 
       let salesCount = 0;
@@ -556,12 +561,16 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
           label: `Step 3/5: Syncing ${changedSales.length} changed sale(s)...`,
           percent: 70,
         });
-        salesCount = await batchSaveTransactionsToCloud(changedSales, (uploaded, total, batch, totalBatches) => {
-          setUploadProgress({
-            label: `Step 3/5: Sales batch ${batch}/${totalBatches} (${uploaded}/${total})`,
-            percent: 70 + Math.round((uploaded / Math.max(total, 1)) * 12),
-          });
-        });
+        salesCount = await batchSaveTransactionsToCloud(
+          changedSales,
+          (uploaded, total, batch, totalBatches) => {
+            setUploadProgress({
+              label: `Step 3/5: Sales batch ${batch}/${totalBatches} (${uploaded}/${total})`,
+              percent: 70 + Math.round((uploaded / Math.max(total, 1)) * 12),
+            });
+          },
+          targetSid
+        );
       }
 
       let customersCount = 0;
@@ -570,12 +579,12 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
           label: `Step 4/5: Syncing ${changedCustomers.length} changed customer(s)...`,
           percent: 84,
         });
-        customersCount = await batchSaveCustomersToCloud(changedCustomers);
+        customersCount = await batchSaveCustomersToCloud(changedCustomers, undefined, targetSid);
       }
 
       let suppliersCount = 0;
       if (changedSuppliers.length > 0) {
-        suppliersCount = await batchSaveSuppliersToCloud(changedSuppliers);
+        suppliersCount = await batchSaveSuppliersToCloud(changedSuppliers, undefined, targetSid);
       }
 
       let expensesCount = 0;
@@ -584,7 +593,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
           label: `Step 5/5: Syncing ${changedExpenses.length} changed expense(s)...`,
           percent: 93,
         });
-        expensesCount = await batchSaveExpensesToCloud(changedExpenses);
+        expensesCount = await batchSaveExpensesToCloud(changedExpenses, undefined, targetSid);
       }
 
       const skippedCount =

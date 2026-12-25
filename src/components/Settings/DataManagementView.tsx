@@ -508,15 +508,20 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
       const changedSuppliers = filterChangedRecordsSinceCursor(suppliers, suppliersCursor);
       const changedExpenses = filterChangedRecordsSinceCursor(expenses, expensesCursor).slice(0, 100);
 
+      const targetSid = activeStoreId || undefined;
       let prodCount = 0;
       if (changedProducts.length > 0) {
-        prodCount = await batchSaveProductsToCloud(changedProducts, (uploaded, total, batch, totalBatches) => {
-          const pct = Math.min(55, 5 + Math.round((uploaded / Math.max(total, 1)) * 50));
-          setUploadProgress({
-            label: `Step 1/5: Products batch ${batch}/${totalBatches} (${uploaded}/${total} changed items)`,
-            percent: pct,
-          });
-        });
+        prodCount = await batchSaveProductsToCloud(
+          changedProducts,
+          (uploaded, total, batch, totalBatches) => {
+            const pct = Math.min(55, 5 + Math.round((uploaded / Math.max(total, 1)) * 50));
+            setUploadProgress({
+              label: `Step 1/5: Products batch ${batch}/${totalBatches} (${uploaded}/${total} changed items)`,
+              percent: pct,
+            });
+          },
+          targetSid
+        );
       }
 
       let usersCount = 0;
@@ -525,7 +530,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           label: `Step 2/5: Syncing ${changedUsers.length} changed staff user(s)...`,
           percent: 60,
         });
-        usersCount = await bulkUploadUsersToCloud(changedUsers);
+        usersCount = await bulkUploadUsersToCloud(changedUsers, targetSid);
       }
 
       let salesCount = 0;
@@ -534,12 +539,16 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           label: `Step 3/5: Batch uploading ${changedSales.length} changed sale(s)...`,
           percent: 68,
         });
-        salesCount = await batchSaveTransactionsToCloud(changedSales, (uploaded, total, batch, totalBatches) => {
-          setUploadProgress({
-            label: `Step 3/5: Sales batch ${batch}/${totalBatches} (${uploaded}/${total})`,
-            percent: 68 + Math.round((uploaded / Math.max(total, 1)) * 12),
-          });
-        });
+        salesCount = await batchSaveTransactionsToCloud(
+          changedSales,
+          (uploaded, total, batch, totalBatches) => {
+            setUploadProgress({
+              label: `Step 3/5: Sales batch ${batch}/${totalBatches} (${uploaded}/${total})`,
+              percent: 68 + Math.round((uploaded / Math.max(total, 1)) * 12),
+            });
+          },
+          targetSid
+        );
       }
 
       let customersCount = 0;
@@ -548,12 +557,12 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           label: `Step 4/5: Batch uploading ${changedCustomers.length} changed customer(s)...`,
           percent: 82,
         });
-        customersCount = await batchSaveCustomersToCloud(changedCustomers);
+        customersCount = await batchSaveCustomersToCloud(changedCustomers, undefined, targetSid);
       }
 
       let suppliersCount = 0;
       if (changedSuppliers.length > 0) {
-        suppliersCount = await batchSaveSuppliersToCloud(changedSuppliers);
+        suppliersCount = await batchSaveSuppliersToCloud(changedSuppliers, undefined, targetSid);
       }
 
       let expensesCount = 0;
@@ -562,7 +571,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           label: `Step 5/5: Batch uploading ${changedExpenses.length} changed expense(s)...`,
           percent: 92,
         });
-        expensesCount = await batchSaveExpensesToCloud(changedExpenses);
+        expensesCount = await batchSaveExpensesToCloud(changedExpenses, undefined, targetSid);
       }
 
       const nowTime = new Date().toLocaleTimeString();

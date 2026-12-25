@@ -2050,10 +2050,16 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
 
   // Only reach full-collection getDocs() on an explicit "Full Re-Sync" (fullRebuild: true)
   // OR on a brand-new empty device with no local cache and no lastSyncAt cursor.
+  const isBoundedLogCollection =
+    subCollectionName === 'transactions' ||
+    subCollectionName === 'expenses' ||
+    subCollectionName === 'restock_records';
   const effectiveLimit = options?.fullRebuild
     ? subCollectionName === 'products'
       ? 1500
       : options?.limitCount ?? 500
+    : isBoundedLogCollection
+    ? Math.max(1, Math.min(options?.limitCount ?? DEFAULT_DELTA_FALLBACK_LIMIT, DEFAULT_DELTA_FALLBACK_LIMIT))
     : options?.limitCount ??
       (subCollectionName === 'products' ? 1000 : DEFAULT_DELTA_FALLBACK_LIMIT);
   let loaded: T[];
@@ -2494,26 +2500,146 @@ function isTransportStallError(error: unknown): boolean {
   );
 }
 
+const SYNCED_DOC_STAMPS_STORAGE_PREFIX = 'rofani_synced_doc_stamps_v1_';
+const SYNCED_WORKER_STAMPS_STORAGE_PREFIX = 'rofani_synced_worker_stamps_v1_';
+const SYNCED_WORKER_ROSTER_HASH_PREFIX = 'rofani_synced_worker_hash_v1_';
+const MAX_PERSISTED_DOC_STAMPS_PER_STORE = 1500;
+
+const hydratedDocStampsStores = new Set<string>();
+const hydratedWorkerStampsStores = new Set<string>();
 const sessionSyncedDocStamps = new Map<string, string>();
 const sessionSyncedWorkerAccessStamps = new Map<string, string>();
 const sessionSyncedWorkerRosterHash = new Map<string, string>();
 
+function hydratePersistedDocStamps(storeId: string): void {
+  if (!storeId || hydratedDocStampsStores.has(storeId)) return;
+  hydratedDocStampsStores.add(storeId);
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const raw = window.localStorage.getItem(`${SYNCED_DOC_STAMPS_STORAGE_PREFIX}${storeId}`);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return;
+    const prefix = `${storeId}::`;
+    Object.entries(parsed).forEach(([k, v]) => {
+      if (typeof v === 'string' && v.trim()) {
+        sessionSyncedDocStamps.set(`${prefix}${k}`, v.trim());
+      }
+    });
+  } catch {}
+}
+
+function persistDocStampsForStore(storeId: string): void {
+  if (!storeId || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const prefix = `${storeId}::`;
+    const entries: Array<[string, string]> = [];
+    sessionSyncedDocStamps.forEach((val, key) => {
+      if (key.startsWith(prefix) && val) {
+        entries.push([key.slice(prefix.length), val]);
+      }
+    });
+    const trimmed =
+      entries.length > MAX_PERSISTED_DOC_STAMPS_PER_STORE
+        ? entries.slice(entries.length - MAX_PERSISTED_DOC_STAMPS_PER_STORE)
+        : entries;
+    const obj: Record<string, string> = {};
+    for (const [k, v] of trimmed) {
+      obj[k] = v;
+    }
+    window.localStorage.setItem(`${SYNCED_DOC_STAMPS_STORAGE_PREFIX}${storeId}`, JSON.stringify(obj));
+  } catch {}
+}
+
+function recordSyncedDocStamps(
+  storeId: string,
+  subCollectionName: string,
+  items: Array<{ id?: string; [key: string]: any }>,
+  fallbackStamp?: string
+): void {
+  if (!storeId || !subCollectionName || !items || items.length === 0) return;
+  hydratePersistedDocStamps(storeId);
+  let changed = false;
+  for (const item of items) {
+    if (!item?.id) continue;
+    const stamp = getRecordStamp(item) || fallbackStamp || '';
+    if (!stamp) continue;
+    const key = `${storeId}::${subCollectionName}::${item.id}`;
+    if (sessionSyncedDocStamps.get(key) !== stamp) {
+      sessionSyncedDocStamps.set(key, stamp);
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistDocStampsForStore(storeId);
+  }
+}
+
+function hydratePersistedWorkerStamps(storeId: string): void {
+  if (!storeId || hydratedWorkerStampsStores.has(storeId)) return;
+  hydratedWorkerStampsStores.add(storeId);
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const raw = window.localStorage.getItem(`${SYNCED_WORKER_STAMPS_STORAGE_PREFIX}${storeId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const prefix = `${storeId}::`;
+        Object.entries(parsed).forEach(([k, v]) => {
+          if (typeof v === 'string' && v.trim()) {
+            sessionSyncedWorkerAccessStamps.set(`${prefix}${k}`, v.trim());
+          }
+        });
+      }
+    }
+    const savedHash = window.localStorage.getItem(`${SYNCED_WORKER_ROSTER_HASH_PREFIX}${storeId}`);
+    if (savedHash && savedHash.trim()) {
+      sessionSyncedWorkerRosterHash.set(storeId, savedHash.trim());
+    }
+  } catch {}
+}
+
+function persistWorkerStampsForStore(storeId: string): void {
+  if (!storeId || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const prefix = `${storeId}::`;
+    const obj: Record<string, string> = {};
+    sessionSyncedWorkerAccessStamps.forEach((val, key) => {
+      if (key.startsWith(prefix) && val) {
+        obj[key.slice(prefix.length)] = val;
+      }
+    });
+    window.localStorage.setItem(`${SYNCED_WORKER_STAMPS_STORAGE_PREFIX}${storeId}`, JSON.stringify(obj));
+    const hash = sessionSyncedWorkerRosterHash.get(storeId);
+    if (hash) {
+      window.localStorage.setItem(`${SYNCED_WORKER_ROSTER_HASH_PREFIX}${storeId}`, hash);
+    }
+  } catch {}
+}
+
 /**
  * Filters a collection down to only records created/modified after the provided ISO cursor.
- * If no cursor exists, returns the input array unchanged (so first-time migration still works).
+ * Defaults to NEVER returning all items on missing cursor or unstamped legacy records
+ * so manual Push/Sync cannot trigger bulk re-writes. Pass explicit options only for first-time migration/restore.
  */
 export function filterChangedRecordsSinceCursor<
   T extends { id: string; updatedAt?: string; editedAt?: string; createdAt?: string; date?: string }
->(items: T[], cursorIso?: string | null): T[] {
+>(
+  items: T[],
+  cursorIso?: string | null,
+  options?: { includeAllWhenNoCursor?: boolean; includeUnstamped?: boolean }
+): T[] {
   if (!Array.isArray(items) || items.length === 0) return [];
-  if (!cursorIso || !cursorIso.trim()) return items;
+  const allowAllWhenNoCursor = Boolean(options?.includeAllWhenNoCursor);
+  const allowUnstamped = Boolean(options?.includeUnstamped);
+  if (!cursorIso || !cursorIso.trim()) return allowAllWhenNoCursor ? items : [];
   const cursorMs = Date.parse(cursorIso.trim());
-  if (!Number.isFinite(cursorMs) || cursorMs <= 0) return items;
+  if (!Number.isFinite(cursorMs) || cursorMs <= 0) return allowAllWhenNoCursor ? items : [];
   return items.filter((item) => {
     const rawTs = item.updatedAt || item.editedAt || item.createdAt || item.date;
-    if (!rawTs) return true;
+    if (!rawTs) return allowUnstamped;
     const itemMs = Date.parse(String(rawTs));
-    if (!Number.isFinite(itemMs)) return true;
+    if (!Number.isFinite(itemMs)) return allowUnstamped;
     return itemMs > cursorMs;
   });
 }
@@ -2524,7 +2650,8 @@ function getRecordStamp(item: any): string {
 
 /**
  * Generic chunked writeBatch helper scoped to `stores/{storeId}/{subCollectionName}`.
- * Deduplicates by document ID and skips rewriting docs whose exact updatedAt stamp was already synced this session.
+ * Deduplicates by document ID and skips rewriting docs whose exact updatedAt stamp was already synced
+ * (persisted in localStorage across reloads and PWA updates).
  */
 async function batchSaveCollectionToCloud<T extends { id: string }>(
   subCollectionName: string,
@@ -2540,8 +2667,9 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
 
   const sid = resolveCloudStoreId(storeId);
   const scopedColPath = getScopedCollectionPath(subCollectionName, sid);
+  hydratePersistedDocStamps(sid);
 
-  // Deduplicate by doc ID (last item wins) and skip unchanged docs already synced in this session
+  // Deduplicate by doc ID (last item wins) and skip unchanged docs already synced
   const dedupedMap = new Map<string, T>();
   for (const rawItem of items) {
     if (!rawItem?.id) continue;
@@ -2566,6 +2694,7 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
   let totalUploaded = 0;
   let lastError: unknown = null;
   let useRestFallback = false;
+  const succeededItems: T[] = [];
 
   for (let i = 0; i < uniqueItems.length; i += CHUNK_SIZE) {
     const chunk = uniqueItems.slice(i, i + CHUNK_SIZE);
@@ -2576,6 +2705,7 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
       try {
         const restCount = await commitChunkViaRest(scopedColPath, chunk, sanitizeItem, operationLabel);
         totalUploaded += restCount;
+        succeededItems.push(...chunk);
       } catch (restErr) {
         handleFirestoreError(restErr, OperationType.WRITE, `${scopedColPath}/rest-batch-${batchIndex}`);
         const msg = restErr instanceof Error ? restErr.message : String(restErr);
@@ -2604,6 +2734,7 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
         DEFAULT_FIRESTORE_BATCH_SDK_TIMEOUT_MS
       );
       totalUploaded += chunk.length;
+      succeededItems.push(...chunk);
     } catch (batchErr) {
       lastError = batchErr;
 
@@ -2613,6 +2744,7 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
           const restCount = await commitChunkViaRest(scopedColPath, chunk, sanitizeItem, operationLabel);
           useRestFallback = true;
           totalUploaded += restCount;
+          succeededItems.push(...chunk);
           if (onProgress) {
             onProgress(totalUploaded, items.length, batchIndex, totalBatches);
           }
@@ -2652,6 +2784,7 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
           );
           totalUploaded += 1;
           chunkUploaded += 1;
+          succeededItems.push(item);
         } catch (individualErr) {
           lastError = individualErr;
           if (isNonRetryableCloudError(individualErr)) {
@@ -2676,23 +2809,18 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
     }
   }
 
-  if (totalUploaded > 0) {
-    for (const item of uniqueItems.slice(0, totalUploaded)) {
-      const stamp = getRecordStamp(item);
-      if (stamp && item?.id) {
-        sessionSyncedDocStamps.set(`${sid}::${subCollectionName}::${item.id}`, stamp);
-      }
-    }
+  if (succeededItems.length > 0) {
+    recordSyncedDocStamps(sid, subCollectionName, succeededItems, new Date().toISOString());
     const existingMem = storeCollectionMemoryCache.get(`${sid}::${subCollectionName}`);
     if (existingMem && Array.isArray(existingMem.data)) {
       storeCollectionMemoryCache.set(`${sid}::${subCollectionName}`, {
-        data: mergeUniqueById(existingMem.data, uniqueItems),
+        data: mergeUniqueById(existingMem.data, succeededItems),
         fetchedAt: Date.now(),
       });
     }
     markLocalCachePresent(sid, subCollectionName);
     markCollectionSynced(sid, subCollectionName);
-    recordDeltaCursor(sid, subCollectionName, uniqueItems as any[]);
+    recordDeltaCursor(sid, subCollectionName, succeededItems as any[]);
   }
 
   return totalUploaded;
@@ -2830,11 +2958,12 @@ function hydrateSnapshotTransactionDoc(
 
 export async function commitSaleToCloudBatch(
   tx: Transaction,
-  _updatedProducts: Product[] = [],
+  updatedProducts: Product[] = [],
   _updatedCustomer?: Customer,
   storeId?: string
 ): Promise<void> {
-  // Enforce strictly 1 sale = 1 Firestore write (canonical stores/{sid}/transactions/{txId} only).
+  // Strictly targeted atomic batch: 1 sale doc + minimal stockQuantity/updatedAt updates
+  // ONLY for the specific sold items on this receipt (never the full product catalog).
   const sid = resolveCloudStoreId(storeId || tx.storeId);
   const nowIso = new Date().toISOString();
   const resolvedSeller = resolveSellerNameFromFields(tx, 'Owner');
@@ -2852,6 +2981,16 @@ export async function commitSaleToCloudBatch(
     syncedAt: nowIso,
   };
 
+  const soldProductsMap = new Map<string, Product>();
+  if (Array.isArray(updatedProducts)) {
+    for (const p of updatedProducts) {
+      if (!p?.id || !Number.isFinite(Number(p.stockQuantity))) continue;
+      if (soldProductsMap.size >= 100 && !soldProductsMap.has(p.id)) break;
+      soldProductsMap.set(p.id, { ...p, updatedAt: p.updatedAt || nowIso });
+    }
+  }
+  const soldProductsList = Array.from(soldProductsMap.values());
+
   const cleanedTx = cleanForFirestore(stampedTx);
   const sdkTxPayload = {
     ...cleanedTx,
@@ -2861,10 +3000,40 @@ export async function commitSaleToCloudBatch(
   };
   const path = `${getScopedCollectionPath('transactions', sid)}/${stampedTx.id}`;
 
+  const syncLocalCaches = () => {
+    upsertCachedCollectionItem(sid, 'transactions', stampedTx);
+    recordSyncedDocStamps(sid, 'transactions', [stampedTx], nowIso);
+    if (soldProductsList.length > 0) {
+      for (const prod of soldProductsList) {
+        upsertCachedCollectionItem(sid, 'products', prod);
+      }
+      recordSyncedDocStamps(sid, 'products', soldProductsList, nowIso);
+    }
+  };
+
   try {
     const txRef = getScopedDocRef('transactions', stampedTx.id, sid);
-    await withFirestoreTimeout(setDoc(txRef, sdkTxPayload, { merge: true }), 'committing sale');
-    upsertCachedCollectionItem(sid, 'transactions', stampedTx);
+    if (soldProductsList.length === 0) {
+      await withFirestoreTimeout(setDoc(txRef, sdkTxPayload, { merge: true }), 'committing sale');
+    } else {
+      const batch = writeBatch(db);
+      batch.set(txRef, sdkTxPayload, { merge: true });
+      for (const prod of soldProductsList) {
+        const prodRef = getScopedDocRef('products', prod.id, sid);
+        batch.set(
+          prodRef,
+          {
+            id: prod.id,
+            stockQuantity: Number(prod.stockQuantity),
+            ...(prod.storeId ? { storeId: prod.storeId } : { storeId: sid }),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+      await withFirestoreTimeout(batch.commit(), 'committing sale and sold item stock updates');
+    }
+    syncLocalCaches();
   } catch (error) {
     if (
       !isQuotaExceededError(error) &&
@@ -2873,18 +3042,27 @@ export async function commitSaleToCloudBatch(
       auth.currentUser
     ) {
       try {
-        await commitDocOperationsViaRest(
-          [
-            {
-              type: 'set',
-              collectionPath: `stores/${sid}/transactions`,
-              docId: stampedTx.id,
-              data: cleanedTx,
-            },
-          ],
-          'committing sale'
-        );
-        upsertCachedCollectionItem(sid, 'transactions', stampedTx);
+        const restOps: RestWriteOperation[] = [
+          {
+            type: 'set',
+            collectionPath: `stores/${sid}/transactions`,
+            docId: stampedTx.id,
+            data: cleanedTx,
+          },
+          ...soldProductsList.map((prod) => ({
+            type: 'set' as const,
+            collectionPath: `stores/${sid}/products`,
+            docId: prod.id,
+            data: cleanForFirestore({
+              id: prod.id,
+              stockQuantity: Number(prod.stockQuantity),
+              ...(prod.storeId ? { storeId: prod.storeId } : { storeId: sid }),
+              updatedAt: prod.updatedAt || nowIso,
+            }),
+          })),
+        ];
+        await commitDocOperationsViaRest(restOps, 'committing sale');
+        syncLocalCaches();
         return;
       } catch (restError) {
         handleFirestoreError(restError, OperationType.WRITE, path);
@@ -3154,7 +3332,7 @@ export async function fetchTransactionsByDateRangeFromCloud(
 
   const colRef = getScopedCollectionRef('transactions', sid);
   const path = getScopedCollectionPath('transactions', sid);
-  const rangeLimit = Math.max(50, Math.min(options?.limitCount ?? 500, 1000));
+  const rangeLimit = Math.max(10, Math.min(options?.limitCount ?? DEFAULT_TRANSACTIONS_FETCH_LIMIT, 200));
   const q = query(
     colRef,
     where('date', '>=', queryStartIso),
@@ -3616,7 +3794,7 @@ export async function fetchExpensesByDateRangeFromCloud(
 
   const colRef = getScopedCollectionRef('expenses', sid);
   const path = getScopedCollectionPath('expenses', sid);
-  const rangeLimit = Math.max(50, Math.min(options?.limitCount ?? 300, 1000));
+  const rangeLimit = Math.max(10, Math.min(options?.limitCount ?? DEFAULT_EXPENSES_FETCH_LIMIT, 200));
   const q = query(
     colRef,
     where('date', '>=', startDay),
@@ -5048,6 +5226,7 @@ export async function syncAllWorkersToCloudAccess(
   } catch {
     return 0;
   }
+  hydratePersistedWorkerStamps(sid);
   const nowIso = new Date().toISOString();
   const changedUsers: User[] = [];
   const rosterParts: string[] = [];
@@ -5113,6 +5292,7 @@ export async function syncAllWorkersToCloudAccess(
           const accessStamp = `${rawUser.updatedAt || ''}::${rawUser.role || ''}::${rawUser.email || ''}::${rawUser.status || ''}::${rawUser.pin || ''}`;
           sessionSyncedWorkerAccessStamps.set(`${sid}::${rawUser.id}`, accessStamp);
         });
+        persistWorkerStampsForStore(sid);
       } catch (restErr) {
         console.warn('[syncAllWorkersToCloudAccess] REST sync skipped:', restErr);
         break;
@@ -5128,6 +5308,7 @@ export async function syncAllWorkersToCloudAccess(
         const accessStamp = `${rawUser.updatedAt || ''}::${rawUser.role || ''}::${rawUser.email || ''}::${rawUser.status || ''}::${rawUser.pin || ''}`;
         sessionSyncedWorkerAccessStamps.set(`${sid}::${rawUser.id}`, accessStamp);
       });
+      persistWorkerStampsForStore(sid);
     } catch (err) {
       if (!isQuotaExceededError(err) && isTransportStallError(err) && (typeof navigator === 'undefined' || navigator.onLine)) {
         try {
@@ -5139,6 +5320,7 @@ export async function syncAllWorkersToCloudAccess(
             const accessStamp = `${rawUser.updatedAt || ''}::${rawUser.role || ''}::${rawUser.email || ''}::${rawUser.status || ''}::${rawUser.pin || ''}`;
             sessionSyncedWorkerAccessStamps.set(`${sid}::${rawUser.id}`, accessStamp);
           });
+          persistWorkerStampsForStore(sid);
           continue;
         } catch (restErr) {
           console.warn('[syncAllWorkersToCloudAccess] REST fallback failed:', restErr);
@@ -5152,6 +5334,7 @@ export async function syncAllWorkersToCloudAccess(
   if (sessionSyncedWorkerRosterHash.get(sid) !== rosterHash) {
     await syncWorkersArrayOnStoreDoc(sid, users);
     sessionSyncedWorkerRosterHash.set(sid, rosterHash);
+    persistWorkerStampsForStore(sid);
   }
   return synced;
 }

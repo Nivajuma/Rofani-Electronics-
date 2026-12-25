@@ -265,6 +265,47 @@ interface POSViewProps {
   onSummaryCardDrillDown?: (cardKey: import('./HomepageSummaryStrip').HomepageSummaryCardKey) => void;
 }
 
+const getCartLinePriceKey = (unitPrice: number): string =>
+  Number(Number(unitPrice || 0).toFixed(2)).toString();
+
+const makeCartLineId = (productId: string, unitPrice: number): string =>
+  `${productId}::${getCartLinePriceKey(unitPrice)}`;
+
+const getCartLineKey = (item: CartItem): string =>
+  item.lineId || makeCartLineId(item.product.id, item.unitPrice);
+
+const getTotalQtyForProduct = (
+  items: CartItem[],
+  productId: string,
+  excludeLineKey?: string
+): number =>
+  items.reduce((sum, item) => {
+    if (item.product.id !== productId) return sum;
+    if (excludeLineKey && getCartLineKey(item) === excludeLineKey) return sum;
+    return sum + item.quantity;
+  }, 0);
+
+const getTotalStockDeductionForProduct = (
+  items: CartItem[],
+  productId: string
+): number =>
+  items.reduce((sum, item) => {
+    if (item.product.id !== productId) return sum;
+    return sum + item.quantity + (item.freeQuantity || 0);
+  }, 0);
+
+const isProductSelectedInCart = (
+  selectedKey: string | null,
+  productId: string,
+  cartItems: CartItem[]
+): boolean => {
+  if (!selectedKey) return false;
+  if (selectedKey === productId) return true;
+  return cartItems.some(
+    (item) => item.product.id === productId && getCartLineKey(item) === selectedKey
+  );
+};
+
 export const POSView: React.FC<POSViewProps> = ({
   products,
   categories,
@@ -479,23 +520,47 @@ export const POSView: React.FC<POSViewProps> = ({
 
   const handleSwitchPriceMode = (nextMode: 'retail' | 'wholesale') => {
     setPriceMode(nextMode);
-    setCart((prev) =>
-      prev.map((item) => {
+    setCart((prev) => {
+      const merged: CartItem[] = [];
+      for (const item of prev) {
         const hasWholesale = Number(item.product.wholesalePrice) > 0;
         const targetPrice =
           nextMode === 'wholesale' && hasWholesale
             ? Number(item.product.wholesalePrice)
             : item.product.sellingPrice;
-        const safeDisc = Math.min(targetPrice, item.discount || 0);
-        return {
-          ...item,
-          unitPrice: targetPrice,
-          priceTier: nextMode === 'wholesale' && hasWholesale ? 'wholesale' : 'retail',
-          discount: safeDisc,
-          total: (targetPrice - safeDisc) * item.quantity,
-        };
-      })
-    );
+        const nextLineId = makeCartLineId(item.product.id, targetPrice);
+        const existingIdx = merged.findIndex(
+          (m) => m.product.id === item.product.id && Math.abs(m.unitPrice - targetPrice) < 0.005
+        );
+        if (existingIdx > -1) {
+          const existing = merged[existingIdx];
+          const combinedQty = Math.min(
+            item.product.stockQuantity,
+            existing.quantity + item.quantity
+          );
+          const safeDisc = Math.min(targetPrice, existing.discount || item.discount || 0);
+          merged[existingIdx] = {
+            ...existing,
+            lineId: nextLineId,
+            quantity: combinedQty,
+            freeQuantity: (existing.freeQuantity || 0) + (item.freeQuantity || 0) || undefined,
+            discount: safeDisc,
+            total: (targetPrice - safeDisc) * combinedQty,
+          };
+        } else {
+          const safeDisc = Math.min(targetPrice, item.discount || 0);
+          merged.push({
+            ...item,
+            lineId: nextLineId,
+            unitPrice: targetPrice,
+            priceTier: nextMode === 'wholesale' && hasWholesale ? 'wholesale' : 'retail',
+            discount: safeDisc,
+            total: (targetPrice - safeDisc) * item.quantity,
+          });
+        }
+      }
+      return merged;
+    });
   };
 
   const [isKeyboardActive, setIsKeyboardActive] = useState<boolean>(false);
@@ -775,12 +840,20 @@ export const POSView: React.FC<POSViewProps> = ({
     }
   }, []);
 
-  // Sync selectedCartItemId if item is no longer in cart
+  // Sync selectedCartItemId if item line is no longer in cart
   useEffect(() => {
     if (cart.length === 0) {
       setSelectedCartItemId(null);
-    } else if (selectedCartItemId && !cart.some((item) => item.product.id === selectedCartItemId)) {
-      setSelectedCartItemId(cart[cart.length - 1]?.product.id || null);
+    } else if (
+      selectedCartItemId &&
+      !cart.some(
+        (item) =>
+          getCartLineKey(item) === selectedCartItemId ||
+          item.product.id === selectedCartItemId
+      )
+    ) {
+      const last = cart[cart.length - 1];
+      setSelectedCartItemId(last ? getCartLineKey(last) : null);
     }
   }, [cart, selectedCartItemId]);
 
@@ -837,6 +910,7 @@ export const POSView: React.FC<POSViewProps> = ({
   const [pendingDiscountOverride, setPendingDiscountOverride] = useState<{
     kind: 'item' | 'sale' | 'payment';
     productId?: string;
+    lineKey?: string;
     mode: 'fixed' | 'percentage';
     value: number;
   } | null>(null);
@@ -1102,38 +1176,53 @@ export const POSView: React.FC<POSViewProps> = ({
   const handleAddMultipleToCart = (itemsToAdd: { product: Product; quantity: number }[]) => {
     if (!itemsToAdd || itemsToAdd.length === 0) return;
 
+    let lastAddedLineId: string | null = null;
     setCart((prev) => {
       let updated = [...prev];
       itemsToAdd.forEach(({ product, quantity }) => {
-        const existingIdx = updated.findIndex((item) => item.product.id === product.id);
+        const targetUnitPrice = product.sellingPrice;
+        const targetLineId = makeCartLineId(product.id, targetUnitPrice);
+        const otherQty = getTotalQtyForProduct(updated, product.id, targetLineId);
+        const existingIdx = updated.findIndex(
+          (item) =>
+            item.product.id === product.id &&
+            Math.abs(item.unitPrice - targetUnitPrice) < 0.005
+        );
         if (existingIdx > -1) {
           const existing = updated[existingIdx];
-          const newQty = Math.min(existing.quantity + quantity, product.stockQuantity);
+          const maxForLine = Math.max(0, product.stockQuantity - otherQty);
+          const newQty = Math.min(existing.quantity + quantity, maxForLine);
           updated[existingIdx] = {
             ...existing,
+            lineId: getCartLineKey(existing),
             quantity: newQty,
             total: (existing.unitPrice - existing.discount) * newQty,
           };
+          lastAddedLineId = getCartLineKey(updated[existingIdx]);
         } else {
-          const qty = Math.min(quantity, Math.max(1, product.stockQuantity));
+          const remaining = Math.max(0, product.stockQuantity - getTotalQtyForProduct(updated, product.id));
+          if (remaining <= 0) return;
+          const qty = Math.min(quantity, remaining);
           const autoDisc =
             globalItemDiscountPct > 0
-              ? Math.min(product.sellingPrice, Math.round((globalItemDiscountPct / 100) * product.sellingPrice))
+              ? Math.min(targetUnitPrice, Math.round((globalItemDiscountPct / 100) * targetUnitPrice))
               : 0;
           updated.push({
+            lineId: targetLineId,
             product,
             quantity: qty,
-            unitPrice: product.sellingPrice,
+            unitPrice: targetUnitPrice,
             discount: autoDisc,
-            total: Math.max(0, product.sellingPrice - autoDisc) * qty,
+            total: Math.max(0, targetUnitPrice - autoDisc) * qty,
           });
+          lastAddedLineId = targetLineId;
         }
       });
       return updated;
     });
 
-    if (itemsToAdd.length > 0) {
-      setSelectedCartItemId(itemsToAdd[itemsToAdd.length - 1].product.id);
+    if (lastAddedLineId) {
+      setSelectedCartItemId(lastAddedLineId);
       playItemSelectAudioCue();
     }
 
@@ -1307,14 +1396,22 @@ export const POSView: React.FC<POSViewProps> = ({
           ? savedProduct
           : { ...savedProduct, stockQuantity: effectiveStock };
 
+      const targetLineId = makeCartLineId(cartReadyProduct.id, cartReadyProduct.sellingPrice);
       setCart((prev) => {
-        const existingIdx = prev.findIndex((item) => item.product.id === cartReadyProduct.id);
+        const existingIdx = prev.findIndex(
+          (item) =>
+            item.product.id === cartReadyProduct.id &&
+            Math.abs(item.unitPrice - cartReadyProduct.sellingPrice) < 0.005
+        );
         if (existingIdx > -1) {
           const existing = prev[existingIdx];
-          const newQty = Math.min(existing.quantity + 1, Math.max(1, cartReadyProduct.stockQuantity));
+          const otherQty = getTotalQtyForProduct(prev, cartReadyProduct.id, getCartLineKey(existing));
+          const maxForLine = Math.max(1, cartReadyProduct.stockQuantity - otherQty);
+          const newQty = Math.min(existing.quantity + 1, maxForLine);
           const updated = [...prev];
           updated[existingIdx] = {
             ...existing,
+            lineId: getCartLineKey(existing),
             product: cartReadyProduct,
             quantity: newQty,
             total: Math.max(0, existing.unitPrice - existing.discount) * newQty,
@@ -1331,6 +1428,7 @@ export const POSView: React.FC<POSViewProps> = ({
         return [
           ...prev,
           {
+            lineId: targetLineId,
             product: cartReadyProduct,
             quantity: 1,
             unitPrice: cartReadyProduct.sellingPrice,
@@ -1339,7 +1437,7 @@ export const POSView: React.FC<POSViewProps> = ({
           },
         ];
       });
-      setSelectedCartItemId(cartReadyProduct.id);
+      setSelectedCartItemId(targetLineId);
       playItemSelectAudioCue();
       setPosNotice({
         type: 'success',
@@ -1581,6 +1679,8 @@ export const POSView: React.FC<POSViewProps> = ({
   const [priceOverrideModal, setPriceOverrideModal] = useState<{
     mode: 'item' | 'grand_total';
     product?: Product;
+    lineKey?: string;
+    isSplit?: boolean;
     inputValue: string;
     quantity: number;
     isInCart: boolean;
@@ -2126,7 +2226,7 @@ export const POSView: React.FC<POSViewProps> = ({
   const cartQtyMap = React.useMemo(() => {
     const map = new Map<string, number>();
     for (const item of cart) {
-      map.set(item.product.id, item.quantity);
+      map.set(item.product.id, (map.get(item.product.id) || 0) + item.quantity);
     }
     return map;
   }, [cart]);
@@ -2165,35 +2265,42 @@ export const POSView: React.FC<POSViewProps> = ({
         }
       }
 
-      setSelectedCartItemId(product.id);
+      const isWholesaleTier =
+        priceMode === 'wholesale' && Number(product.wholesalePrice) > 0;
+      const activeUnitPrice = isWholesaleTier
+        ? Number(product.wholesalePrice)
+        : product.sellingPrice;
+      const targetLineId = makeCartLineId(product.id, activeUnitPrice);
+
+      setSelectedCartItemId(targetLineId);
       playItemSelectAudioCue();
 
       setCart((prev) => {
-        const existingIndex = prev.findIndex((item) => item.product.id === product.id);
+        const totalQtyForProduct = getTotalQtyForProduct(prev, product.id);
+        if (totalQtyForProduct >= product.stockQuantity) {
+          setPosNotice({
+            type: 'info',
+            message: `Stock limit reached: Only ${product.stockQuantity} ${product.unit} available for ${product.name}.`,
+          });
+          return prev;
+        }
+        const existingIndex = prev.findIndex(
+          (item) =>
+            item.product.id === product.id &&
+            Math.abs(item.unitPrice - activeUnitPrice) < 0.005
+        );
         if (existingIndex > -1) {
           const existing = prev[existingIndex];
-          if (existing.quantity >= product.stockQuantity) {
-            setPosNotice({
-              type: 'info',
-              message: `Stock limit reached: Only ${product.stockQuantity} ${product.unit} available for ${product.name}.`,
-            });
-            return prev;
-          }
           const updated = [...prev];
           const newQty = existing.quantity + 1;
           updated[existingIndex] = {
             ...existing,
+            lineId: getCartLineKey(existing),
             quantity: newQty,
             total: (existing.unitPrice - existing.discount) * newQty,
           };
           return updated;
         } else {
-          const isWholesaleTier =
-            priceMode === 'wholesale' &&
-            Number(product.wholesalePrice) > 0;
-          const activeUnitPrice = isWholesaleTier
-            ? Number(product.wholesalePrice)
-            : product.sellingPrice;
           const autoDisc =
             globalItemDiscountPct > 0
               ? Math.min(activeUnitPrice, Math.round((globalItemDiscountPct / 100) * activeUnitPrice))
@@ -2201,6 +2308,7 @@ export const POSView: React.FC<POSViewProps> = ({
           return [
             ...prev,
             {
+              lineId: targetLineId,
               product,
               quantity: 1,
               unitPrice: activeUnitPrice,
@@ -2330,27 +2438,32 @@ export const POSView: React.FC<POSViewProps> = ({
     }
   };
 
-  // Cart Qty updates
-  const updateCartQty = (productId: string, delta: number) => {
-    setSelectedCartItemId(productId);
+  // Cart Qty updates (keyed by lineKey; enforces combined stock limit across all split lines)
+  const updateCartQty = (lineKeyOrProductId: string, delta: number) => {
+    setSelectedCartItemId(lineKeyOrProductId);
     playItemSelectAudioCue();
     setCart((prev) => {
       return prev
         .map((item) => {
-          if (item.product.id === productId) {
+          const itemKey = getCartLineKey(item);
+          if (itemKey === lineKeyOrProductId || item.product.id === lineKeyOrProductId && !prev.some((c) => getCartLineKey(c) === lineKeyOrProductId)) {
             const newQty = item.quantity + delta;
-            if (newQty > item.product.stockQuantity) {
-              setPosNotice({
-                type: 'info',
-                message: `Stock limit reached: Only ${item.product.stockQuantity} available for this item.`
-              });
-              return item;
+            if (delta > 0) {
+              const otherQty = getTotalQtyForProduct(prev, item.product.id, itemKey);
+              if (otherQty + newQty > item.product.stockQuantity) {
+                setPosNotice({
+                  type: 'info',
+                  message: `Stock limit reached: Only ${item.product.stockQuantity} ${item.product.unit} available across all lines for ${item.product.name}.`,
+                });
+                return item;
+              }
             }
             if (newQty <= 0) return null; // remove
             return {
               ...item,
+              lineId: itemKey,
               quantity: newQty,
-              total: (item.unitPrice - item.discount) * newQty
+              total: (item.unitPrice - item.discount) * newQty,
             };
           }
           return item;
@@ -2359,21 +2472,32 @@ export const POSView: React.FC<POSViewProps> = ({
     });
   };
 
-  const removeFromCart = (productId: string) => {
-    setCart((prev) => prev.filter((item) => item.product.id !== productId));
-    if (editingItemDiscountId === productId) {
+  const removeFromCart = (lineKeyOrProductId: string) => {
+    setCart((prev) => {
+      const matchesExactKey = prev.some((item) => getCartLineKey(item) === lineKeyOrProductId);
+      return prev.filter((item) =>
+        matchesExactKey
+          ? getCartLineKey(item) !== lineKeyOrProductId
+          : item.product.id !== lineKeyOrProductId
+      );
+    });
+    if (editingItemDiscountId === lineKeyOrProductId) {
       setEditingItemDiscountId(null);
     }
-    if (selectedCartItemId === productId) {
+    if (selectedCartItemId === lineKeyOrProductId) {
       setSelectedCartItemId(null);
     }
   };
 
-  // Item-level manual discount updater
-  const handleUpdateItemDiscount = (productId: string, discountPerUnit: number) => {
-    setCart((prev) =>
-      prev.map((item) => {
-        if (item.product.id === productId) {
+  // Item-level manual discount updater (keyed by lineKey)
+  const handleUpdateItemDiscount = (lineKeyOrProductId: string, discountPerUnit: number) => {
+    setCart((prev) => {
+      const matchesExactKey = prev.some((item) => getCartLineKey(item) === lineKeyOrProductId);
+      return prev.map((item) => {
+        const isMatch = matchesExactKey
+          ? getCartLineKey(item) === lineKeyOrProductId
+          : item.product.id === lineKeyOrProductId;
+        if (isMatch) {
           const safeDiscount = Math.max(0, Math.min(item.unitPrice, discountPerUnit));
           return {
             ...item,
@@ -2382,15 +2506,19 @@ export const POSView: React.FC<POSViewProps> = ({
           };
         }
         return item;
-      })
-    );
+      });
+    });
   };
 
-  // Item-level manual custom unit price override (supports higher/negotiated prices or markdowns; never alters catalog)
-  const handleUpdateItemUnitPrice = (productId: string, newUnitPrice: number) => {
-    setCart((prev) =>
-      prev.map((item) => {
-        if (item.product.id === productId) {
+  // Item-level manual custom unit price override (keeps stable lineId while typing inline; never alters catalog)
+  const handleUpdateItemUnitPrice = (lineKeyOrProductId: string, newUnitPrice: number) => {
+    setCart((prev) => {
+      const matchesExactKey = prev.some((item) => getCartLineKey(item) === lineKeyOrProductId);
+      return prev.map((item) => {
+        const isMatch = matchesExactKey
+          ? getCartLineKey(item) === lineKeyOrProductId
+          : item.product.id === lineKeyOrProductId;
+        if (isMatch) {
           const safePrice = Math.max(0, newUnitPrice);
           const safeDiscount = Math.min(safePrice, item.discount);
           const baseCatalogPrice =
@@ -2400,6 +2528,7 @@ export const POSView: React.FC<POSViewProps> = ({
               : item.product.sellingPrice);
           return {
             ...item,
+            lineId: getCartLineKey(item),
             unitPrice: safePrice,
             originalPrice: baseCatalogPrice,
             soldPrice: safePrice,
@@ -2408,13 +2537,13 @@ export const POSView: React.FC<POSViewProps> = ({
           };
         }
         return item;
-      })
-    );
+      });
+    });
   };
 
-  // Open compact one-time sale price override modal from item cards or checkout line items
+  // Open compact one-time sale price override modal from item cards or specific checkout/cart lines
   const openQuickPriceOverrideForProduct = React.useCallback(
-    (product: Product) => {
+    (product: Product, targetLineKey?: string) => {
       if (product.stockQuantity <= 0) {
         setPosNotice({
           type: 'info',
@@ -2422,7 +2551,9 @@ export const POSView: React.FC<POSViewProps> = ({
         });
         return;
       }
-      const existing = cartRef.current.find((item) => item.product.id === product.id);
+      const existing = targetLineKey
+        ? cartRef.current.find((item) => getCartLineKey(item) === targetLineKey)
+        : cartRef.current.find((item) => item.product.id === product.id);
       const isWholesaleTier =
         priceMode === 'wholesale' && Number(product.wholesalePrice) > 0;
       const catalogPrice = isWholesaleTier
@@ -2433,6 +2564,8 @@ export const POSView: React.FC<POSViewProps> = ({
       setPriceOverrideModal({
         mode: 'item',
         product,
+        lineKey: targetLineKey,
+        isSplit: false,
         inputValue: currentEffective > 0 ? String(currentEffective) : '',
         quantity: existing ? Math.max(1, existing.quantity) : 1,
         isInCart: Boolean(existing),
@@ -2444,12 +2577,18 @@ export const POSView: React.FC<POSViewProps> = ({
 
   // Item-level custom fields updaters (Free Qty, Count, Tax Mode)
   const handleUpdateItemMeta = (
-    productId: string,
+    lineKeyOrProductId: string,
     patch: Partial<Pick<CartItem, 'freeQuantity' | 'customCount' | 'taxModeOnRate'>>
   ) => {
-    setCart((prev) =>
-      prev.map((item) => (item.product.id === productId ? { ...item, ...patch } : item))
-    );
+    setCart((prev) => {
+      const matchesExactKey = prev.some((item) => getCartLineKey(item) === lineKeyOrProductId);
+      return prev.map((item) => {
+        const isMatch = matchesExactKey
+          ? getCartLineKey(item) === lineKeyOrProductId
+          : item.product.id === lineKeyOrProductId;
+        return isMatch ? { ...item, ...patch } : item;
+      });
+    });
   };
 
   // Calculate Subtotals & Totals
@@ -2519,66 +2658,242 @@ export const POSView: React.FC<POSViewProps> = ({
     });
   };
 
-  // Apply one-time sale price & quantity override for a single item (never modifies master catalog)
-  const handleApplyOneTimeItemPrice = (product: Product, rawPrice: number, rawQty = 1) => {
+  // Apply one-time sale price & quantity override for a single item (keys cart lines by (productId, unitPrice))
+  const handleApplyOneTimeItemPrice = (
+    product: Product,
+    rawPrice: number,
+    rawQty = 1,
+    options?: { lineKey?: string; forceSplit?: boolean }
+  ) => {
     const safePrice = Math.max(0, Number(rawPrice) || 0);
-    const maxStock = Math.max(1, Number(product.stockQuantity) || 1);
-    const safeQty = Math.max(1, Math.min(maxStock, Math.floor(Number(rawQty) || 1)));
+    const totalAvailableStock = Math.max(0, Number(product.stockQuantity) || 0);
     const isWholesaleTier =
       priceMode === 'wholesale' && Number(product.wholesalePrice) > 0;
     const catalogPrice = isWholesaleTier
       ? Number(product.wholesalePrice)
       : product.sellingPrice;
-    const existing = cartRef.current.find((item) => item.product.id === product.id);
+    const currentCart = cartRef.current;
+    const targetLineId = makeCartLineId(product.id, safePrice);
     const prevGrand = grandTotal;
     let deltaProjected = 0;
 
-    if (existing) {
-      const safeDiscount = Math.min(safePrice, existing.discount);
-      const nextTotalLine = (safePrice - safeDiscount) * safeQty;
-      deltaProjected = nextTotalLine - existing.total;
-      const origPrice = existing.originalPrice ?? catalogPrice;
-      setCart((prev) =>
-        prev.map((item) =>
-          item.product.id === product.id
-            ? {
-                ...item,
-                quantity: safeQty,
-                unitPrice: safePrice,
-                originalPrice: origPrice,
-                soldPrice: safePrice,
-                discount: safeDiscount,
-                total: nextTotalLine,
-              }
-            : item
-        )
+    // 1. Explicit Split / Add at another price -> always add a separate line (or top up matching price line)
+    if (options?.forceSplit) {
+      const usedQty = getTotalQtyForProduct(currentCart, product.id);
+      const remainingStock = Math.max(0, totalAvailableStock - usedQty);
+      if (remainingStock <= 0) {
+        setPosNotice({
+          type: 'info',
+          message: `No remaining stock for ${product.name}. Reduce the existing line quantity before splitting.`,
+        });
+        return;
+      }
+      const safeQty = Math.max(1, Math.min(remainingStock, Math.floor(Number(rawQty) || 1)));
+      const matchingPriceLine = currentCart.find(
+        (item) =>
+          item.product.id === product.id &&
+          Math.abs(item.unitPrice - safePrice) < 0.005
       );
-      setPosNotice({
-        type: 'info',
-        message: `Updated "${product.name}" (${safeQty}× ${formatMoney(safePrice)} — this sale only, catalog stays ${formatMoney(origPrice)}).`,
-      });
+      if (matchingPriceLine) {
+        const matchKey = getCartLineKey(matchingPriceLine);
+        const nextQty = matchingPriceLine.quantity + safeQty;
+        const safeDiscount = Math.min(safePrice, matchingPriceLine.discount);
+        const nextTotalLine = (safePrice - safeDiscount) * nextQty;
+        deltaProjected = nextTotalLine - matchingPriceLine.total;
+        setCart((prev) =>
+          prev.map((item) =>
+            getCartLineKey(item) === matchKey
+              ? {
+                  ...item,
+                  lineId: matchKey,
+                  quantity: nextQty,
+                  unitPrice: safePrice,
+                  soldPrice: safePrice,
+                  discount: safeDiscount,
+                  total: nextTotalLine,
+                }
+              : item
+          )
+        );
+        setSelectedCartItemId(matchKey);
+        setPosNotice({
+          type: 'info',
+          message: `Added +${safeQty} to "${product.name}" @ ${formatMoney(safePrice)} line (now ${nextQty}× ${formatMoney(safePrice)}).`,
+        });
+      } else {
+        const nextTotalLine = safePrice * safeQty;
+        deltaProjected = nextTotalLine;
+        setCart((prev) => [
+          ...prev,
+          {
+            lineId: targetLineId,
+            product,
+            quantity: safeQty,
+            unitPrice: safePrice,
+            originalPrice: catalogPrice,
+            soldPrice: safePrice,
+            priceTier: isWholesaleTier ? 'wholesale' : 'retail',
+            discount: 0,
+            total: nextTotalLine,
+          },
+        ]);
+        setSelectedCartItemId(targetLineId);
+        playItemSelectAudioCue();
+        setPosNotice({
+          type: 'info',
+          message: `Split "${product.name}" — added separate line (${safeQty}× ${formatMoney(safePrice)}).`,
+        });
+      }
+    } else if (options?.lineKey) {
+      // 2. Editing a specific existing cart line
+      const existing = currentCart.find((item) => getCartLineKey(item) === options.lineKey);
+      if (!existing) {
+        handleApplyOneTimeItemPrice(product, safePrice, rawQty, { forceSplit: true });
+        return;
+      }
+      const otherQty = getTotalQtyForProduct(currentCart, product.id, options.lineKey);
+      const maxForLine = Math.max(1, totalAvailableStock - otherQty);
+      const safeQty = Math.max(1, Math.min(maxForLine, Math.floor(Number(rawQty) || 1)));
+      const origPrice = existing.originalPrice ?? catalogPrice;
+      const otherSamePriceLine = currentCart.find(
+        (item) =>
+          getCartLineKey(item) !== options.lineKey &&
+          item.product.id === product.id &&
+          Math.abs(item.unitPrice - safePrice) < 0.005
+      );
+      if (otherSamePriceLine) {
+        const otherKey = getCartLineKey(otherSamePriceLine);
+        const combinedQty = Math.min(
+          totalAvailableStock,
+          otherSamePriceLine.quantity + safeQty
+        );
+        const safeDiscount = Math.min(safePrice, otherSamePriceLine.discount || existing.discount || 0);
+        const nextTotalLine = (safePrice - safeDiscount) * combinedQty;
+        deltaProjected = nextTotalLine - (existing.total + otherSamePriceLine.total);
+        setCart((prev) =>
+          prev
+            .filter((item) => getCartLineKey(item) !== options.lineKey)
+            .map((item) =>
+              getCartLineKey(item) === otherKey
+                ? {
+                    ...item,
+                    lineId: targetLineId,
+                    quantity: combinedQty,
+                    unitPrice: safePrice,
+                    originalPrice: origPrice,
+                    soldPrice: safePrice,
+                    discount: safeDiscount,
+                    freeQuantity: (item.freeQuantity || 0) + (existing.freeQuantity || 0) || undefined,
+                    total: nextTotalLine,
+                  }
+                : item
+            )
+        );
+        setSelectedCartItemId(targetLineId);
+        setPosNotice({
+          type: 'info',
+          message: `Combined "${product.name}" lines @ ${formatMoney(safePrice)} (${combinedQty}× total).`,
+        });
+      } else {
+        const safeDiscount = Math.min(safePrice, existing.discount);
+        const nextTotalLine = (safePrice - safeDiscount) * safeQty;
+        deltaProjected = nextTotalLine - existing.total;
+        setCart((prev) =>
+          prev.map((item) =>
+            getCartLineKey(item) === options.lineKey
+              ? {
+                  ...item,
+                  lineId: targetLineId,
+                  quantity: safeQty,
+                  unitPrice: safePrice,
+                  originalPrice: origPrice,
+                  soldPrice: safePrice,
+                  discount: safeDiscount,
+                  total: nextTotalLine,
+                }
+              : item
+          )
+        );
+        setSelectedCartItemId(targetLineId);
+        setPosNotice({
+          type: 'info',
+          message: `Updated "${product.name}" (${safeQty}× ${formatMoney(safePrice)} — this sale only, catalog stays ${formatMoney(origPrice)}).`,
+        });
+      }
     } else {
-      const nextTotalLine = safePrice * safeQty;
-      deltaProjected = nextTotalLine;
-      setSelectedCartItemId(product.id);
-      playItemSelectAudioCue();
-      setCart((prev) => [
-        ...prev,
-        {
-          product,
-          quantity: safeQty,
-          unitPrice: safePrice,
-          originalPrice: catalogPrice,
-          soldPrice: safePrice,
-          priceTier: isWholesaleTier ? 'wholesale' : 'retail',
-          discount: 0,
-          total: nextTotalLine,
-        },
-      ]);
-      setPosNotice({
-        type: 'info',
-        message: `Added "${product.name}" (${safeQty}× ${formatMoney(safePrice)} — this sale only, catalog stays ${formatMoney(catalogPrice)}).`,
-      });
+      // 3. Opened from catalog card -> key by (productId, unitPrice) so different prices stay separate lines
+      const existingSamePrice = currentCart.find(
+        (item) =>
+          item.product.id === product.id &&
+          Math.abs(item.unitPrice - safePrice) < 0.005
+      );
+      if (existingSamePrice) {
+        const existingKey = getCartLineKey(existingSamePrice);
+        const otherQty = getTotalQtyForProduct(currentCart, product.id, existingKey);
+        const maxForLine = Math.max(1, totalAvailableStock - otherQty);
+        const safeQty = Math.max(1, Math.min(maxForLine, Math.floor(Number(rawQty) || 1)));
+        const safeDiscount = Math.min(safePrice, existingSamePrice.discount);
+        const nextTotalLine = (safePrice - safeDiscount) * safeQty;
+        deltaProjected = nextTotalLine - existingSamePrice.total;
+        const origPrice = existingSamePrice.originalPrice ?? catalogPrice;
+        setCart((prev) =>
+          prev.map((item) =>
+            getCartLineKey(item) === existingKey
+              ? {
+                  ...item,
+                  lineId: targetLineId,
+                  quantity: safeQty,
+                  unitPrice: safePrice,
+                  originalPrice: origPrice,
+                  soldPrice: safePrice,
+                  discount: safeDiscount,
+                  total: nextTotalLine,
+                }
+              : item
+          )
+        );
+        setSelectedCartItemId(targetLineId);
+        setPosNotice({
+          type: 'info',
+          message: `Updated "${product.name}" (${safeQty}× ${formatMoney(safePrice)} — this sale only, catalog stays ${formatMoney(origPrice)}).`,
+        });
+      } else {
+        const usedQty = getTotalQtyForProduct(currentCart, product.id);
+        const remainingStock = Math.max(0, totalAvailableStock - usedQty);
+        if (remainingStock <= 0) {
+          setPosNotice({
+            type: 'info',
+            message: `Stock limit reached: Only ${totalAvailableStock} ${product.unit} available for ${product.name}.`,
+          });
+          return;
+        }
+        const safeQty = Math.max(1, Math.min(remainingStock, Math.floor(Number(rawQty) || 1)));
+        const nextTotalLine = safePrice * safeQty;
+        deltaProjected = nextTotalLine;
+        setSelectedCartItemId(targetLineId);
+        playItemSelectAudioCue();
+        setCart((prev) => [
+          ...prev,
+          {
+            lineId: targetLineId,
+            product,
+            quantity: safeQty,
+            unitPrice: safePrice,
+            originalPrice: catalogPrice,
+            soldPrice: safePrice,
+            priceTier: isWholesaleTier ? 'wholesale' : 'retail',
+            discount: 0,
+            total: nextTotalLine,
+          },
+        ]);
+        const hasOtherPriceLine = currentCart.some((item) => item.product.id === product.id);
+        setPosNotice({
+          type: 'info',
+          message: hasOtherPriceLine
+            ? `Added separate line for "${product.name}" (${safeQty}× ${formatMoney(safePrice)}).`
+            : `Added "${product.name}" (${safeQty}× ${formatMoney(safePrice)} — this sale only, catalog stays ${formatMoney(catalogPrice)}).`,
+        });
+      }
     }
 
     if (
@@ -2910,7 +3225,7 @@ export const POSView: React.FC<POSViewProps> = ({
     if (zeroPriceCartItems.length > 0) {
       const initialInputs: Record<string, string> = {};
       zeroPriceCartItems.forEach((it) => {
-        initialInputs[it.product.id] = String(Number(it.unitPrice) || 0);
+        initialInputs[getCartLineKey(it)] = String(Number(it.unitPrice) || 0);
       });
       setZeroPriceDraftInputs(initialInputs);
       setPendingZeroPricePayments(undefined);
@@ -3064,11 +3379,10 @@ export const POSView: React.FC<POSViewProps> = ({
       customCountLabel: txSettings.enableItemCountColumn ? txSettings.customCountLabel : undefined,
     };
 
-    // Update Product Stock Levels (including free bonus quantities)
+    // Update Product Stock Levels (sum ALL cart lines for the same productId, including free bonus quantities)
     const updatedProducts = products.map((prod) => {
-      const cartMatch = cart.find((c) => c.product.id === prod.id);
-      if (cartMatch) {
-        const totalDeducted = cartMatch.quantity + (cartMatch.freeQuantity || 0);
+      const totalDeducted = getTotalStockDeductionForProduct(cart, prod.id);
+      if (totalDeducted > 0) {
         return {
           ...prod,
           stockQuantity: Math.max(0, prod.stockQuantity - totalDeducted),
@@ -3128,7 +3442,9 @@ export const POSView: React.FC<POSViewProps> = ({
     const pending = pendingDiscountOverride;
     const targetPct = (() => {
       if (pending?.kind === 'item') {
-        const item = cart.find((c) => c.product.id === pending.productId);
+        const item = pending.lineKey
+          ? cart.find((c) => getCartLineKey(c) === pending.lineKey)
+          : cart.find((c) => c.product.id === pending.productId);
         if (!item || item.unitPrice <= 0) return 0;
         return supervisorDiscountMode === 'percentage' ? val : (val / item.unitPrice) * 100;
       }
@@ -3157,14 +3473,17 @@ export const POSView: React.FC<POSViewProps> = ({
 
     if (matchedSupervisor) {
       setDiscountAuthorizedBy(`${matchedSupervisor.name} (${matchedSupervisor.customRoleTitle || matchedSupervisor.role})`);
-      if (pending?.kind === 'item' && pending.productId) {
-        const targetItem = cart.find((c) => c.product.id === pending.productId);
+      if (pending?.kind === 'item' && (pending.lineKey || pending.productId)) {
+        const targetKey = pending.lineKey || pending.productId!;
+        const targetItem = pending.lineKey
+          ? cart.find((c) => getCartLineKey(c) === pending.lineKey)
+          : cart.find((c) => c.product.id === pending.productId);
         if (targetItem) {
           const discPerUnit =
             supervisorDiscountMode === 'percentage'
               ? Math.round((Math.min(100, val) / 100) * targetItem.unitPrice)
               : Math.min(targetItem.unitPrice, val);
-          handleUpdateItemDiscount(pending.productId, discPerUnit);
+          handleUpdateItemDiscount(targetKey, discPerUnit);
         }
         setEditingItemDiscountId(null);
       } else if (pending?.kind === 'payment') {
@@ -3372,7 +3691,7 @@ export const POSView: React.FC<POSViewProps> = ({
     if (!skipZeroPriceGuard && zeroPriceCartItems.length > 0) {
       const initialInputs: Record<string, string> = {};
       zeroPriceCartItems.forEach((it) => {
-        initialInputs[it.product.id] = String(Number(it.unitPrice) || 0);
+        initialInputs[getCartLineKey(it)] = String(Number(it.unitPrice) || 0);
       });
       setZeroPriceDraftInputs(initialInputs);
       setPendingZeroPricePayments(
@@ -3565,11 +3884,10 @@ export const POSView: React.FC<POSViewProps> = ({
       console.warn('Could not update localStorage sales:', err);
     }
 
-    // Update Product Stock Levels (including free bonus quantities)
+    // Update Product Stock Levels (sum ALL cart lines for the same productId, including free bonus quantities)
     const updatedProducts = products.map((prod) => {
-      const cartMatch = cart.find((c) => c.product.id === prod.id);
-      if (cartMatch) {
-        const totalDeducted = cartMatch.quantity + (cartMatch.freeQuantity || 0);
+      const totalDeducted = getTotalStockDeductionForProduct(cart, prod.id);
+      if (totalDeducted > 0) {
         return {
           ...prod,
           stockQuantity: Math.max(0, prod.stockQuantity - totalDeducted),
@@ -3900,12 +4218,16 @@ export const POSView: React.FC<POSViewProps> = ({
           </div>
         ) : (
           cart.map((item) => {
-            const isSelected = selectedCartItemId === item.product.id;
+            const lineKey = getCartLineKey(item);
+            const isSelected = selectedCartItemId === lineKey;
+            const hasSplitSibling = cart.some(
+              (c) => c.product.id === item.product.id && getCartLineKey(c) !== lineKey
+            );
             return (
               <div
-                key={item.product.id}
+                key={lineKey}
                 onClick={() => {
-                  setSelectedCartItemId(item.product.id);
+                  setSelectedCartItemId(lineKey);
                   playItemSelectAudioCue();
                 }}
                 className={`p-2.5 rounded-xl space-y-2 text-xs shadow-md transition-all duration-200 cursor-pointer relative border ${
@@ -3924,6 +4246,11 @@ export const POSView: React.FC<POSViewProps> = ({
                     <h4 className={`font-bold text-xs sm:text-sm leading-snug break-words truncate ${isSelected ? 'text-sky-200 font-black' : 'text-slate-100'}`}>
                       {item.product.name}
                     </h4>
+                    {hasSplitSibling && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-sky-950/90 text-sky-300 border border-sky-600/60 shrink-0">
+                        @{formatMoney(item.unitPrice)}
+                      </span>
+                    )}
                     {item.priceTier === 'wholesale' && (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-950/90 text-amber-300 border border-amber-600/60 shrink-0">
                         Wholesale
@@ -3957,7 +4284,7 @@ export const POSView: React.FC<POSViewProps> = ({
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      removeFromCart(item.product.id);
+                      removeFromCart(lineKey);
                     }}
                     className="p-1 hover:bg-rose-950/50 text-slate-400 hover:text-rose-400 rounded transition shrink-0 border border-slate-800 cursor-pointer"
                     title="Remove item"
@@ -3967,7 +4294,7 @@ export const POSView: React.FC<POSViewProps> = ({
                 </div>
 
               <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-900 flex-wrap">
-                <div className="flex items-center gap-1.5 bg-slate-900 border border-sky-800/80 px-2 py-1 rounded-lg">
+                <div className="flex items-center gap-1 bg-slate-900 border border-sky-800/80 px-2 py-1 rounded-lg">
                   <span className="text-[10px] text-slate-400 font-bold whitespace-nowrap">Price ({symbol}):</span>
                   <input
                     type="number"
@@ -3988,24 +4315,36 @@ export const POSView: React.FC<POSViewProps> = ({
                     onChange={(e) => {
                       const val = e.target.value;
                       const num = val === '' ? 0 : parseFloat(val);
-                      handleUpdateItemUnitPrice(item.product.id, isNaN(num) ? 0 : num);
+                      handleUpdateItemUnitPrice(lineKey, isNaN(num) ? 0 : num);
                     }}
                     className="w-20 bg-slate-950 border border-sky-700/60 text-sky-300 font-extrabold px-1.5 py-0.5 rounded text-xs outline-none font-mono focus:border-sky-400"
                     title="Selling Unit Price"
                   />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openQuickPriceOverrideForProduct(item.product, lineKey);
+                    }}
+                    className="p-1 rounded bg-slate-950 hover:bg-sky-950 border border-slate-700 hover:border-sky-500/70 text-sky-400 cursor-pointer shrink-0"
+                    title="Edit or split at another price"
+                    aria-label={`Edit or split price for ${item.product.name}`}
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
                 </div>
 
                 <div className="flex items-center gap-2">
                   <div className="flex items-center gap-1 bg-slate-900 px-1.5 py-0.5 rounded-lg border border-slate-800">
                     <button
-                      onClick={() => updateCartQty(item.product.id, -1)}
+                      onClick={() => updateCartQty(lineKey, -1)}
                       className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
                     <span className="font-bold font-mono text-slate-100 px-1 text-xs">{item.quantity}</span>
                     <button
-                      onClick={() => updateCartQty(item.product.id, 1)}
+                      onClick={() => updateCartQty(lineKey, 1)}
                       className="text-slate-400 hover:text-white p-0.5 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -4032,7 +4371,7 @@ export const POSView: React.FC<POSViewProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        handleUpdateItemMeta(item.product.id, {
+                        handleUpdateItemMeta(lineKey, {
                           taxModeOnRate:
                             item.taxModeOnRate === 'exclusive' ? 'inclusive' : 'exclusive',
                         })
@@ -4059,7 +4398,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       type="button"
                       onClick={() =>
                         setLast5RatesItemId((prev) =>
-                          prev === item.product.id ? null : item.product.id
+                          prev === lineKey ? null : lineKey
                         )
                       }
                       className="px-2 py-0.5 rounded-md bg-indigo-950/70 hover:bg-indigo-900 text-indigo-300 border border-indigo-700/70 font-semibold transition cursor-pointer"
@@ -4076,7 +4415,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         min={0}
                         value={item.freeQuantity ?? 0}
                         onChange={(e) =>
-                          handleUpdateItemMeta(item.product.id, {
+                          handleUpdateItemMeta(lineKey, {
                             freeQuantity: Math.max(0, parseInt(e.target.value, 10) || 0),
                           })
                         }
@@ -4095,7 +4434,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         min={0}
                         value={item.customCount ?? 1}
                         onChange={(e) =>
-                          handleUpdateItemMeta(item.product.id, {
+                          handleUpdateItemMeta(lineKey, {
                             customCount: Math.max(0, parseInt(e.target.value, 10) || 0),
                           })
                         }
@@ -4107,7 +4446,7 @@ export const POSView: React.FC<POSViewProps> = ({
               )}
 
               {/* Last 5 Sale Prices Negotiation Lookup Popover */}
-              {txSettings.showLast5SalePrices && last5RatesItemId === item.product.id && (
+              {txSettings.showLast5SalePrices && last5RatesItemId === lineKey && (
                 <div
                   onClick={(e) => e.stopPropagation()}
                   className="p-2 bg-slate-900 border border-indigo-700/60 rounded-xl space-y-1 text-[10px]"
@@ -4142,7 +4481,7 @@ export const POSView: React.FC<POSViewProps> = ({
                             key={idx}
                             type="button"
                             onClick={() => {
-                              handleUpdateItemUnitPrice(item.product.id, hr.unitPrice);
+                              handleUpdateItemUnitPrice(lineKey, hr.unitPrice);
                               setLast5RatesItemId(null);
                             }}
                             className="px-2 py-1 rounded-lg bg-slate-950 hover:bg-indigo-950 border border-slate-700 hover:border-indigo-500 text-slate-200 font-mono cursor-pointer transition"
@@ -4169,10 +4508,10 @@ export const POSView: React.FC<POSViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (editingItemDiscountId === item.product.id) {
+                            if (editingItemDiscountId === lineKey) {
                               setEditingItemDiscountId(null);
                             } else {
-                              setEditingItemDiscountId(item.product.id);
+                              setEditingItemDiscountId(lineKey);
                               setItemDiscountMode('fixed');
                               setItemDiscountInputVal(item.discount > 0 ? String(item.discount) : '');
                             }
@@ -4201,7 +4540,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       {item.discount > 0 && hasWorkerPermission(currentUser, 'canGiveDiscounts') && (
                         <button
                           type="button"
-                          onClick={() => handleUpdateItemDiscount(item.product.id, 0)}
+                          onClick={() => handleUpdateItemDiscount(lineKey, 0)}
                           className="text-[10px] text-rose-400 hover:underline cursor-pointer"
                         >
                           Clear
@@ -4217,7 +4556,7 @@ export const POSView: React.FC<POSViewProps> = ({
                   </div>
 
                   {/* Inline Item Discount Popover/Editor */}
-                  {editingItemDiscountId === item.product.id && hasWorkerPermission(currentUser, 'canGiveDiscounts') && (
+                  {editingItemDiscountId === lineKey && hasWorkerPermission(currentUser, 'canGiveDiscounts') && (
                     <div className="p-2.5 bg-slate-900/90 rounded-xl border border-amber-800/60 space-y-2 mt-1">
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-amber-300 text-[11px] flex items-center gap-1">
@@ -4276,6 +4615,7 @@ export const POSView: React.FC<POSViewProps> = ({
                               setPendingDiscountOverride({
                                 kind: 'item',
                                 productId: item.product.id,
+                                lineKey,
                                 mode: itemDiscountMode,
                                 value: val,
                               });
@@ -4292,7 +4632,7 @@ export const POSView: React.FC<POSViewProps> = ({
                             } else {
                               discPerUnit = Math.min(item.unitPrice, val);
                             }
-                            handleUpdateItemDiscount(item.product.id, discPerUnit);
+                            handleUpdateItemDiscount(lineKey, discPerUnit);
                             setEditingItemDiscountId(null);
                           }}
                           className="px-3 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-lg transition cursor-pointer"
@@ -4322,6 +4662,7 @@ export const POSView: React.FC<POSViewProps> = ({
                                   setPendingDiscountOverride({
                                     kind: 'item',
                                     productId: item.product.id,
+                                    lineKey,
                                     mode: 'fixed',
                                     value: amt,
                                   });
@@ -4333,7 +4674,7 @@ export const POSView: React.FC<POSViewProps> = ({
                                   return;
                                 }
                                 setItemDiscountInputVal(String(amt));
-                                handleUpdateItemDiscount(item.product.id, Math.min(item.unitPrice, amt));
+                                handleUpdateItemDiscount(lineKey, Math.min(item.unitPrice, amt));
                                 setEditingItemDiscountId(null);
                               }}
                               className="px-1.5 py-0.5 bg-slate-950 hover:bg-amber-950 border border-slate-800 hover:border-amber-700 text-slate-300 hover:text-amber-300 text-[10px] rounded font-mono transition cursor-pointer"
@@ -4351,6 +4692,7 @@ export const POSView: React.FC<POSViewProps> = ({
                                   setPendingDiscountOverride({
                                     kind: 'item',
                                     productId: item.product.id,
+                                    lineKey,
                                     mode: 'percentage',
                                     value: pct,
                                   });
@@ -4363,7 +4705,7 @@ export const POSView: React.FC<POSViewProps> = ({
                                 }
                                 setItemDiscountInputVal(String(pct));
                                 const disc = Math.round((pct / 100) * item.unitPrice);
-                                handleUpdateItemDiscount(item.product.id, disc);
+                                handleUpdateItemDiscount(lineKey, disc);
                                 setEditingItemDiscountId(null);
                               }}
                               className="px-1.5 py-0.5 bg-slate-950 hover:bg-amber-950 border border-slate-800 hover:border-amber-700 text-slate-300 hover:text-amber-300 text-[10px] rounded font-mono transition cursor-pointer"
@@ -5188,9 +5530,8 @@ export const POSView: React.FC<POSViewProps> = ({
                   <Flame className="w-3 h-3 text-amber-400" /> Top Sellers:
                 </span>
                 {favoriteProducts.slice(0, 10).map((p, index) => {
-                  const cartItem = cart.find((item) => item.product.id === p.id);
-                  const inCartQty = cartItem ? cartItem.quantity : 0;
-                  const isSelected = selectedCartItemId === p.id;
+                  const inCartQty = cartQtyMap.get(p.id) || 0;
+                  const isSelected = isProductSelectedInCart(selectedCartItemId, p.id, cart);
                   return (
                     <button
                       key={`top-chip-${p.id}`}
@@ -5581,9 +5922,8 @@ export const POSView: React.FC<POSViewProps> = ({
                           const isOutOfStock = p.stockQuantity <= 0;
                           const isLowStock = p.stockQuantity <= p.minStockAlert;
                           const unitsSold = salesCountMap[p.id] ?? (performanceMap[p.id]?.unitsSold ?? 0);
-                          const cartItem = cart.find((item) => item.product.id === p.id);
-                          const inCartQty = cartItem ? cartItem.quantity : 0;
-                          const isSelected = selectedCartItemId === p.id;
+                          const inCartQty = cartQtyMap.get(p.id) || 0;
+                          const isSelected = isProductSelectedInCart(selectedCartItemId, p.id, cart);
 
                           return (
                             <button
@@ -5710,9 +6050,8 @@ export const POSView: React.FC<POSViewProps> = ({
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 items-stretch">
                         {recentlyAddedProducts.map((p, index) => {
                           const isOutOfStock = p.stockQuantity <= 0;
-                          const cartItem = cart.find((item) => item.product.id === p.id);
-                          const inCartQty = cartItem ? cartItem.quantity : 0;
-                          const isSelected = selectedCartItemId === p.id;
+                          const inCartQty = cartQtyMap.get(p.id) || 0;
+                          const isSelected = isProductSelectedInCart(selectedCartItemId, p.id, cart);
                           const formattedDate = p.createdAt ? p.createdAt.slice(0, 10) : 'New Stock';
 
                           return (
@@ -5925,7 +6264,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         perf={canViewCostAndProfit ? performanceMap[p.id] : undefined}
                         inCartQty={cartQtyMap.get(p.id) || 0}
                         cartUnitPrice={cartPriceMap.get(p.id)}
-                        isSelected={selectedCartItemId === p.id}
+                        isSelected={isProductSelectedInCart(selectedCartItemId, p.id, cart)}
                         onAddToCart={handleAddToCart}
                         onQuickPriceOverride={openQuickPriceOverrideForProduct}
                         showImages={showProductImages}
@@ -6007,7 +6346,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       perf={canViewCostAndProfit ? performanceMap[p.id] : undefined}
                       inCartQty={cartQtyMap.get(p.id) || 0}
                       cartUnitPrice={cartPriceMap.get(p.id)}
-                      isSelected={selectedCartItemId === p.id}
+                      isSelected={isProductSelectedInCart(selectedCartItemId, p.id, cart)}
                       onAddToCart={handleAddToCart}
                       onQuickPriceOverride={openQuickPriceOverrideForProduct}
                       showImages={showProductImages}
@@ -6235,6 +6574,7 @@ export const POSView: React.FC<POSViewProps> = ({
                     </div>
                     <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
                       {cart.map((it) => {
+                        const lineKey = getCartLineKey(it);
                         const baseCatalog =
                           it.originalPrice ??
                           (it.priceTier === 'wholesale' && Number(it.product.wholesalePrice) > 0
@@ -6243,7 +6583,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         const isOverridden = Math.abs(it.unitPrice - baseCatalog) > 0.01;
                         return (
                           <div
-                            key={it.product.id}
+                            key={lineKey}
                             className="flex items-center justify-between gap-2 text-[11px] bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-1.5"
                           >
                             <div className="min-w-0 flex-1">
@@ -6259,13 +6599,13 @@ export const POSView: React.FC<POSViewProps> = ({
                             </div>
                             <button
                               type="button"
-                              onClick={() => openQuickPriceOverrideForProduct(it.product)}
+                              onClick={() => openQuickPriceOverrideForProduct(it.product, lineKey)}
                               className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono font-bold text-[11px] transition cursor-pointer ${
                                 isOverridden
                                   ? 'bg-sky-950/90 border-sky-500/70 text-sky-300'
                                   : 'bg-slate-950 border-slate-700 hover:border-sky-500/60 text-white'
                               }`}
-                              title="Tap to adjust unit price for this sale only"
+                              title="Tap to adjust or split unit price for this sale only"
                             >
                               <span>{formatMoney(it.unitPrice)}</span>
                               <Pencil className="w-2.5 h-2.5 text-sky-400 shrink-0" />
@@ -7893,10 +8233,11 @@ export const POSView: React.FC<POSViewProps> = ({
 
             <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2.5 max-h-56 overflow-y-auto text-xs">
               {zeroPriceCartItems.map((it) => {
-                const draftVal = zeroPriceDraftInputs[it.product.id] ?? String(Number(it.unitPrice) || 0);
+                const lineKey = getCartLineKey(it);
+                const draftVal = zeroPriceDraftInputs[lineKey] ?? String(Number(it.unitPrice) || 0);
                 return (
                   <div
-                    key={it.product.id}
+                    key={lineKey}
                     className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-800/70 last:border-0 last:pb-0"
                   >
                     <div className="min-w-0">
@@ -7916,7 +8257,7 @@ export const POSView: React.FC<POSViewProps> = ({
                         onChange={(e) =>
                           setZeroPriceDraftInputs((prev) => ({
                             ...prev,
-                            [it.product.id]: e.target.value,
+                            [lineKey]: e.target.value,
                           }))
                         }
                         placeholder="Enter price"
@@ -7932,26 +8273,29 @@ export const POSView: React.FC<POSViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const updatesById = new Map<string, number>();
+                  const updatesByLineKey = new Map<string, number>();
                   let addedAmount = 0;
                   zeroPriceCartItems.forEach((it) => {
-                    const parsed = Math.max(0, parseFloat(zeroPriceDraftInputs[it.product.id] ?? '') || 0);
+                    const lineKey = getCartLineKey(it);
+                    const parsed = Math.max(0, parseFloat(zeroPriceDraftInputs[lineKey] ?? '') || 0);
                     if (parsed > 0) {
-                      updatesById.set(it.product.id, parsed);
+                      updatesByLineKey.set(lineKey, parsed);
                       const oldNet = Math.max(0, (Number(it.unitPrice) || 0) - (Number(it.discount) || 0));
                       addedAmount += Math.max(0, parsed - oldNet) * it.quantity;
                     }
                   });
-                  const updatedAnyPrice = updatesById.size > 0;
+                  const updatedAnyPrice = updatesByLineKey.size > 0;
                   if (updatedAnyPrice) {
                     setCart((prev) =>
                       prev.map((item) => {
-                        const nextPrice = updatesById.get(item.product.id);
+                        const lineKey = getCartLineKey(item);
+                        const nextPrice = updatesByLineKey.get(lineKey);
                         if (nextPrice === undefined) return item;
                         const safeDiscount =
                           item.discount >= nextPrice ? 0 : item.discount;
                         return {
                           ...item,
+                          lineId: makeCartLineId(item.product.id, nextPrice),
                           unitPrice: nextPrice,
                           discount: safeDiscount,
                           total: (nextPrice - safeDiscount) * item.quantity,
@@ -7999,10 +8343,22 @@ export const POSView: React.FC<POSViewProps> = ({
         const parsedVal = parseFloat(priceOverrideModal.inputValue);
         const isValid = Number.isFinite(parsedVal) && parsedVal >= 0;
         const diff = isValid ? Number((parsedVal - priceOverrideModal.originalPrice).toFixed(2)) : 0;
-        const maxStock =
-          priceOverrideModal.mode === 'item' && priceOverrideModal.product
-            ? Math.max(1, Number(priceOverrideModal.product.stockQuantity) || 1)
-            : 1;
+        const isSplitMode = Boolean(priceOverrideModal.isSplit);
+        const targetProduct = priceOverrideModal.mode === 'item' ? priceOverrideModal.product : undefined;
+        const totalProductStock = targetProduct ? Math.max(0, Number(targetProduct.stockQuantity) || 0) : 1;
+        const otherLinesQty = targetProduct
+          ? getTotalQtyForProduct(
+              cart,
+              targetProduct.id,
+              isSplitMode ? undefined : priceOverrideModal.lineKey
+            )
+          : 0;
+        const remainingForSplit = targetProduct
+          ? Math.max(0, totalProductStock - getTotalQtyForProduct(cart, targetProduct.id))
+          : 0;
+        const maxStock = targetProduct
+          ? Math.max(1, totalProductStock - otherLinesQty)
+          : 1;
         const safeQty = Math.max(1, Math.min(maxStock, Math.floor(priceOverrideModal.quantity || 1)));
         const lineSubtotal = isValid ? Number((parsedVal * safeQty).toFixed(2)) : 0;
 
@@ -8011,7 +8367,10 @@ export const POSView: React.FC<POSViewProps> = ({
           if (priceOverrideModal.mode === 'grand_total') {
             handleApplyGrandTotalOverride(parsedVal);
           } else if (priceOverrideModal.product) {
-            handleApplyOneTimeItemPrice(priceOverrideModal.product, parsedVal, safeQty);
+            handleApplyOneTimeItemPrice(priceOverrideModal.product, parsedVal, safeQty, {
+              lineKey: isSplitMode ? undefined : priceOverrideModal.lineKey,
+              forceSplit: isSplitMode,
+            });
           }
           setPriceOverrideModal(null);
         };
@@ -8030,6 +8389,8 @@ export const POSView: React.FC<POSViewProps> = ({
                   <h4 className="text-sm font-bold text-white truncate">
                     {priceOverrideModal.mode === 'grand_total'
                       ? 'Adjust Grand Total'
+                      : isSplitMode
+                      ? `Add Split Price (${symbol})`
                       : `Unit Sale Price (${symbol})`}
                   </h4>
                   <p className="text-[11px] text-slate-400 truncate mt-0.5">
@@ -8054,7 +8415,9 @@ export const POSView: React.FC<POSViewProps> = ({
                     <div className="text-[11px] font-bold text-slate-200">Quantity</div>
                     {canViewStockQty && (
                       <div className="text-[10px] text-slate-400 font-mono">
-                        {priceOverrideModal.product.stockQuantity} {priceOverrideModal.product.unit} available
+                        {otherLinesQty > 0
+                          ? `${Math.max(0, totalProductStock - otherLinesQty)} ${priceOverrideModal.product.unit} left (${totalProductStock} total)`
+                          : `${priceOverrideModal.product.stockQuantity} ${priceOverrideModal.product.unit} available`}
                       </div>
                     )}
                   </div>
@@ -8145,7 +8508,9 @@ export const POSView: React.FC<POSViewProps> = ({
 
                 <div className="flex items-center justify-between gap-2 text-[10px]">
                   <span className="text-sky-300/90 font-medium">
-                    This sale only — catalog unchanged.
+                    {isSplitMode
+                      ? 'Adds a separate receipt line — existing line untouched.'
+                      : 'This sale only — catalog unchanged.'}
                   </span>
                   {priceOverrideModal.mode === 'item' && isValid && (
                     <span className="font-mono font-bold text-emerald-400 shrink-0">
@@ -8154,6 +8519,42 @@ export const POSView: React.FC<POSViewProps> = ({
                   )}
                 </div>
               </div>
+
+              {priceOverrideModal.mode === 'item' &&
+                priceOverrideModal.product &&
+                priceOverrideModal.isInCart &&
+                !isSplitMode && (
+                  <button
+                    type="button"
+                    disabled={remainingForSplit <= 0}
+                    onClick={() =>
+                      setPriceOverrideModal((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              isSplit: true,
+                              lineKey: undefined,
+                              inputValue: '',
+                              quantity: Math.min(1, Math.max(1, remainingForSplit)),
+                            }
+                          : null
+                      )
+                    }
+                    className="w-full py-1.5 px-3 rounded-xl bg-slate-950 hover:bg-sky-950/60 disabled:opacity-40 border border-dashed border-sky-500/60 text-sky-300 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                    title={
+                      remainingForSplit > 0
+                        ? `Add another batch of ${priceOverrideModal.product.name} at a different unit price`
+                        : 'Reduce the existing line quantity first to free up stock for another price'
+                    }
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>
+                      {remainingForSplit > 0
+                        ? `Split / Add at another price (${remainingForSplit} left)`
+                        : 'Split / Add at another price (0 stock left)'}
+                    </span>
+                  </button>
+                )}
 
               <div className="flex items-center gap-2 pt-1">
                 <button
@@ -8165,14 +8566,18 @@ export const POSView: React.FC<POSViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!isValid}
+                  disabled={!isValid || (isSplitMode && remainingForSplit <= 0)}
                   onClick={submitOverride}
                   className="flex-1 py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-extrabold cursor-pointer"
                 >
                   {priceOverrideModal.mode === 'grand_total'
                     ? 'Apply Total'
+                    : isSplitMode
+                    ? 'Add Split Line'
+                    : priceOverrideModal.isInCart && priceOverrideModal.lineKey
+                    ? 'Update Line'
                     : priceOverrideModal.isInCart
-                    ? 'Update Cart'
+                    ? 'Update / Add Line'
                     : 'Add to Cart'}
                 </button>
               </div>

@@ -3024,46 +3024,6 @@ export default function App() {
                 markLocalCachePresent(nextCloudStoreId, 'store_profile');
                 if (!cancelled) setIsCheckingStoreProfile(false);
                 runReferralReconciliation(nextCloudStoreId);
-                // Automatic One-Time Data Bridge: checks stores/{userId} first and copies root/legacy data if empty
-                migrateLegacyRootCollectionsToOwnerStoreIfNeeded(firebaseUser.uid)
-                  .then((migrated) => {
-                    if (!migrated || cancelled) return;
-                    Promise.all([
-                      fetchProductsFromCloud(firebaseUser.uid).catch(() => []),
-                      fetchTransactionsFromCloud(firebaseUser.uid).catch(() => []),
-                    ]).then(([migratedProducts, migratedSales]) => {
-                      if (cancelled) return;
-                      if (migratedProducts.length > 0) {
-                        const { merged } = mergeRecordsWithConflictDetection<Product>({
-                          recordType: 'product',
-                          localRecords: productsRef.current,
-                          incomingRecords: migratedProducts,
-                          deletedIds: getDeletedProductIds(),
-                          pendingMap: getPendingProductMap(),
-                          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-                          sourceLabel: 'Legacy Root Data Bridge',
-                        });
-                        productsRef.current = merged;
-                        setProducts(merged);
-                        safeSetJSON('retail_pos_products', merged);
-                      }
-                      if (migratedSales.length > 0) {
-                        const { merged: mergedSales } = mergeRecordsWithConflictDetection<Transaction>({
-                          recordType: 'transaction',
-                          localRecords: transactionsRef.current,
-                          incomingRecords: migratedSales,
-                          pendingMap: getPendingRecordMap<Transaction>('sale'),
-                          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-                          sourceLabel: 'Legacy Root Sales Bridge',
-                        });
-                        mergedSales.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-                        transactionsRef.current = mergedSales;
-                        setTransactions(mergedSales);
-                        safeSetJSON('retail_pos_transactions', mergedSales);
-                      }
-                    });
-                  })
-                  .catch(() => false);
               })
               .catch(() => {
                 if (!cancelled) setIsCheckingStoreProfile(false);
@@ -8041,7 +8001,7 @@ export default function App() {
   const handleSyncDeltaFromCloud = useCallback(
     async (
       force = false,
-      extraOpts?: { skipProducts?: boolean }
+      extraOpts?: { skipProducts?: boolean; allowManual?: boolean }
     ): Promise<{ syncedDocsCount: number; skipped: boolean }> => {
       if (getIsQuotaExceeded()) {
         setIsCloudQuotaExceeded(true);
@@ -8063,6 +8023,7 @@ export default function App() {
           force,
           skipProducts: extraOpts?.skipProducts,
           skipFinancials: !allowFinancialSync,
+          allowManual: extraOpts?.allowManual,
           localCounts: {
             products: productsRef.current.length,
             transactions: transactionsRef.current.length,
@@ -8244,7 +8205,7 @@ export default function App() {
       setIsCloudQuotaExceeded(false);
       setCloudSyncStatus('synced');
       await resumeFirestoreNetwork();
-      const deltaRes = await handleSyncDeltaFromCloud(true, { skipProducts: !storeId });
+      const deltaRes = await handleSyncDeltaFromCloud(true, { skipProducts: !storeId, allowManual: true });
       const msg =
         deltaRes.syncedDocsCount > 0
           ? `Quota reset confirmed! Exited Local Cache Mode and pulled ${deltaRes.syncedDocsCount} updated record(s) via delta sync. All offline queued items remain intact.`
@@ -8364,12 +8325,12 @@ export default function App() {
       // 2) Pull incremental DELTA updates only (where updatedAt > cursor) — never re-download all 762+ products
       const queueRes = await syncPendingQueueToCloud({ manual: true });
       const [deltaResult, pulledProfile, pulledSettingsBundle] = await Promise.all([
-        handleSyncDeltaFromCloud(true, { skipProducts: !hasValidStore }),
+        handleSyncDeltaFromCloud(true, { skipProducts: !hasValidStore, allowManual: true }),
         hasValidStore
-          ? fetchStoreProfile(targetSid, { forceRefresh: false }).catch(() => null)
+          ? fetchStoreProfile(targetSid, { forceRefresh: false, allowManual: true }).catch(() => null)
           : Promise.resolve(null),
         hasValidStore
-          ? fetchStoreSettingsBundleFromCloud(targetSid, { forceRefresh: false }).catch(() => null)
+          ? fetchStoreSettingsBundleFromCloud(targetSid, { forceRefresh: false, allowManual: true }).catch(() => null)
           : Promise.resolve(null),
       ]);
 
@@ -18214,7 +18175,7 @@ export default function App() {
           }
           onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
           onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
-          onSyncDelta={() => handleSyncDeltaFromCloud(true)}
+          onSyncDelta={() => handleSyncDeltaFromCloud(true, { allowManual: true })}
           onRetryCloudSyncCheck={handleRetryQuotaCloudCheck}
           onEmergencyRestore={handleRestoreEmergencyBackup}
           masterPin={masterPin}
@@ -20949,7 +20910,7 @@ export default function App() {
         }
         onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
         onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
-        onSyncDelta={() => handleSyncDeltaFromCloud(true)}
+        onSyncDelta={() => handleSyncDeltaFromCloud(true, { allowManual: true })}
         onRetryCloudSyncCheck={handleRetryQuotaCloudCheck}
         onEmergencyRestore={handleRestoreEmergencyBackup}
         masterPin={masterPin}

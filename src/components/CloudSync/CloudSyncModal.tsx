@@ -836,7 +836,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     try {
       const res = onSyncDelta
         ? await onSyncDelta()
-        : await syncStoreIncrementalDeltaFromCloud(activeStoreId, { force: true });
+        : await syncStoreIncrementalDeltaFromCloud(activeStoreId, { force: true, allowManual: true });
       const count = res && typeof res === 'object' ? res.syncedDocsCount || 0 : 0;
       setSyncFeedback({
         type: 'success',

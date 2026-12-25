@@ -152,6 +152,7 @@ export interface CloudFetchOptions {
   limitCount?: number;
   fullHistory?: boolean;
   bypassQuotaLock?: boolean;
+  allowManual?: boolean;
 }
 
 const SYNC_META_STORAGE_PREFIX = 'rofani_cloud_sync_meta_';
@@ -1080,7 +1081,18 @@ async function loadCachedCollectionArray<T>(localStorageKey: string, storeId: st
   return readCachedLocalArray<T>(localStorageKey, storeId);
 }
 
-export function canAttemptCloudRead(options?: { bypassQuotaLock?: boolean }): boolean {
+export const AUTO_SYNC_DISABLED_KEY = 'rofani_disable_auto_sync';
+
+export function isAutoSyncDisabled(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage?.getItem(AUTO_SYNC_DISABLED_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function canAttemptCloudRead(options?: { bypassQuotaLock?: boolean; allowManual?: boolean }): boolean {
+  if (!options?.allowManual && isAutoSyncDisabled()) return false;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
   if (!getIsOnline()) return false;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
@@ -1089,7 +1101,8 @@ export function canAttemptCloudRead(options?: { bypassQuotaLock?: boolean }): bo
   return true;
 }
 
-export function canAttemptUnauthenticatedCloudRead(options?: { bypassQuotaLock?: boolean }): boolean {
+export function canAttemptUnauthenticatedCloudRead(options?: { bypassQuotaLock?: boolean; allowManual?: boolean }): boolean {
+  if (!options?.allowManual && isAutoSyncDisabled()) return false;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
   if (!getIsOnline()) return false;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
@@ -1801,6 +1814,7 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
     allowUnauthenticated?: boolean;
     timeoutMs?: number;
     forceRefresh?: boolean;
+    allowManual?: boolean;
   }
 ): Promise<T[]> {
   const segments = collectionPath.split('/').filter(Boolean);
@@ -1858,8 +1872,8 @@ async function fetchCollectionWithFallback<T extends { id: string }>(
   }
 
   const canRead = queryOptions?.allowUnauthenticated
-    ? canAttemptUnauthenticatedCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock })
-    : canAttemptCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock });
+    ? canAttemptUnauthenticatedCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock, allowManual: queryOptions?.allowManual })
+    : canAttemptCloudRead({ bypassQuotaLock: queryOptions?.bypassQuotaLock, allowManual: queryOptions?.allowManual });
   if (!canRead) {
     throw new Error(
       getIsQuotaExceeded()
@@ -1963,7 +1977,7 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   const isFreshInStorage = isCollectionCacheFresh(sid, subCollectionName, maxAgeMs);
 
   // Serve directly from memory / localStorage / IndexedDB cache if quota-locked, hidden, offline, in error backoff, or fetched within TTL
-  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock, allowManual: options?.allowManual })) {
     return cachedLocal;
   }
   if (!options?.fullRebuild && !options?.forceRefresh && isCollectionInErrorBackoff(sid, subCollectionName)) {
@@ -2658,8 +2672,10 @@ async function batchSaveCollectionToCloud<T extends { id: string }>(
   items: T[],
   sanitizeItem: (item: T) => any,
   onProgress?: (uploadedCount: number, totalCount: number, batchIndex: number, totalBatches: number) => void,
-  storeId?: string
+  storeId?: string,
+  options?: { allowManual?: boolean }
 ): Promise<number> {
+  if (!options?.allowManual && isAutoSyncDisabled()) return 0;
   if (!items || items.length === 0) return 0;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new Error(`Device is offline. Cannot push ${subCollectionName} to Cloud Firestore right now.`);
@@ -4770,11 +4786,11 @@ export async function saveExpenseCategoriesToCloud(
 
 export async function fetchStoreSettingsBundleFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean; allowManual?: boolean }
 ): Promise<StoreSettingsBundle> {
   const sid = resolveCloudStoreId(storeId);
   const cached = readCachedSettingsBundle(sid);
-  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock, allowManual: options?.allowManual })) {
     return cached || {};
   }
   await hydrateSyncMetaFromIDB(sid);
@@ -4792,12 +4808,12 @@ export async function fetchStoreSettingsBundleFromCloud(
     fetchCollectionWithFallback<any>(
       getScopedCollectionPath('settings', sid),
       'fetching store settings bundle',
-      { bypassQuotaLock: options?.bypassQuotaLock, limitCount: 25 }
+      { bypassQuotaLock: options?.bypassQuotaLock, allowManual: options?.allowManual, limitCount: 25 }
     ).catch(() => []),
     fetchCollectionWithFallback<any>(
       getScopedCollectionPath('store_settings', sid),
       'fetching store security & M-Pesa bundle',
-      { bypassQuotaLock: options?.bypassQuotaLock, limitCount: 25 }
+      { bypassQuotaLock: options?.bypassQuotaLock, allowManual: options?.allowManual, limitCount: 25 }
     ).catch(() => []),
   ]);
 
@@ -6462,7 +6478,7 @@ export async function fetchOwnedPrimaryStoreProfile(
 
 export async function fetchStoreProfile(
   storeId: string,
-  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; bypassQuotaLock?: boolean; allowManual?: boolean }
 ): Promise<StoreSubscriptionProfile | null> {
   const path = `stores/${storeId}`;
   const mem = storeProfileMemoryCache.get(storeId);
@@ -6486,7 +6502,7 @@ export async function fetchStoreProfile(
     storeProfileMemoryCache.set(storeId, { profile: localCached, fetchedAt: Date.now() });
     return localCached;
   }
-  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock, allowManual: options?.allowManual })) {
     if (mem?.profile) return mem.profile;
     return localCached;
   }
@@ -7814,9 +7830,12 @@ export async function superAdminSetOwnerMaxBranches(
  * (with fallback to legacy `stores/rofani-pos`) and copies them into `stores/{userId}`.
  */
 export async function migrateLegacyRootCollectionsToOwnerStoreIfNeeded(
-  targetUserId?: string
+  targetUserId?: string,
+  options?: { allowManual?: boolean }
 ): Promise<boolean> {
-  if (!isOwnerCloudUser(auth.currentUser) || !canAttemptCloudRead()) return false;
+  // Never run automatically on mount, reconnect, PIN hydration, or Sync Now.
+  if (!options?.allowManual || isAutoSyncDisabled()) return false;
+  if (!isOwnerCloudUser(auth.currentUser) || !canAttemptCloudRead({ allowManual: true })) return false;
   const userId = (targetUserId || auth.currentUser?.uid || '').trim();
   if (!userId) return false;
 
@@ -9717,6 +9736,7 @@ export async function syncStoreIncrementalDeltaFromCloud(
     bypassCooldown?: boolean;
     skipProducts?: boolean;
     skipFinancials?: boolean;
+    allowManual?: boolean;
     localCounts?: {
       products?: number;
       transactions?: number;
@@ -9732,7 +9752,7 @@ export async function syncStoreIncrementalDeltaFromCloud(
   }
 ): Promise<IncrementalDeltaSyncResult> {
   const sid = resolveCloudStoreId(storeId);
-  if (!canAttemptCloudRead()) {
+  if (!canAttemptCloudRead({ allowManual: options?.allowManual })) {
     return {
       products: [],
       transactions: [],
@@ -9856,7 +9876,7 @@ export async function syncStoreIncrementalDeltaFromCloud(
       hasFetchedThisSession(sid, 'settings_bundle') ||
       isCollectionCacheFresh(sid, 'settings_bundle', DEFAULT_SETTINGS_CACHE_TTL_MS)
         ? Promise.resolve(null)
-        : fetchStoreSettingsBundleFromCloud(sid, { forceRefresh: false }).catch(() => null),
+        : fetchStoreSettingsBundleFromCloud(sid, { forceRefresh: false, allowManual: options?.allowManual }).catch(() => null),
     ]);
 
     markCollectionSynced(sid, 'delta_interval');

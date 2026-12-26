@@ -714,7 +714,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       await onBatchUpdateProducts(updatedProducts, summaryLabel);
     } else {
       await batchSaveProductsToCloud(updatedProducts).catch(() => {});
-      updatedProducts.forEach((p) => onSaveProduct(p));
     }
     setShowBulkEditModal(false);
     setSelectedProductIds(new Set());
@@ -751,7 +750,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       await onBatchUpdateProducts(updatedProducts, summaryLabel);
     } else {
       await batchSaveProductsToCloud(updatedProducts).catch(() => {});
-      updatedProducts.forEach((p) => onSaveProduct(p));
     }
     setAutoAddSuccessToast(
       `Inventory Auditor updated ${updatedProducts.length} product(s) to target minimum margin.`
@@ -1052,7 +1050,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         onBatchImportProducts(itemsToCommit, false);
       } else {
         await batchSaveProductsToCloud(itemsToCommit);
-        itemsToCommit.forEach((p) => onSaveProduct(p));
       }
       setDraftItems([]);
       setScannedReviewItem(null);

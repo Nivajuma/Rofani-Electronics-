@@ -162,6 +162,10 @@ const IDB_LAST_CATALOG_SYNC_PREFIX = 'rofani_idb_last_catalog_sync_v1_';
 const DELTA_CURSOR_STORAGE_PREFIX = 'rofani_cloud_delta_cursors_';
 const IDB_DELTA_CURSORS_PREFIX = 'rofani_idb_delta_cursors_v1_';
 const SESSION_FETCH_STORAGE_PREFIX = 'rofani_session_fetched_v1_';
+const SESSION_WORKER_CACHE_PREFIX = 'rofani_session_worker_v1_';
+const SESSION_WORKER_CACHE_TTL_MS = 30 * 60 * 1000;
+const SESSION_WORKER_NULL_TTL_MS = 5 * 60 * 1000;
+const COVERED_REPORT_RANGES_PREFIX = 'rofani_covered_ranges_v1_';
 const LOCAL_CACHE_PRESENT_PREFIX = 'rofani_local_cache_ready_v1_';
 const IDB_LOCAL_CACHE_MARKER_PREFIX = 'rofani_idb_local_cache_ready_v1_';
 const COLLECTION_ERROR_BACKOFF_PREFIX = 'rofani_col_err_backoff_v1_';
@@ -714,10 +718,12 @@ export function clearSessionFetchGuards(storeId?: string, channel?: string): voi
         sessionFetchedMemorySet.delete(key);
       }
     }
+    coveredReportRangesMemory.delete(sid);
     try {
       if (typeof window !== 'undefined' && window.sessionStorage) {
         window.sessionStorage.removeItem(getModePrefixedCloudKey(SESSION_FETCH_STORAGE_PREFIX, sid));
         window.sessionStorage.removeItem(`${SESSION_FETCH_STORAGE_PREFIX}${sid}`);
+        window.sessionStorage.removeItem(getModePrefixedCloudKey(COVERED_REPORT_RANGES_PREFIX, sid));
       }
     } catch {}
     return;
@@ -730,6 +736,211 @@ export function clearSessionFetchGuards(storeId?: string, channel?: string): voi
       window.sessionStorage.setItem(getModePrefixedCloudKey(SESSION_FETCH_STORAGE_PREFIX, sid), JSON.stringify(map));
     }
   } catch {}
+}
+
+interface SessionWorkerCacheEntry {
+  user: User | null;
+  cachedAt: number;
+}
+
+const sessionWorkerCacheMemory = new Map<string, SessionWorkerCacheEntry>();
+
+function readSessionWorkerCacheMap(sid: string): Record<string, SessionWorkerCacheEntry> {
+  if (typeof window === 'undefined' || !window.sessionStorage) return {};
+  try {
+    const raw = readModePrefixedCloudItem(window.sessionStorage, SESSION_WORKER_CACHE_PREFIX, sid);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readSessionWorkerCache(sid: string, entryKey: string): { hit: boolean; user: User | null } {
+  const memKey = `${sid}::${entryKey}`;
+  const now = Date.now();
+  const checkEntry = (entry?: SessionWorkerCacheEntry | null): { hit: boolean; user: User | null } | null => {
+    if (!entry || typeof entry.cachedAt !== 'number') return null;
+    const ttl = entry.user ? SESSION_WORKER_CACHE_TTL_MS : SESSION_WORKER_NULL_TTL_MS;
+    if (now - entry.cachedAt < ttl) {
+      return { hit: true, user: entry.user ?? null };
+    }
+    return null;
+  };
+  const memHit = checkEntry(sessionWorkerCacheMemory.get(memKey));
+  if (memHit) return memHit;
+  const stored = readSessionWorkerCacheMap(sid)[entryKey];
+  const storedHit = checkEntry(stored);
+  if (storedHit) {
+    sessionWorkerCacheMemory.set(memKey, stored);
+    return storedHit;
+  }
+  return { hit: false, user: null };
+}
+
+function writeSessionWorkerCache(sid: string, entryKey: string, user: User | null): void {
+  const entry: SessionWorkerCacheEntry = { user, cachedAt: Date.now() };
+  sessionWorkerCacheMemory.set(`${sid}::${entryKey}`, entry);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const next = { ...readSessionWorkerCacheMap(sid), [entryKey]: entry };
+      window.sessionStorage.setItem(
+        getModePrefixedCloudKey(SESSION_WORKER_CACHE_PREFIX, sid),
+        JSON.stringify(next)
+      );
+    }
+  } catch {}
+}
+
+export function invalidateSessionWorkerCache(
+  storeId?: string,
+  workerId?: string | null,
+  workerEmail?: string | null
+): void {
+  const sid = resolveCloudStoreId(storeId);
+  const cleanId = (workerId || '').trim();
+  const cleanEmailKey = normalizeWorkerEmailKey(workerEmail);
+  const keysToClear = [cleanId, cleanEmailKey].filter(Boolean);
+  if (keysToClear.length === 0) {
+    for (const key of Array.from(sessionWorkerCacheMemory.keys())) {
+      if (key.startsWith(`${sid}::`)) {
+        sessionWorkerCacheMemory.delete(key);
+      }
+    }
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.removeItem(getModePrefixedCloudKey(SESSION_WORKER_CACHE_PREFIX, sid));
+      }
+    } catch {}
+    return;
+  }
+  for (const k of keysToClear) {
+    sessionWorkerCacheMemory.delete(`${sid}::${k}`);
+  }
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const next = { ...readSessionWorkerCacheMap(sid) };
+      for (const k of keysToClear) {
+        delete next[k];
+      }
+      window.sessionStorage.setItem(
+        getModePrefixedCloudKey(SESSION_WORKER_CACHE_PREFIX, sid),
+        JSON.stringify(next)
+      );
+    }
+  } catch {}
+}
+
+interface CoveredReportRange {
+  kind: 'tx' | 'exp';
+  startDay: string;
+  endDay: string;
+  workerScope: string;
+  fetchedAt: number;
+}
+
+const coveredReportRangesMemory = new Map<string, CoveredReportRange[]>();
+
+function readCoveredReportRanges(sid: string): CoveredReportRange[] {
+  const now = Date.now();
+  const prune = (list: CoveredReportRange[]) =>
+    list.filter(
+      (r) =>
+        r &&
+        (r.kind === 'tx' || r.kind === 'exp') &&
+        typeof r.startDay === 'string' &&
+        typeof r.endDay === 'string' &&
+        now - Number(r.fetchedAt || 0) < DEFAULT_RANGE_REPORT_CACHE_TTL_MS
+    );
+  const mem = coveredReportRangesMemory.get(sid);
+  if (mem) {
+    const pruned = prune(mem);
+    if (pruned.length !== mem.length) coveredReportRangesMemory.set(sid, pruned);
+    return pruned;
+  }
+  if (typeof window === 'undefined' || !window.sessionStorage) return [];
+  try {
+    const raw = readModePrefixedCloudItem(window.sessionStorage, COVERED_REPORT_RANGES_PREFIX, sid);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const pruned = Array.isArray(parsed) ? prune(parsed) : [];
+    coveredReportRangesMemory.set(sid, pruned);
+    return pruned;
+  } catch {
+    return [];
+  }
+}
+
+function recordCoveredReportRange(
+  sid: string,
+  kind: 'tx' | 'exp',
+  startDay: string,
+  endDay: string,
+  workerScope = '*'
+): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDay) || !/^\d{4}-\d{2}-\d{2}$/.test(endDay)) return;
+  const existing = readCoveredReportRanges(sid).filter(
+    (r) =>
+      !(
+        r.kind === kind &&
+        r.workerScope === workerScope &&
+        r.startDay >= startDay &&
+        r.endDay <= endDay
+      )
+  );
+  existing.push({ kind, startDay, endDay, workerScope, fetchedAt: Date.now() });
+  const capped = existing.slice(-40);
+  coveredReportRangesMemory.set(sid, capped);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(
+        getModePrefixedCloudKey(COVERED_REPORT_RANGES_PREFIX, sid),
+        JSON.stringify(capped)
+      );
+    }
+  } catch {}
+}
+
+function isReportRangeCovered(
+  sid: string,
+  kind: 'tx' | 'exp',
+  startDay: string,
+  endDay: string,
+  workerScope = '*'
+): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDay) || !/^\d{4}-\d{2}-\d{2}$/.test(endDay)) return false;
+  const ranges = readCoveredReportRanges(sid);
+  return ranges.some(
+    (r) =>
+      r.kind === kind &&
+      r.startDay <= startDay &&
+      r.endDay >= endDay &&
+      (r.workerScope === '*' || r.workerScope === workerScope)
+  );
+}
+
+export function hasCoveredReportDateRangeInSession(
+  storeId: string | undefined,
+  startIso: string,
+  endIso: string,
+  options?: { workerId?: string; includeExpenses?: boolean }
+): boolean {
+  const sid = resolveCloudStoreId(storeId);
+  const startDay = startIso.slice(0, 10);
+  const endDay = endIso.slice(0, 10);
+  const workerScope = (options?.workerId || '').trim() || '*';
+  const txCovered =
+    isReportRangeCovered(sid, 'tx', startDay, endDay, workerScope) ||
+    hasFetchedThisSession(sid, `range_tx_${startDay}_${endDay}`) ||
+    isCollectionCacheFresh(sid, `range_tx_${startDay}_${endDay}`, DEFAULT_RANGE_REPORT_CACHE_TTL_MS);
+  if (!txCovered) return false;
+  if (options?.includeExpenses === false) return true;
+  return (
+    isReportRangeCovered(sid, 'exp', startDay, endDay, '*') ||
+    hasFetchedThisSession(sid, `range_exp_${startDay}_${endDay}`) ||
+    isCollectionCacheFresh(sid, `range_exp_${startDay}_${endDay}`, DEFAULT_RANGE_REPORT_CACHE_TTL_MS)
+  );
 }
 
 export function hasLocalCacheMarker(storeId: string, channel: string): boolean {
@@ -2046,10 +2257,8 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
           : rawMerged;
       setMemoryCachedCollection(sid, subCollectionName, mergedList);
       markFetchedThisSession(sid, subCollectionName);
-      if (!isContactsCollection || mergedList.length > 0 || Boolean(persistedCursor)) {
-        markLocalCachePresent(sid, subCollectionName);
-        markCollectionSynced(sid, subCollectionName);
-      }
+      markLocalCachePresent(sid, subCollectionName);
+      markCollectionSynced(sid, subCollectionName);
       if (deltaItems.length > 0) {
         if (subCollectionName === 'products') {
           saveAllProductImagesToIndexedDB(mergedList as any[]).catch(() => {});
@@ -2114,16 +2323,14 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
       : rawFinalList;
 
   markFetchedThisSession(sid, subCollectionName);
-  if (!isContactsCollection || finalList.length > 0) {
-    setMemoryCachedCollection(sid, subCollectionName, finalList);
-    markLocalCachePresent(sid, subCollectionName);
-    markCollectionSynced(sid, subCollectionName);
-    recordDeltaCursor(
-      sid,
-      subCollectionName,
-      loaded.length > 0 ? (loaded as any[]) : new Date().toISOString()
-    );
-  }
+  setMemoryCachedCollection(sid, subCollectionName, finalList);
+  markLocalCachePresent(sid, subCollectionName);
+  markCollectionSynced(sid, subCollectionName);
+  recordDeltaCursor(
+    sid,
+    subCollectionName,
+    loaded.length > 0 ? (loaded as any[]) : new Date().toISOString()
+  );
   if (subCollectionName === 'products' || isContactsCollection) {
     if (subCollectionName === 'products') {
       saveAllProductImagesToIndexedDB(finalList as any[]).catch(() => {});
@@ -3304,11 +3511,19 @@ export async function fetchTransactionsByDateRangeFromCloud(
   storeId: string | undefined,
   startIso: string,
   endIso: string,
-  options?: { forceRefresh?: boolean; limitCount?: number; bypassQuotaLock?: boolean }
+  options?: {
+    forceRefresh?: boolean;
+    limitCount?: number;
+    bypassQuotaLock?: boolean;
+    workerId?: string;
+    allowManual?: boolean;
+  }
 ): Promise<Transaction[]> {
   const sid = resolveCloudStoreId(storeId);
   const startDay = startIso.slice(0, 10);
   const endDay = endIso.slice(0, 10);
+  const cleanWorkerId = (options?.workerId || '').trim();
+  const workerScope = cleanWorkerId || '*';
   const rangeChannel = `range_tx_${startDay}_${endDay}`;
   const cachedLocal = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
   const parsedStartLocal = parseLocalYmd(startIso);
@@ -3320,9 +3535,19 @@ export async function fetchTransactionsByDateRangeFromCloud(
     ? new Date(parsedEndLocal.getFullYear(), parsedEndLocal.getMonth(), parsedEndLocal.getDate(), 23, 59, 59, 999).toISOString()
     : endIso;
 
+  const filterByWorker = (items: Transaction[]) => {
+    if (!cleanWorkerId) return items;
+    return items.filter((tx) => {
+      const txOwnerId = String(
+        tx.workerId || tx.cashierId || tx.salesRepId || (tx as any).soldById || ''
+      ).trim();
+      return txOwnerId === cleanWorkerId;
+    });
+  };
+
   const filterLocal = (items: Transaction[]) =>
-    items
-      .filter((tx) => {
+    filterByWorker(
+      items.filter((tx) => {
         const txKey = getTransactionLocalDateKey(tx);
         if (txKey && /^\d{4}-\d{2}-\d{2}$/.test(startDay) && /^\d{4}-\d{2}-\d{2}$/.test(endDay)) {
           return txKey >= startDay && txKey <= endDay;
@@ -3332,18 +3557,19 @@ export async function fetchTransactionsByDateRangeFromCloud(
         const endMs = Date.parse(queryEndIso);
         return Number.isFinite(ms) && (!Number.isFinite(startMs) || ms >= startMs) && (!Number.isFinite(endMs) || ms <= endMs);
       })
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    ).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock, allowManual: options?.allowManual })) {
     return filterLocal(cachedLocal);
   }
   if (
     !options?.forceRefresh &&
-    (hasFetchedThisSession(sid, rangeChannel) ||
+    (isReportRangeCovered(sid, 'tx', startDay, endDay, workerScope) ||
+      hasFetchedThisSession(sid, rangeChannel) ||
       isCollectionCacheFresh(sid, rangeChannel, DEFAULT_RANGE_REPORT_CACHE_TTL_MS))
   ) {
     const mem = getMemoryCachedCollection<Transaction>(sid, rangeChannel, DEFAULT_RANGE_REPORT_CACHE_TTL_MS);
-    return mem || filterLocal(cachedLocal);
+    return mem ? filterLocal(mem) : filterLocal(cachedLocal);
   }
 
   const colRef = getScopedCollectionRef('transactions', sid);
@@ -3374,8 +3600,9 @@ export async function fetchTransactionsByDateRangeFromCloud(
         const normalizedCached = normalizeTransactionsList(cachedDocs);
         normalizedCached.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
         markFetchedThisSession(sid, rangeChannel);
+        recordCoveredReportRange(sid, 'tx', startDay, endDay, '*');
         setMemoryCachedCollection(sid, rangeChannel, normalizedCached);
-        return normalizedCached;
+        return filterByWorker(normalizedCached);
       }
     } catch {
       // Cache miss -> query server below
@@ -3399,8 +3626,9 @@ export async function fetchTransactionsByDateRangeFromCloud(
     markFirestoreConnectionVerified();
     markFetchedThisSession(sid, rangeChannel);
     markCollectionSynced(sid, rangeChannel);
+    recordCoveredReportRange(sid, 'tx', startDay, endDay, '*');
     setMemoryCachedCollection(sid, rangeChannel, normalizedFetched);
-    return normalizedFetched;
+    return filterByWorker(normalizedFetched);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
     return normalizeTransactionsList(filterLocal(cachedLocal));
@@ -3779,7 +4007,7 @@ export async function fetchExpensesByDateRangeFromCloud(
   storeId: string | undefined,
   startIso: string,
   endIso: string,
-  options?: { forceRefresh?: boolean; limitCount?: number; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; limitCount?: number; bypassQuotaLock?: boolean; allowManual?: boolean }
 ): Promise<Expense[]> {
   const sid = resolveCloudStoreId(storeId);
   const startDay = startIso.slice(0, 10);
@@ -3796,16 +4024,17 @@ export async function fetchExpensesByDateRangeFromCloud(
       })
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock })) {
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock, allowManual: options?.allowManual })) {
     return filterLocal(cachedLocal);
   }
   if (
     !options?.forceRefresh &&
-    (hasFetchedThisSession(sid, rangeChannel) ||
+    (isReportRangeCovered(sid, 'exp', startDay, endDay, '*') ||
+      hasFetchedThisSession(sid, rangeChannel) ||
       isCollectionCacheFresh(sid, rangeChannel, DEFAULT_RANGE_REPORT_CACHE_TTL_MS))
   ) {
     const mem = getMemoryCachedCollection<Expense>(sid, rangeChannel, DEFAULT_RANGE_REPORT_CACHE_TTL_MS);
-    return mem || filterLocal(cachedLocal);
+    return mem ? filterLocal(mem) : filterLocal(cachedLocal);
   }
 
   const colRef = getScopedCollectionRef('expenses', sid);
@@ -3836,6 +4065,7 @@ export async function fetchExpensesByDateRangeFromCloud(
         const normalizedCached = normalizeExpensesList(cachedDocs);
         normalizedCached.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
         markFetchedThisSession(sid, rangeChannel);
+        recordCoveredReportRange(sid, 'exp', startDay, endDay, '*');
         setMemoryCachedCollection(sid, rangeChannel, normalizedCached);
         return normalizedCached;
       }
@@ -3861,6 +4091,7 @@ export async function fetchExpensesByDateRangeFromCloud(
     markFirestoreConnectionVerified();
     markFetchedThisSession(sid, rangeChannel);
     markCollectionSynced(sid, rangeChannel);
+    recordCoveredReportRange(sid, 'exp', startDay, endDay, '*');
     setMemoryCachedCollection(sid, rangeChannel, normalizedFetched);
     return normalizedFetched;
   } catch (error) {
@@ -5197,6 +5428,8 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
       7000
     );
     upsertCachedCollectionItem(sid, 'users', stampedUser);
+    invalidateSessionWorkerCache(sid, user.id, user.email);
+    if (previousEmailKey) invalidateSessionWorkerCache(sid, null, previousEmailKey);
     const nextRoster = await buildNextStoreWorkersRoster();
     await syncWorkersArrayOnStoreDoc(sid, nextRoster);
   } catch (error) {
@@ -5228,6 +5461,8 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
         }
         await commitDocOperationsViaRest(restOps, `saving staff user ${user.name || user.id}`);
         upsertCachedCollectionItem(sid, 'users', stampedUser);
+        invalidateSessionWorkerCache(sid, user.id, user.email);
+        if (previousEmailKey) invalidateSessionWorkerCache(sid, null, previousEmailKey);
         const nextRoster = await buildNextStoreWorkersRoster();
         await syncWorkersArrayOnStoreDoc(sid, nextRoster);
         return;
@@ -5275,6 +5510,7 @@ export async function deleteUserFromCloud(userId: string, storeId?: string): Pro
     }
     await withFirestoreTimeout(batch.commit(), `deleting staff user ${userId}`, 7000);
     removeCachedCollectionItem(sid, 'users', userId);
+    invalidateSessionWorkerCache(sid, userId, previousEmailKey || null);
     await syncStoreWorkersAfterDelete();
   } catch (error) {
     if (
@@ -5296,6 +5532,7 @@ export async function deleteUserFromCloud(userId: string, storeId?: string): Pro
         }
         await commitDocOperationsViaRest(restOps, `deleting staff user ${userId}`);
         removeCachedCollectionItem(sid, 'users', userId);
+        invalidateSessionWorkerCache(sid, userId, previousEmailKey || null);
         await syncStoreWorkersAfterDelete();
         return;
       } catch (restErr) {
@@ -5497,44 +5734,58 @@ export async function fetchWorkersFromCloud(storeId: string): Promise<User[]> {
 export async function fetchSingleWorkerFromCloud(
   storeId: string,
   workerId?: string | null,
-  workerEmail?: string | null
+  workerEmail?: string | null,
+  options?: { forceRefresh?: boolean }
 ): Promise<User | null> {
   const sid = (storeId || '').trim();
   const cleanId = (workerId || '').trim();
   const cleanEmailKey = normalizeWorkerEmailKey(workerEmail);
   if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) return null;
+
+  const cacheKey = cleanId || cleanEmailKey;
+  if (cacheKey && !options?.forceRefresh) {
+    const cached = readSessionWorkerCache(sid, cacheKey);
+    if (cached.hit) return cached.user;
+  }
+
   if (!canAttemptUnauthenticatedCloudRead()) return null;
 
-  const pickBest = (candidates: Array<User | null | undefined>): User | null => {
-    const valid = candidates.filter((c): c is User => Boolean(c && c.id));
-    if (valid.length === 0) return null;
-    const merged = normalizeUsersList(mergeWorkerRecordLists(valid));
-    return merged[0] || valid[0];
+  const saveAndReturn = (resolved: User | null): User | null => {
+    if (cacheKey) writeSessionWorkerCache(sid, cacheKey, resolved);
+    if (resolved?.id && resolved.id !== cacheKey) {
+      writeSessionWorkerCache(sid, resolved.id, resolved);
+    }
+    const resolvedEmailKey = resolved?.email ? normalizeWorkerEmailKey(resolved.email) : '';
+    if (resolvedEmailKey && resolvedEmailKey !== cacheKey) {
+      writeSessionWorkerCache(sid, resolvedEmailKey, resolved);
+    }
+    return resolved;
   };
 
   if (cleanId && cleanId.length <= 128 && !/[\\/]/.test(cleanId)) {
-    const [workerSnap, userSnap] = await Promise.all([
-      withFirestoreTimeout(
-        getDoc(doc(db, 'stores', sid, 'workers', cleanId)),
-        'refreshing worker permissions',
-        4500
-      ).catch(() => null),
-      withFirestoreTimeout(
-        getDoc(doc(db, 'stores', sid, 'users', cleanId)),
-        'refreshing worker profile',
-        4500
-      ).catch(() => null),
-    ]);
-    const workerDoc =
-      workerSnap && workerSnap.exists()
-        ? ({ ...(workerSnap.data() as any), id: workerSnap.id } as User)
-        : null;
-    const userDoc =
-      userSnap && userSnap.exists()
-        ? ({ ...(userSnap.data() as any), id: userSnap.id } as User)
-        : null;
-    const direct = pickBest([userDoc, workerDoc]);
-    if (direct) return direct;
+    // Read workers/{id} FIRST (1 read instead of 2 parallel workers+users reads)
+    const workerSnap = await withFirestoreTimeout(
+      getDoc(doc(db, 'stores', sid, 'workers', cleanId)),
+      'refreshing worker permissions',
+      4500
+    ).catch(() => null);
+    if (workerSnap && workerSnap.exists()) {
+      const workerDoc = { ...(workerSnap.data() as any), id: workerSnap.id } as User;
+      const normalized = normalizeUsersList([workerDoc]);
+      return saveAndReturn(normalized[0] || workerDoc);
+    }
+
+    // Fallback to users/{id} only if workers/{id} is absent
+    const userSnap = await withFirestoreTimeout(
+      getDoc(doc(db, 'stores', sid, 'users', cleanId)),
+      'refreshing worker profile',
+      4500
+    ).catch(() => null);
+    if (userSnap && userSnap.exists()) {
+      const userDoc = { ...(userSnap.data() as any), id: userSnap.id } as User;
+      const normalized = normalizeUsersList([userDoc]);
+      return saveAndReturn(normalized[0] || userDoc);
+    }
   }
 
   const storeWorkers = await fetchStoreWorkersArrayDirect(sid, 4500).catch(() => [] as User[]);
@@ -5545,10 +5796,10 @@ export async function fetchSingleWorkerFromCloud(
       (cleanEmailKey
         ? normalized.find((u) => normalizeWorkerEmailKey(u.email) === cleanEmailKey)
         : undefined);
-    if (matched) return matched;
+    if (matched) return saveAndReturn(matched);
   }
 
-  return null;
+  return saveAndReturn(null);
 }
 
 export function cacheTenantArrayLocally<T extends { id?: string }>(
@@ -9182,14 +9433,20 @@ export async function fetchPurchaseLedgersFromCloud(
   purchaseReturns: PurchaseReturnRecord[];
 }> {
   const sid = resolveCloudStoreId(storeId);
-  const localOrders = readCachedLocalArray<PurchaseOrder>('retail_pos_purchase_orders', sid);
-  const localReturns = readCachedLocalArray<PurchaseReturnRecord>('retail_pos_purchase_returns', sid);
+  const [localOrders, localReturns] = await Promise.all([
+    loadCachedCollectionArray<PurchaseOrder>('retail_pos_purchase_orders', sid),
+    loadCachedCollectionArray<PurchaseReturnRecord>('retail_pos_purchase_returns', sid),
+  ]);
+
+  const ordersFresh = isCollectionCacheFresh(sid, 'purchase_orders', DEFAULT_COLLECTION_CACHE_TTL_MS);
+  const returnsFresh = isCollectionCacheFresh(sid, 'purchase_returns', DEFAULT_COLLECTION_CACHE_TTL_MS);
 
   if (
     !options?.forceRefresh &&
     !options?.fullRebuild &&
     (hasFetchedThisSession(sid, 'purchase_ledgers') ||
-      hasLocalCacheMarker(sid, 'purchase_ledgers'))
+      hasLocalCacheMarker(sid, 'purchase_ledgers') ||
+      (ordersFresh && returnsFresh))
   ) {
     return {
       purchaseOrders: localOrders,
@@ -9716,7 +9973,7 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
   cursor: string | null,
   fallbackLimit?: number,
   orderByField?: string,
-  options?: { bypassBackoff?: boolean }
+  options?: { bypassBackoff?: boolean; allowManual?: boolean }
 ): Promise<{ items: T[]; succeeded: boolean }> {
   if (!options?.bypassBackoff && isCollectionInErrorBackoff(storeId, subCollectionName)) {
     return { items: [], succeeded: false };
@@ -9738,6 +9995,15 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
         where('updatedAt', '<', UPDATED_AT_TIMESTAMP_UPPER_BOUND),
         limit(DELTA_QUERY_SAFETY_LIMIT)
       );
+    } else if (subCollectionName === 'transactions') {
+      // When no cursor exists, scope to Today instead of an unscoped historical scan
+      const now = new Date();
+      const todayStartIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+      q = query(colRef, where('date', '>=', todayStartIso), orderBy('date', 'desc'), limit(safeFallback));
+    } else if (subCollectionName === 'expenses') {
+      const now = new Date();
+      const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      q = query(colRef, where('date', '>=', todayYmd), orderBy('date', 'desc'), limit(safeFallback));
     } else if (orderByField) {
       q = query(colRef, orderBy(orderByField, 'desc'), limit(safeFallback));
     } else {
@@ -9795,14 +10061,16 @@ async function fetchCollectionDeltaSince<T extends { id: string }>(
   storeId: string,
   cursor: string | null,
   fallbackLimit?: number,
-  orderByField?: string
+  orderByField?: string,
+  options?: { bypassBackoff?: boolean; allowManual?: boolean }
 ): Promise<T[]> {
   const result = await fetchCollectionDeltaSinceWithStatus<T>(
     subCollectionName,
     storeId,
     cursor,
     fallbackLimit,
-    orderByField
+    orderByField,
+    options
   );
   return result.items;
 }
@@ -9814,6 +10082,7 @@ export async function syncStoreIncrementalDeltaFromCloud(
     bypassCooldown?: boolean;
     skipProducts?: boolean;
     skipFinancials?: boolean;
+    skipSettingsBundle?: boolean;
     allowManual?: boolean;
     localCounts?: {
       products?: number;
@@ -9940,17 +10209,19 @@ export async function syncStoreIncrementalDeltaFromCloud(
       Boolean(options?.skipProducts) ||
       (!options?.force && hasLocalProducts && isCollectionCacheFresh(sid, 'products', CATALOG_DELTA_CACHE_TTL_MS));
 
+    const deltaOpts = { allowManual: options?.allowManual };
     const [products, transactions, expenses, users, settingsBundle] = await Promise.all([
       skipProductsForFreshCache
         ? Promise.resolve([] as Product[])
-        : fetchCollectionDeltaSince<Product>('products', sid, prodCursor, DELTA_QUERY_SAFETY_LIMIT),
+        : fetchCollectionDeltaSince<Product>('products', sid, prodCursor, DELTA_QUERY_SAFETY_LIMIT, undefined, deltaOpts),
       options?.skipFinancials
         ? Promise.resolve([] as Transaction[])
-        : fetchCollectionDeltaSince<Transaction>('transactions', sid, txCursor, LIVE_TRANSACTIONS_QUERY_LIMIT, 'date'),
+        : fetchCollectionDeltaSince<Transaction>('transactions', sid, txCursor, LIVE_TRANSACTIONS_QUERY_LIMIT, 'date', deltaOpts),
       options?.skipFinancials
         ? Promise.resolve([] as Expense[])
-        : fetchCollectionDeltaSince<Expense>('expenses', sid, expCursor, DEFAULT_EXPENSES_FETCH_LIMIT, 'date'),
-      fetchCollectionDeltaSince<User>('users', sid, usrCursor, DEFAULT_DELTA_FALLBACK_LIMIT),
+        : fetchCollectionDeltaSince<Expense>('expenses', sid, expCursor, DEFAULT_EXPENSES_FETCH_LIMIT, 'date', deltaOpts),
+      fetchCollectionDeltaSince<User>('users', sid, usrCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, deltaOpts),
+      options?.skipSettingsBundle ||
       hasFetchedThisSession(sid, 'settings_bundle') ||
       isCollectionCacheFresh(sid, 'settings_bundle', DEFAULT_SETTINGS_CACHE_TTL_MS)
         ? Promise.resolve(null)

@@ -6411,9 +6411,8 @@ export default function App() {
         }
         if (
           !hasFetchedThisSession(storeId, 'suppliers') &&
-          (suppliersRef.current.length === 0 ||
-            (!isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS) &&
-              !hasLocalCacheMarker(storeId, 'suppliers')))
+          !hasLocalCacheMarker(storeId, 'suppliers') &&
+          !isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
           fetchSuppliersFromCloud(storeId)
             .then((cloudSuppliers) => {
@@ -6553,9 +6552,8 @@ export default function App() {
       } else if (activeTab === 'contacts') {
         if (
           !hasFetchedThisSession(storeId, 'customers') &&
-          (customersRef.current.length === 0 ||
-            (!hasLocalCacheMarker(storeId, 'customers') &&
-              !isStoreChannelCacheFresh('customers', storeId, TWO_HOURS_CACHE_TTL_MS)))
+          !hasLocalCacheMarker(storeId, 'customers') &&
+          !isStoreChannelCacheFresh('customers', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
           fetchCustomersFromCloud(storeId)
             .then((cloudCustomers) => {
@@ -6581,9 +6579,8 @@ export default function App() {
         }
         if (
           !hasFetchedThisSession(storeId, 'suppliers') &&
-          (suppliersRef.current.length === 0 ||
-            (!hasLocalCacheMarker(storeId, 'suppliers') &&
-              !isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS)))
+          !hasLocalCacheMarker(storeId, 'suppliers') &&
+          !isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
           fetchSuppliersFromCloud(storeId)
             .then((cloudSuppliers) => {
@@ -8086,7 +8083,12 @@ export default function App() {
   const handleSyncDeltaFromCloud = useCallback(
     async (
       force = false,
-      extraOpts?: { skipProducts?: boolean; allowManual?: boolean }
+      extraOpts?: {
+        skipProducts?: boolean;
+        allowManual?: boolean;
+        bypassCooldown?: boolean;
+        skipSettingsBundle?: boolean;
+      }
     ): Promise<{ syncedDocsCount: number; skipped: boolean }> => {
       if (getIsQuotaExceeded()) {
         setIsCloudQuotaExceeded(true);
@@ -8106,8 +8108,10 @@ export default function App() {
         const allowFinancialSync = isShopOwnerRef.current;
         const res = await syncStoreIncrementalDeltaFromCloud(effectiveCloudStoreId || undefined, {
           force,
+          bypassCooldown: extraOpts?.bypassCooldown,
           skipProducts: extraOpts?.skipProducts,
           skipFinancials: !allowFinancialSync,
+          skipSettingsBundle: extraOpts?.skipSettingsBundle,
           allowManual: extraOpts?.allowManual,
           localCounts: {
             products: productsRef.current.length,
@@ -8409,8 +8413,17 @@ export default function App() {
       // 1) Push pending offline queue first
       // 2) Pull incremental DELTA updates only (where updatedAt > cursor) — never re-download all 762+ products
       const queueRes = await syncPendingQueueToCloud({ manual: true });
+      const skipProductsOnManualSync =
+        !hasValidStore ||
+        (productsRef.current.length > 0 &&
+          isStoreChannelCacheFresh('products', targetSid, CATALOG_DELTA_CACHE_TTL_MS));
       const [deltaResult, pulledProfile, pulledSettingsBundle] = await Promise.all([
-        handleSyncDeltaFromCloud(true, { skipProducts: !hasValidStore, allowManual: true }),
+        handleSyncDeltaFromCloud(false, {
+          bypassCooldown: true,
+          skipProducts: skipProductsOnManualSync,
+          skipSettingsBundle: true,
+          allowManual: true,
+        }),
         hasValidStore
           ? fetchStoreProfile(targetSid, { forceRefresh: false, allowManual: true }).catch(() => null)
           : Promise.resolve(null),
@@ -8500,11 +8513,14 @@ export default function App() {
   ]);
 
   // Scoped date-range loader for historical ReportsView presets/custom ranges
+  const inFlightReportRangeRef = useRef<
+    Map<string, Promise<{ salesCount: number; expensesCount: number }>>
+  >(new Map());
   const handleSyncReportDateRange = useCallback(
     async (
       startIso: string,
       endIso: string,
-      options?: { forceRefresh?: boolean }
+      options?: { forceRefresh?: boolean; workerId?: string; includeExpenses?: boolean }
     ): Promise<{ salesCount: number; expensesCount: number }> => {
       if (!isShopOwnerRef.current) {
         return { salesCount: 0, expensesCount: 0 };
@@ -8513,57 +8529,78 @@ export default function App() {
       if (!canAttemptCloudRead()) {
         return { salesCount: 0, expensesCount: 0 };
       }
-      try {
-        const fetchOpts = options?.forceRefresh ? { forceRefresh: true } : undefined;
-        const [rangeSales, rangeExpenses] = await Promise.all([
-          fetchTransactionsByDateRangeFromCloud(sid, startIso, endIso, fetchOpts),
-          fetchExpensesByDateRangeFromCloud(sid, startIso, endIso, fetchOpts),
-        ]);
-        const rangeConflicts: SyncConflict[] = [];
-        if (rangeSales.length > 0) {
-          const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
-            recordType: 'transaction',
-            localRecords: transactionsRef.current,
-            incomingRecords: rangeSales,
-            pendingMap: getPendingRecordMap<Transaction>('sale'),
-            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-            sourceLabel: 'Scoped Report Date-Range Sync',
-          });
-          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-          if (haveTransactionListsChanged(transactionsRef.current, merged)) {
-            transactionsRef.current = merged;
-            setTransactions(merged);
-          }
-          rangeConflicts.push(...conflicts);
-        }
-        if (rangeExpenses.length > 0) {
-          const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
-            recordType: 'expense',
-            localRecords: expensesRef.current,
-            incomingRecords: rangeExpenses,
-            pendingMap: getPendingRecordMap<Expense>('expense'),
-            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-            sourceLabel: 'Scoped Report Date-Range Sync',
-          });
-          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-          expensesRef.current = merged;
-          setExpenses(merged);
-          rangeConflicts.push(...conflicts);
-        }
-        if (rangeConflicts.length > 0) {
-          enqueueSyncConflicts(rangeConflicts, false);
-        }
-        setCloudSyncStatus('synced');
-        setLastSyncedTime(new Date().toLocaleTimeString());
-        return { salesCount: rangeSales.length, expensesCount: rangeExpenses.length };
-      } catch (err) {
-        if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
-          setIsCloudQuotaExceeded(true);
-          setCloudSyncStatus('quota_exceeded');
-        }
-        return { salesCount: 0, expensesCount: 0 };
+      const includeExpenses = options?.includeExpenses !== false;
+      const cleanWorkerId = (options?.workerId || '').trim();
+      const flightKey = `${sid || 'local'}::${startIso.slice(0, 10)}::${endIso.slice(0, 10)}::${cleanWorkerId || '*'}::${includeExpenses ? 'exp' : 'tx'}`;
+      if (!options?.forceRefresh) {
+        const existing = inFlightReportRangeRef.current.get(flightKey);
+        if (existing) return existing;
       }
+
+      const task = (async (): Promise<{ salesCount: number; expensesCount: number }> => {
+        try {
+          const txOpts = {
+            ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+            ...(cleanWorkerId ? { workerId: cleanWorkerId } : {}),
+          };
+          const expOpts = options?.forceRefresh ? { forceRefresh: true } : undefined;
+          const [rangeSales, rangeExpenses] = await Promise.all([
+            fetchTransactionsByDateRangeFromCloud(sid, startIso, endIso, txOpts),
+            includeExpenses
+              ? fetchExpensesByDateRangeFromCloud(sid, startIso, endIso, expOpts)
+              : Promise.resolve([] as Expense[]),
+          ]);
+          const rangeConflicts: SyncConflict[] = [];
+          if (rangeSales.length > 0) {
+            const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+              recordType: 'transaction',
+              localRecords: transactionsRef.current,
+              incomingRecords: rangeSales,
+              pendingMap: getPendingRecordMap<Transaction>('sale'),
+              resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+              sourceLabel: 'Scoped Report Date-Range Sync',
+            });
+            merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+            if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+              transactionsRef.current = merged;
+              setTransactions(merged);
+            }
+            rangeConflicts.push(...conflicts);
+          }
+          if (includeExpenses && rangeExpenses.length > 0) {
+            const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
+              recordType: 'expense',
+              localRecords: expensesRef.current,
+              incomingRecords: rangeExpenses,
+              pendingMap: getPendingRecordMap<Expense>('expense'),
+              resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+              sourceLabel: 'Scoped Report Date-Range Sync',
+            });
+            merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+            expensesRef.current = merged;
+            setExpenses(merged);
+            rangeConflicts.push(...conflicts);
+          }
+          if (rangeConflicts.length > 0) {
+            enqueueSyncConflicts(rangeConflicts, false);
+          }
+          setCloudSyncStatus('synced');
+          setLastSyncedTime(new Date().toLocaleTimeString());
+          return { salesCount: rangeSales.length, expensesCount: rangeExpenses.length };
+        } catch (err) {
+          if (isQuotaExceededError(err)) {
+            markQuotaExceeded();
+            setIsCloudQuotaExceeded(true);
+            setCloudSyncStatus('quota_exceeded');
+          }
+          return { salesCount: 0, expensesCount: 0 };
+        }
+      })().finally(() => {
+        inFlightReportRangeRef.current.delete(flightKey);
+      });
+
+      inFlightReportRangeRef.current.set(flightKey, task);
+      return task;
     },
     [effectiveCloudStoreId]
   );

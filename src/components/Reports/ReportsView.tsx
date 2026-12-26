@@ -64,6 +64,7 @@ import {
   MultiBranchCombinedReport,
   fetchTransactionsByDateRangeFromCloud,
   fetchExpensesByDateRangeFromCloud,
+  hasCoveredReportDateRangeInSession,
   canAttemptCloudRead,
 } from '../../lib/cloudSync';
 import { getIsQuotaExceeded } from '../../lib/firebase';
@@ -223,7 +224,7 @@ interface ReportsViewProps {
   onSyncDateRangeFromCloud?: (
     startIso: string,
     endIso: string,
-    options?: { forceRefresh?: boolean }
+    options?: { forceRefresh?: boolean; workerId?: string; includeExpenses?: boolean }
   ) => Promise<{ salesCount: number; expensesCount: number }>;
   navIntent?: {
     nonce: number;
@@ -607,6 +608,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const lastAutoSyncedRangeKeyRef = useRef<string>('');
   const lastManualRangeSyncAtRef = useRef<number>(0);
 
+  const REPORT_IDS_REQUIRING_EXPENSES = new Set([
+    'profit_loss',
+    'cashflow',
+    'balance_sheet',
+    'trial_balance',
+    'expense_cat_report',
+    'expense_item_report',
+    'expense_tx_report',
+    'day_book',
+  ]);
+  const selectedReportNeedsExpenses = selectedReport
+    ? REPORT_IDS_REQUIRING_EXPENSES.has(selectedReport.id)
+    : false;
+  const scopedReportWorkerId =
+    !isOwnerOrAdmin && !ownerProfitUnlocked && !canViewAllStoreSales && currentUser?.id
+      ? currentUser.id
+      : undefined;
+
   const handleSyncSelectedRange = async () => {
     if (isSyncingRange) return;
     if (getIsQuotaExceeded() || !canAttemptCloudRead()) {
@@ -625,14 +644,37 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     setIsSyncingRange(true);
     try {
       if (onSyncDateRangeFromCloud) {
-        const res = await onSyncDateRangeFromCloud(startIso, endIso, { forceRefresh: false });
-        triggerToast(`Synced ${res.salesCount} sale(s) & ${res.expensesCount} expense(s) for ${startIso} – ${endIso}.`);
-      } else {
+        const res = await onSyncDateRangeFromCloud(startIso, endIso, {
+          forceRefresh: false,
+          workerId: scopedReportWorkerId,
+          includeExpenses: selectedReportNeedsExpenses,
+        });
+        triggerToast(
+          selectedReportNeedsExpenses
+            ? `Synced ${res.salesCount} sale(s) & ${res.expensesCount} expense(s) for ${startIso} – ${endIso}.`
+            : `Synced ${res.salesCount} sale(s) for ${startIso} – ${endIso}.`
+        );
+      } else if (isOwnerOrAdmin || ownerProfitUnlocked) {
         const [s, e] = await Promise.all([
-          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso, { forceRefresh: false, limitCount: 50 }),
-          fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso, { forceRefresh: false, limitCount: 50 }),
+          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso, {
+            forceRefresh: false,
+            limitCount: 50,
+            workerId: scopedReportWorkerId,
+          }),
+          selectedReportNeedsExpenses
+            ? fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso, {
+                forceRefresh: false,
+                limitCount: 50,
+              })
+            : Promise.resolve([] as Expense[]),
         ]);
-        triggerToast(`Loaded ${s.length} sale(s) & ${e.length} expense(s) for ${startIso} – ${endIso}.`);
+        triggerToast(
+          selectedReportNeedsExpenses
+            ? `Loaded ${s.length} sale(s) & ${e.length} expense(s) for ${startIso} – ${endIso}.`
+            : `Loaded ${s.length} sale(s) for ${startIso} – ${endIso}.`
+        );
+      } else {
+        triggerToast('Using local cached records for this date range.');
       }
     } catch {
       triggerToast('Using local cached records for this date range.');
@@ -657,19 +699,36 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       return;
     }
     if (getIsQuotaExceeded() || !canAttemptCloudRead()) return;
+    if (!isOwnerOrAdmin && !ownerProfitUnlocked) return;
 
     const { startIso, endIso } = getSelectedRangeIso();
-    const rangeKey = `${activeStoreId || 'local'}::${startIso}::${endIso}`;
+    const includeExpenses = REPORT_IDS_REQUIRING_EXPENSES.has(selectedReport.id);
+    if (
+      hasCoveredReportDateRangeInSession(activeStoreId, startIso, endIso, {
+        workerId: scopedReportWorkerId,
+        includeExpenses,
+      })
+    ) {
+      return;
+    }
+    const rangeKey = `${activeStoreId || 'local'}::${startIso}::${endIso}::${scopedReportWorkerId || '*'}::${includeExpenses ? 'exp' : 'tx'}`;
     if (lastAutoSyncedRangeKeyRef.current === rangeKey) return;
     lastAutoSyncedRangeKeyRef.current = rangeKey;
 
     let cancelled = false;
     setIsSyncingRange(true);
     const task = onSyncDateRangeFromCloud
-      ? onSyncDateRangeFromCloud(startIso, endIso)
+      ? onSyncDateRangeFromCloud(startIso, endIso, {
+          workerId: scopedReportWorkerId,
+          includeExpenses,
+        })
       : Promise.all([
-          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso),
-          fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso),
+          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso, {
+            workerId: scopedReportWorkerId,
+          }),
+          includeExpenses
+            ? fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso)
+            : Promise.resolve([] as Expense[]),
         ]);
     Promise.resolve(task)
       .catch(() => {})
@@ -679,7 +738,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedReport?.id, datePreset, customStartDate, customEndDate, activeStoreId, onSyncDateRangeFromCloud]);
+  }, [
+    selectedReport?.id,
+    datePreset,
+    customStartDate,
+    customEndDate,
+    activeStoreId,
+    onSyncDateRangeFromCloud,
+    isOwnerOrAdmin,
+    ownerProfitUnlocked,
+    scopedReportWorkerId,
+  ]);
 
   const loadMultiBranchReport = async () => {
     if (!groupBranches || groupBranches.length === 0) return;

@@ -102,10 +102,13 @@ export interface WorkerFinancialPermissions {
   // Financial & Reports
   canViewOwnSales: boolean;             // default: true  — receipts & items sold by themselves
   canViewTodayShiftTotal: boolean;      // default: true  — own cash/M-Pesa total for today
+  canViewAllReports: boolean;           // default: false — master toggle to open Specialized Report Views
   canViewPreviousSales: boolean;        // default: false — browse previous dates & receipts in Sale Report
   canViewAccountBalance: boolean;       // default: false — show store wallet/till balance card & View & Transfer
-  canViewTotalRevenue: boolean;         // default: false — show Total Revenue amount in Sale Report
-  canViewDateRanges: boolean;           // default: false — allow changing Start/End dates and viewing previous days in Sale Report
+  canViewTotalRevenue: boolean;         // default: false — show Total Revenue amounts in reports
+  canViewDateRanges: boolean;           // default: false — allow changing Start/End dates and browsing previous days' history
+  canExportReports: boolean;            // default: false — show CSV / PDF / Print / Download buttons on report headers
+  canViewCreditCustomers: boolean;      // default: false — view credit sales, outstanding balances, and customer debt lists
   canViewAllSales: boolean;             // default: false — all workers' sales and receipts
   canViewBuyingPrices: boolean;         // default: false — item Buying Price (BP) in inventory & stock-in
   canViewProfitAndMargins: boolean;     // default: false — Bill Wise Profit, Profit Est., Stock Value
@@ -141,10 +144,13 @@ export interface User {
   customRoleTitle?: string;
   permissions?: Partial<WorkerPermissions>;
   financialPermissions?: Partial<WorkerFinancialPermissions>;
+  canViewAllReports?: boolean;     // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canViewPreviousSales?: boolean; // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canViewAccountBalance?: boolean; // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canViewTotalRevenue?: boolean;   // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canViewDateRanges?: boolean;     // top-level mirror persisted on stores/{storeId}/workers/{workerId}
+  canExportReports?: boolean;      // top-level mirror persisted on stores/{storeId}/workers/{workerId}
+  canViewCreditCustomers?: boolean; // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   commissionRate?: number; // percentage e.g. 5 for 5%
   commissionType?: CommissionType; // 'percentage' | 'tiered' | 'fixed_per_sale' | 'profit_share'
   fixedCommissionPerSale?: number; // e.g. KSh 50 per sale

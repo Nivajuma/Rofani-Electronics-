@@ -109,6 +109,11 @@ import {
   canViewAccountBalancePermission,
   canViewTotalRevenuePermission,
   canViewDateRangesPermission,
+  canViewAllReportsPermission,
+  canExportReportsPermission,
+  canViewCreditCustomersPermission,
+  canViewOwnSalesPermission,
+  scopeTransactionsForSession,
   isSaleMadeByUser,
 } from '../../utils/permissions';
 import { resolveSellerNameFromFields } from '../../utils/seller';
@@ -307,6 +312,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
     canViewAllStoreSales;
+  const canAccessAllReports =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    Boolean(currentUser && canViewAllReportsPermission(currentUser));
+  const canExportReports =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    Boolean(currentUser && canExportReportsPermission(currentUser));
+  const canViewCreditCustomers =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    Boolean(currentUser && canViewCreditCustomersPermission(currentUser));
+  const canViewOwnSales =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    Boolean(currentUser && canViewOwnSalesPermission(currentUser));
   const canViewDateRanges =
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
@@ -327,16 +348,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     ownerProfitUnlocked ||
     Boolean(currentUser && canViewTodayShiftTotalPermission(currentUser));
   const todayDateKey = getLocalDateString(new Date());
-  const transactions = useMemo(() => {
-    let list = rawTransactions;
-    if (!canViewAllStoreSales && !(ownerProfitUnlocked && !isOwnerOrAdmin)) {
-      list = list.filter((tx) => isSaleMadeByUser(tx as any, currentUser));
-    }
-    if (!canBrowseSaleReportHistory) {
-      list = list.filter((tx) => getTransactionLocalDateKey(tx as any) === todayDateKey);
-    }
-    return list;
-  }, [canViewAllStoreSales, ownerProfitUnlocked, isOwnerOrAdmin, rawTransactions, currentUser, canBrowseSaleReportHistory, todayDateKey]);
+  const transactions = useMemo(
+    () =>
+      scopeTransactionsForSession(rawTransactions, {
+        user: currentUser,
+        isOwnerOrAdmin,
+        ownerPinUnlocked: ownerProfitUnlocked,
+        viewAllStoreSales: canViewAllStoreSales,
+        canViewDateRanges,
+        todayDateKey,
+        getDateKey: (tx) => getTransactionLocalDateKey(tx as any),
+      }),
+    [
+      rawTransactions,
+      currentUser,
+      isOwnerOrAdmin,
+      ownerProfitUnlocked,
+      canViewAllStoreSales,
+      canViewDateRanges,
+      todayDateKey,
+    ]
+  );
   const myTodayShiftSummary = useMemo(() => {
     const ownTodayTxs = rawTransactions.filter(
       (tx) =>
@@ -374,6 +406,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   );
   const EXPENSE_REPORT_IDS = useMemo(
     () => new Set(['expense_cat_report', 'expense_item_report', 'expense_tx_report']),
+    []
+  );
+  const CREDIT_REPORT_IDS = useMemo(
+    () =>
+      new Set([
+        'party_statement',
+        'all_parties_report',
+        'party_report_items',
+        'sale_purchase_party',
+        'party_wp_loss',
+      ]),
     []
   );
 
@@ -433,6 +476,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       return;
     }
     const needsOwnerGate =
+      !canAccessAllReports ||
+      (!canViewCreditCustomers && CREDIT_REPORT_IDS.has(report.id)) ||
       (!canViewProfit &&
         (PROFIT_REPORT_IDS.has(report.id) ||
           report.id === 'balance_sheet' ||
@@ -1213,11 +1258,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         const custVolume = transactions
           .filter((tx) => tx.customerId === c.id || (c.name && tx.customerName === c.name))
           .reduce((s, tx) => s + (tx.grandTotal || 0), 0);
+        const ownTodayCredit = canViewOwnSales
+          ? transactions
+              .filter(
+                (tx) =>
+                  (tx.customerId === c.id || (c.name && tx.customerName === c.name)) &&
+                  getTransactionLocalDateKey(tx as any) === todayDateKey
+              )
+              .reduce((s, tx) => s + Math.max(0, Number(tx.balanceDue) || 0), 0)
+          : 0;
         return {
           ...c,
           partyType: 'Customer' as const,
           totalSales: custVolume,
-          currentBalanceDue: Number(c.currentBalanceDue ?? c.debtBalance) || 0,
+          currentBalanceDue: canViewCreditCustomers
+            ? Number(c.currentBalanceDue ?? c.debtBalance) || 0
+            : ownTodayCredit,
         };
       }),
       ...suppliers.map((s) => {
@@ -1449,7 +1505,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const handleExportPDF = () => {
-    if (!selectedReport || !reportData) return;
+    if (!canExportReports || !selectedReport || !reportData) return;
     void runLockedAction('pdf', () => {
       const id = selectedReport.id;
       const periodLabel = buildPeriodLabel();
@@ -1692,7 +1748,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const handleExportCSV = () => {
-    if (!selectedReport || !reportData) return;
+    if (!canExportReports || !selectedReport || !reportData) return;
     void runLockedAction('excel', () => {
       const id = selectedReport.id;
       const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -2093,12 +2149,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <p className="text-[10px] text-slate-400 truncate">{t('reports.subtitle')}</p>
             </div>
           </div>
-          <div className="sm:hidden shrink-0">
-            <HeaderDownloadButton
-              onClick={() => setDownloadModalContext('directory')}
-              isBusy={isExportBusy}
-            />
-          </div>
+          {canExportReports && (
+            <div className="sm:hidden shrink-0">
+              <HeaderDownloadButton
+                onClick={() => setDownloadModalContext('directory')}
+                isBusy={isExportBusy}
+              />
+            </div>
+          )}
         </div>
 
         {/* Search Bar + Desktop Download Trigger */}
@@ -2113,12 +2171,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
-          <div className="hidden sm:inline-flex shrink-0">
-            <HeaderDownloadButton
-              onClick={() => setDownloadModalContext('directory')}
-              isBusy={isExportBusy}
-            />
-          </div>
+          {canExportReports && (
+            <div className="hidden sm:inline-flex shrink-0">
+              <HeaderDownloadButton
+                onClick={() => setDownloadModalContext('directory')}
+                isBusy={isExportBusy}
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -2141,6 +2201,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           canViewTotalSales={canViewFullRevenue ? canViewTotalSales : canViewTodayOwnShiftTotal}
           canViewSalesTrend={canViewSalesTrend}
           canViewCashBalance={canViewCashBalance}
+          canExportReports={canExportReports}
           onRequestOwnerUnlock={() => setPendingOwnerProfitAction({ type: 'unlock_only' })}
           onDrillToReport={(reportId, preset, metricDetail) => {
             if (preset && (preset === 'today' || canViewHistoricalReports)) {
@@ -2178,11 +2239,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div className="bg-slate-900 rounded-2xl shadow-sm border border-slate-800 overflow-hidden divide-y divide-slate-800">
                 {group.reports.map((report) => {
                   const isLockedProfitReport =
-                    !canViewProfit &&
-                    (PROFIT_REPORT_IDS.has(report.id) ||
-                      report.id === 'balance_sheet' ||
-                      report.id === 'trial_balance' ||
-                      report.id === 'multi_branch_combined');
+                    !canAccessAllReports ||
+                    (!canViewCreditCustomers && CREDIT_REPORT_IDS.has(report.id)) ||
+                    (!canViewProfit &&
+                      (PROFIT_REPORT_IDS.has(report.id) ||
+                        report.id === 'balance_sheet' ||
+                        report.id === 'trial_balance' ||
+                        report.id === 'multi_branch_combined'));
                   return (
                     <button
                       key={report.id}
@@ -2225,11 +2288,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       {/* 100% Full-Screen Report Modal Overlay */}
       {selectedReport && reportData && (() => {
         const isSelectedReportProfitLocked =
-          !canViewProfit &&
-          (PROFIT_REPORT_IDS.has(selectedReport.id) ||
-            selectedReport.id === 'balance_sheet' ||
-            selectedReport.id === 'trial_balance' ||
-            selectedReport.id === 'multi_branch_combined');
+          !canAccessAllReports ||
+          (!canViewCreditCustomers && CREDIT_REPORT_IDS.has(selectedReport.id)) ||
+          (!canViewProfit &&
+            (PROFIT_REPORT_IDS.has(selectedReport.id) ||
+              selectedReport.id === 'balance_sheet' ||
+              selectedReport.id === 'trial_balance' ||
+              selectedReport.id === 'multi_branch_combined'));
         return (
         <div className={`fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[60] flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in print-unlock-overflow ${isSelectedReportProfitLocked || selectedReport.id === 'workers_wages_commissions' || selectedReport.id === 'multi_branch_combined' ? 'bg-slate-950 text-slate-100 print:bg-white print:text-slate-900' : 'bg-white text-slate-900'}`}>
           {/* Sticky Full-Width Header */}
@@ -2250,7 +2315,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {selectedReport.id !== 'workers_wages_commissions' && !isSelectedReportProfitLocked && (
+              {canExportReports && selectedReport.id !== 'workers_wages_commissions' && !isSelectedReportProfitLocked && (
                 <HeaderDownloadButton
                   onClick={() => setDownloadModalContext('report')}
                   isBusy={isExportBusy}
@@ -4086,10 +4151,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <HeaderDownloadButton
-                onClick={() => setDownloadModalContext('audit')}
-                isBusy={isExportBusy}
-              />
+              {canExportReports && (
+                <HeaderDownloadButton
+                  onClick={() => setDownloadModalContext('audit')}
+                  isBusy={isExportBusy}
+                />
+              )}
               <button
                 onClick={() => setSelectedProductAudit(null)}
                 className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
@@ -4177,10 +4244,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <HeaderDownloadButton
-                onClick={() => setDownloadModalContext('party')}
-                isBusy={isExportBusy}
-              />
+              {canExportReports && (
+                <HeaderDownloadButton
+                  onClick={() => setDownloadModalContext('party')}
+                  isBusy={isExportBusy}
+                />
+              )}
               <button
                 onClick={() => setSelectedPartyLedger(null)}
                 className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
@@ -4349,10 +4418,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <HeaderDownloadButton
-                  onClick={() => setDownloadModalContext('tx')}
-                  isBusy={isExportBusy}
-                />
+                {canExportReports && (
+                  <HeaderDownloadButton
+                    onClick={() => setDownloadModalContext('tx')}
+                    isBusy={isExportBusy}
+                  />
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedTransactionDetail(null)}
@@ -5494,10 +5565,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <HeaderDownloadButton
-                  onClick={() => setDownloadModalContext('sale_date')}
-                  isBusy={isExportBusy}
-                />
+                {canExportReports && (
+                  <HeaderDownloadButton
+                    onClick={() => setDownloadModalContext('sale_date')}
+                    isBusy={isExportBusy}
+                  />
+                )}
                 <button
                   onClick={() => setSelectedSaleDateGroup(null)}
                   className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
@@ -5643,10 +5716,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <HeaderDownloadButton
-                onClick={() => setDownloadModalContext('purchase_date')}
-                isBusy={isExportBusy}
-              />
+              {canExportReports && (
+                <HeaderDownloadButton
+                  onClick={() => setDownloadModalContext('purchase_date')}
+                  isBusy={isExportBusy}
+                />
+              )}
               <button
                 onClick={() => setSelectedPurchaseDateGroup(null)}
                 className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
@@ -6109,7 +6184,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
       {/* Unified Download As! Modal for Reports Directory, Report View & Drill-Down Modals */}
       <DownloadAsModal
-        isOpen={downloadModalContext !== null}
+        isOpen={canExportReports && downloadModalContext !== null}
         onClose={() => setDownloadModalContext(null)}
         subtitle={
           downloadModalContext === 'report' && selectedReport

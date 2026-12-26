@@ -1129,7 +1129,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       canViewPreviousSales: Boolean(finalFp.canViewPreviousSales),
       canViewAccountBalance: Boolean(finalFp.canViewAccountBalance),
       canViewTotalRevenue: Boolean(finalFp.canViewTotalRevenue),
+      canViewAllReports: Boolean(finalFp.canViewAllReports),
       canViewDateRanges: Boolean(finalFp.canViewDateRanges),
+      canExportReports: Boolean(finalFp.canExportReports),
+      canViewCreditCustomers: Boolean(finalFp.canViewCreditCustomers),
       updatedAt: new Date().toISOString(),
     };
 
@@ -1269,7 +1272,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           canViewPreviousSales: Boolean(finalFinancialPerms.canViewPreviousSales),
           canViewAccountBalance: Boolean(finalFinancialPerms.canViewAccountBalance),
           canViewTotalRevenue: Boolean(finalFinancialPerms.canViewTotalRevenue),
+          canViewAllReports: Boolean(finalFinancialPerms.canViewAllReports),
           canViewDateRanges: Boolean(finalFinancialPerms.canViewDateRanges),
+          canExportReports: Boolean(finalFinancialPerms.canExportReports),
+          canViewCreditCustomers: Boolean(finalFinancialPerms.canViewCreditCustomers),
           status: workerStatus,
           isActive: workerStatus === 'active',
           hireDate: existing?.hireDate || new Date().toISOString().slice(0, 10),
@@ -1317,7 +1323,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           canViewPreviousSales: Boolean(finalFinancialPerms.canViewPreviousSales),
           canViewAccountBalance: Boolean(finalFinancialPerms.canViewAccountBalance),
           canViewTotalRevenue: Boolean(finalFinancialPerms.canViewTotalRevenue),
+          canViewAllReports: Boolean(finalFinancialPerms.canViewAllReports),
           canViewDateRanges: Boolean(finalFinancialPerms.canViewDateRanges),
+          canExportReports: Boolean(finalFinancialPerms.canExportReports),
+          canViewCreditCustomers: Boolean(finalFinancialPerms.canViewCreditCustomers),
           hireDate: new Date().toISOString().slice(0, 10),
           updatedAt: new Date().toISOString(),
         };

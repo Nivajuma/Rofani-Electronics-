@@ -50,6 +50,7 @@ interface DailyOverviewCardProps {
   canViewTotalSales?: boolean;
   canViewSalesTrend?: boolean;
   canViewCashBalance?: boolean;
+  canExportReports?: boolean;
   onRequestOwnerUnlock?: () => void;
 }
 
@@ -86,6 +87,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
   canViewTotalSales = true,
   canViewSalesTrend,
   canViewCashBalance,
+  canExportReports = true,
   onRequestOwnerUnlock,
 }) => {
   const effectiveCanViewSalesTrend = canViewSalesTrend ?? canViewTotalSales;
@@ -434,10 +436,12 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               ))}
             </div>
           )}
-          <HeaderDownloadButton
-            onClick={() => setIsDownloadModalOpen(true)}
-            isBusy={isExportBusy}
-          />
+          {canExportReports && (
+            <HeaderDownloadButton
+              onClick={() => setIsDownloadModalOpen(true)}
+              isBusy={isExportBusy}
+            />
+          )}
         </div>
       </div>
 
@@ -954,16 +958,18 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
         </div>
       </div>
 
-      <DownloadAsModal
-        isOpen={isDownloadModalOpen}
-        onClose={() => setIsDownloadModalOpen(false)}
-        subtitle={`Daily Overview • ${trendWindowDays}D Trend`}
-        activeAction={exportAction}
-        isBusy={isExportBusy}
-        onExportExcel={handleExportOverviewCsv}
-        onExportPdf={handleExportOverviewPdf}
-        onShare={handleShareOverview}
-      />
+      {canExportReports && (
+        <DownloadAsModal
+          isOpen={isDownloadModalOpen}
+          onClose={() => setIsDownloadModalOpen(false)}
+          subtitle={`Daily Overview • ${trendWindowDays}D Trend`}
+          activeAction={exportAction}
+          isBusy={isExportBusy}
+          onExportExcel={handleExportOverviewCsv}
+          onExportPdf={handleExportOverviewPdf}
+          onShare={handleShareOverview}
+        />
+      )}
     </section>
   );
 };

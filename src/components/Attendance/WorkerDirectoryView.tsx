@@ -900,7 +900,10 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                         canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                         canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                        canViewAllReports: Boolean(nextFp.canViewAllReports),
                         canViewDateRanges: Boolean(nextFp.canViewDateRanges),
+                        canExportReports: Boolean(nextFp.canExportReports),
+                        canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
                         permissions: nextPerms,
                       });
                     }}
@@ -943,7 +946,10 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                       canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                       canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                       canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                      canViewAllReports: Boolean(nextFp.canViewAllReports),
                       canViewDateRanges: Boolean(nextFp.canViewDateRanges),
+                      canExportReports: Boolean(nextFp.canExportReports),
+                      canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
                     });
                   }}
                   onNotify={(msg, type) => showToast(msg, type || 'info')}
@@ -1435,7 +1441,10 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                           canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                           canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                           canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                          canViewAllReports: Boolean(nextFp.canViewAllReports),
                           canViewDateRanges: Boolean(nextFp.canViewDateRanges),
+                          canExportReports: Boolean(nextFp.canExportReports),
+                          canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
                           permissions: nextPerms,
                         });
                       }}
@@ -1479,7 +1488,10 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                         canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                         canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                        canViewAllReports: Boolean(nextFp.canViewAllReports),
                         canViewDateRanges: Boolean(nextFp.canViewDateRanges),
+                        canExportReports: Boolean(nextFp.canExportReports),
+                        canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
                       });
                     }}
                     onNotify={(msg, type) => showToast(msg, type || 'info')}

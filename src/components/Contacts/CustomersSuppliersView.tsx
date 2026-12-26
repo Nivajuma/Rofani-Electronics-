@@ -46,6 +46,7 @@ import {
   Bell,
   CloudOff,
   RefreshCw,
+  Lock,
 } from 'lucide-react';
 import {
   Customer,
@@ -91,7 +92,12 @@ import { SearchableCustomerPickerModal } from '../Common/SearchableCustomerPicke
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import { OfferDeal } from '../../types';
 import { getDueDateStatus, resolveCustomerCreditDueInfo } from '../../utils/creditDueDate';
-import { isShopOwnerRole } from '../../utils/permissions';
+import {
+  isShopOwnerRole,
+  canViewCreditCustomersPermission,
+  canViewOwnSalesPermission,
+  scopeTransactionsForSession,
+} from '../../utils/permissions';
 
 interface CustomersSuppliersViewProps {
   customers: Customer[];
@@ -203,6 +209,44 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
 }) => {
   const { formatMoney, symbol } = useCurrency();
   const isShopOwner = isShopOwnerRole(currentUser);
+  const canViewCreditCustomers = isShopOwner || canViewCreditCustomersPermission(currentUser);
+  const canViewOwnSales = isShopOwner || canViewOwnSalesPermission(currentUser);
+  const todayDateKey = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+  const ownTodayCreditByCustomer = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!canViewOwnSales) return map;
+    const ownTodayTxs = scopeTransactionsForSession(transactions, {
+      user: currentUser,
+      isOwnerOrAdmin: isShopOwner,
+      ownerPinUnlocked: false,
+      viewAllStoreSales: false,
+      canViewDateRanges: false,
+      todayDateKey,
+      getDateKey: (tx) => String(tx.date || '').slice(0, 10),
+    });
+    ownTodayTxs.forEach((tx) => {
+      const due = Math.max(0, Number(tx.balanceDue) || 0);
+      if (due <= 0) return;
+      if (tx.customerId) {
+        map.set(tx.customerId, (map.get(tx.customerId) || 0) + due);
+      }
+      if (tx.customerName) {
+        const key = `name:${tx.customerName.trim().toLowerCase()}`;
+        map.set(key, (map.get(key) || 0) + due);
+      }
+    });
+    return map;
+  }, [transactions, currentUser, isShopOwner, canViewOwnSales, todayDateKey]);
+  const getVisibleCustomerDebt = (c: Customer): number => {
+    if (canViewCreditCustomers) return Number(c.currentBalanceDue || 0);
+    if (!canViewOwnSales) return 0;
+    const byId = ownTodayCreditByCustomer.get(c.id) || 0;
+    const byName = c.name ? ownTodayCreditByCustomer.get(`name:${c.name.trim().toLowerCase()}`) || 0 : 0;
+    return Math.max(byId, byName);
+  };
   const { activeAction: exportAction, isBusy: isExportBusy, runLockedAction } = useExportShareLock();
   const [isRetryingSync, setIsRetryingSync] = useState(false);
   const isOfflineOrQuotaMode = Boolean(
@@ -430,8 +474,8 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
   // 1. Calculate Customer Metrics
   const customerMetrics = useMemo(() => {
     const totalCount = customers.length;
-    const debtors = customers.filter((c) => (c.currentBalanceDue || 0) > 0);
-    const totalDebt = debtors.reduce((sum, c) => sum + (c.currentBalanceDue || 0), 0);
+    const debtors = customers.filter((c) => getVisibleCustomerDebt(c) > 0);
+    const totalDebt = debtors.reduce((sum, c) => sum + getVisibleCustomerDebt(c), 0);
     const totalDepositsHeld = customers.reduce((sum, c) => sum + (c.depositBalance || 0), 0);
     const totalLifetimeSales = customers.reduce((sum, c) => sum + (c.totalPurchases || 0), 0);
     const avgSpend = totalCount > 0 ? Math.round(totalLifetimeSales / totalCount) : 0;
@@ -447,7 +491,7 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
       openComplaintsCount,
       totalRestockedUnits,
     };
-  }, [customers, customerComplaints, customerReturns]);
+  }, [customers, customerComplaints, customerReturns, canViewCreditCustomers, canViewOwnSales, ownTodayCreditByCustomer]);
 
   // 2. Calculate Supplier Metrics
   const supplierMetrics = useMemo(() => {
@@ -497,9 +541,9 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
     }
 
     if (customerFilter === 'debt') {
-      result = result.filter((c) => (c.currentBalanceDue || 0) > 0);
+      result = result.filter((c) => (canViewCreditCustomers ? getVisibleCustomerDebt(c) > 0 : false));
     } else if (customerFilter === 'clear') {
-      result = result.filter((c) => (c.currentBalanceDue || 0) <= 0);
+      result = result.filter((c) => getVisibleCustomerDebt(c) <= 0);
     } else if (customerFilter === 'vip') {
       result = result.filter((c) => c.customerType === 'VIP');
     } else if (customerFilter === 'wholesaler') {
@@ -868,9 +912,13 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <AlertTriangle className="w-3.5 h-3.5" />
+            {canViewCreditCustomers ? (
+              <AlertTriangle className="w-3.5 h-3.5" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
+            )}
             <span>Debtors / Credit Owing</span>
-            {customerMetrics.debtorsCount > 0 && (
+            {canViewCreditCustomers && customerMetrics.debtorsCount > 0 && (
               <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-500 text-white font-mono font-black">
                 {customerMetrics.debtorsCount}
               </span>
@@ -1013,16 +1061,26 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
           >
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
               <span>Outstanding Debt (Credit)</span>
-              <AlertTriangle className="w-4 h-4 text-rose-400" />
+              {canViewCreditCustomers ? (
+                <AlertTriangle className="w-4 h-4 text-rose-400" />
+              ) : (
+                <Lock className="w-4 h-4 text-amber-400" />
+              )}
             </div>
-            <div className="text-2xl font-black text-rose-400 font-mono mt-1 tabular-nums">
-              {formatMoney(customerMetrics.totalDebt, { showDecimals: true })}
+            <div className={`text-2xl font-black font-mono mt-1 tabular-nums ${canViewCreditCustomers ? 'text-rose-400' : 'text-amber-300'}`}>
+              {canViewCreditCustomers
+                ? formatMoney(customerMetrics.totalDebt, { showDecimals: true })
+                : 'Locked'}
             </div>
             <div className="flex items-center justify-between gap-1 mt-0.5">
               <span className="text-[10px] text-rose-400/80 truncate">
-                {customerMetrics.debtorsCount} customer{customerMetrics.debtorsCount !== 1 ? 's' : ''} owe credit
+                {canViewCreditCustomers
+                  ? `${customerMetrics.debtorsCount} customer${customerMetrics.debtorsCount !== 1 ? 's' : ''} owe credit`
+                  : 'View Customers on Credit is OFF'}
               </span>
-              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400 shrink-0">View <ChevronRight className="w-3 h-3" /></span>
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400 shrink-0">
+                {canViewCreditCustomers ? <>View <ChevronRight className="w-3 h-3" /></> : <>Owner Only</>}
+              </span>
             </div>
           </button>
 
@@ -1381,16 +1439,18 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               >
                 {isCustomersWaitingForSync ? 'All (—)' : `All (${customers.length})`}
               </button>
-              <button
-                onClick={() => setCustomerFilter('debt')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
-                  customerFilter === 'debt'
-                    ? 'bg-rose-600 text-white font-bold'
-                    : 'bg-slate-950 text-rose-400 hover:text-rose-300 border border-slate-800'
-                }`}
-              >
-                Owes Debt ({customerMetrics.debtorsCount})
-              </button>
+              {canViewCreditCustomers && (
+                <button
+                  onClick={() => setCustomerFilter('debt')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                    customerFilter === 'debt'
+                      ? 'bg-rose-600 text-white font-bold'
+                      : 'bg-slate-950 text-rose-400 hover:text-rose-300 border border-slate-800'
+                  }`}
+                >
+                  Owes Debt ({customerMetrics.debtorsCount})
+                </button>
+              )}
               <button
                 onClick={() => setCustomerFilter('clear')}
                 className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
@@ -2151,7 +2211,17 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
           </div>
         ) : customerSubView === 'reminders' ? (
           <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl p-4 space-y-4">
-            {(() => {
+            {!canViewCreditCustomers ? (
+              <div className="p-8 text-center space-y-2.5">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <h4 className="text-sm font-bold text-white">Customers on Credit Locked</h4>
+                <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                  The &ldquo;View Customers on Credit&rdquo; permission is OFF for this account. Ask the store owner to enable it in Staff &amp; Attendance.
+                </p>
+              </div>
+            ) : (() => {
               const allDebtorRecords = customers
                 .filter((c) => (c.currentBalanceDue || 0) > 0)
                 .map((c) => ({
@@ -2411,9 +2481,9 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
               {/* Contact Cards Grid */}
               <div className="p-3 sm:p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {paginatedCustomers.map((c) => {
-                  const debt = c.currentBalanceDue || 0;
+                  const debt = getVisibleCustomerDebt(c);
                   const isSelected = selectedCustomerIds.has(c.id);
-                  const creditDueInfo = debt > 0 ? resolveCustomerCreditDueInfo(c, transactions) : null;
+                  const creditDueInfo = canViewCreditCustomers && debt > 0 ? resolveCustomerCreditDueInfo(c, transactions) : null;
                   const dialPhone = sanitizePhoneForDial(c.phone);
                   const smsHref = getCustomerSmsHref(c);
 
@@ -2535,9 +2605,13 @@ export const CustomersSuppliersView: React.FC<CustomersSuppliersViewProps> = ({
                             )}
                           </div>
                           <div className="text-right">
-                            <span className="text-[10px] text-slate-400 block">Outstanding Debt</span>
+                            <span className="text-[10px] text-slate-400 block">
+                              {canViewCreditCustomers ? 'Outstanding Debt' : 'My Credit Today'}
+                            </span>
                             <span className={`font-mono font-black ${debt > 0 ? 'text-rose-400' : 'text-slate-400'}`}>
-                              {formatMoney(debt, { showDecimals: true })}
+                              {canViewCreditCustomers || canViewOwnSales
+                                ? formatMoney(debt, { showDecimals: true })
+                                : 'Locked'}
                             </span>
                             {debt > 0 && creditDueInfo?.status.hasDueDate && (
                               <span

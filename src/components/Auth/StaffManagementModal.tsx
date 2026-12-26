@@ -1295,7 +1295,10 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                             canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                             canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                             canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                            canViewAllReports: Boolean(nextFp.canViewAllReports),
                             canViewDateRanges: Boolean(nextFp.canViewDateRanges),
+                            canExportReports: Boolean(nextFp.canExportReports),
+                            canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
                           });
                         }}
                         onNotify={(msg, type) => showNotification(msg, type || 'info')}
@@ -1317,7 +1320,10 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                                 canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                                 canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                                 canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                                canViewAllReports: Boolean(nextFp.canViewAllReports),
                                 canViewDateRanges: Boolean(nextFp.canViewDateRanges),
+                                canExportReports: Boolean(nextFp.canExportReports),
+                                canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
                                 permissions: nextPerms,
                               });
                             }}

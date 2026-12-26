@@ -43,10 +43,13 @@ export interface FinancialPermissionDefinition {
 export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnSales: true,
   canViewTodayShiftTotal: true,
+  canViewAllReports: false,
   canViewPreviousSales: false,
   canViewAccountBalance: false,
   canViewTotalRevenue: false,
   canViewDateRanges: false,
+  canExportReports: false,
+  canViewCreditCustomers: false,
   canViewAllSales: false,
   canViewBuyingPrices: false,
   canViewProfitAndMargins: false,
@@ -62,10 +65,13 @@ export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
 export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnSales: true,
   canViewTodayShiftTotal: true,
+  canViewAllReports: true,
   canViewPreviousSales: true,
   canViewAccountBalance: true,
   canViewTotalRevenue: true,
   canViewDateRanges: true,
+  canExportReports: true,
+  canViewCreditCustomers: true,
   canViewAllSales: true,
   canViewBuyingPrices: true,
   canViewProfitAndMargins: true,
@@ -94,6 +100,13 @@ export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinit
     defaultValue: true,
   },
   {
+    key: 'canViewAllReports',
+    group: 'financial_reports',
+    label: 'Access All Reports',
+    description: 'Master toggle to open Specialized Report Views (Sale Report, All Transactions, Payment Modes, Discounts).',
+    defaultValue: false,
+  },
+  {
     key: 'canViewPreviousSales',
     group: 'financial_reports',
     label: 'View Previous Sales History',
@@ -101,24 +114,38 @@ export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinit
     defaultValue: false,
   },
   {
-    key: 'canViewAccountBalance',
-    group: 'financial_reports',
-    label: 'View Account Balance & Transfers',
-    description: 'Show the store wallet/till balance card and View & Transfer action.',
-    defaultValue: false,
-  },
-  {
     key: 'canViewTotalRevenue',
     group: 'financial_reports',
     label: 'View Total Revenue',
-    description: 'Show Total Revenue amount in Sale Report.',
+    description: 'Show Total Revenue amounts in reports.',
     defaultValue: false,
   },
   {
     key: 'canViewDateRanges',
     group: 'financial_reports',
     label: 'View Date Ranges & Past Sales',
-    description: 'Allow changing Start/End dates and viewing previous days in Sale Report.',
+    description: "Allow changing Start/End dates and browsing previous days' history.",
+    defaultValue: false,
+  },
+  {
+    key: 'canExportReports',
+    group: 'financial_reports',
+    label: 'Export & Download Reports',
+    description: 'Show CSV / PDF / Print / Download buttons on report headers.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewCreditCustomers',
+    group: 'financial_reports',
+    label: 'View Customers on Credit',
+    description: 'View credit sales, outstanding balances, and customer debt lists.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewAccountBalance',
+    group: 'financial_reports',
+    label: 'View Account Balance & Transfers',
+    description: 'Show store wallet/till balance card and View & Transfer action.',
     defaultValue: false,
   },
   {
@@ -203,10 +230,13 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
     permissions: {
       canViewOwnSales: true,
       canViewTodayShiftTotal: true,
+      canViewAllReports: false,
       canViewPreviousSales: false,
       canViewAccountBalance: false,
       canViewTotalRevenue: false,
       canViewDateRanges: false,
+      canExportReports: false,
+      canViewCreditCustomers: false,
       canViewAllSales: false,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
@@ -226,10 +256,13 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
     permissions: {
       canViewOwnSales: true,
       canViewTodayShiftTotal: true,
+      canViewAllReports: false,
       canViewPreviousSales: false,
       canViewAccountBalance: false,
       canViewTotalRevenue: false,
       canViewDateRanges: false,
+      canExportReports: false,
+      canViewCreditCustomers: false,
       canViewAllSales: false,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
@@ -249,10 +282,13 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
     permissions: {
       canViewOwnSales: true,
       canViewTodayShiftTotal: true,
+      canViewAllReports: false,
       canViewPreviousSales: false,
       canViewAccountBalance: false,
       canViewTotalRevenue: false,
       canViewDateRanges: false,
+      canExportReports: false,
+      canViewCreditCustomers: false,
       canViewAllSales: true,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
@@ -1825,6 +1861,10 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
       typeof rawLegacy?.canViewOwnSales === 'boolean' ? rawLegacy.canViewOwnSales : true
     ),
     canViewTodayShiftTotal: pickBool('canViewTodayShiftTotal', true),
+    canViewAllReports: pickBool(
+      'canViewAllReports',
+      typeof user.canViewAllReports === 'boolean' ? user.canViewAllReports : false
+    ),
     canViewPreviousSales: pickBool(
       'canViewPreviousSales',
       typeof user.canViewPreviousSales === 'boolean' ? user.canViewPreviousSales : false
@@ -1840,6 +1880,14 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
     canViewDateRanges: pickBool(
       'canViewDateRanges',
       typeof user.canViewDateRanges === 'boolean' ? user.canViewDateRanges : false
+    ),
+    canExportReports: pickBool(
+      'canExportReports',
+      typeof user.canExportReports === 'boolean' ? user.canExportReports : false
+    ),
+    canViewCreditCustomers: pickBool(
+      'canViewCreditCustomers',
+      typeof user.canViewCreditCustomers === 'boolean' ? user.canViewCreditCustomers : false
     ),
     canViewAllSales: pickBool('canViewAllSales', Boolean(legacy.canViewAllSales)),
     canViewBuyingPrices: pickBool('canViewBuyingPrices', legacyBuyingOrProfit),
@@ -1926,6 +1974,33 @@ export function canViewDateRangesPermission(user?: User | null): boolean {
     return user.financialPermissions.canViewDateRanges;
   }
   return Boolean(user.canViewDateRanges);
+}
+
+export function canViewAllReportsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewAllReports === 'boolean') {
+    return user.financialPermissions.canViewAllReports;
+  }
+  return Boolean(user.canViewAllReports);
+}
+
+export function canExportReportsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canExportReports === 'boolean') {
+    return user.financialPermissions.canExportReports;
+  }
+  return Boolean(user.canExportReports);
+}
+
+export function canViewCreditCustomersPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewCreditCustomers === 'boolean') {
+    return user.financialPermissions.canViewCreditCustomers;
+  }
+  return Boolean(user.canViewCreditCustomers);
 }
 
 export function canViewAllSalesPermission(user?: User | null): boolean {
@@ -2102,6 +2177,67 @@ export function isSaleMadeByUser(
   if (fbEmail && nameCandidates.includes(fbEmail)) return true;
 
   return false;
+}
+
+/**
+ * Single source of truth for scoping transactions to a signed-in session.
+ * Independently enforces `viewAllStoreSales` and `canViewDateRanges` whenever
+ * the user is not Owner/Admin and Owner PIN is not unlocked.
+ */
+export function scopeTransactionsForSession<
+  T extends {
+    soldBy?: string;
+    soldById?: string;
+    staffId?: string;
+    staffName?: string;
+    cashierId?: string;
+    cashierName?: string;
+    workerId?: string;
+    workerName?: string;
+    salesRepId?: string;
+    salesRepName?: string;
+  }
+>(
+  transactions: T[],
+  options: {
+    user?: User | null;
+    isOwnerOrAdmin?: boolean;
+    ownerPinUnlocked?: boolean;
+    viewAllStoreSales?: boolean;
+    canViewDateRanges?: boolean;
+    todayDateKey: string;
+    getDateKey: (tx: T) => string;
+  }
+): T[] {
+  const {
+    user,
+    isOwnerOrAdmin = false,
+    ownerPinUnlocked = false,
+    viewAllStoreSales,
+    canViewDateRanges,
+    todayDateKey,
+    getDateKey,
+  } = options;
+  if (isOwnerOrAdmin || ownerPinUnlocked) {
+    return transactions;
+  }
+  const allowAllSales =
+    typeof viewAllStoreSales === 'boolean'
+      ? viewAllStoreSales
+      : Boolean(user && canViewAllSalesPermission(user));
+  const allowDateRanges =
+    typeof canViewDateRanges === 'boolean'
+      ? canViewDateRanges
+      : Boolean(user && canViewDateRangesPermission(user));
+
+  let scoped = transactions;
+  if (!allowAllSales) {
+    scoped = scoped.filter((tx) => isSaleMadeByUser(tx, user));
+  }
+  if (!allowDateRanges) {
+    scoped = scoped.filter((tx) => getDateKey(tx) === todayDateKey);
+  }
+  return scoped;
 }
 
 /**

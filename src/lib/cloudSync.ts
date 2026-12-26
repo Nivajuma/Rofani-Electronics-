@@ -4966,8 +4966,17 @@ function buildCompactStoreWorkersArray(users: User[]): Array<Record<string, any>
       canViewTotalRevenue: Boolean(
         u.financialPermissions?.canViewTotalRevenue ?? u.canViewTotalRevenue ?? false
       ),
+      canViewAllReports: Boolean(
+        u.financialPermissions?.canViewAllReports ?? u.canViewAllReports ?? false
+      ),
       canViewDateRanges: Boolean(
         u.financialPermissions?.canViewDateRanges ?? u.canViewDateRanges ?? false
+      ),
+      canExportReports: Boolean(
+        u.financialPermissions?.canExportReports ?? u.canExportReports ?? false
+      ),
+      canViewCreditCustomers: Boolean(
+        u.financialPermissions?.canViewCreditCustomers ?? u.canViewCreditCustomers ?? false
       ),
       ...(u.commissionRate !== undefined ? { commissionRate: u.commissionRate } : {}),
       ...(u.commissionType ? { commissionType: u.commissionType } : {}),
@@ -5096,8 +5105,17 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
     canViewTotalRevenue: Boolean(
       user.financialPermissions?.canViewTotalRevenue ?? user.canViewTotalRevenue ?? false
     ),
+    canViewAllReports: Boolean(
+      user.financialPermissions?.canViewAllReports ?? user.canViewAllReports ?? false
+    ),
     canViewDateRanges: Boolean(
       user.financialPermissions?.canViewDateRanges ?? user.canViewDateRanges ?? false
+    ),
+    canExportReports: Boolean(
+      user.financialPermissions?.canExportReports ?? user.canExportReports ?? false
+    ),
+    canViewCreditCustomers: Boolean(
+      user.financialPermissions?.canViewCreditCustomers ?? user.canViewCreditCustomers ?? false
     ),
     updatedAt: user.updatedAt || new Date().toISOString(),
   };

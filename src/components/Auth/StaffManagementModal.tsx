@@ -1299,6 +1299,12 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                             canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                             canExportReports: Boolean(nextFp.canExportReports),
                             canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
+                            canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
+                            canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
+                            canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
+                            canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
+                            canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
+                            canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
                           });
                         }}
                         onNotify={(msg, type) => showNotification(msg, type || 'info')}
@@ -1324,6 +1330,12 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                                 canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                                 canExportReports: Boolean(nextFp.canExportReports),
                                 canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
+                                canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
+                                canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
+                                canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
+                                canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
+                                canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
+                                canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
                                 permissions: nextPerms,
                               });
                             }}

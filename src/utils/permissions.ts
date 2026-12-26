@@ -34,7 +34,7 @@ export function isOwnerOnlyFinancialTab(tab: TabKey | string): boolean {
 
 export interface FinancialPermissionDefinition {
   key: keyof WorkerFinancialPermissions;
-  group: 'financial_reports' | 'expense_controls';
+  group: 'financial_reports' | 'expense_controls' | 'suppliers_import';
   label: string;
   description: string;
   defaultValue: boolean;
@@ -60,6 +60,12 @@ export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnExpenses: false,
   canViewAllExpenses: false,
   canEditOrDeleteExpenses: false,
+  canViewSupplierBills: false,
+  canDeleteSupplierBills: false,
+  canViewSupplierBalances: false,
+  canCreatePurchaseOrders: false,
+  canRecordSupplierPayments: false,
+  canBulkImportProducts: false,
 };
 
 export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
@@ -82,6 +88,12 @@ export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnExpenses: true,
   canViewAllExpenses: true,
   canEditOrDeleteExpenses: true,
+  canViewSupplierBills: true,
+  canDeleteSupplierBills: true,
+  canViewSupplierBalances: true,
+  canCreatePurchaseOrders: true,
+  canRecordSupplierPayments: true,
+  canBulkImportProducts: true,
 };
 
 export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinition[] = [
@@ -211,6 +223,48 @@ export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinit
     description: 'Modify, deduplicate, or delete expense entries (default: OFF).',
     defaultValue: false,
   },
+  {
+    key: 'canViewSupplierBills',
+    group: 'suppliers_import',
+    label: 'View Supplier Bills & Items',
+    description: 'View supplier bill lists, PO details, and itemized View Items breakdowns.',
+    defaultValue: false,
+  },
+  {
+    key: 'canDeleteSupplierBills',
+    group: 'suppliers_import',
+    label: 'Delete Supplier Bills',
+    description: 'Delete supplier bills and purchase order records.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewSupplierBalances',
+    group: 'suppliers_import',
+    label: 'View Supplier Payables & Balances',
+    description: 'Show Received Stock & Bills, Supplier Payables Due, Debit Note Returns, and supplier balances.',
+    defaultValue: false,
+  },
+  {
+    key: 'canCreatePurchaseOrders',
+    group: 'suppliers_import',
+    label: 'Create Purchase Orders',
+    description: 'Allow opening Order From Supplier and submitting new purchase orders.',
+    defaultValue: false,
+  },
+  {
+    key: 'canRecordSupplierPayments',
+    group: 'suppliers_import',
+    label: 'Record Payment - Out',
+    description: 'Allow recording and saving supplier payments out.',
+    defaultValue: false,
+  },
+  {
+    key: 'canBulkImportProducts',
+    group: 'suppliers_import',
+    label: 'Bulk Import Products (CSV/Sheet)',
+    description: 'Allow using Spreadsheet & Bulk Product Importer to import products.',
+    defaultValue: false,
+  },
 ];
 
 export type FinancialRolePresetId = 'sales_cashier' | 'senior_clerk' | 'store_manager';
@@ -247,6 +301,12 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewOwnExpenses: false,
       canViewAllExpenses: false,
       canEditOrDeleteExpenses: false,
+      canViewSupplierBills: false,
+      canDeleteSupplierBills: false,
+      canViewSupplierBalances: false,
+      canCreatePurchaseOrders: false,
+      canRecordSupplierPayments: false,
+      canBulkImportProducts: false,
     },
   },
   {
@@ -273,6 +333,12 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewOwnExpenses: true,
       canViewAllExpenses: false,
       canEditOrDeleteExpenses: false,
+      canViewSupplierBills: false,
+      canDeleteSupplierBills: false,
+      canViewSupplierBalances: false,
+      canCreatePurchaseOrders: false,
+      canRecordSupplierPayments: false,
+      canBulkImportProducts: false,
     },
   },
   {
@@ -299,6 +365,12 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewOwnExpenses: true,
       canViewAllExpenses: true,
       canEditOrDeleteExpenses: false,
+      canViewSupplierBills: false,
+      canDeleteSupplierBills: false,
+      canViewSupplierBalances: false,
+      canCreatePurchaseOrders: false,
+      canRecordSupplierPayments: false,
+      canBulkImportProducts: false,
     },
   },
 ];
@@ -1899,6 +1971,30 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
     canViewOwnExpenses,
     canViewAllExpenses,
     canEditOrDeleteExpenses,
+    canViewSupplierBills: pickBool(
+      'canViewSupplierBills',
+      typeof user.canViewSupplierBills === 'boolean' ? user.canViewSupplierBills : false
+    ),
+    canDeleteSupplierBills: pickBool(
+      'canDeleteSupplierBills',
+      typeof user.canDeleteSupplierBills === 'boolean' ? user.canDeleteSupplierBills : false
+    ),
+    canViewSupplierBalances: pickBool(
+      'canViewSupplierBalances',
+      typeof user.canViewSupplierBalances === 'boolean' ? user.canViewSupplierBalances : false
+    ),
+    canCreatePurchaseOrders: pickBool(
+      'canCreatePurchaseOrders',
+      typeof user.canCreatePurchaseOrders === 'boolean' ? user.canCreatePurchaseOrders : false
+    ),
+    canRecordSupplierPayments: pickBool(
+      'canRecordSupplierPayments',
+      typeof user.canRecordSupplierPayments === 'boolean' ? user.canRecordSupplierPayments : false
+    ),
+    canBulkImportProducts: pickBool(
+      'canBulkImportProducts',
+      typeof user.canBulkImportProducts === 'boolean' ? user.canBulkImportProducts : false
+    ),
   };
 }
 
@@ -2001,6 +2097,60 @@ export function canViewCreditCustomersPermission(user?: User | null): boolean {
     return user.financialPermissions.canViewCreditCustomers;
   }
   return Boolean(user.canViewCreditCustomers);
+}
+
+export function canViewSupplierBillsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewSupplierBills === 'boolean') {
+    return user.financialPermissions.canViewSupplierBills;
+  }
+  return Boolean(user.canViewSupplierBills);
+}
+
+export function canDeleteSupplierBillsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canDeleteSupplierBills === 'boolean') {
+    return user.financialPermissions.canDeleteSupplierBills;
+  }
+  return Boolean(user.canDeleteSupplierBills);
+}
+
+export function canViewSupplierBalancesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewSupplierBalances === 'boolean') {
+    return user.financialPermissions.canViewSupplierBalances;
+  }
+  return Boolean(user.canViewSupplierBalances);
+}
+
+export function canCreatePurchaseOrdersPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canCreatePurchaseOrders === 'boolean') {
+    return user.financialPermissions.canCreatePurchaseOrders;
+  }
+  return Boolean(user.canCreatePurchaseOrders);
+}
+
+export function canRecordSupplierPaymentsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canRecordSupplierPayments === 'boolean') {
+    return user.financialPermissions.canRecordSupplierPayments;
+  }
+  return Boolean(user.canRecordSupplierPayments);
+}
+
+export function canBulkImportProductsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canBulkImportProducts === 'boolean') {
+    return user.financialPermissions.canBulkImportProducts;
+  }
+  return Boolean(user.canBulkImportProducts);
 }
 
 export function canViewAllSalesPermission(user?: User | null): boolean {

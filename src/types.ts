@@ -121,6 +121,14 @@ export interface WorkerFinancialPermissions {
   canViewOwnExpenses: boolean;          // default: false — view expenses personally recorded
   canViewAllExpenses: boolean;          // default: false — view all workers' expenses
   canEditOrDeleteExpenses: boolean;     // default: false — edit or delete expense entries
+
+  // Suppliers, Payments Out & Bulk Import (all default: false)
+  canViewSupplierBills: boolean;        // default: false — view bill lists & View Items
+  canDeleteSupplierBills: boolean;      // default: false — delete supplier bills / POs
+  canViewSupplierBalances: boolean;     // default: false — view Received Stock & Bills, Payables Due, Debit Notes & supplier balances
+  canCreatePurchaseOrders: boolean;     // default: false — Order From Supplier / Submit Order
+  canRecordSupplierPayments: boolean;   // default: false — Record Payment - Out / Save Payment Out
+  canBulkImportProducts: boolean;       // default: false — Spreadsheet & Bulk Product Importer
 }
 
 export interface User {
@@ -151,6 +159,12 @@ export interface User {
   canViewDateRanges?: boolean;     // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canExportReports?: boolean;      // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canViewCreditCustomers?: boolean; // top-level mirror persisted on stores/{storeId}/workers/{workerId}
+  canViewSupplierBills?: boolean;
+  canDeleteSupplierBills?: boolean;
+  canViewSupplierBalances?: boolean;
+  canCreatePurchaseOrders?: boolean;
+  canRecordSupplierPayments?: boolean;
+  canBulkImportProducts?: boolean;
   commissionRate?: number; // percentage e.g. 5 for 5%
   commissionType?: CommissionType; // 'percentage' | 'tiered' | 'fixed_per_sale' | 'profit_share'
   fixedCommissionPerSale?: number; // e.g. KSh 50 per sale

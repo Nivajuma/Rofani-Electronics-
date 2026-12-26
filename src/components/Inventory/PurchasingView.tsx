@@ -26,6 +26,7 @@ import {
   Printer,
   MoreVertical,
   Copy,
+  Lock,
 } from 'lucide-react';
 import {
   PurchaseOrder,
@@ -57,7 +58,15 @@ import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal
 import { AddEditProductModal } from './AddEditProductModal';
 import { BarcodeScannerModal } from '../POS/BarcodeScannerModal';
 import { DeliverySignaturePad, convertSignatureForWhitePaperPdf } from './DeliverySignaturePad';
-import { isShopOwnerRole, canViewBuyingPricesPermission } from '../../utils/permissions';
+import {
+  isShopOwnerRole,
+  canViewBuyingPricesPermission,
+  canViewSupplierBillsPermission,
+  canDeleteSupplierBillsPermission,
+  canViewSupplierBalancesPermission,
+  canCreatePurchaseOrdersPermission,
+  canRecordSupplierPaymentsPermission,
+} from '../../utils/permissions';
 
 type PurchasingSubTab = 'pos_list' | 'purchase_bills' | 'payment_out' | 'purchase_returns' | 'suppliers';
 
@@ -140,6 +149,11 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   const { symbol, formatMoney } = useCurrency();
   const isShopOwner = isShopOwnerRole(currentUser);
   const canSeeBuyingPrices = canViewBuyingPricesPermission(currentUser);
+  const canViewSupplierBills = isShopOwner || canViewSupplierBillsPermission(currentUser);
+  const canDeleteSupplierBills = isShopOwner || canDeleteSupplierBillsPermission(currentUser);
+  const canViewSupplierBalances = isShopOwner || canViewSupplierBalancesPermission(currentUser);
+  const canCreatePurchaseOrders = isShopOwner || canCreatePurchaseOrdersPermission(currentUser);
+  const canRecordSupplierPayments = isShopOwner || canRecordSupplierPaymentsPermission(currentUser);
   const isSuppliersWaitingForSync =
     Boolean(isQuotaExceeded || isOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) &&
     suppliers.length === 0;
@@ -854,7 +868,29 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     }, 160);
   };
 
+  const openPaymentOutModal = (opts?: {
+    supplierId?: string;
+    billId?: string;
+    amount?: string;
+    ref?: string;
+  }) => {
+    if (!canRecordSupplierPayments) {
+      setStatusFeedback('Locked: Requires Record Payment - Out permission from the store owner.');
+      return;
+    }
+    setFormBannerError(null);
+    setPayOutSupplierId(opts?.supplierId ?? (suppliers[0]?.id || ''));
+    setPayOutBillId(opts?.billId ?? '');
+    setPayOutAmount(opts?.amount ?? '');
+    setPayOutRef(opts?.ref ?? '');
+    setShowPaymentOutModal(true);
+  };
+
   const openCreateModal = (mode: 'po' | 'bill') => {
+    if (mode === 'po' && !canCreatePurchaseOrders) {
+      setStatusFeedback('Locked: Requires Create Purchase Orders permission from the store owner.');
+      return;
+    }
     setFormBannerError(null);
     setModalNotice(null);
     setCreateMode(mode);
@@ -912,6 +948,13 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
     setFormBannerError(null);
     setModalNotice(null);
     const isBill = createMode === 'bill';
+    if (!isBill && !canCreatePurchaseOrders) {
+      setModalNotice({
+        type: 'error',
+        text: 'Locked: Requires Create Purchase Orders permission from the store owner.',
+      });
+      return;
+    }
 
     if (poItems.length === 0) {
       setModalNotice({ type: 'error', text: 'Please add at least one product line item.' });
@@ -1324,6 +1367,10 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   };
 
   const handleDeletePO = (po: PurchaseOrder) => {
+    if (!canDeleteSupplierBills) {
+      setStatusFeedback('Locked: Requires Delete Supplier Bills permission from the store owner.');
+      return;
+    }
     setConfirmDialog({
       title: `Delete ${po.billNumber || po.poNumber}?`,
       message: 'This removes the record from this store ledger. Existing product stock quantities will not be altered.',
@@ -1347,6 +1394,10 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
   // Payment - Out handler
   const handleSubmitPaymentOut = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canRecordSupplierPayments) {
+      setFormBannerError('Locked: Requires Record Payment - Out permission from the store owner.');
+      return;
+    }
     setFormBannerError(null);
     const amt = Number(payOutAmount);
     if (!payOutSupplierId) {
@@ -1846,15 +1897,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              setFormBannerError(null);
-              setPayOutSupplierId(suppliers[0]?.id || '');
-              setShowPaymentOutModal(true);
-            }}
-            className="flex items-center gap-1.5 px-3.5 py-2.5 bg-amber-600 hover:bg-amber-500 text-white font-semibold rounded-xl shadow transition-all text-xs cursor-pointer"
+            disabled={!canRecordSupplierPayments}
+            title={!canRecordSupplierPayments ? 'Requires Record Payment - Out permission' : 'Record supplier payment'}
+            onClick={() => openPaymentOutModal({ supplierId: suppliers[0]?.id || '' })}
+            className={`flex items-center gap-1.5 px-3.5 py-2.5 font-semibold rounded-xl shadow transition-all text-xs ${
+              canRecordSupplierPayments
+                ? 'bg-amber-600 hover:bg-amber-500 text-white cursor-pointer'
+                : 'bg-slate-800/80 text-slate-400 border border-slate-700 cursor-not-allowed opacity-75'
+            }`}
           >
-            <CreditCard className="w-4 h-4" />
-            <span>Payment - Out</span>
+            {canRecordSupplierPayments ? (
+              <CreditCard className="w-4 h-4" />
+            ) : (
+              <Lock className="w-4 h-4 text-amber-400" />
+            )}
+            <span>{canRecordSupplierPayments ? 'Payment - Out' : 'Payment Locked'}</span>
           </button>
           <button
             type="button"
@@ -1866,11 +1923,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           </button>
           <button
             type="button"
+            disabled={!canCreatePurchaseOrders}
+            title={!canCreatePurchaseOrders ? 'Requires Create Purchase Orders permission' : 'Order from supplier'}
             onClick={() => openCreateModal('po')}
-            className="flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl shadow-lg transition-all text-xs cursor-pointer"
+            className={`flex items-center gap-1.5 px-4 py-2.5 font-semibold rounded-xl shadow-lg transition-all text-xs ${
+              canCreatePurchaseOrders
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                : 'bg-slate-800/80 text-slate-400 border border-slate-700 cursor-not-allowed opacity-75'
+            }`}
           >
-            <Plus className="w-4 h-4" />
-            <span>Order From Supplier</span>
+            {canCreatePurchaseOrders ? (
+              <Plus className="w-4 h-4" />
+            ) : (
+              <Lock className="w-4 h-4 text-amber-400" />
+            )}
+            <span>{canCreatePurchaseOrders ? 'Order From Supplier' : 'PO Locked'}</span>
           </button>
         </div>
       </div>
@@ -1912,108 +1979,168 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setSubTab('purchase_bills');
-            setStatusFilter('all');
-            setShowPayablesDueOnly(false);
-            scrollContentIntoView();
-          }}
-          className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 flex flex-col justify-between ${
-            subTab === 'purchase_bills'
-              ? 'bg-slate-800 border-emerald-500/70'
-              : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
-          }`}
-        >
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Received Stock &amp; Bills</span>
-              <span className="p-2 bg-emerald-500/10 text-emerald-400 rounded-xl shrink-0">
-                <CheckCircle className="w-4 h-4" />
+        {canViewSupplierBalances ? (
+          <button
+            type="button"
+            onClick={() => {
+              setSubTab('purchase_bills');
+              setStatusFilter('all');
+              setShowPayablesDueOnly(false);
+              scrollContentIntoView();
+            }}
+            className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 flex flex-col justify-between ${
+              subTab === 'purchase_bills'
+                ? 'bg-slate-800 border-emerald-500/70'
+                : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
+            }`}
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Received Stock &amp; Bills</span>
+                <span className="p-2 bg-emerald-500/10 text-emerald-400 rounded-xl shrink-0">
+                  <CheckCircle className="w-4 h-4" />
+                </span>
+              </div>
+              <div className="text-2xl font-bold text-white mt-3 tabular-nums">
+                {formatMoney(totalReceivedValue)}
+              </div>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+              <span className="text-xs text-emerald-400 truncate tabular-nums">
+                {purchaseBills.length} direct stock-in(s)
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-emerald-400 shrink-0 whitespace-nowrap">
+                View <ChevronRight className="w-3.5 h-3.5" />
               </span>
             </div>
-            <div className="text-2xl font-bold text-white mt-3 tabular-nums">
-              {formatMoney(totalReceivedValue)}
+          </button>
+        ) : (
+          <div className="text-left rounded-2xl p-5 shadow-lg border border-slate-800 bg-slate-900/60 flex flex-col justify-between opacity-85">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Received Stock &amp; Bills</span>
+                <span className="p-2 bg-amber-500/10 text-amber-400 rounded-xl shrink-0">
+                  <Lock className="w-4 h-4" />
+                </span>
+              </div>
+              <div className="text-lg font-bold text-slate-300 mt-3 flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-amber-400" />
+                <span>Owner PIN Locked</span>
+              </div>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-800/80 text-xs text-slate-500">
+              Requires Supplier Payables &amp; Balances
             </div>
           </div>
-          <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
-            <span className="text-xs text-emerald-400 truncate tabular-nums">
-              {purchaseBills.length} direct stock-in(s)
-            </span>
-            <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-emerald-400 shrink-0 whitespace-nowrap">
-              View <ChevronRight className="w-3.5 h-3.5" />
-            </span>
-          </div>
-        </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => {
-            setSubTab('suppliers');
-            setShowPayablesDueOnly(true);
-            scrollContentIntoView();
-          }}
-          className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 flex flex-col justify-between ${
-            subTab === 'suppliers' && showPayablesDueOnly
-              ? 'bg-slate-800 border-blue-500/70'
-              : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
-          }`}
-        >
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Supplier Payables Due</span>
-              <span className="p-2 bg-blue-500/10 text-blue-400 rounded-xl shrink-0">
-                <Wallet className="w-4 h-4" />
+        {canViewSupplierBalances ? (
+          <button
+            type="button"
+            onClick={() => {
+              setSubTab('suppliers');
+              setShowPayablesDueOnly(true);
+              scrollContentIntoView();
+            }}
+            className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 flex flex-col justify-between ${
+              subTab === 'suppliers' && showPayablesDueOnly
+                ? 'bg-slate-800 border-blue-500/70'
+                : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
+            }`}
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Supplier Payables Due</span>
+                <span className="p-2 bg-blue-500/10 text-blue-400 rounded-xl shrink-0">
+                  <Wallet className="w-4 h-4" />
+                </span>
+              </div>
+              <div className="text-2xl font-bold text-white mt-3 tabular-nums">
+                {formatMoney(totalPayablesDue)}
+              </div>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+              <span className="text-xs text-slate-400 truncate tabular-nums">
+                {suppliersWithPayablesCount} unpaid supplier(s)
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-blue-400 shrink-0 whitespace-nowrap">
+                View <ChevronRight className="w-3.5 h-3.5" />
               </span>
             </div>
-            <div className="text-2xl font-bold text-white mt-3 tabular-nums">
-              {formatMoney(totalPayablesDue)}
+          </button>
+        ) : (
+          <div className="text-left rounded-2xl p-5 shadow-lg border border-slate-800 bg-slate-900/60 flex flex-col justify-between opacity-85">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Supplier Payables Due</span>
+                <span className="p-2 bg-amber-500/10 text-amber-400 rounded-xl shrink-0">
+                  <Lock className="w-4 h-4" />
+                </span>
+              </div>
+              <div className="text-lg font-bold text-slate-300 mt-3 flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-amber-400" />
+                <span>Owner PIN Locked</span>
+              </div>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-800/80 text-xs text-slate-500">
+              Requires Supplier Payables &amp; Balances
             </div>
           </div>
-          <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
-            <span className="text-xs text-slate-400 truncate tabular-nums">
-              {suppliersWithPayablesCount} unpaid supplier(s)
-            </span>
-            <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-blue-400 shrink-0 whitespace-nowrap">
-              View <ChevronRight className="w-3.5 h-3.5" />
-            </span>
-          </div>
-        </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => {
-            setSubTab('purchase_returns');
-            setShowPayablesDueOnly(false);
-            scrollContentIntoView();
-          }}
-          className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 flex flex-col justify-between ${
-            subTab === 'purchase_returns'
-              ? 'bg-slate-800 border-rose-500/70'
-              : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
-          }`}
-        >
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Debit Note Returns</span>
-              <span className="p-2 bg-rose-500/10 text-rose-400 rounded-xl shrink-0">
-                <RotateCcw className="w-4 h-4" />
+        {canViewSupplierBalances ? (
+          <button
+            type="button"
+            onClick={() => {
+              setSubTab('purchase_returns');
+              setShowPayablesDueOnly(false);
+              scrollContentIntoView();
+            }}
+            className={`text-left rounded-2xl p-5 shadow-lg border transition-all duration-150 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 flex flex-col justify-between ${
+              subTab === 'purchase_returns'
+                ? 'bg-slate-800 border-rose-500/70'
+                : 'bg-slate-900/90 border-slate-800 hover:border-slate-700 hover:bg-slate-800/80'
+            }`}
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Debit Note Returns</span>
+                <span className="p-2 bg-rose-500/10 text-rose-400 rounded-xl shrink-0">
+                  <RotateCcw className="w-4 h-4" />
+                </span>
+              </div>
+              <div className="text-2xl font-bold text-white mt-3 tabular-nums">
+                {formatMoney(totalReturnValue)}
+              </div>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+              <span className="text-xs text-rose-300 truncate tabular-nums">
+                {purchaseReturns.length} return(s) logged
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-rose-400 shrink-0 whitespace-nowrap">
+                View <ChevronRight className="w-3.5 h-3.5" />
               </span>
             </div>
-            <div className="text-2xl font-bold text-white mt-3 tabular-nums">
-              {formatMoney(totalReturnValue)}
+          </button>
+        ) : (
+          <div className="text-left rounded-2xl p-5 shadow-lg border border-slate-800 bg-slate-900/60 flex flex-col justify-between opacity-85">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">Debit Note Returns</span>
+                <span className="p-2 bg-amber-500/10 text-amber-400 rounded-xl shrink-0">
+                  <Lock className="w-4 h-4" />
+                </span>
+              </div>
+              <div className="text-lg font-bold text-slate-300 mt-3 flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-amber-400" />
+                <span>Owner PIN Locked</span>
+              </div>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-800/80 text-xs text-slate-500">
+              Requires Supplier Payables &amp; Balances
             </div>
           </div>
-          <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
-            <span className="text-xs text-rose-300 truncate tabular-nums">
-              {purchaseReturns.length} return(s) logged
-            </span>
-            <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-rose-400 shrink-0 whitespace-nowrap">
-              View <ChevronRight className="w-3.5 h-3.5" />
-            </span>
-          </div>
-        </button>
+        )}
       </div>
 
       {/* Sub-Tab Navigation & Filter Controls */}
@@ -2130,10 +2257,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 )}
                 <button
                   type="button"
+                  disabled={!canCreatePurchaseOrders}
+                  title={!canCreatePurchaseOrders ? 'Requires Create Purchase Orders permission' : 'Order from supplier'}
                   onClick={() => openCreateModal('po')}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                  className={`px-4 py-2 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 ${
+                    canCreatePurchaseOrders
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                      : 'bg-slate-800/80 text-slate-400 border border-slate-700 cursor-not-allowed opacity-75'
+                  }`}
                 >
-                  + Order From Supplier
+                  {canCreatePurchaseOrders ? '+ Order From Supplier' : (
+                    <>
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      <span>PO Locked</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -2188,13 +2326,15 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                             <span>Receive Stock</span>
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPoDetails(po)}
-                          className="min-h-[40px] px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold cursor-pointer"
-                        >
-                          View Items
-                        </button>
+                        {canViewSupplierBills && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPoDetails(po)}
+                            className="min-h-[40px] px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold cursor-pointer"
+                          >
+                            View Items
+                          </button>
+                        )}
                         {!isReceived && !isCancelled && (
                           <button
                             type="button"
@@ -2204,29 +2344,32 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                             Cancel PO
                           </button>
                         )}
-                        {isReceived && poBal > 0 && poPaidStatus !== 'Paid' && po.supplierId !== 'walk-in-cash-supplier' && (
+                        {isReceived && poBal > 0 && poPaidStatus !== 'Paid' && po.supplierId !== 'walk-in-cash-supplier' && canRecordSupplierPayments && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setPayOutSupplierId(po.supplierId);
-                              setPayOutBillId(po.id);
-                              setPayOutAmount(String(poBal));
-                              setPayOutRef(po.poNumber);
-                              setShowPaymentOutModal(true);
-                            }}
+                            onClick={() =>
+                              openPaymentOutModal({
+                                supplierId: po.supplierId,
+                                billId: po.id,
+                                amount: String(poBal),
+                                ref: po.poNumber,
+                              })
+                            }
                             className="min-h-[40px] px-3 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold cursor-pointer"
                           >
                             Payment - Out
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleDeletePO(po)}
-                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center text-slate-400 hover:text-rose-400 bg-slate-800 rounded-xl cursor-pointer"
-                          title="Delete PO"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {canDeleteSupplierBills && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePO(po)}
+                            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center text-slate-400 hover:text-rose-400 bg-slate-800 rounded-xl cursor-pointer"
+                            title="Delete PO"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -2294,13 +2437,15 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                           </td>
                           <td className="py-3 px-4 text-right">
                             <div className="flex items-center justify-end gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedPoDetails(po)}
-                                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-                              >
-                                View Items
-                              </button>
+                              {canViewSupplierBills && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedPoDetails(po)}
+                                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  View Items
+                                </button>
+                              )}
                               {!isReceived && !isCancelled && (
                                 <button
                                   type="button"
@@ -2320,29 +2465,32 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                                   Cancel PO
                                 </button>
                               )}
-                              {isReceived && poBal > 0 && poPaidStatus !== 'Paid' && po.supplierId !== 'walk-in-cash-supplier' && (
+                              {isReceived && poBal > 0 && poPaidStatus !== 'Paid' && po.supplierId !== 'walk-in-cash-supplier' && canRecordSupplierPayments && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setPayOutSupplierId(po.supplierId);
-                                    setPayOutBillId(po.id);
-                                    setPayOutAmount(String(poBal));
-                                    setPayOutRef(po.poNumber);
-                                    setShowPaymentOutModal(true);
-                                  }}
+                                  onClick={() =>
+                                    openPaymentOutModal({
+                                      supplierId: po.supplierId,
+                                      billId: po.id,
+                                      amount: String(poBal),
+                                      ref: po.poNumber,
+                                    })
+                                  }
                                   className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap"
                                 >
                                   Pay Out
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => handleDeletePO(po)}
-                                className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                                title="Delete PO"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {canDeleteSupplierBills && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePO(po)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                                  title="Delete PO"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -2358,7 +2506,17 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
 
       {subTab === 'purchase_bills' && (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
-          {filteredBills.length === 0 ? (
+          {!canViewSupplierBills ? (
+            <div className="p-12 text-center space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center mx-auto">
+                <Lock className="w-7 h-7" />
+              </div>
+              <h3 className="text-lg font-bold text-white">Supplier Bills Locked</h3>
+              <p className="text-sm text-slate-400 max-w-md mx-auto">
+                Ask the store owner to unlock with Owner PIN or enable <span className="font-semibold text-slate-200">View Supplier Bills &amp; Items</span> under Staff &amp; Attendance.
+              </p>
+            </div>
+          ) : filteredBills.length === 0 ? (
             <div className="p-12 text-center">
               <Receipt className="w-12 h-12 text-slate-600 mx-auto mb-3" />
               <h3 className="text-lg font-medium text-white">No Direct Stock-Ins / Bills Recorded</h3>
@@ -2395,9 +2553,17 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                           </p>
                         </div>
                         <div className="text-right shrink-0 font-mono tabular-nums">
-                          <div className="text-sm font-bold text-white">{formatMoney(bill.totalCost)}</div>
-                          {bal > 0 && (
-                            <div className="text-[11px] text-amber-400 font-semibold">Due {formatMoney(bal)}</div>
+                          {canViewSupplierBalances ? (
+                            <>
+                              <div className="text-sm font-bold text-white">{formatMoney(bill.totalCost)}</div>
+                              {bal > 0 && (
+                                <div className="text-[11px] text-amber-400 font-semibold">Due {formatMoney(bal)}</div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-sans text-amber-400 font-semibold">
+                              <Lock className="w-3 h-3" /> Locked
+                            </span>
                           )}
                         </div>
                       </div>
@@ -2409,29 +2575,32 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                         >
                           View Items
                         </button>
-                        {bal > 0 && (
+                        {bal > 0 && canRecordSupplierPayments && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setPayOutSupplierId(bill.supplierId);
-                              setPayOutBillId(bill.id);
-                              setPayOutAmount(String(bal));
-                              setPayOutRef(bill.billNumber || bill.poNumber);
-                              setShowPaymentOutModal(true);
-                            }}
+                            onClick={() =>
+                              openPaymentOutModal({
+                                supplierId: bill.supplierId,
+                                billId: bill.id,
+                                amount: String(bal),
+                                ref: bill.billNumber || bill.poNumber,
+                              })
+                            }
                             className="min-h-[38px] px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold cursor-pointer"
                           >
                             Payment - Out
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleDeletePO(bill)}
-                          className="ml-auto min-h-[38px] min-w-[38px] inline-flex items-center justify-center text-slate-400 hover:text-rose-400 bg-slate-800 rounded-xl cursor-pointer"
-                          title="Delete Bill"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {canDeleteSupplierBills && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePO(bill)}
+                            className="ml-auto min-h-[38px] min-w-[38px] inline-flex items-center justify-center text-slate-400 hover:text-rose-400 bg-slate-800 rounded-xl cursor-pointer"
+                            title="Delete Bill"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -2474,13 +2643,13 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                           <td className="py-3 px-4 text-white font-medium">{bill.supplierName}</td>
                           <td className="py-3 px-4 text-slate-400 tabular-nums">{bill.orderDate}</td>
                           <td className="py-3 px-4 text-right font-semibold text-white tabular-nums">
-                            {formatMoney(bill.totalCost)}
+                            {canViewSupplierBalances ? formatMoney(bill.totalCost) : <span className="text-amber-400 text-xs inline-flex items-center gap-1"><Lock className="w-3 h-3" /> Locked</span>}
                           </td>
                           <td className="py-3 px-4 text-right text-emerald-400 tabular-nums">
-                            {formatMoney(bill.amountPaid ?? bill.totalCost)}
+                            {canViewSupplierBalances ? formatMoney(bill.amountPaid ?? bill.totalCost) : '—'}
                           </td>
                           <td className="py-3 px-4 text-right text-amber-400 font-semibold tabular-nums">
-                            {formatMoney(bal)}
+                            {canViewSupplierBalances ? formatMoney(bal) : '—'}
                           </td>
                           <td className="py-3 px-4">
                             <span
@@ -2504,28 +2673,32 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                               >
                                 View
                               </button>
-                              {bal > 0 && (
+                              {bal > 0 && canRecordSupplierPayments && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setPayOutSupplierId(bill.supplierId);
-                                    setPayOutBillId(bill.id);
-                                    setPayOutAmount(String(bal));
-                                    setPayOutRef(bill.billNumber || bill.poNumber);
-                                    setShowPaymentOutModal(true);
-                                  }}
+                                  onClick={() =>
+                                    openPaymentOutModal({
+                                      supplierId: bill.supplierId,
+                                      billId: bill.id,
+                                      amount: String(bal),
+                                      ref: bill.billNumber || bill.poNumber,
+                                    })
+                                  }
                                   className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold cursor-pointer"
                                 >
                                   Pay Out
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => handleDeletePO(bill)}
-                                className="p-1.5 text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {canDeleteSupplierBills && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePO(bill)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
+                                  title="Delete Bill"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -2550,13 +2723,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setPayOutSupplierId(suppliers[0]?.id || '');
-                  setShowPaymentOutModal(true);
-                }}
-                className="mt-4 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                disabled={!canRecordSupplierPayments}
+                title={!canRecordSupplierPayments ? 'Requires Record Payment - Out permission' : 'Record supplier payment'}
+                onClick={() => openPaymentOutModal({ supplierId: suppliers[0]?.id || '' })}
+                className={`mt-4 px-4 py-2 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 ${
+                  canRecordSupplierPayments
+                    ? 'bg-amber-600 hover:bg-amber-500 text-white cursor-pointer'
+                    : 'bg-slate-800/80 text-slate-400 border border-slate-700 cursor-not-allowed opacity-75'
+                }`}
               >
-                + Record Payment - Out
+                {canRecordSupplierPayments ? '+ Record Payment - Out' : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Payment - Out Locked</span>
+                  </>
+                )}
               </button>
             </div>
           ) : (
@@ -2770,16 +2951,21 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
               )}
               <button
                 type="button"
-                onClick={() => {
-                  setPayOutSupplierId(suppliers[0]?.id || '');
-                  setPayOutBillId('');
-                  setPayOutAmount('');
-                  setPayOutRef('');
-                  setShowPaymentOutModal(true);
-                }}
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                disabled={!canRecordSupplierPayments}
+                title={!canRecordSupplierPayments ? 'Requires Record Payment - Out permission' : 'Record supplier payment'}
+                onClick={() => openPaymentOutModal({ supplierId: suppliers[0]?.id || '' })}
+                className={`px-4 py-2 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 ${
+                  canRecordSupplierPayments
+                    ? 'bg-amber-600 hover:bg-amber-500 text-white cursor-pointer'
+                    : 'bg-slate-800/80 text-slate-400 border border-slate-700 cursor-not-allowed opacity-75'
+                }`}
               >
-                + Record Payment - Out
+                {canRecordSupplierPayments ? '+ Record Payment - Out' : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Payment - Out Locked</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -2824,31 +3010,43 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                   <div className="mt-5 pt-4 border-t border-slate-800 flex items-center justify-between text-xs gap-2">
                     <div>
                       <span className="text-slate-500 block">Balance Due</span>
-                      <span
-                        className={`font-bold tabular-nums ${
-                          due > 0 ? 'text-amber-400' : 'text-emerald-400'
-                        }`}
-                      >
-                        {formatMoney(due)}
-                      </span>
+                      {canViewSupplierBalances ? (
+                        <span
+                          className={`font-bold tabular-nums ${
+                            due > 0 ? 'text-amber-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          {formatMoney(due)}
+                        </span>
+                      ) : (
+                        <span className="font-semibold text-amber-400 inline-flex items-center gap-1">
+                          <Lock className="w-3 h-3" /> Locked
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setPayOutSupplierId(sup.id);
-                          setPayOutBillId('');
-                          setPayOutAmount(due > 0 ? String(due) : '');
-                          setPayOutRef('');
-                          setShowPaymentOutModal(true);
-                        }}
-                        className={`px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap transition ${
-                          due > 0
-                            ? 'bg-amber-600 hover:bg-amber-500 text-white shadow'
-                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                        disabled={!canRecordSupplierPayments}
+                        title={!canRecordSupplierPayments ? 'Requires Record Payment - Out permission' : 'Record supplier payment'}
+                        onClick={() =>
+                          openPaymentOutModal({
+                            supplierId: sup.id,
+                            amount: due > 0 ? String(due) : '',
+                          })
+                        }
+                        className={`px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition inline-flex items-center gap-1.5 ${
+                          !canRecordSupplierPayments
+                            ? 'bg-slate-800/80 text-slate-400 border border-slate-700 cursor-not-allowed opacity-75'
+                            : due > 0
+                            ? 'bg-amber-600 hover:bg-amber-500 text-white shadow cursor-pointer'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer'
                         }`}
                       >
-                        Record Payment (Payment - Out)
+                        {!canRecordSupplierPayments && <Lock className="w-3 h-3 text-amber-400" />}
+                        <span>
+                          {canRecordSupplierPayments ? 'Record Payment (Payment - Out)' : 'Payment Locked'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -3731,17 +3929,31 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                   <button
                     type="submit"
                     form="po-create-form"
-                    className={`flex-1 sm:flex-initial px-4 sm:px-5 py-2 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg cursor-pointer whitespace-nowrap ${
-                      createMode === 'bill'
-                        ? 'bg-blue-600 hover:bg-blue-500'
-                        : 'bg-emerald-600 hover:bg-emerald-500'
+                    disabled={createMode === 'po' && !canCreatePurchaseOrders}
+                    className={`flex-1 sm:flex-initial px-4 sm:px-5 py-2 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
+                      createMode === 'po' && !canCreatePurchaseOrders
+                        ? 'bg-slate-700 text-slate-300 cursor-not-allowed opacity-75'
+                        : createMode === 'bill'
+                        ? 'bg-blue-600 hover:bg-blue-500 cursor-pointer'
+                        : 'bg-emerald-600 hover:bg-emerald-500 cursor-pointer'
                     }`}
                   >
+                    {createMode === 'po' && !canCreatePurchaseOrders && (
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    )}
                     <span className="sm:hidden">
-                      {createMode === 'bill' ? 'Save / Receive' : 'Submit Order'}
+                      {createMode === 'bill'
+                        ? 'Save / Receive'
+                        : canCreatePurchaseOrders
+                        ? 'Submit Order'
+                        : 'PO Locked'}
                     </span>
                     <span className="hidden sm:inline">
-                      {createMode === 'bill' ? 'Save Stock-In & Update Stock' : 'Submit Order From Supplier'}
+                      {createMode === 'bill'
+                        ? 'Save Stock-In & Update Stock'
+                        : canCreatePurchaseOrders
+                        ? 'Submit Order From Supplier'
+                        : 'Locked (No PO Permission)'}
                     </span>
                   </button>
                 </div>
@@ -3752,7 +3964,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       )}
 
       {/* PAYMENT - OUT MODAL */}
-      {showPaymentOutModal && (
+      {showPaymentOutModal && canRecordSupplierPayments && (
         <div className="fixed inset-0 z-[115] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
           <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-md h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-32 sm:pb-6 shadow-2xl">
             <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 pt-5 pb-3 bg-slate-900/95 backdrop-blur-md flex items-center justify-between border-b border-slate-800 mb-4">
@@ -3870,7 +4082,8 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold cursor-pointer"
+                  disabled={!canRecordSupplierPayments}
+                  className="px-5 py-2 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold cursor-pointer"
                 >
                   Save Payment Out
                 </button>
@@ -4342,7 +4555,7 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
       )}
 
       {/* PO / BILL DETAILS MODAL */}
-      {selectedPoDetails && (
+      {selectedPoDetails && canViewSupplierBills && (
         <div className="fixed inset-0 z-[110] flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-sm overflow-hidden">
           <div className="print-po-modal-card bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl w-full max-w-2xl h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] overflow-y-auto p-5 sm:p-6 pb-32 sm:pb-6 shadow-2xl print:bg-white print:text-slate-900 print:border-0 print:shadow-none">
             <div className="flex items-center justify-between pb-4 border-b border-slate-800 print:border-slate-300 mb-4">
@@ -4414,16 +4627,18 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({
                 <div>
                   <span className="text-xs text-slate-500 block">Total Cost</span>
                   <span className="font-semibold text-white print:text-slate-900 tabular-nums">
-                    {formatMoney(selectedPoDetails.totalCost)}
+                    {canViewSupplierBalances ? formatMoney(selectedPoDetails.totalCost) : 'Locked'}
                   </span>
                 </div>
                 <div>
                   <span className="text-xs text-slate-500 block">Balance Due</span>
                   <span className="font-semibold text-amber-400 print:text-slate-900 tabular-nums">
-                    {formatMoney(
-                      selectedPoDetails.balanceDue ??
-                        (selectedPoDetails.paymentStatus === 'Paid' ? 0 : selectedPoDetails.totalCost)
-                    )}
+                    {canViewSupplierBalances
+                      ? formatMoney(
+                          selectedPoDetails.balanceDue ??
+                            (selectedPoDetails.paymentStatus === 'Paid' ? 0 : selectedPoDetails.totalCost)
+                        )
+                      : 'Locked'}
                   </span>
                 </div>
               </div>

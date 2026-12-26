@@ -178,6 +178,12 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
       canViewDateRanges: Boolean(financialPermissions.canViewDateRanges),
       canExportReports: Boolean(financialPermissions.canExportReports),
       canViewCreditCustomers: Boolean(financialPermissions.canViewCreditCustomers),
+      canViewSupplierBills: Boolean(financialPermissions.canViewSupplierBills),
+      canDeleteSupplierBills: Boolean(financialPermissions.canDeleteSupplierBills),
+      canViewSupplierBalances: Boolean(financialPermissions.canViewSupplierBalances),
+      canCreatePurchaseOrders: Boolean(financialPermissions.canCreatePurchaseOrders),
+      canRecordSupplierPayments: Boolean(financialPermissions.canRecordSupplierPayments),
+      canBulkImportProducts: Boolean(financialPermissions.canBulkImportProducts),
       customRoleTitle: customRoleTitle.trim() || undefined,
     };
     onUpdateWorker(updated);

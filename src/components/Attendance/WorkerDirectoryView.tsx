@@ -904,6 +904,12 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                         canExportReports: Boolean(nextFp.canExportReports),
                         canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
+                        canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
+                        canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
+                        canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
+                        canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
+                        canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
+                        canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
                         permissions: nextPerms,
                       });
                     }}
@@ -950,6 +956,12 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                       canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                       canExportReports: Boolean(nextFp.canExportReports),
                       canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
+                      canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
+                      canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
+                      canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
+                      canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
+                      canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
+                      canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
                     });
                   }}
                   onNotify={(msg, type) => showToast(msg, type || 'info')}
@@ -1445,6 +1457,12 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                           canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                           canExportReports: Boolean(nextFp.canExportReports),
                           canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
+                          canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
+                          canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
+                          canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
+                          canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
+                          canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
+                          canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
                           permissions: nextPerms,
                         });
                       }}
@@ -1492,6 +1510,12 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                         canExportReports: Boolean(nextFp.canExportReports),
                         canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
+                        canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
+                        canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
+                        canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
+                        canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
+                        canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
+                        canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
                       });
                     }}
                     onNotify={(msg, type) => showToast(msg, type || 'info')}

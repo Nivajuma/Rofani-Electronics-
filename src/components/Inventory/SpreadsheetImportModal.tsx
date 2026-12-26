@@ -11,7 +11,8 @@ import {
   Layers,
   Sparkles,
   ArrowRight,
-  RefreshCw
+  RefreshCw,
+  Lock
 } from 'lucide-react';
 import { Product, Supplier } from '../../types';
 import { generateAutoBarcode } from '../../utils/barcode';
@@ -27,6 +28,7 @@ interface SpreadsheetImportModalProps {
   categories: any[];
   existingProducts?: Product[];
   onImportProducts: (newProducts: Product[], replaceExisting: boolean) => void;
+  canImport?: boolean;
 }
 
 export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
@@ -36,6 +38,7 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
   categories,
   existingProducts = [],
   onImportProducts,
+  canImport = true,
 }) => {
   const { formatMoney } = useCurrency();
   const [activeTab, setActiveTab] = useState<'upload' | 'paste'>('upload');
@@ -259,6 +262,7 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
 
   // Final Import Confirmation
   const handleConfirmImport = () => {
+    if (!canImport) return;
     if (uniqueProductsToImport.length === 0) return;
     onImportProducts(uniqueProductsToImport, replaceExisting);
     onClose();
@@ -303,6 +307,17 @@ export const SpreadsheetImportModal: React.FC<SpreadsheetImportModalProps> = ({
         </div>
 
         {/* Modal Body */}
+        {!canImport ? (
+          <div className="p-10 flex flex-col items-center justify-center text-center space-y-3 flex-1">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center">
+              <Lock className="w-7 h-7" />
+            </div>
+            <h4 className="text-base font-extrabold text-slate-100">Bulk Import Locked</h4>
+            <p className="text-xs text-slate-400 max-w-md">
+              Ask the store owner to unlock with Owner PIN or enable <span className="font-semibold text-slate-200">Bulk Import Products (CSV/Sheet)</span> under Staff &amp; Attendance to import spreadsheet items.
+            </p>
+          </div>
+        ) : (
         <div className="p-6 overflow-y-auto space-y-6 flex-1">
           {/* Top Options Bar */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
@@ -519,6 +534,7 @@ HP Laptop Core i5\tComputers\tLaptops\t15 Inch\tSKU-HP15\t78910002\t52000\t64000
             </div>
           )}
         </div>
+        )}
 
         {/* Footer */}
         <div className="p-5 border-t border-slate-800 bg-slate-950 flex items-center justify-between">
@@ -527,18 +543,25 @@ HP Laptop Core i5\tComputers\tLaptops\t15 Inch\tSKU-HP15\t78910002\t52000\t64000
             onClick={onClose}
             className="px-4 py-2.5 rounded-xl border border-slate-800 text-slate-400 hover:text-white text-xs font-semibold transition"
           >
-            Cancel
+            {canImport ? 'Cancel' : 'Close'}
           </button>
 
-          <button
-            type="button"
-            disabled={uniqueProductsToImport.length === 0}
-            onClick={handleConfirmImport}
-            className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:hover:bg-emerald-600 text-white font-extrabold px-6 py-2.5 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/20"
-          >
-            <span>Import {uniqueProductsToImport.length} Unique Product{uniqueProductsToImport.length === 1 ? '' : 's'} Now</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
+          {canImport ? (
+            <button
+              type="button"
+              disabled={uniqueProductsToImport.length === 0}
+              onClick={handleConfirmImport}
+              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:hover:bg-emerald-600 text-white font-extrabold px-6 py-2.5 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/20"
+            >
+              <span>Import {uniqueProductsToImport.length} Unique Product{uniqueProductsToImport.length === 1 ? '' : 's'} Now</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          ) : (
+            <div className="px-4 py-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 text-xs font-bold flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5" />
+              <span>Owner Permission Required</span>
+            </div>
+          )}
         </div>
       </div>
     </div>

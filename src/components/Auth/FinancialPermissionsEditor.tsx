@@ -35,11 +35,15 @@ export const FinancialPermissionsEditor: React.FC<FinancialPermissionsEditorProp
   const expenseDefs = WORKER_FINANCIAL_PERMISSION_DEFINITIONS.filter(
     (def) => def.group === 'expense_controls'
   );
+  const supplierImportDefs = WORKER_FINANCIAL_PERMISSION_DEFINITIONS.filter(
+    (def) => def.group === 'suppliers_import'
+  );
   const enabledCount = WORKER_FINANCIAL_PERMISSION_DEFINITIONS.filter((def) =>
     Boolean(value[def.key])
   ).length;
   const financialOnCount = financialDefs.filter((def) => Boolean(value[def.key])).length;
   const expenseOnCount = expenseDefs.filter((def) => Boolean(value[def.key])).length;
+  const supplierImportOnCount = supplierImportDefs.filter((def) => Boolean(value[def.key])).length;
 
   const handleToggle = (key: keyof WorkerFinancialPermissions, nextVal: boolean) => {
     const next: WorkerFinancialPermissions = {
@@ -214,6 +218,20 @@ export const FinancialPermissionsEditor: React.FC<FinancialPermissionsEditorProp
           </span>
         </div>
         {renderToggleGrid(expenseDefs)}
+      </div>
+
+      {/* Section 3: Suppliers, Payments Out & Bulk Import */}
+      <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+            <ShieldCheck className="w-3 h-3" />
+            Suppliers, Payments &amp; Bulk Import
+          </span>
+          <span className="text-[10px] font-mono tabular-nums text-slate-400">
+            {supplierImportOnCount} / {supplierImportDefs.length}
+          </span>
+        </div>
+        {renderToggleGrid(supplierImportDefs)}
       </div>
     </div>
   );

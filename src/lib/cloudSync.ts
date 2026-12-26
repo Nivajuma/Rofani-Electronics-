@@ -4978,6 +4978,24 @@ function buildCompactStoreWorkersArray(users: User[]): Array<Record<string, any>
       canViewCreditCustomers: Boolean(
         u.financialPermissions?.canViewCreditCustomers ?? u.canViewCreditCustomers ?? false
       ),
+      canViewSupplierBills: Boolean(
+        u.financialPermissions?.canViewSupplierBills ?? u.canViewSupplierBills ?? false
+      ),
+      canDeleteSupplierBills: Boolean(
+        u.financialPermissions?.canDeleteSupplierBills ?? u.canDeleteSupplierBills ?? false
+      ),
+      canViewSupplierBalances: Boolean(
+        u.financialPermissions?.canViewSupplierBalances ?? u.canViewSupplierBalances ?? false
+      ),
+      canCreatePurchaseOrders: Boolean(
+        u.financialPermissions?.canCreatePurchaseOrders ?? u.canCreatePurchaseOrders ?? false
+      ),
+      canRecordSupplierPayments: Boolean(
+        u.financialPermissions?.canRecordSupplierPayments ?? u.canRecordSupplierPayments ?? false
+      ),
+      canBulkImportProducts: Boolean(
+        u.financialPermissions?.canBulkImportProducts ?? u.canBulkImportProducts ?? false
+      ),
       ...(u.commissionRate !== undefined ? { commissionRate: u.commissionRate } : {}),
       ...(u.commissionType ? { commissionType: u.commissionType } : {}),
       ...(u.payType ? { payType: u.payType } : {}),
@@ -5116,6 +5134,24 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
     ),
     canViewCreditCustomers: Boolean(
       user.financialPermissions?.canViewCreditCustomers ?? user.canViewCreditCustomers ?? false
+    ),
+    canViewSupplierBills: Boolean(
+      user.financialPermissions?.canViewSupplierBills ?? user.canViewSupplierBills ?? false
+    ),
+    canDeleteSupplierBills: Boolean(
+      user.financialPermissions?.canDeleteSupplierBills ?? user.canDeleteSupplierBills ?? false
+    ),
+    canViewSupplierBalances: Boolean(
+      user.financialPermissions?.canViewSupplierBalances ?? user.canViewSupplierBalances ?? false
+    ),
+    canCreatePurchaseOrders: Boolean(
+      user.financialPermissions?.canCreatePurchaseOrders ?? user.canCreatePurchaseOrders ?? false
+    ),
+    canRecordSupplierPayments: Boolean(
+      user.financialPermissions?.canRecordSupplierPayments ?? user.canRecordSupplierPayments ?? false
+    ),
+    canBulkImportProducts: Boolean(
+      user.financialPermissions?.canBulkImportProducts ?? user.canBulkImportProducts ?? false
     ),
     updatedAt: user.updatedAt || new Date().toISOString(),
   };

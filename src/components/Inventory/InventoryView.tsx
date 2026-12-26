@@ -89,6 +89,7 @@ import {
   hasWorkerPermission,
   canViewGrossProfit,
   canEditCostPrices,
+  canBulkImportProductsPermission,
   isShopOwnerRole,
 } from '../../utils/permissions';
 import { SpreadsheetImportModal } from './SpreadsheetImportModal';
@@ -289,6 +290,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const isShopOwner = Boolean(currentUser && isShopOwnerRole(currentUser));
   const canViewProfit = Boolean(currentUser && canViewGrossProfit(currentUser));
   const canSeeCost = Boolean(currentUser && canEditCostPrices(currentUser));
+  const canBulkImport = Boolean(isShopOwner || canBulkImportProductsPermission(currentUser));
   const [activeInventoryTab, setActiveInventoryTab] = useState<'stock' | 'offers' | 'stock_counts' | 'bad_stock'>('stock');
   const [showExpiringOnly, setShowExpiringOnly] = useState(false);
 
@@ -422,11 +424,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         ? 'profit_estimate'
         : 'default'
     );
-    if (navIntent.openImport) {
+    if (navIntent.openImport && canBulkImport) {
       setShowSheetImportModal(true);
     }
     scrollItemListIntoView();
-  }, [navIntent?.nonce]);
+  }, [navIntent?.nonce, canBulkImport]);
 
   const [performanceFilter, setPerformanceFilter] = useState<'All' | 'high_sales_high_profit' | 'low_sales' | 'high_sales_low_profit' | 'low_sales_high_profit' | 'unranked_no_sales'>(() =>
     safeGetJSON('retail_pos_inv_perf_filter', 'All')
@@ -876,6 +878,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   useEffect(() => {
     safeSetJSON('retail_pos_inv_show_sheet_import', showSheetImportModal);
   }, [showSheetImportModal]);
+
+  useEffect(() => {
+    if (!canBulkImport && showSheetImportModal) {
+      setShowSheetImportModal(false);
+    }
+  }, [canBulkImport, showSheetImportModal]);
 
   const [showImageStudioModal, setShowImageStudioModal] = useState<boolean>(() =>
     safeGetJSON<boolean>('retail_pos_inv_show_image_studio', false, (val) => typeof val === 'boolean')
@@ -3174,11 +3182,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <button
                 type="button"
                 id="btn-inventory-import-sheet"
-                onClick={() => setShowSheetImportModal(true)}
-                className="bg-slate-950 hover:bg-slate-800 text-emerald-300 border border-slate-800 font-semibold px-3 py-2 rounded-xl text-xs transition flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                disabled={!canBulkImport}
+                title={!canBulkImport ? 'Requires Bulk Import Products (CSV/Sheet) permission' : 'Import products from CSV / Sheet'}
+                onClick={() => {
+                  if (!canBulkImport) return;
+                  setShowSheetImportModal(true);
+                }}
+                className={`font-semibold px-3 py-2 rounded-xl text-xs transition flex items-center gap-2 whitespace-nowrap border ${
+                  canBulkImport
+                    ? 'bg-slate-950 hover:bg-slate-800 text-emerald-300 border-slate-800 cursor-pointer'
+                    : 'bg-slate-950/60 text-slate-500 border-slate-800/80 cursor-not-allowed opacity-70'
+                }`}
               >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="truncate">Import Sheet</span>
+                {canBulkImport ? (
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                )}
+                <span className="truncate">{canBulkImport ? 'Import Sheet' : 'Import Locked'}</span>
               </button>
 
               {canBulkEditInventory && (
@@ -6207,12 +6228,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       />
       {/* MODAL: SPREADSHEET / BULK 300+ ITEMS IMPORTER */}
       <SpreadsheetImportModal
-        isOpen={showSheetImportModal}
+        isOpen={showSheetImportModal && canBulkImport}
+        canImport={canBulkImport}
         onClose={() => setShowSheetImportModal(false)}
         suppliers={suppliers}
         categories={categories}
         existingProducts={products}
         onImportProducts={(newProds, replace) => {
+          if (!canBulkImport) return;
           if (onBatchImportProducts) {
             onBatchImportProducts(newProds, replace);
           } else {

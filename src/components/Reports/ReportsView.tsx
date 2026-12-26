@@ -106,6 +106,7 @@ import {
   canViewBuyingPricesPermission,
   canManageExpensesPermission,
   canViewTodayShiftTotalPermission,
+  canViewPreviousSalesPermission,
   isSaleMadeByUser,
 } from '../../utils/permissions';
 import { resolveSellerNameFromFields } from '../../utils/seller';
@@ -304,6 +305,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
     canViewAllStoreSales;
+  const canViewPreviousSales =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    Boolean(currentUser && canViewPreviousSalesPermission(currentUser));
+  const canBrowseSaleReportHistory = canViewPreviousSales || canViewHistoricalReports;
   const canViewFullRevenue = canViewHistoricalReports;
   const canViewSalesTrend = canViewHistoricalReports;
   const canViewCashBalance = isOwnerOrAdmin || ownerProfitUnlocked;
@@ -317,11 +323,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       return rawTransactions;
     }
     const ownSales = rawTransactions.filter((tx) => isSaleMadeByUser(tx as any, currentUser));
-    if (canViewHistoricalReports) {
+    if (canBrowseSaleReportHistory) {
       return ownSales;
     }
     return ownSales.filter((tx) => getTransactionLocalDateKey(tx as any) === todayDateKey);
-  }, [canViewAllStoreSales, ownerProfitUnlocked, isOwnerOrAdmin, rawTransactions, currentUser, canViewHistoricalReports, todayDateKey]);
+  }, [canViewAllStoreSales, ownerProfitUnlocked, isOwnerOrAdmin, rawTransactions, currentUser, canBrowseSaleReportHistory, todayDateKey]);
   const myTodayShiftSummary = useMemo(() => {
     const ownTodayTxs = rawTransactions.filter(
       (tx) =>
@@ -461,11 +467,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [reportCustomerFilterId, setReportCustomerFilterId] = useState<string | null>(null);
   const [reportCustomerPickerMode, setReportCustomerPickerMode] = useState<'filter' | 'edit_receipt' | null>(null);
   const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
+  const canUsePastDatePresets =
+    selectedReport?.id === 'sale_report' ? canBrowseSaleReportHistory : canViewHistoricalReports;
   useEffect(() => {
-    if (!canViewHistoricalReports && datePreset !== 'today') {
+    if (!canUsePastDatePresets && datePreset !== 'today') {
       setDatePreset('today');
     }
-  }, [canViewHistoricalReports, datePreset]);
+  }, [canUsePastDatePresets, datePreset]);
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
   const [modalSearchQuery, setModalSearchQuery] = useState('');
@@ -2307,23 +2315,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
                 <div className="grid grid-cols-5 gap-1 bg-slate-100 p-1 rounded-xl text-[11px]">
                   {(['today', 'yesterday', 'week', 'month', 'custom'] as const).map((preset) => {
-                    const isLockedPreset = !canViewHistoricalReports && preset !== 'today';
+                    const isLockedPreset = !canUsePastDatePresets && preset !== 'today';
                     return (
                       <button
                         key={preset}
+                        type="button"
+                        disabled={isLockedPreset}
+                        aria-disabled={isLockedPreset}
+                        title={
+                          isLockedPreset
+                            ? 'Locked: Can View Previous Sales History permission is OFF'
+                            : undefined
+                        }
                         onClick={() => {
-                          if (isLockedPreset) {
-                            setPendingOwnerProfitAction({ type: 'unlock_only' });
-                            return;
-                          }
+                          if (isLockedPreset) return;
                           setDatePreset(preset);
                         }}
-                        className={`py-1.5 rounded-lg font-semibold capitalize transition cursor-pointer text-center inline-flex items-center justify-center gap-1 ${
+                        className={`py-1.5 rounded-lg font-semibold capitalize transition text-center inline-flex items-center justify-center gap-1 ${
                           datePreset === preset
-                            ? 'bg-blue-600 text-white shadow-sm'
+                            ? 'bg-blue-600 text-white shadow-sm cursor-pointer'
                             : isLockedPreset
-                            ? 'text-slate-400 hover:bg-slate-200/70'
-                            : 'text-slate-600 hover:bg-slate-200'
+                            ? 'text-slate-400 bg-slate-100/70 opacity-60 cursor-not-allowed'
+                            : 'text-slate-600 hover:bg-slate-200 cursor-pointer'
                         }`}
                       >
                         {isLockedPreset && <Lock className="w-2.5 h-2.5 text-amber-500 shrink-0" />}
@@ -2650,7 +2663,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {/* 1. SALES REPORT WITH INTERACTIVE DATE DRILL-DOWNS */}
             {selectedReport.id === 'sale_report' && (
               <div className="w-full space-y-4">
-                {!canViewHistoricalReports && (
+                {!canBrowseSaleReportHistory && (
                   <div className="bg-slate-900 border border-sky-500/30 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
@@ -2664,7 +2677,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Showing only your own current-day receipts. Full history and store revenue require Store Owner PIN.
+                        Previous sales history is OFF for this account. Showing only your own receipts for Today.
                       </p>
                     </div>
                     <button
@@ -2685,11 +2698,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     className={`bg-slate-900 hover:bg-slate-800 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer group ${
                       canViewFullRevenue
                         ? 'border-slate-800 hover:border-blue-500/50'
+                        : canBrowseSaleReportHistory
+                        ? 'border-slate-800 hover:border-sky-500/50'
                         : 'border-amber-500/30 hover:border-amber-400/60'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-400 font-semibold">Total Revenue</span>
+                      <span className="text-[11px] text-slate-400 font-semibold">
+                        {canViewFullRevenue
+                          ? 'Total Revenue'
+                          : canBrowseSaleReportHistory
+                          ? 'My Sales Total (Filtered)'
+                          : 'Total Revenue'}
+                      </span>
                       <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-400">
                         {canViewFullRevenue ? (
                           <>
@@ -2704,9 +2725,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         )}
                       </span>
                     </div>
-                    <div className={`text-base font-extrabold font-mono mt-0.5 ${canViewFullRevenue ? 'text-blue-400' : 'text-amber-300'}`}>
+                    <div className={`text-base font-extrabold font-mono mt-0.5 ${canViewFullRevenue ? 'text-blue-400' : canBrowseSaleReportHistory ? 'text-sky-400' : 'text-amber-300'}`}>
                       {canViewFullRevenue
                         ? (canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden (Restricted)')
+                        : canBrowseSaleReportHistory
+                        ? (canViewTodayOwnShiftTotal || canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden')
                         : 'Locked'}
                     </div>
                   </button>
@@ -2717,7 +2740,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-400 font-semibold">
-                        {canViewHistoricalReports ? 'Transactions Count' : 'My Today Receipts'}
+                        {canViewHistoricalReports
+                          ? 'Transactions Count'
+                          : canBrowseSaleReportHistory
+                          ? 'My Receipts (Filtered)'
+                          : 'My Today Receipts'}
                       </span>
                       <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-300">
                         <span>View</span>
@@ -2725,7 +2752,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </span>
                     </div>
                     <div className="text-base font-extrabold text-slate-100 font-mono mt-0.5">
-                      {canViewHistoricalReports ? reportData.txCount : myTodayShiftSummary.count} Receipts
+                      {canBrowseSaleReportHistory ? reportData.txCount : myTodayShiftSummary.count} Receipts
                     </div>
                   </button>
                   <button
@@ -2755,7 +2782,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </button>
                 </div>
 
-                {canViewHistoricalReports ? (
+                {canBrowseSaleReportHistory ? (
                   <div ref={reportTableRef} className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
                     <div className="p-3 bg-slate-900/90 border-b border-slate-800 font-bold text-slate-200 flex items-center justify-between">
                       <span>Daily Sales & Revenue Summary (Tap any date for itemized drill-down)</span>

@@ -1126,6 +1126,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       isActive: resolvedStatus === 'active',
       permissions: syncedPerms,
       financialPermissions: finalFp,
+      canViewPreviousSales: Boolean(finalFp.canViewPreviousSales),
       updatedAt: new Date().toISOString(),
     };
 

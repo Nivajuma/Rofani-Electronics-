@@ -4957,6 +4957,9 @@ function buildCompactStoreWorkersArray(users: User[]): Array<Record<string, any>
       status: u.status === 'inactive' ? 'inactive' : 'active',
       ...(u.permissions ? { permissions: u.permissions } : {}),
       ...(u.financialPermissions ? { financialPermissions: u.financialPermissions } : {}),
+      canViewPreviousSales: Boolean(
+        u.financialPermissions?.canViewPreviousSales ?? u.canViewPreviousSales ?? false
+      ),
       ...(u.commissionRate !== undefined ? { commissionRate: u.commissionRate } : {}),
       ...(u.commissionType ? { commissionType: u.commissionType } : {}),
       ...(u.payType ? { payType: u.payType } : {}),
@@ -5075,6 +5078,9 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
   const path = `${getScopedCollectionPath('users', sid)}/${user.id}`;
   const stampedUser: User = {
     ...user,
+    canViewPreviousSales: Boolean(
+      user.financialPermissions?.canViewPreviousSales ?? user.canViewPreviousSales ?? false
+    ),
     updatedAt: user.updatedAt || new Date().toISOString(),
   };
   const cachedRoster = readCachedLocalArray<User>('retail_pos_users', sid);

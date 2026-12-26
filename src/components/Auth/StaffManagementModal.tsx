@@ -1292,6 +1292,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                             assignedRoles: nextRoles,
                             permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
                             financialPermissions: nextFp,
+                            canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                           });
                         }}
                         onNotify={(msg, type) => showNotification(msg, type || 'info')}
@@ -1310,6 +1311,7 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                               onUpdateUser({
                                 ...u,
                                 financialPermissions: nextFp,
+                                canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                                 permissions: nextPerms,
                               });
                             }}

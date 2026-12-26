@@ -897,6 +897,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                       onUpdateUser({
                         ...u,
                         financialPermissions: nextFp,
+                        canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                         permissions: nextPerms,
                       });
                     }}
@@ -936,6 +937,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                       assignedRoles: nextRoles,
                       permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
                       financialPermissions: nextFp,
+                      canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                     });
                   }}
                   onNotify={(msg, type) => showToast(msg, type || 'info')}

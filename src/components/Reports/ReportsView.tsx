@@ -297,7 +297,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [ownerProfitUnlocked, setOwnerProfitUnlocked] = useState(false);
   const [pendingOwnerProfitAction, setPendingOwnerProfitAction] = useState<
     | { type: 'report'; report: ReportItem; metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit' | null }
-    | { type: 'metric'; metric: 'revenue' | 'profit' | 'netprofit' }
+    | { type: 'metric'; metric: 'revenue' | 'profit' | 'discounts' | 'netprofit' }
     | { type: 'open_cash_in_hand' }
     | { type: 'unlock_only' }
     | null
@@ -328,14 +328,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     Boolean(currentUser && canViewTodayShiftTotalPermission(currentUser));
   const todayDateKey = getLocalDateString(new Date());
   const transactions = useMemo(() => {
-    if (canViewAllStoreSales || (ownerProfitUnlocked && !isOwnerOrAdmin)) {
-      return rawTransactions;
+    let list = rawTransactions;
+    if (!canViewAllStoreSales && !(ownerProfitUnlocked && !isOwnerOrAdmin)) {
+      list = list.filter((tx) => isSaleMadeByUser(tx as any, currentUser));
     }
-    const ownSales = rawTransactions.filter((tx) => isSaleMadeByUser(tx as any, currentUser));
-    if (canBrowseSaleReportHistory) {
-      return ownSales;
+    if (!canBrowseSaleReportHistory) {
+      list = list.filter((tx) => getTransactionLocalDateKey(tx as any) === todayDateKey);
     }
-    return ownSales.filter((tx) => getTransactionLocalDateKey(tx as any) === todayDateKey);
+    return list;
   }, [canViewAllStoreSales, ownerProfitUnlocked, isOwnerOrAdmin, rawTransactions, currentUser, canBrowseSaleReportHistory, todayDateKey]);
   const myTodayShiftSummary = useMemo(() => {
     const ownTodayTxs = rawTransactions.filter(
@@ -459,8 +459,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const openMetricDetailWithOwnerGate = (
     metric: 'revenue' | 'profit' | 'discounts' | 'netprofit'
   ) => {
-    if (!canViewFullRevenue && metric === 'revenue') {
-      setPendingOwnerProfitAction({ type: 'metric', metric: 'revenue' });
+    if (!canViewFullRevenue && (metric === 'revenue' || metric === 'discounts')) {
+      setPendingOwnerProfitAction({ type: 'metric', metric });
       return;
     }
     if (!canViewProfit && (metric === 'profit' || metric === 'netprofit')) {
@@ -476,8 +476,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [reportCustomerFilterId, setReportCustomerFilterId] = useState<string | null>(null);
   const [reportCustomerPickerMode, setReportCustomerPickerMode] = useState<'filter' | 'edit_receipt' | null>(null);
   const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
-  const canUsePastDatePresets =
-    selectedReport?.id === 'sale_report' ? canBrowseSaleReportHistory : canViewHistoricalReports;
+  const canUsePastDatePresets = canBrowseSaleReportHistory;
   useEffect(() => {
     if (!canUsePastDatePresets && datePreset !== 'today') {
       setDatePreset('today');
@@ -3619,8 +3618,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div className="w-full space-y-4">
                 <div className="grid grid-cols-3 gap-3">
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
-                    <div className="text-[11px] text-slate-500 font-semibold">Total Discounts Granted</div>
-                    <div className="text-base font-extrabold text-amber-600 font-mono">{formatMoney(reportData.totalItemDiscounts)}</div>
+                    <div className="text-[11px] text-slate-500 font-semibold flex items-center justify-between gap-1">
+                      <span>Total Discounts Granted</span>
+                      {!canViewFullRevenue && (
+                        <Lock className="w-3 h-3 text-amber-600 shrink-0" />
+                      )}
+                    </div>
+                    <div className="text-base font-extrabold text-amber-600 font-mono">
+                      {canViewFullRevenue ? formatMoney(reportData.totalItemDiscounts) : 'Locked'}
+                    </div>
                   </div>
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
                     <div className="text-[11px] text-slate-500 font-semibold">Active Categories</div>
@@ -3839,17 +3845,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setSelectedMetricDetail('discounts')}
+                    onClick={() => openMetricDetailWithOwnerGate('discounts')}
                     className="bg-slate-50 hover:bg-amber-50/70 border border-slate-200 hover:border-amber-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs text-left"
                   >
                     <div className="text-[11px] text-amber-600 font-semibold flex items-center justify-between">
                       <span>Total Discounts</span>
-                      <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 font-bold group-hover:underline">View <ChevronRight className="w-3 h-3" /></span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 font-bold group-hover:underline">
+                        {canViewFullRevenue ? (
+                          <>View <ChevronRight className="w-3 h-3" /></>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-amber-600"><Lock className="w-3 h-3" /> Owner PIN</span>
+                        )}
+                      </span>
                     </div>
                     <div className="text-base font-extrabold text-amber-600 font-mono">
-                      {formatMoney(reportData.totalItemDiscounts, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {canViewFullRevenue
+                        ? formatMoney(reportData.totalItemDiscounts, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                        : 'Locked'}
                     </div>
-                    <div className="text-[10px] text-amber-500">Promos & Markdowns</div>
+                    <div className="text-[10px] text-amber-500">
+                      {canViewFullRevenue ? 'Promos & Markdowns' : 'Tap to unlock with Store Owner PIN'}
+                    </div>
                   </button>
 
                   <button
@@ -4810,7 +4826,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   ] as const
                 ).map((tab) => {
                   const lockedTab =
-                    (!canViewFullRevenue && tab.id === 'revenue') ||
+                    (!canViewFullRevenue && (tab.id === 'revenue' || tab.id === 'discounts')) ||
                     (!canViewProfit && (tab.id === 'profit' || tab.id === 'netprofit'));
                   return (
                     <button
@@ -4919,7 +4935,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     </div>
                   </>
                 )}
-                {selectedMetricDetail === 'discounts' && (
+                {selectedMetricDetail === 'discounts' && !canViewFullRevenue && (
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 py-1">
+                    <div>
+                      <div className="text-sm font-bold text-amber-300 font-sans flex items-center gap-1.5">
+                        <Lock className="w-4 h-4 text-amber-400" />
+                        <span>Total Discounts Summary Locked</span>
+                      </div>
+                      <p className="text-xs text-slate-300 font-sans mt-0.5">
+                        Enter the Store Owner PIN to view Total Discounts and promotional markdowns.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingOwnerProfitAction({ type: 'metric', metric: 'discounts' })}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-sans font-bold text-xs cursor-pointer shrink-0"
+                    >
+                      Unlock with Owner PIN
+                    </button>
+                  </div>
+                )}
+                {selectedMetricDetail === 'discounts' && canViewFullRevenue && (
                   <>
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-slate-300 font-sans font-medium">Item &amp; Receipt Promos:</span>

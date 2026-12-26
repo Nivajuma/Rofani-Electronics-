@@ -2069,6 +2069,7 @@ export function canUserAccessTab(
 export function isSaleMadeByUser(
   tx: {
     soldBy?: string;
+    soldById?: string;
     staffId?: string;
     staffName?: string;
     cashierId?: string;
@@ -2089,7 +2090,7 @@ export function isSaleMadeByUser(
   const email = norm(user.email);
   const fbEmail = norm(fallbackEmail);
 
-  const idCandidates = [tx.soldBy, tx.staffId, tx.cashierId, tx.workerId, tx.salesRepId].map(norm).filter(Boolean);
+  const idCandidates = [tx.soldById, tx.soldBy, tx.staffId, tx.cashierId, tx.workerId, tx.salesRepId].map(norm).filter(Boolean);
   if (uid && idCandidates.includes(uid)) return true;
   if (email && idCandidates.includes(email)) return true;
   if (fbEmail && idCandidates.includes(fbEmail)) return true;

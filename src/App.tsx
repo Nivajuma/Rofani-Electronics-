@@ -963,16 +963,16 @@ export default function App() {
       options?: { actionLabel?: string; onAction?: () => void }
     ) => void) | null
   >(null);
-  const openOwnerPinUnlockRef = useRef<((targetTab?: AppTab) => void) | null>(null);
+  const openOwnerPinUnlockRef = useRef<((targetTab?: AppTab, mode?: 'temp_peek' | 'switch_owner') => void) | null>(null);
 
   const notifyOwnerAccessRequired = useCallback((requestedTab?: AppTab) => {
     pushActivityAlertRef.current?.(
       'warning',
       'Owner/Admin Access Required',
-      'Owner/Admin access required to view financial reports, cash balances, or expenses.',
+      'Enter the Store Owner PIN to temporarily view this restricted screen without switching the active worker account.',
       {
-        actionLabel: 'Switch to Owner PIN',
-        onAction: () => openOwnerPinUnlockRef.current?.(requestedTab),
+        actionLabel: 'Enter Owner PIN',
+        onAction: () => openOwnerPinUnlockRef.current?.(requestedTab, 'temp_peek'),
       }
     );
   }, []);
@@ -1034,6 +1034,14 @@ export default function App() {
         resetTransientSubViewsAndModalsRef.current?.();
       }
       if (nextTab !== prevTab) {
+        if (isOwnerOnlyFinancialTab(prevTab)) {
+          setTemporarilyUnlockedTabs((prev) => {
+            if (!prev.has(prevTab as TabKey)) return prev;
+            const next = new Set(prev);
+            next.delete(prevTab as TabKey);
+            return next;
+          });
+        }
         setViewHistory((prev) => {
           const nextHistory = prev[prev.length - 1] === prevTab ? prev : [...prev, prevTab];
           return nextHistory.slice(-20);
@@ -1061,6 +1069,15 @@ export default function App() {
       }
       if (idx >= 0) {
         const targetTab = history[idx];
+        const departingTab = activeTabRef.current;
+        if (departingTab !== targetTab && isOwnerOnlyFinancialTab(departingTab)) {
+          setTemporarilyUnlockedTabs((prev) => {
+            if (!prev.has(departingTab as TabKey)) return prev;
+            const next = new Set(prev);
+            next.delete(departingTab as TabKey);
+            return next;
+          });
+        }
         const nextHistory = history.slice(0, idx);
         viewHistoryRef.current = nextHistory;
         setViewHistory(nextHistory);
@@ -1072,7 +1089,16 @@ export default function App() {
       setViewHistory([]);
     }
     const fallbackHome = isShopOwnerRef.current ? 'pos' : getAllowedWorkerHomeTab(currentUserRef.current);
-    if (activeTabRef.current !== fallbackHome) {
+    const departingTab = activeTabRef.current;
+    if (departingTab !== fallbackHome) {
+      if (isOwnerOnlyFinancialTab(departingTab)) {
+        setTemporarilyUnlockedTabs((prev) => {
+          if (!prev.has(departingTab as TabKey)) return prev;
+          const next = new Set(prev);
+          next.delete(departingTab as TabKey);
+          return next;
+        });
+      }
       activeTabRef.current = fallbackHome;
       setRawActiveTab(fallbackHome);
     }
@@ -1382,18 +1408,36 @@ export default function App() {
   } | null>(null);
   const [showOwnerPinUnlockModal, setShowOwnerPinUnlockModal] = useState(false);
   const [pendingOwnerUnlockTab, setPendingOwnerUnlockTab] = useState<AppTab | null>(null);
+  const [ownerPinUnlockMode, setOwnerPinUnlockMode] = useState<'temp_peek' | 'switch_owner'>('temp_peek');
+  const [manualWorkerSessionActive, setManualWorkerSessionActive] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('retail_pos_manual_worker_session') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      if (manualWorkerSessionActive) {
+        localStorage.setItem('retail_pos_manual_worker_session', '1');
+      } else {
+        localStorage.removeItem('retail_pos_manual_worker_session');
+      }
+    } catch {}
+  }, [manualWorkerSessionActive]);
 
   // Target user when switching workers via PIN lock modal
   const [pinModalTargetUser, setPinModalTargetUser] = useState<User | null>(null);
-  // Set of tabs temporarily authorized by supervisor PIN during active session
-  const [temporarilyUnlockedTabs, setTemporarilyUnlockedTabs] = useState<Set<TabKey>>(() => {
-    const saved = safeGetJSON<string[]>('retail_pos_unlocked_tabs', [], (val) => Array.isArray(val));
-    return new Set(saved as TabKey[]);
-  });
+  // Set of tabs temporarily authorized by explicit Owner/Supervisor PIN during this in-memory session only
+  const [temporarilyUnlockedTabs, setTemporarilyUnlockedTabs] = useState<Set<TabKey>>(() => new Set());
+  const temporarilyUnlockedTabsRef = useRef<Set<TabKey>>(temporarilyUnlockedTabs);
+  temporarilyUnlockedTabsRef.current = temporarilyUnlockedTabs;
 
   useEffect(() => {
-    safeSetJSON('retail_pos_unlocked_tabs', Array.from(temporarilyUnlockedTabs));
-  }, [temporarilyUnlockedTabs]);
+    try {
+      localStorage.removeItem('retail_pos_unlocked_tabs');
+    } catch {}
+  }, []);
 
   const [showStaffModal, setShowStaffModal] = useState<boolean>(() =>
     safeGetJSON<boolean>('retail_pos_show_staff_modal', false, (val) => typeof val === 'boolean')
@@ -1768,15 +1812,17 @@ export default function App() {
             typeof window !== 'undefined' &&
             localStorage.getItem(VERIFIED_OWNER_CACHE_KEY) === '1'))));
   const isShopOwner =
-    isSuperAdminEmailActive ||
-    (!isStaffInviteModeActive && isShopOwnerRole(currentUser));
+    !manualWorkerSessionActive &&
+    (isSuperAdminEmailActive ||
+      (!isStaffInviteModeActive && isShopOwnerRole(currentUser)));
   isShopOwnerRef.current = isShopOwner;
   const isSuperAdmin = Boolean(isOwnerAccount && isShopOwner);
   const canManageBranches = !isStaffInviteModeActive && isShopOwner;
 
-  // Auto-elevate Super Admin emails (nivajuma@gmail.com / rofanipos@gmail.com) if a cached worker user is loaded
+  // Auto-elevate Super Admin emails (nivajuma@gmail.com / rofanipos@gmail.com) ONLY if no manual worker session is active
   useEffect(() => {
     if (!isSuperAdminFirebaseUser || !firebaseUser) return;
+    if (manualWorkerSessionActive) return;
     if (staffPinSession || staffInviteLockStoreId || pendingStaffInvite) {
       clearStaffPinSession();
       clearStaffInviteLockStoreId();
@@ -1817,6 +1863,7 @@ export default function App() {
     }
   }, [
     isSuperAdminFirebaseUser,
+    manualWorkerSessionActive,
     firebaseUser?.email,
     firebaseUser?.displayName,
     staffPinSession,
@@ -1826,7 +1873,11 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (isOwnerOnlyFinancialTab(activeTab) && !canUserAccessTab(currentUser, activeTab, isShopOwner)) {
+    if (
+      isOwnerOnlyFinancialTab(activeTab) &&
+      !canUserAccessTab(currentUser, activeTab, isShopOwner) &&
+      !temporarilyUnlockedTabs.has(activeTab as TabKey)
+    ) {
       const blockedTab = activeTab;
       const allowedHome = getAllowedWorkerHomeTab(currentUser);
       setReportsNavIntent(null);
@@ -1846,6 +1897,7 @@ export default function App() {
     isShopOwner,
     currentUser,
     isStaffInviteModeActive,
+    temporarilyUnlockedTabs,
     getAllowedWorkerHomeTab,
     notifyOwnerAccessRequired,
   ]);
@@ -6758,15 +6810,52 @@ export default function App() {
   };
   pushActivityAlertRef.current = pushActivityAlert;
 
-  const openOwnerPinUnlockModal = useCallback((targetTab?: AppTab) => {
-    setPendingOwnerUnlockTab(targetTab || 'reports');
-    setShowOwnerPinUnlockModal(true);
-  }, []);
+  const openOwnerPinUnlockModal = useCallback(
+    (targetTab?: AppTab, mode: 'temp_peek' | 'switch_owner' = 'temp_peek') => {
+      setOwnerPinUnlockMode(mode);
+      setPendingOwnerUnlockTab(targetTab || 'reports');
+      setShowOwnerPinUnlockModal(true);
+    },
+    []
+  );
   openOwnerPinUnlockRef.current = openOwnerPinUnlockModal;
 
   const handleOwnerPinUnlockAuthorized = useCallback(
     (authorizedBy?: User) => {
-      // Clear any active worker/PIN lock without deleting offline queues or local store data
+      const dest = pendingOwnerUnlockTab;
+      setShowOwnerPinUnlockModal(false);
+      setPendingOwnerUnlockTab(null);
+      setActivityAlertBanner(null);
+
+      // In temp_peek mode (triggered from a worker trying to open a restricted view),
+      // unlock ONLY the requested tab in memory and preserve the signed-in worker identity!
+      if (ownerPinUnlockMode === 'temp_peek') {
+        if (dest && VALID_TABS.includes(dest)) {
+          setTemporarilyUnlockedTabs((prev) => {
+            const next = new Set(prev);
+            next.add(dest as TabKey);
+            return next;
+          });
+          setViewHistory((prev) => {
+            const cur = activeTabRef.current;
+            if (cur === dest) return prev;
+            const nextHistory = prev[prev.length - 1] === cur ? prev : [...prev, cur];
+            return nextHistory.slice(-20);
+          });
+          activeTabRef.current = dest;
+          setRawActiveTab(dest);
+        }
+        const workerLabel = currentUserRef.current?.name || 'Worker';
+        pushActivityAlert(
+          'info',
+          'Temporary Owner View Unlocked',
+          `Verified Owner PIN for this view only. Signed-in worker remains ${workerLabel}.`
+        );
+        return;
+      }
+
+      // Explicit switch_owner mode (from Menu -> Switch to Owner PIN)
+      setManualWorkerSessionActive(false);
       clearStaffPinSession();
       clearStaffInviteLockStoreId();
       clearPendingStaffInvite();
@@ -6803,18 +6892,14 @@ export default function App() {
       isShopOwnerRef.current = true;
       setIsTerminalLocked(false);
       setTemporarilyUnlockedTabs(new Set());
-      setShowOwnerPinUnlockModal(false);
-      setActivityAlertBanner(null);
 
-      const dest = pendingOwnerUnlockTab;
-      setPendingOwnerUnlockTab(null);
       if (dest && VALID_TABS.includes(dest)) {
         activeTabRef.current = dest;
         setRawActiveTab(dest);
       }
       pushActivityAlert('info', 'Owner Access Unlocked', `Switched to ${elevatedOwner.name} (Owner/Admin). Offline data preserved.`);
     },
-    [firebaseUser?.displayName, firebaseUser?.email, masterPin, pendingOwnerUnlockTab]
+    [firebaseUser?.displayName, firebaseUser?.email, masterPin, pendingOwnerUnlockTab, ownerPinUnlockMode]
   );
 
   // Inactivity Auto-Lock Listener (when enabled in Shop Controls)
@@ -9424,12 +9509,13 @@ export default function App() {
     const resolvedUser = isStaffInviteModeActive
       ? sanitizeWorkerAsCashierSessionUser(user)
       : user;
+    const resolvedIsOwner = !isStaffInviteModeActive && isShopOwnerRole(resolvedUser);
+    setManualWorkerSessionActive(!resolvedIsOwner);
     setCurrentUser(resolvedUser);
     safeSetJSON('retail_pos_active_user', resolvedUser);
     setPinModalTargetUser(null);
     setIsTerminalLocked(false);
     setTemporarilyUnlockedTabs(new Set());
-    const resolvedIsOwner = !isStaffInviteModeActive && isShopOwnerRole(resolvedUser);
     if (!canUserAccessTab(resolvedUser, activeTab as TabKey, resolvedIsOwner)) {
       if (isOwnerOnlyFinancialTab(activeTab as TabKey)) {
         notifyOwnerAccessRequired(activeTab as AppTab);
@@ -16644,13 +16730,18 @@ export default function App() {
 
   // Helper function to render active tab view content
   const renderActiveTabContent = () => {
-    if (isOwnerOnlyFinancialTab(activeTab as TabKey) && !canUserAccessTab(currentUser, activeTab as TabKey, isShopOwner)) {
+    const isTabTempUnlocked = temporarilyUnlockedTabs.has(activeTab as TabKey);
+    if (
+      isOwnerOnlyFinancialTab(activeTab as TabKey) &&
+      !canUserAccessTab(currentUser, activeTab as TabKey, isShopOwner) &&
+      !isTabTempUnlocked
+    ) {
       return null;
     }
 
     const isTabPermitted =
       canUserAccessTab(currentUser, activeTab as TabKey, isShopOwner) ||
-      temporarilyUnlockedTabs.has(activeTab as TabKey);
+      isTabTempUnlocked;
 
     if (!isTabPermitted) {
       return (
@@ -17540,7 +17631,7 @@ export default function App() {
           onOpenSuggestFeature={isShopOwner ? () => setShowSuggestFeatureModal(true) : undefined}
           onSignOutCloud={performFullSignOut}
           onLockTerminal={() => setIsTerminalLocked(true)}
-          onSwitchToOwnerPin={() => openOwnerPinUnlockModal('reports')}
+          onSwitchToOwnerPin={() => openOwnerPinUnlockModal('reports', 'switch_owner')}
           cloudUserEmail={firebaseUser?.email}
           isClientDemoMode={isClientDemoMode}
           onStartClientDemo={isShopOwner ? handleStartClientDemo : undefined}
@@ -21321,9 +21412,13 @@ export default function App() {
         onAuthorized={handleOwnerPinUnlockAuthorized}
         allUsers={allUsers}
         masterPin={masterPin}
-        title="Switch to Owner PIN"
-        description="Enter the Store Owner / Admin PIN to unlock financial reports, cash balances, and expenses immediately without clearing offline data."
-        confirmLabel="Unlock Owner Mode"
+        title={ownerPinUnlockMode === 'temp_peek' ? 'Owner PIN Verification' : 'Switch to Owner PIN'}
+        description={
+          ownerPinUnlockMode === 'temp_peek'
+            ? `Enter the Store Owner / Admin PIN to temporarily view this screen. Your signed-in worker (${currentUser?.name || 'Worker'}) stays active.`
+            : 'Enter the Store Owner / Admin PIN to switch this terminal into Owner/Admin mode without clearing offline data.'
+        }
+        confirmLabel={ownerPinUnlockMode === 'temp_peek' ? 'Verify & Open' : 'Unlock Owner Mode'}
       />
 
       {/* Automatic Camera Authorization on App Launch */}

@@ -284,7 +284,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [txSettings] = useTransactionSettings(activeStoreId);
   const [shopFeatures] = useShopFeatures(activeStoreId);
   const isTaxFeatureEnabled = Boolean(shopFeatures.enableTax);
-  const isOwnerOrAdmin = !currentUser || isShopOwnerRole(currentUser);
+  const isOwnerOrAdmin = Boolean(currentUser && isShopOwnerRole(currentUser));
   const canViewReportsTab = isOwnerOrAdmin || canViewFinancialReportsPermission(currentUser);
   const canViewAllStoreSales = isOwnerOrAdmin || canViewAllSalesPermission(currentUser);
   const canViewBankReports = isOwnerOrAdmin || canViewBankAndTillStatementPermission(currentUser);
@@ -295,23 +295,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [pendingOwnerProfitAction, setPendingOwnerProfitAction] = useState<
     | { type: 'report'; report: ReportItem; metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit' | null }
     | { type: 'metric'; metric: 'revenue' | 'profit' | 'netprofit' }
+    | { type: 'open_cash_in_hand' }
     | { type: 'unlock_only' }
     | null
   >(null);
-  const canViewProfit = !currentUser || canViewGrossProfit(currentUser) || ownerProfitUnlocked;
+  const canViewProfit = isOwnerOrAdmin || ownerProfitUnlocked;
   const canViewHistoricalReports =
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
-    canViewAllStoreSales ||
-    Boolean(currentUser && canViewGrossProfit(currentUser));
+    canViewAllStoreSales;
   const canViewFullRevenue = canViewHistoricalReports;
   const canViewSalesTrend = canViewHistoricalReports;
-  const canViewCashBalance = isOwnerOrAdmin || ownerProfitUnlocked || canViewBankReports;
+  const canViewCashBalance = isOwnerOrAdmin || ownerProfitUnlocked;
   const canViewTodayOwnShiftTotal =
-    !currentUser ||
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
-    canViewTodayShiftTotalPermission(currentUser);
+    Boolean(currentUser && canViewTodayShiftTotalPermission(currentUser));
   const todayDateKey = getLocalDateString(new Date());
   const transactions = useMemo(() => {
     if (canViewAllStoreSales || (ownerProfitUnlocked && !isOwnerOrAdmin)) {
@@ -336,13 +335,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return { count: ownTodayTxs.length, total, dateKey: todayDateKey };
   }, [rawTransactions, currentUser, todayDateKey]);
   const canViewTotalSales =
-    !currentUser ||
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
     canViewAllStoreSales ||
     canViewProfit ||
-    hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
-  const canReprint = !currentUser || hasWorkerPermission(currentUser, 'canReprintReceipt');
+    Boolean(currentUser && hasWorkerPermission(currentUser, 'canViewTotalSalesAmount'));
+  const canReprint = Boolean(currentUser && hasWorkerPermission(currentUser, 'canReprintReceipt'));
   const PROFIT_REPORT_IDS = useMemo(
     () => new Set(['profit_loss', 'bill_wise_profit', 'item_wise_profit_loss', 'party_wp_loss']),
     []
@@ -380,7 +378,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   useEffect(() => {
     setOwnerProfitUnlocked(false);
     setPendingOwnerProfitAction(null);
+    setSelectedReport(null);
+    setSelectedMetricDetail(null);
+    setSelectedSaleDateGroup(null);
   }, [currentUser?.id]);
+
+  const closeSelectedReport = () => {
+    setSelectedReport(null);
+    setSelectedMetricDetail(null);
+    if (!isOwnerOrAdmin) {
+      setOwnerProfitUnlocked(false);
+      setPendingOwnerProfitAction(null);
+    }
+  };
 
   const openReportWithOwnerGate = (
     report: ReportItem,
@@ -409,7 +419,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
     const needsOwnerGate =
       (!canViewProfit &&
-        (PROFIT_REPORT_IDS.has(report.id) || metricDetail === 'profit' || metricDetail === 'netprofit')) ||
+        (PROFIT_REPORT_IDS.has(report.id) ||
+          report.id === 'balance_sheet' ||
+          report.id === 'trial_balance' ||
+          report.id === 'multi_branch_combined' ||
+          metricDetail === 'profit' ||
+          metricDetail === 'netprofit')) ||
       (!canViewFullRevenue && metricDetail === 'revenue');
     if (needsOwnerGate) {
       setPendingOwnerProfitAction({ type: 'report', report, metricDetail });
@@ -966,7 +981,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   useEffect(() => {
     if (!navIntent?.nonce) return;
-    if (navIntent.datePreset) {
+    if (navIntent.datePreset && (navIntent.datePreset === 'today' || canViewHistoricalReports)) {
       setDatePreset(navIntent.datePreset);
     }
     if (navIntent.reportId) {
@@ -2118,7 +2133,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             }
           }}
           onNavigateToInventory={onNavigateToInventory}
-          onOpenCashInHand={onOpenCashInHand}
+          onOpenCashInHand={() => {
+            if (!canViewCashBalance) {
+              setPendingOwnerProfitAction({ type: 'open_cash_in_hand' });
+              return;
+            }
+            onOpenCashInHand?.();
+          }}
         />
 
         {filteredGroups.length === 0 ? (
@@ -2134,7 +2155,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
               <div className="bg-slate-900 rounded-2xl shadow-sm border border-slate-800 overflow-hidden divide-y divide-slate-800">
                 {group.reports.map((report) => {
-                  const isLockedProfitReport = !canViewProfit && PROFIT_REPORT_IDS.has(report.id);
+                  const isLockedProfitReport =
+                    !canViewProfit &&
+                    (PROFIT_REPORT_IDS.has(report.id) ||
+                      report.id === 'balance_sheet' ||
+                      report.id === 'trial_balance' ||
+                      report.id === 'multi_branch_combined');
                   return (
                     <button
                       key={report.id}
@@ -2175,32 +2201,41 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       </div>
 
       {/* 100% Full-Screen Report Modal Overlay */}
-      {selectedReport && reportData && (
-        <div className={`fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[60] flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in print-unlock-overflow ${selectedReport.id === 'workers_wages_commissions' || selectedReport.id === 'multi_branch_combined' ? 'bg-slate-950 text-slate-100 print:bg-white print:text-slate-900' : 'bg-white text-slate-900'}`}>
+      {selectedReport && reportData && (() => {
+        const isSelectedReportProfitLocked =
+          !canViewProfit &&
+          (PROFIT_REPORT_IDS.has(selectedReport.id) ||
+            selectedReport.id === 'balance_sheet' ||
+            selectedReport.id === 'trial_balance' ||
+            selectedReport.id === 'multi_branch_combined');
+        return (
+        <div className={`fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[60] flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in print-unlock-overflow ${isSelectedReportProfitLocked || selectedReport.id === 'workers_wages_commissions' || selectedReport.id === 'multi_branch_combined' ? 'bg-slate-950 text-slate-100 print:bg-white print:text-slate-900' : 'bg-white text-slate-900'}`}>
           {/* Sticky Full-Width Header */}
           <div dir="ltr" className="print:hidden w-full bg-slate-900 text-white px-4 py-3 z-10 flex items-center justify-between shadow-md shrink-0">
             <div className="flex items-center gap-3 min-w-0">
               <button
-                onClick={() => setSelectedReport(null)}
+                onClick={closeSelectedReport}
                 className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition cursor-pointer shrink-0"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
               <div className="min-w-0">
                 <h2 className="font-bold text-base text-slate-100 truncate">{selectedReport.title}</h2>
-                <p className="text-[11px] text-slate-400 truncate">Specialized Report View • Full-Screen Layout</p>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {isSelectedReportProfitLocked ? 'Restricted • Store Owner PIN Locked' : 'Specialized Report View • Full-Screen Layout'}
+                </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {selectedReport.id !== 'workers_wages_commissions' && (
+              {selectedReport.id !== 'workers_wages_commissions' && !isSelectedReportProfitLocked && (
                 <HeaderDownloadButton
                   onClick={() => setDownloadModalContext('report')}
                   isBusy={isExportBusy}
                 />
               )}
               <button
-                onClick={() => setSelectedReport(null)}
+                onClick={closeSelectedReport}
                 className="w-9 h-9 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -2208,6 +2243,47 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           </div>
 
+          {isSelectedReportProfitLocked ? (
+            <div dir={dir} className="flex-1 flex items-center justify-center p-6 bg-slate-950 text-slate-100">
+              <div className="w-full max-w-md bg-slate-900 border border-amber-500/30 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+                <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center">
+                  <Lock className="w-7 h-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="text-lg font-extrabold text-white">
+                    Owner PIN Locked
+                  </h3>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {selectedReport.title} contains restricted financial figures (Total Revenue, Gross Profit, COGS, Net Profit, and Data Breakdown). Enter the Store Owner PIN to unlock.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={closeSelectedReport}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer"
+                  >
+                    Back to Reports
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingOwnerProfitAction({
+                        type: 'report',
+                        report: selectedReport,
+                        metricDetail: null,
+                      })
+                    }
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition cursor-pointer inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Unlock with Owner PIN</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+          <>
           {/* Modal Body - 100% Edge-to-Edge */}
           <div dir={dir} className="w-full min-h-0 flex-1 px-3 sm:px-6 py-4 space-y-5 overflow-y-auto text-xs pb-6 print-unlock-overflow">
             {/* Date Filter Presets & Instant Search Bar (hidden for custom self-filtering reports) */}
@@ -3907,8 +3983,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </>
             )}
             </div>
+          </>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* 1. Item Audit & History Overlay Modal (100% Full-Screen) */}
       {selectedProductAudit && (
@@ -6250,6 +6329,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           } else if (action.type === 'metric') {
             setSelectedMetricDetail(action.metric);
             setExpandedMetricTxId(null);
+          } else if (action.type === 'open_cash_in_hand') {
+            onOpenCashInHand?.();
           }
         }}
       />

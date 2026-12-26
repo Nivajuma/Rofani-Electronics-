@@ -1687,11 +1687,65 @@ export const POSView: React.FC<POSViewProps> = ({
     originalPrice: number;
   } | null>(null);
 
-  const [saleDate, setSaleDate] = useState<string>(() => {
-    const draftDate = initialSavedDraftRef.current?.saleDate;
-    if (typeof draftDate === 'string' && draftDate.length === 10) return draftDate;
-    return getLocalDateString();
-  });
+  const getInitialSafeSaleDate = (draft: ActiveSaleDraft | null | undefined): string => {
+    const todayLocal = getLocalDateString();
+    if (!draft) return todayLocal;
+    const draftDate = draft.saleDate;
+    if (typeof draftDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(draftDate)) {
+      return todayLocal;
+    }
+    // Never carry a backdated saleDate across calendar days or into a new empty shift
+    if (draft.updatedAt) {
+      const draftSavedDay = getLocalDateString(new Date(draft.updatedAt));
+      if (draftSavedDay !== todayLocal) {
+        return todayLocal;
+      }
+    }
+    if ((!draft.cart || draft.cart.length === 0) && draftDate !== todayLocal) {
+      return todayLocal;
+    }
+    return draftDate > todayLocal ? todayLocal : draftDate;
+  };
+
+  const [saleDate, setSaleDate] = useState<string>(() =>
+    getInitialSafeSaleDate(initialSavedDraftRef.current)
+  );
+  const lastActiveCalendarDayRef = useRef<string>(getLocalDateString());
+  const prevShiftUserIdRef = useRef<string>(currentUser.id);
+
+  // Automatically reset Backdate Mode to Today whenever the calendar day rolls over
+  // (app reopened next morning, tab resumed past midnight, or kept open overnight)
+  useEffect(() => {
+    const resetIfNewDay = () => {
+      const todayLocal = getLocalDateString();
+      if (lastActiveCalendarDayRef.current !== todayLocal) {
+        lastActiveCalendarDayRef.current = todayLocal;
+        setSaleDate(todayLocal);
+      }
+    };
+    const handleVisibility = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        resetIfNewDay();
+      }
+    };
+    resetIfNewDay();
+    const intervalId = window.setInterval(resetIfNewDay, 60000);
+    window.addEventListener('focus', resetIfNewDay);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', resetIfNewDay);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  // Never leave Backdate Mode stuck across worker/admin shift switches
+  useEffect(() => {
+    if (prevShiftUserIdRef.current !== currentUser.id) {
+      prevShiftUserIdRef.current = currentUser.id;
+      setSaleDate(getLocalDateString());
+    }
+  }, [currentUser.id]);
 
   const buildCurrentDraftPayload = (): ActiveSaleDraft => ({
     cart,
@@ -1850,7 +1904,7 @@ export const POSView: React.FC<POSViewProps> = ({
       setSaleMarkupInputVal(saved.saleMarkupInputVal ?? '');
       setTaxRate(saved.taxRate ?? 0);
       setSaleNotes(saved.saleNotes ?? '');
-      setSaleDate(typeof saved.saleDate === 'string' && saved.saleDate.length === 10 ? saved.saleDate : getLocalDateString());
+      setSaleDate(getInitialSafeSaleDate(saved));
       setSelectedSalesRepId(saved.selectedSalesRepId || currentUser.id);
       setHasCustomPaymentSelection(Boolean(saved.hasCustomPaymentSelection));
       setPaymentEntries(
@@ -5152,12 +5206,19 @@ export const POSView: React.FC<POSViewProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              disabled={!canBackdate}
-              onClick={() => setSaleDate(todayLocalDate)}
-              className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition cursor-pointer disabled:opacity-50 ${
+              onClick={() => {
+                setSaleDate(todayLocalDate);
+                if (isBackdated) {
+                  setPosNotice({
+                    type: 'success',
+                    message: `Sale date unlocked and reset to Today (${todayLocalDate}).`,
+                  });
+                }
+              }}
+              className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
                 effectiveSaleDate === todayLocalDate
                   ? 'bg-emerald-600/25 border-emerald-500/70 text-emerald-300 shadow-sm'
-                  : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-300'
+                  : 'bg-slate-950 hover:bg-slate-800 border-emerald-500/60 text-emerald-300'
               }`}
             >
               Today
@@ -5165,8 +5226,11 @@ export const POSView: React.FC<POSViewProps> = ({
             <button
               type="button"
               disabled={!canBackdate}
-              onClick={() => setSaleDate(yesterdayLocalDate)}
-              className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition cursor-pointer disabled:opacity-50 ${
+              onClick={() => {
+                if (!canBackdate) return;
+                setSaleDate(yesterdayLocalDate);
+              }}
+              className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 effectiveSaleDate === yesterdayLocalDate
                   ? 'bg-amber-500/25 border-amber-500/70 text-amber-300 shadow-sm'
                   : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-300'
@@ -5178,13 +5242,40 @@ export const POSView: React.FC<POSViewProps> = ({
         </div>
 
         {/* Active Date Display Confirmation Badge */}
-        <div className="bg-sky-950/40 border border-sky-800/60 p-2.5 rounded-xl flex items-center justify-between gap-2 text-xs">
-          <span className="text-slate-400 text-[11px]">
+        <div
+          className={`p-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs border ${
+            !canBackdate && isBackdated
+              ? 'bg-amber-950/40 border-amber-700/70'
+              : 'bg-sky-950/40 border-sky-800/60'
+          }`}
+        >
+          <span className="text-slate-300 text-[11px] font-medium">
             {canBackdate ? 'Selected Sale Date:' : 'Sale Date (Backdate Locked):'}
           </span>
-          <span className="font-bold text-sky-300 font-mono text-right">
-            {displayFormatted} <span className="text-slate-400 font-normal">({effectiveSaleDate})</span>
-          </span>
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            <span className={`font-bold font-mono text-right ${!canBackdate && isBackdated ? 'text-amber-300' : 'text-sky-300'}`}>
+              {displayFormatted} <span className="text-slate-400 font-normal">({effectiveSaleDate})</span>
+            </span>
+            {!canBackdate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSaleDate(todayLocalDate);
+                  setPosNotice({
+                    type: 'success',
+                    message: `Sale date unlocked and reset to Today (${todayLocalDate}).`,
+                  });
+                }}
+                className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                  isBackdated
+                    ? 'bg-emerald-600/25 hover:bg-emerald-600/35 border-emerald-500/70 text-emerald-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                }`}
+              >
+                Unlock / Reset to Today
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );

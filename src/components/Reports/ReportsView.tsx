@@ -105,6 +105,7 @@ import {
   canViewWagesAndCommissionsPermission,
   canViewBuyingPricesPermission,
   canManageExpensesPermission,
+  canViewTodayShiftTotalPermission,
   isSaleMadeByUser,
 } from '../../utils/permissions';
 import { resolveSellerNameFromFields } from '../../utils/seller';
@@ -290,28 +291,58 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const canViewWagesReports = isOwnerOrAdmin || canViewWagesAndCommissionsPermission(currentUser);
   const canViewExpenseReports = isOwnerOrAdmin || canManageExpensesPermission(currentUser);
   const canViewBuyingPrices = isOwnerOrAdmin || canViewBuyingPricesPermission(currentUser);
-  const transactions = useMemo(
-    () =>
-      canViewAllStoreSales
-        ? rawTransactions
-        : rawTransactions.filter((tx) => isSaleMadeByUser(tx as any, currentUser)),
-    [canViewAllStoreSales, rawTransactions, currentUser]
-  );
-  const canViewTotalSales =
-    !currentUser ||
-    isOwnerOrAdmin ||
-    canViewReportsTab ||
-    canViewAllStoreSales ||
-    hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
-  const canReprint = !currentUser || hasWorkerPermission(currentUser, 'canReprintReceipt');
   const [ownerProfitUnlocked, setOwnerProfitUnlocked] = useState(false);
   const [pendingOwnerProfitAction, setPendingOwnerProfitAction] = useState<
     | { type: 'report'; report: ReportItem; metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit' | null }
-    | { type: 'metric'; metric: 'profit' | 'netprofit' }
+    | { type: 'metric'; metric: 'revenue' | 'profit' | 'netprofit' }
     | { type: 'unlock_only' }
     | null
   >(null);
   const canViewProfit = !currentUser || canViewGrossProfit(currentUser) || ownerProfitUnlocked;
+  const canViewHistoricalReports =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    canViewAllStoreSales ||
+    Boolean(currentUser && canViewGrossProfit(currentUser));
+  const canViewFullRevenue = canViewHistoricalReports;
+  const canViewSalesTrend = canViewHistoricalReports;
+  const canViewCashBalance = isOwnerOrAdmin || ownerProfitUnlocked || canViewBankReports;
+  const canViewTodayOwnShiftTotal =
+    !currentUser ||
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    canViewTodayShiftTotalPermission(currentUser);
+  const todayDateKey = getLocalDateString(new Date());
+  const transactions = useMemo(() => {
+    if (canViewAllStoreSales || (ownerProfitUnlocked && !isOwnerOrAdmin)) {
+      return rawTransactions;
+    }
+    const ownSales = rawTransactions.filter((tx) => isSaleMadeByUser(tx as any, currentUser));
+    if (canViewHistoricalReports) {
+      return ownSales;
+    }
+    return ownSales.filter((tx) => getTransactionLocalDateKey(tx as any) === todayDateKey);
+  }, [canViewAllStoreSales, ownerProfitUnlocked, isOwnerOrAdmin, rawTransactions, currentUser, canViewHistoricalReports, todayDateKey]);
+  const myTodayShiftSummary = useMemo(() => {
+    const ownTodayTxs = rawTransactions.filter(
+      (tx) =>
+        isSaleMadeByUser(tx as any, currentUser) &&
+        getTransactionLocalDateKey(tx as any) === todayDateKey
+    );
+    const total = ownTodayTxs.reduce(
+      (sum, tx) => sum + Number((tx as any).finalTotal ?? (tx as any).totalAmount ?? (tx as any).total ?? 0),
+      0
+    );
+    return { count: ownTodayTxs.length, total, dateKey: todayDateKey };
+  }, [rawTransactions, currentUser, todayDateKey]);
+  const canViewTotalSales =
+    !currentUser ||
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    canViewAllStoreSales ||
+    canViewProfit ||
+    hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
+  const canReprint = !currentUser || hasWorkerPermission(currentUser, 'canReprintReceipt');
   const PROFIT_REPORT_IDS = useMemo(
     () => new Set(['profit_loss', 'bill_wise_profit', 'item_wise_profit_loss', 'party_wp_loss']),
     []
@@ -377,8 +408,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       return;
     }
     const needsOwnerGate =
-      !canViewProfit &&
-      (PROFIT_REPORT_IDS.has(report.id) || metricDetail === 'profit' || metricDetail === 'netprofit');
+      (!canViewProfit &&
+        (PROFIT_REPORT_IDS.has(report.id) || metricDetail === 'profit' || metricDetail === 'netprofit')) ||
+      (!canViewFullRevenue && metricDetail === 'revenue');
     if (needsOwnerGate) {
       setPendingOwnerProfitAction({ type: 'report', report, metricDetail });
       return;
@@ -397,6 +429,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const openMetricDetailWithOwnerGate = (
     metric: 'revenue' | 'profit' | 'discounts' | 'netprofit'
   ) => {
+    if (!canViewFullRevenue && metric === 'revenue') {
+      setPendingOwnerProfitAction({ type: 'metric', metric: 'revenue' });
+      return;
+    }
     if (!canViewProfit && (metric === 'profit' || metric === 'netprofit')) {
       setPendingOwnerProfitAction({ type: 'metric', metric });
       return;
@@ -410,6 +446,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [reportCustomerFilterId, setReportCustomerFilterId] = useState<string | null>(null);
   const [reportCustomerPickerMode, setReportCustomerPickerMode] = useState<'filter' | 'edit_receipt' | null>(null);
   const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
+  useEffect(() => {
+    if (!canViewHistoricalReports && datePreset !== 'today') {
+      setDatePreset('today');
+    }
+  }, [canViewHistoricalReports, datePreset]);
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
   const [modalSearchQuery, setModalSearchQuery] = useState('');
@@ -2060,10 +2101,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           expenses={expenses}
           cashTransactions={cashTransactions}
           canViewProfit={canViewProfit}
-          canViewTotalSales={canViewTotalSales}
+          canViewTotalSales={canViewFullRevenue ? canViewTotalSales : canViewTodayOwnShiftTotal}
+          canViewSalesTrend={canViewSalesTrend}
+          canViewCashBalance={canViewCashBalance}
           onRequestOwnerUnlock={() => setPendingOwnerProfitAction({ type: 'unlock_only' })}
           onDrillToReport={(reportId, preset, metricDetail) => {
-            if (preset) setDatePreset(preset);
+            if (preset && (preset === 'today' || canViewHistoricalReports)) {
+              setDatePreset(preset);
+            }
             for (const grp of reportGroups) {
               const found = grp.reports.find((r) => r.id === reportId);
               if (found) {
@@ -2185,19 +2230,31 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </button>
                 </div>
                 <div className="grid grid-cols-5 gap-1 bg-slate-100 p-1 rounded-xl text-[11px]">
-                  {(['today', 'yesterday', 'week', 'month', 'custom'] as const).map((preset) => (
-                    <button
-                      key={preset}
-                      onClick={() => setDatePreset(preset)}
-                      className={`py-1.5 rounded-lg font-semibold capitalize transition cursor-pointer text-center ${
-                        datePreset === preset
-                          ? 'bg-blue-600 text-white shadow-sm'
-                          : 'text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  ))}
+                  {(['today', 'yesterday', 'week', 'month', 'custom'] as const).map((preset) => {
+                    const isLockedPreset = !canViewHistoricalReports && preset !== 'today';
+                    return (
+                      <button
+                        key={preset}
+                        onClick={() => {
+                          if (isLockedPreset) {
+                            setPendingOwnerProfitAction({ type: 'unlock_only' });
+                            return;
+                          }
+                          setDatePreset(preset);
+                        }}
+                        className={`py-1.5 rounded-lg font-semibold capitalize transition cursor-pointer text-center inline-flex items-center justify-center gap-1 ${
+                          datePreset === preset
+                            ? 'bg-blue-600 text-white shadow-sm'
+                            : isLockedPreset
+                            ? 'text-slate-400 hover:bg-slate-200/70'
+                            : 'text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {isLockedPreset && <Lock className="w-2.5 h-2.5 text-amber-500 shrink-0" />}
+                        <span>{preset}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {datePreset === 'custom' && (
@@ -2517,21 +2574,64 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {/* 1. SALES REPORT WITH INTERACTIVE DATE DRILL-DOWNS */}
             {selectedReport.id === 'sale_report' && (
               <div className="w-full space-y-4">
+                {!canViewHistoricalReports && (
+                  <div className="bg-slate-900 border border-sky-500/30 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                        My Shift Today ({formatLocalYmd(myTodayShiftSummary.dateKey)})
+                      </div>
+                      <div className="text-sm font-extrabold text-white mt-0.5 tabular-nums">
+                        {myTodayShiftSummary.count} receipt(s)
+                        <span className="text-slate-500 mx-2">•</span>
+                        <span className="text-sky-400 font-mono">
+                          {canViewTodayOwnShiftTotal ? formatMoney(myTodayShiftSummary.total) : 'Hidden'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Showing only your own current-day receipts. Full history and store revenue require Store Owner PIN.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingOwnerProfitAction({ type: 'unlock_only' })}
+                      className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Owner PIN</span>
+                    </button>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <button
                     type="button"
-                    onClick={() => setSelectedMetricDetail('revenue')}
-                    className="bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-blue-500/50 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer group"
+                    onClick={() => openMetricDetailWithOwnerGate('revenue')}
+                    className={`bg-slate-900 hover:bg-slate-800 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer group ${
+                      canViewFullRevenue
+                        ? 'border-slate-800 hover:border-blue-500/50'
+                        : 'border-amber-500/30 hover:border-amber-400/60'
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-400 font-semibold">Total Revenue</span>
                       <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-400">
-                        <span>View</span>
-                        <ChevronRight className="w-3 h-3" />
+                        {canViewFullRevenue ? (
+                          <>
+                            <span>View</span>
+                            <ChevronRight className="w-3 h-3" />
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3 h-3 text-amber-400" />
+                            <span className="text-amber-300">Owner PIN</span>
+                          </>
+                        )}
                       </span>
                     </div>
-                    <div className="text-base font-extrabold text-blue-400 font-mono mt-0.5">
-                      {canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden (Restricted)'}
+                    <div className={`text-base font-extrabold font-mono mt-0.5 ${canViewFullRevenue ? 'text-blue-400' : 'text-amber-300'}`}>
+                      {canViewFullRevenue
+                        ? (canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden (Restricted)')
+                        : 'Locked'}
                     </div>
                   </button>
                   <button
@@ -2540,13 +2640,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     className="bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-slate-600 p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer group"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-400 font-semibold">Transactions Count</span>
+                      <span className="text-[11px] text-slate-400 font-semibold">
+                        {canViewHistoricalReports ? 'Transactions Count' : 'My Today Receipts'}
+                      </span>
                       <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-300">
                         <span>View</span>
                         <ChevronRight className="w-3 h-3" />
                       </span>
                     </div>
-                    <div className="text-base font-extrabold text-slate-100 font-mono mt-0.5">{reportData.txCount} Receipts</div>
+                    <div className="text-base font-extrabold text-slate-100 font-mono mt-0.5">
+                      {canViewHistoricalReports ? reportData.txCount : myTodayShiftSummary.count} Receipts
+                    </div>
                   </button>
                   <button
                     type="button"
@@ -2575,40 +2679,102 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </button>
                 </div>
 
-                <div ref={reportTableRef} className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-                  <div className="p-3 bg-slate-900/90 border-b border-slate-800 font-bold text-slate-200 flex items-center justify-between">
-                    <span>Daily Sales & Revenue Summary (Tap any date for itemized drill-down)</span>
-                    <span className="font-mono text-slate-400">{reportData.salesByDate.length} Days Recorded</span>
-                  </div>
-                  <div className="w-full overflow-x-auto">
-                    <div className="w-full divide-y divide-slate-800 max-h-80 overflow-y-auto min-w-[500px]">
-                      {reportData.salesByDate.length === 0 ? (
-                        <div className="p-8 text-center text-slate-400 text-xs">No sales recorded for this date range.</div>
-                      ) : (
-                        reportData.salesByDate.map((group, idx) => (
-                          <div
-                            key={idx}
-                            onClick={() => setSelectedSaleDateGroup({ dateStr: group.dateStr, transactions: group.transactions })}
-                            className="p-3.5 grid grid-cols-3 items-center hover:bg-slate-800/80 active:bg-slate-800 transition cursor-pointer group font-mono text-xs w-full"
-                          >
-                            <div>
-                              <div className="font-bold text-slate-100 font-sans flex items-center gap-1.5">
-                                <Calendar className="w-3.5 h-3.5 text-blue-400" />
-                                <span>{formatLocalYmd(group.dateStr)}</span>
+                {canViewHistoricalReports ? (
+                  <div ref={reportTableRef} className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                    <div className="p-3 bg-slate-900/90 border-b border-slate-800 font-bold text-slate-200 flex items-center justify-between">
+                      <span>Daily Sales & Revenue Summary (Tap any date for itemized drill-down)</span>
+                      <span className="font-mono text-slate-400">{reportData.salesByDate.length} Days Recorded</span>
+                    </div>
+                    <div className="w-full overflow-x-auto">
+                      <div className="w-full divide-y divide-slate-800 max-h-80 overflow-y-auto min-w-[500px]">
+                        {reportData.salesByDate.length === 0 ? (
+                          <div className="p-8 text-center text-slate-400 text-xs">No sales recorded for this date range.</div>
+                        ) : (
+                          reportData.salesByDate.map((group, idx) => (
+                            <div
+                              key={idx}
+                              onClick={() => setSelectedSaleDateGroup({ dateStr: group.dateStr, transactions: group.transactions })}
+                              className="p-3.5 grid grid-cols-3 items-center hover:bg-slate-800/80 active:bg-slate-800 transition cursor-pointer group font-mono text-xs w-full"
+                            >
+                              <div>
+                                <div className="font-bold text-slate-100 font-sans flex items-center gap-1.5">
+                                  <Calendar className="w-3.5 h-3.5 text-blue-400" />
+                                  <span>{formatLocalYmd(group.dateStr)}</span>
+                                </div>
+                                <span className="text-[10px] text-blue-400 opacity-0 group-hover:opacity-100 transition font-bold">Tap to view items sold on this date &gt;</span>
                               </div>
-                              <span className="text-[10px] text-blue-400 opacity-0 group-hover:opacity-100 transition font-bold">Tap to view items sold on this date &gt;</span>
+                              <div className="text-slate-300 text-center font-bold">{group.totalCount} Transactions</div>
+                              <div className="text-right font-extrabold text-blue-400 flex items-center justify-end gap-2">
+                                <span>{canViewTotalSales ? formatMoney(group.totalRev) : 'Hidden'}</span>
+                                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-0.5 transition-transform" />
+                              </div>
                             </div>
-                            <div className="text-slate-300 text-center font-bold">{group.totalCount} Transactions</div>
-                            <div className="text-right font-extrabold text-blue-400 flex items-center justify-end gap-2">
-                              <span>{canViewTotalSales ? formatMoney(group.totalRev) : 'Hidden'}</span>
-                              <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-0.5 transition-transform" />
-                            </div>
-                          </div>
-                        ))
-                      )}
+                          ))
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
+                ) : (
+                  <div ref={reportTableRef} className="w-full space-y-3">
+                    <div className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                      <div className="p-3 bg-slate-900/90 border-b border-slate-800 font-bold text-slate-200 flex items-center justify-between gap-2">
+                        <span>My Today&apos;s Receipts ({formatLocalYmd(todayDateKey)})</span>
+                        <span className="font-mono text-sky-400 text-xs">{myTodayShiftSummary.count} receipt(s)</span>
+                      </div>
+                      {reportData.salesByDate.filter((g) => g.dateStr === todayDateKey).length === 0 ? (
+                        <div className="p-6 text-center text-slate-400 text-xs">
+                          No receipts recorded under your account today.
+                        </div>
+                      ) : (
+                        reportData.salesByDate
+                          .filter((g) => g.dateStr === todayDateKey)
+                          .map((group, idx) => (
+                            <div
+                              key={idx}
+                              onClick={() => setSelectedSaleDateGroup({ dateStr: group.dateStr, transactions: group.transactions })}
+                              className="p-3.5 grid grid-cols-3 items-center hover:bg-slate-800/80 active:bg-slate-800 transition cursor-pointer group font-mono text-xs w-full"
+                            >
+                              <div>
+                                <div className="font-bold text-slate-100 font-sans flex items-center gap-1.5">
+                                  <Calendar className="w-3.5 h-3.5 text-sky-400" />
+                                  <span>{formatLocalYmd(group.dateStr)}</span>
+                                </div>
+                                <span className="text-[10px] text-sky-400 font-bold">Tap to view your receipts today &gt;</span>
+                              </div>
+                              <div className="text-slate-300 text-center font-bold">{group.totalCount} Receipts</div>
+                              <div className="text-right font-extrabold text-sky-400 flex items-center justify-end gap-2">
+                                <span>{canViewTodayOwnShiftTotal ? formatMoney(group.totalRev) : 'Hidden'}</span>
+                                <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-0.5 transition-transform" />
+                              </div>
+                            </div>
+                          ))
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setPendingOwnerProfitAction({ type: 'unlock_only' })}
+                      className="w-full bg-slate-900 hover:bg-slate-800/90 border border-amber-500/30 hover:border-amber-400/60 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-left transition cursor-pointer"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-400 shrink-0">
+                          <Lock className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-bold text-amber-300">
+                            Historical Daily Sales &amp; Revenue Summary Locked
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-0.5">
+                            Multi-day store history and total revenue require the Store Owner PIN or broader report permissions.
+                          </p>
+                        </div>
+                      </div>
+                      <span className="px-3 py-1.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs shrink-0">
+                        Unlock with Owner PIN
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -3479,19 +3645,31 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
                   <button
                     type="button"
-                    onClick={() => setSelectedMetricDetail('revenue')}
+                    onClick={() => openMetricDetailWithOwnerGate('revenue')}
                     className="bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 p-3.5 rounded-2xl space-y-1 transition cursor-pointer group shadow-xs text-left"
                   >
                     <div className="text-[11px] text-slate-500 font-semibold flex items-center justify-between">
                       <span>Total Revenue</span>
-                      <span className="inline-flex items-center gap-0.5 text-[10px] text-blue-600 font-bold group-hover:underline">View <ChevronRight className="w-3 h-3" /></span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-blue-600 font-bold group-hover:underline">
+                        {canViewFullRevenue ? (
+                          <>View <ChevronRight className="w-3 h-3" /></>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-amber-600"><Lock className="w-3 h-3" /> Owner PIN</span>
+                        )}
+                      </span>
                     </div>
-                    <div className="text-base font-extrabold text-blue-600 font-mono">
-                      {canViewTotalSales
-                        ? formatMoney(reportData.totalRev, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                        : 'Hidden (Restricted)'}
+                    <div className={`text-base font-extrabold font-mono ${canViewFullRevenue ? 'text-blue-600' : 'text-amber-600'}`}>
+                      {canViewFullRevenue
+                        ? (canViewTotalSales
+                            ? formatMoney(reportData.totalRev, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                            : 'Hidden (Restricted)')
+                        : 'Locked'}
                     </div>
-                    <div className="text-[10px] text-slate-400">{reportData.txCount} transactions</div>
+                    <div className="text-[10px] text-slate-400">
+                      {canViewFullRevenue
+                        ? `${reportData.txCount} transactions`
+                        : `${myTodayShiftSummary.count} own receipt(s) today`}
+                    </div>
                   </button>
 
                   <button
@@ -4488,7 +4666,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     { id: 'discounts', label: 'Discounts' },
                   ] as const
                 ).map((tab) => {
-                  const lockedTab = !canViewProfit && (tab.id === 'profit' || tab.id === 'netprofit');
+                  const lockedTab =
+                    (!canViewFullRevenue && tab.id === 'revenue') ||
+                    (!canViewProfit && (tab.id === 'profit' || tab.id === 'netprofit'));
                   return (
                     <button
                       key={tab.id}
@@ -4509,7 +4689,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
               {/* High-Contrast Primary Summary Card */}
               <div className="bg-slate-800 border border-slate-700 text-white rounded-2xl p-4 space-y-2.5 font-mono w-full shadow-lg">
-                {selectedMetricDetail === 'revenue' && (
+                {selectedMetricDetail === 'revenue' && !canViewFullRevenue && (
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 py-1">
+                    <div>
+                      <div className="text-sm font-bold text-amber-300 font-sans flex items-center gap-1.5">
+                        <Lock className="w-4 h-4 text-amber-400" />
+                        <span>Total Revenue Breakdown Locked</span>
+                      </div>
+                      <p className="text-xs text-slate-300 font-sans mt-0.5">
+                        Enter the Store Owner PIN to view store-wide revenue and collection totals.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingOwnerProfitAction({ type: 'metric', metric: 'revenue' })}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-sans font-bold text-xs cursor-pointer shrink-0"
+                    >
+                      Unlock with Owner PIN
+                    </button>
+                  </div>
+                )}
+                {selectedMetricDetail === 'revenue' && canViewFullRevenue && (
                   <>
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-slate-300 font-sans font-medium">Cash &amp; Payments Collected:</span>
@@ -6032,7 +6232,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         allUsers={allUsers}
         masterPin={masterPin}
         title="Store Owner PIN Required"
-        description="Enter the Store Owner PIN to view Gross/Net Profit, COGS, and margin reports."
+        description="Enter the Store Owner PIN to view Total Revenue, historical sales trends, Account Balance, and Gross/Net Profit reports."
         onAuthorized={() => {
           const action = pendingOwnerProfitAction;
           setOwnerProfitUnlocked(true);

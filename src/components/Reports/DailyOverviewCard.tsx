@@ -48,6 +48,8 @@ interface DailyOverviewCardProps {
   onOpenCashInHand?: () => void;
   canViewProfit?: boolean;
   canViewTotalSales?: boolean;
+  canViewSalesTrend?: boolean;
+  canViewCashBalance?: boolean;
   onRequestOwnerUnlock?: () => void;
 }
 
@@ -82,8 +84,12 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
   onOpenCashInHand,
   canViewProfit = true,
   canViewTotalSales = true,
+  canViewSalesTrend,
+  canViewCashBalance,
   onRequestOwnerUnlock,
 }) => {
+  const effectiveCanViewSalesTrend = canViewSalesTrend ?? canViewTotalSales;
+  const effectiveCanViewCashBalance = canViewCashBalance ?? canViewProfit;
   const { symbol, formatMoney } = useCurrency();
   const [trendWindowDays, setTrendWindowDays] = useState<7 | 14 | 30>(14);
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
@@ -255,13 +261,14 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
 
   const handleExportOverviewCsv = () =>
     runLockedAction('excel', () => {
-      const headers = canViewProfit && canViewTotalSales
+      const canExportSales = canViewTotalSales && effectiveCanViewSalesTrend;
+      const headers = canViewProfit && canExportSales
         ? ['Date', 'Label', `Sales (${symbol})`, `Net Profit (${symbol})`, 'Transactions', 'Units Sold', 'Turnover Rate']
-        : canViewTotalSales
+        : canExportSales
         ? ['Date', 'Label', `Sales (${symbol})`, 'Transactions', 'Units Sold', 'Turnover Rate']
         : ['Date', 'Label', 'Transactions', 'Units Sold'];
       const rows = analytics.dailyTrendData.map((pt) =>
-        canViewProfit && canViewTotalSales
+        canViewProfit && canExportSales
           ? [
               pt.dateKey,
               pt.dateLabel,
@@ -271,7 +278,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               Number(pt.units || 0),
               `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
             ]
-          : canViewTotalSales
+          : canExportSales
           ? [
               pt.dateKey,
               pt.dateLabel,
@@ -295,6 +302,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
 
   const handleExportOverviewPdf = () =>
     runLockedAction('pdf', () => {
+      const canExportSales = canViewTotalSales && effectiveCanViewSalesTrend;
       const doc = new jsPDF();
       doc.setFillColor(15, 23, 42);
       doc.rect(0, 0, 210, 26, 'F');
@@ -302,7 +310,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       doc.setFontSize(14);
       doc.setFont('helvetica', 'bold');
       doc.text(
-        canViewProfit && canViewTotalSales
+        canViewProfit && canExportSales
           ? `DAILY OVERVIEW & PROFIT SUMMARY (${trendWindowDays}D)`
           : `DAILY OVERVIEW SUMMARY (${trendWindowDays}D)`,
         14,
@@ -312,9 +320,9 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(203, 213, 225);
       doc.text(
-        canViewProfit && canViewTotalSales
+        canViewProfit && canExportSales
           ? `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} | Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))} | Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`
-          : canViewTotalSales
+          : canExportSales
           ? `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} | Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`
           : `Today Receipts: ${analytics.todayTxCount} | Units Sold: ${analytics.todayUnitsSold}`,
         14,
@@ -324,13 +332,13 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       autoTable(doc, {
         startY: 32,
         head:
-          canViewProfit && canViewTotalSales
+          canViewProfit && canExportSales
             ? [['Date', 'Sales', 'Net Profit', 'Receipts', 'Units', 'Turnover %']]
-            : canViewTotalSales
+            : canExportSales
             ? [['Date', 'Sales', 'Receipts', 'Units', 'Turnover %']]
             : [['Date', 'Receipts', 'Units']],
         body: analytics.dailyTrendData.map((pt) =>
-          canViewProfit && canViewTotalSales
+          canViewProfit && canExportSales
             ? [
                 pt.dateKey,
                 formatMoney(Number(pt.sales || 0)),
@@ -339,7 +347,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                 String(Number(pt.units || 0)),
                 `${(Number(pt.turnoverRate || 0) * 100).toFixed(2)}%`,
               ]
-            : canViewTotalSales
+            : canExportSales
             ? [
                 pt.dateKey,
                 formatMoney(Number(pt.sales || 0)),
@@ -362,16 +370,20 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
 
   const handleShareOverview = () =>
     runLockedAction('share', async () => {
+      const canExportSales = canViewTotalSales && effectiveCanViewSalesTrend;
       const salesSummary = canViewTotalSales
-        ? `Today Sales: ${formatMoney(Number(analytics.todaySales || 0))} (${analytics.todayTxCount} receipts)`
+        ? `${effectiveCanViewSalesTrend ? 'Today Sales' : 'My Shift Today'}: ${formatMoney(Number(analytics.todaySales || 0))} (${analytics.todayTxCount} receipts)`
         : `Today Sales: Hidden (${analytics.todayTxCount} receipts)`;
-      const profitLine = canViewProfit && canViewTotalSales
+      const profitLine = canViewProfit && canExportSales
         ? `\nToday Net Profit: ${formatMoney(Number(analytics.todayNetProfit || 0))}`
         : '';
-      const periodLine = canViewTotalSales
+      const periodLine = canExportSales
         ? `\n${trendWindowDays}-Day Total Sales: ${formatMoney(Number(analytics.periodTotalSales || 0))}`
         : '';
-      const text = `*Daily Overview (${analytics.formattedDate})*\n${salesSummary}${profitLine}\nToday Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}${periodLine}`;
+      const expensesLine = canExportSales || canViewProfit
+        ? `\nToday Expenses: ${formatMoney(Number(analytics.todayExpensesTotal || 0))}`
+        : '';
+      const text = `*Daily Overview (${analytics.formattedDate})*\n${salesSummary}${profitLine}${expensesLine}${periodLine}`;
       await triggerNativeOrWhatsAppShare({
         title: `Daily Overview - ${analytics.formattedDate}`,
         text,
@@ -404,22 +416,24 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
 
         {/* Trend Window Switcher + Header Download Trigger */}
         <div className="flex items-center gap-2">
-          <div className="inline-flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px] font-semibold">
-            {([7, 14, 30] as const).map((days) => (
-              <button
-                key={days}
-                type="button"
-                onClick={() => setTrendWindowDays(days)}
-                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
-                  trendWindowDays === days
-                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                }`}
-              >
-                {days}D
-              </button>
-            ))}
-          </div>
+          {effectiveCanViewSalesTrend && (
+            <div className="inline-flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px] font-semibold">
+              {([7, 14, 30] as const).map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => setTrendWindowDays(days)}
+                  className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                    trendWindowDays === days
+                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  {days}D
+                </button>
+              ))}
+            </div>
+          )}
           <HeaderDownloadButton
             onClick={() => setIsDownloadModalOpen(true)}
             isBusy={isExportBusy}
@@ -438,7 +452,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           <div className="flex items-start justify-between gap-2 w-full">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Total Sales (Today)
+                {effectiveCanViewSalesTrend ? 'Total Sales (Today)' : 'My Shift Sales (Today)'}
               </p>
               <p className={`text-lg sm:text-xl font-extrabold tabular-nums mt-0.5 ${canViewTotalSales ? 'text-white' : 'text-slate-400'}`}>
                 {canViewTotalSales ? formatMoney(analytics.todaySales) : 'Hidden'}
@@ -456,7 +470,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           </div>
 
           <div className="h-14 w-full min-w-0">
-            {canViewTotalSales ? (
+            {canViewTotalSales && effectiveCanViewSalesTrend ? (
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
                   data={analytics.dailyTrendData}
@@ -496,16 +510,20 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                 </AreaChart>
               </ResponsiveContainer>
             ) : (
-              <div className="h-full rounded-lg bg-slate-900/70 border border-slate-800/80 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-slate-400">
-                <Lock className="w-3.5 h-3.5 text-slate-500" />
-                <span>Sales totals restricted</span>
+              <div className="h-full rounded-lg bg-slate-900/70 border border-slate-800/80 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-slate-400 px-2 text-center">
+                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  {effectiveCanViewSalesTrend
+                    ? 'Sales totals restricted'
+                    : `${analytics.todayTxCount} receipt(s) • Own shift today`}
+                </span>
               </div>
             )}
           </div>
 
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 pt-1.5 pr-10 md:pr-0 border-t border-slate-800/80 w-full">
             <span>{analytics.todayUnitsSold} units sold</span>
-            {analytics.salesDeltaPct !== null ? (
+            {effectiveCanViewSalesTrend && analytics.salesDeltaPct !== null ? (
               <span
                 className={`inline-flex items-center gap-0.5 font-semibold tabular-nums whitespace-nowrap ${
                   analytics.salesDeltaPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
@@ -518,8 +536,10 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                 )}
                 {Math.abs(analytics.salesDeltaPct).toFixed(1)}% vs yest.
               </span>
-            ) : (
+            ) : effectiveCanViewSalesTrend ? (
               <span className="text-slate-500 whitespace-nowrap">{trendWindowDays}-day sparkline</span>
+            ) : (
+              <span className="text-sky-400 font-semibold whitespace-nowrap">{analytics.todayTxCount} receipts today</span>
             )}
           </div>
         </button>
@@ -735,31 +755,57 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
         </button>
       </div>
 
-      {/* Clickable Current Cash Balance / Cash In-Hand Card */}
-      <button
-        type="button"
-        onClick={() => onOpenCashInHand?.()}
-        className="w-full bg-slate-950/80 hover:bg-slate-900 border border-emerald-500/30 hover:border-emerald-400/60 rounded-xl px-4 py-3 pr-14 sm:pr-4 flex items-center justify-between gap-3 text-left transition active:scale-[0.99] cursor-pointer group"
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0">
-            <Wallet className="w-4 h-4" />
+      {/* Clickable Current Cash Balance / Cash In-Hand Card (Gated behind Owner PIN / Bank & Till permission) */}
+      {effectiveCanViewCashBalance ? (
+        <button
+          type="button"
+          onClick={() => onOpenCashInHand?.()}
+          className="w-full bg-slate-950/80 hover:bg-slate-900 border border-emerald-500/30 hover:border-emerald-400/60 rounded-xl px-4 py-3 pr-14 sm:pr-4 flex items-center justify-between gap-3 text-left transition active:scale-[0.99] cursor-pointer group"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0">
+              <Wallet className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-emerald-300 uppercase tracking-wider">
+                Cash In-Hand • Current Cash Balance
+              </p>
+              <p className="text-base sm:text-lg font-extrabold text-white font-mono tabular-nums">
+                {analytics.currentCashBalance < 0 ? '-' : ''}
+                {formatMoney(Math.abs(analytics.currentCashBalance), { showDecimals: true })}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-emerald-300 uppercase tracking-wider">
-              Cash In-Hand • Current Cash Balance
-            </p>
-            <p className="text-base sm:text-lg font-extrabold text-white font-mono tabular-nums">
-              {analytics.currentCashBalance < 0 ? '-' : ''}
-              {formatMoney(Math.abs(analytics.currentCashBalance), { showDecimals: true })}
-            </p>
+          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 group-hover:text-emerald-300 shrink-0 whitespace-nowrap">
+            <span>View &amp; Transfer</span>
+            <ChevronRight className="w-4 h-4" />
+          </span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onRequestOwnerUnlock?.()}
+          className="w-full bg-slate-950/80 hover:bg-slate-900 border border-amber-500/30 hover:border-amber-400/60 rounded-xl px-4 py-3 pr-14 sm:pr-4 flex items-center justify-between gap-3 text-left transition active:scale-[0.99] cursor-pointer group"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-400 shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-amber-300 uppercase tracking-wider">
+                Cash In-Hand • Account Balance
+              </p>
+              <p className="text-sm sm:text-base font-extrabold text-amber-200">
+                Owner PIN Locked
+              </p>
+            </div>
           </div>
-        </div>
-        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 group-hover:text-emerald-300 shrink-0 whitespace-nowrap">
-          <span>View &amp; Transfer</span>
-          <ChevronRight className="w-4 h-4" />
-        </span>
-      </button>
+          <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-400 group-hover:text-amber-300 shrink-0 whitespace-nowrap">
+            <Lock className="w-3.5 h-3.5" />
+            <span>Unlock</span>
+          </span>
+        </button>
+      )}
 
       {/* Clickable Stock Health Alerts (Low Stock & Out of Stock -> ITEMS pre-filtered) */}
       {(analytics.lowStockCount > 0 || analytics.outOfStockCount > 0) && (
@@ -806,15 +852,21 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
         </div>
       )}
 
-      {/* Dedicated Daily Sales Trend Sparkline Chart */}
+      {/* Dedicated Daily Sales Trend Sparkline Chart (Gated behind Owner PIN / broader report permissions) */}
       <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-xs font-bold text-slate-200">
-              Daily Sales Trend ({trendWindowDays}-Day Sparkline)
+            <p className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+              <span>Daily Sales Trend ({trendWindowDays}-Day Sparkline)</span>
+              {!effectiveCanViewSalesTrend && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/25 px-1.5 py-0.5 rounded">
+                  <Lock className="w-2.5 h-2.5" />
+                  Owner PIN
+                </span>
+              )}
             </p>
             <p className="text-[11px] text-slate-400">
-              {canViewTotalSales ? (
+              {canViewTotalSales && effectiveCanViewSalesTrend ? (
                 <>
                   Avg: <span className="text-slate-200 font-semibold tabular-nums">{formatMoney(Math.round(analytics.periodAvgDailySales))}/day</span>
                   {analytics.peakDay && analytics.peakDay.sales > 0 && (
@@ -825,17 +877,24 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                   )}
                 </>
               ) : (
-                <span>Sales totals hidden for this account</span>
+                <span>Historical 7D/14D/30D sales trends require Store Owner PIN or broader report access</span>
               )}
             </p>
           </div>
-          <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
-            {trendWindowDays}D Total: <span className="text-white">{canViewTotalSales ? formatMoney(analytics.periodTotalSales) : 'Hidden'}</span>
-          </span>
+          {canViewTotalSales && effectiveCanViewSalesTrend ? (
+            <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+              {trendWindowDays}D Total: <span className="text-white">{formatMoney(analytics.periodTotalSales)}</span>
+            </span>
+          ) : (
+            <span className="text-[11px] font-semibold text-amber-300 inline-flex items-center gap-1">
+              <Lock className="w-3 h-3" />
+              Locked
+            </span>
+          )}
         </div>
 
         <div className="h-24 w-full min-w-0">
-          {canViewTotalSales ? (
+          {canViewTotalSales && effectiveCanViewSalesTrend ? (
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart
                 data={analytics.dailyTrendData}
@@ -883,10 +942,14 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               </AreaChart>
             </ResponsiveContainer>
           ) : (
-            <div className="h-full rounded-lg bg-slate-900/70 border border-slate-800/80 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-400">
-              <Lock className="w-4 h-4 text-slate-500" />
-              <span>Daily sales totals require View total sales amount permission</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => onRequestOwnerUnlock?.()}
+              className="w-full h-full rounded-lg bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/40 flex flex-col sm:flex-row items-center justify-center gap-2 text-xs font-semibold text-amber-300 transition cursor-pointer px-4"
+            >
+              <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Unlock 7D / 14D / 30D Sales Trend with Store Owner PIN</span>
+            </button>
           )}
         </div>
       </div>

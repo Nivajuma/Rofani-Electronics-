@@ -898,6 +898,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         ...u,
                         financialPermissions: nextFp,
                         canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
+                        canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                         permissions: nextPerms,
                       });
                     }}
@@ -938,6 +939,7 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                       permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
                       financialPermissions: nextFp,
                       canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
+                      canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                     });
                   }}
                   onNotify={(msg, type) => showToast(msg, type || 'info')}
@@ -1426,6 +1428,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         setEditingUser({
                           ...editingUser,
                           financialPermissions: nextFp,
+                          canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
+                          canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                           permissions: nextPerms,
                         });
                       }}
@@ -1466,6 +1470,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         assignedRoles: nextRoles,
                         permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
                         financialPermissions: nextFp,
+                        canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
+                        canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
                       });
                     }}
                     onNotify={(msg, type) => showToast(msg, type || 'info')}

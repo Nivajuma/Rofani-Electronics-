@@ -1127,6 +1127,7 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       permissions: syncedPerms,
       financialPermissions: finalFp,
       canViewPreviousSales: Boolean(finalFp.canViewPreviousSales),
+      canViewAccountBalance: Boolean(finalFp.canViewAccountBalance),
       updatedAt: new Date().toISOString(),
     };
 
@@ -1263,6 +1264,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           pin: trimmedPin,
           permissions: finalPermissions,
           financialPermissions: finalFinancialPerms,
+          canViewPreviousSales: Boolean(finalFinancialPerms.canViewPreviousSales),
+          canViewAccountBalance: Boolean(finalFinancialPerms.canViewAccountBalance),
           status: workerStatus,
           isActive: workerStatus === 'active',
           hireDate: existing?.hireDate || new Date().toISOString().slice(0, 10),
@@ -1307,6 +1310,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           isActive: workerStatus === 'active',
           permissions: finalPermissions,
           financialPermissions: finalFinancialPerms,
+          canViewPreviousSales: Boolean(finalFinancialPerms.canViewPreviousSales),
+          canViewAccountBalance: Boolean(finalFinancialPerms.canViewAccountBalance),
           hireDate: new Date().toISOString().slice(0, 10),
           updatedAt: new Date().toISOString(),
         };

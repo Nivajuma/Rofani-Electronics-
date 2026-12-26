@@ -172,6 +172,7 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
       permissions: syncLegacyPermissionsWithFinancial(permissions, financialPermissions),
       financialPermissions: { ...financialPermissions },
       canViewPreviousSales: Boolean(financialPermissions.canViewPreviousSales),
+      canViewAccountBalance: Boolean(financialPermissions.canViewAccountBalance),
       customRoleTitle: customRoleTitle.trim() || undefined,
     };
     onUpdateWorker(updated);

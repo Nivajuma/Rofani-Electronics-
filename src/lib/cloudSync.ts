@@ -4960,6 +4960,9 @@ function buildCompactStoreWorkersArray(users: User[]): Array<Record<string, any>
       canViewPreviousSales: Boolean(
         u.financialPermissions?.canViewPreviousSales ?? u.canViewPreviousSales ?? false
       ),
+      canViewAccountBalance: Boolean(
+        u.financialPermissions?.canViewAccountBalance ?? u.canViewAccountBalance ?? false
+      ),
       ...(u.commissionRate !== undefined ? { commissionRate: u.commissionRate } : {}),
       ...(u.commissionType ? { commissionType: u.commissionType } : {}),
       ...(u.payType ? { payType: u.payType } : {}),
@@ -5080,6 +5083,9 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
     ...user,
     canViewPreviousSales: Boolean(
       user.financialPermissions?.canViewPreviousSales ?? user.canViewPreviousSales ?? false
+    ),
+    canViewAccountBalance: Boolean(
+      user.financialPermissions?.canViewAccountBalance ?? user.canViewAccountBalance ?? false
     ),
     updatedAt: user.updatedAt || new Date().toISOString(),
   };

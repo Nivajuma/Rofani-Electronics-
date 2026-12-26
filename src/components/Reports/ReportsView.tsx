@@ -107,6 +107,7 @@ import {
   canManageExpensesPermission,
   canViewTodayShiftTotalPermission,
   canViewPreviousSalesPermission,
+  canViewAccountBalancePermission,
   isSaleMadeByUser,
 } from '../../utils/permissions';
 import { resolveSellerNameFromFields } from '../../utils/seller';
@@ -312,7 +313,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const canBrowseSaleReportHistory = canViewPreviousSales || canViewHistoricalReports;
   const canViewFullRevenue = canViewHistoricalReports;
   const canViewSalesTrend = canViewHistoricalReports;
-  const canViewCashBalance = isOwnerOrAdmin || ownerProfitUnlocked;
+  const canViewCashBalance =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    Boolean(currentUser && canViewAccountBalancePermission(currentUser));
   const canViewTodayOwnShiftTotal =
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||

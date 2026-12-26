@@ -44,6 +44,7 @@ export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnSales: true,
   canViewTodayShiftTotal: true,
   canViewPreviousSales: false,
+  canViewAccountBalance: false,
   canViewAllSales: false,
   canViewBuyingPrices: false,
   canViewProfitAndMargins: false,
@@ -60,6 +61,7 @@ export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnSales: true,
   canViewTodayShiftTotal: true,
   canViewPreviousSales: true,
+  canViewAccountBalance: true,
   canViewAllSales: true,
   canViewBuyingPrices: true,
   canViewProfitAndMargins: true,
@@ -90,8 +92,15 @@ export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinit
   {
     key: 'canViewPreviousSales',
     group: 'financial_reports',
-    label: 'Can View Previous Sales History',
-    description: 'Browse previous dates and receipts in Sale Report (default: OFF). Profit, COGS & balances stay locked.',
+    label: 'View Previous Sales History',
+    description: 'Allow browsing Yesterday, Week, Month, Custom dates, and past daily summaries in Sale Report.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewAccountBalance',
+    group: 'financial_reports',
+    label: 'View Account Balance & Transfers',
+    description: 'Show the store wallet/till balance card and View & Transfer action.',
     defaultValue: false,
   },
   {
@@ -177,6 +186,7 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewOwnSales: true,
       canViewTodayShiftTotal: true,
       canViewPreviousSales: false,
+      canViewAccountBalance: false,
       canViewAllSales: false,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
@@ -197,6 +207,7 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewOwnSales: true,
       canViewTodayShiftTotal: true,
       canViewPreviousSales: false,
+      canViewAccountBalance: false,
       canViewAllSales: false,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
@@ -217,6 +228,7 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewOwnSales: true,
       canViewTodayShiftTotal: true,
       canViewPreviousSales: false,
+      canViewAccountBalance: false,
       canViewAllSales: true,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
@@ -1793,6 +1805,10 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
       'canViewPreviousSales',
       typeof user.canViewPreviousSales === 'boolean' ? user.canViewPreviousSales : false
     ),
+    canViewAccountBalance: pickBool(
+      'canViewAccountBalance',
+      typeof user.canViewAccountBalance === 'boolean' ? user.canViewAccountBalance : false
+    ),
     canViewAllSales: pickBool('canViewAllSales', Boolean(legacy.canViewAllSales)),
     canViewBuyingPrices: pickBool('canViewBuyingPrices', legacyBuyingOrProfit),
     canViewProfitAndMargins: pickBool('canViewProfitAndMargins', legacyBuyingOrProfit || legacyReports),
@@ -1851,6 +1867,15 @@ export function canViewPreviousSalesPermission(user?: User | null): boolean {
     return user.financialPermissions.canViewPreviousSales;
   }
   return Boolean(user.canViewPreviousSales);
+}
+
+export function canViewAccountBalancePermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewAccountBalance === 'boolean') {
+    return user.financialPermissions.canViewAccountBalance;
+  }
+  return Boolean(user.canViewAccountBalance);
 }
 
 export function canViewAllSalesPermission(user?: User | null): boolean {

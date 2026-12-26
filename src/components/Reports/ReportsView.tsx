@@ -106,8 +106,9 @@ import {
   canViewBuyingPricesPermission,
   canManageExpensesPermission,
   canViewTodayShiftTotalPermission,
-  canViewPreviousSalesPermission,
   canViewAccountBalancePermission,
+  canViewTotalRevenuePermission,
+  canViewDateRangesPermission,
   isSaleMadeByUser,
 } from '../../utils/permissions';
 import { resolveSellerNameFromFields } from '../../utils/seller';
@@ -306,12 +307,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
     canViewAllStoreSales;
-  const canViewPreviousSales =
+  const canViewDateRanges =
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
-    Boolean(currentUser && canViewPreviousSalesPermission(currentUser));
-  const canBrowseSaleReportHistory = canViewPreviousSales || canViewHistoricalReports;
-  const canViewFullRevenue = canViewHistoricalReports;
+    Boolean(currentUser && canViewDateRangesPermission(currentUser));
+  const canViewTotalRevenue =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    Boolean(currentUser && canViewTotalRevenuePermission(currentUser));
+  const canBrowseSaleReportHistory = canViewDateRanges;
+  const canViewFullRevenue = canViewTotalRevenue;
   const canViewSalesTrend = canViewHistoricalReports;
   const canViewCashBalance =
     isOwnerOrAdmin ||
@@ -480,6 +485,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   }, [canUsePastDatePresets, datePreset]);
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
+  useEffect(() => {
+    if (!canUsePastDatePresets) {
+      if (customStartDate !== todayDateKey) setCustomStartDate(todayDateKey);
+      if (customEndDate !== todayDateKey) setCustomEndDate(todayDateKey);
+    }
+  }, [canUsePastDatePresets, todayDateKey, customStartDate, customEndDate]);
   const [modalSearchQuery, setModalSearchQuery] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [multiBranchReport, setMultiBranchReport] = useState<MultiBranchCombinedReport | null>(null);
@@ -2328,7 +2339,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         aria-disabled={isLockedPreset}
                         title={
                           isLockedPreset
-                            ? 'Locked: Can View Previous Sales History permission is OFF'
+                            ? 'Locked: View Date Ranges & Past Sales permission is OFF'
                             : undefined
                         }
                         onClick={() => {
@@ -2350,24 +2361,56 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   })}
                 </div>
 
-                {datePreset === 'custom' && (
+                {(datePreset === 'custom' || (selectedReport.id === 'sale_report' && !canUsePastDatePresets)) && (
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <div>
-                      <span className="text-[10px] text-slate-500 block mb-0.5 font-semibold">Start</span>
+                      <span className="text-[10px] text-slate-500 flex items-center gap-1 mb-0.5 font-semibold">
+                        {!canUsePastDatePresets && <Lock className="w-2.5 h-2.5 text-amber-500 shrink-0" />}
+                        <span>Start</span>
+                      </span>
                       <input
                         type="date"
-                        value={customStartDate}
-                        onChange={(e) => setCustomStartDate(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-slate-800 font-mono text-xs"
+                        value={!canUsePastDatePresets ? todayDateKey : customStartDate}
+                        disabled={!canUsePastDatePresets}
+                        title={
+                          !canUsePastDatePresets
+                            ? 'Locked to Today: View Date Ranges & Past Sales permission is OFF'
+                            : undefined
+                        }
+                        onChange={(e) => {
+                          if (!canUsePastDatePresets) return;
+                          setCustomStartDate(e.target.value);
+                        }}
+                        className={`w-full border rounded-lg px-2 py-1 font-mono text-xs ${
+                          !canUsePastDatePresets
+                            ? 'bg-slate-100 border-amber-300/70 text-slate-500 cursor-not-allowed opacity-80'
+                            : 'bg-slate-50 border-slate-200 text-slate-800'
+                        }`}
                       />
                     </div>
                     <div>
-                      <span className="text-[10px] text-slate-500 block mb-0.5 font-semibold">End</span>
+                      <span className="text-[10px] text-slate-500 flex items-center gap-1 mb-0.5 font-semibold">
+                        {!canUsePastDatePresets && <Lock className="w-2.5 h-2.5 text-amber-500 shrink-0" />}
+                        <span>End</span>
+                      </span>
                       <input
                         type="date"
-                        value={customEndDate}
-                        onChange={(e) => setCustomEndDate(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-slate-800 font-mono text-xs"
+                        value={!canUsePastDatePresets ? todayDateKey : customEndDate}
+                        disabled={!canUsePastDatePresets}
+                        title={
+                          !canUsePastDatePresets
+                            ? 'Locked to Today: View Date Ranges & Past Sales permission is OFF'
+                            : undefined
+                        }
+                        onChange={(e) => {
+                          if (!canUsePastDatePresets) return;
+                          setCustomEndDate(e.target.value);
+                        }}
+                        className={`w-full border rounded-lg px-2 py-1 font-mono text-xs ${
+                          !canUsePastDatePresets
+                            ? 'bg-slate-100 border-amber-300/70 text-slate-500 cursor-not-allowed opacity-80'
+                            : 'bg-slate-50 border-slate-200 text-slate-800'
+                        }`}
                       />
                     </div>
                   </div>
@@ -2681,7 +2724,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Previous sales history is OFF for this account. Showing only your own receipts for Today.
+                        Date ranges &amp; past sales are OFF for this account. Showing only your own receipts for Today.
                       </p>
                     </div>
                     <button
@@ -2702,18 +2745,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     className={`bg-slate-900 hover:bg-slate-800 border p-3.5 rounded-2xl text-left transition active:scale-[0.99] cursor-pointer group ${
                       canViewFullRevenue
                         ? 'border-slate-800 hover:border-blue-500/50'
-                        : canBrowseSaleReportHistory
-                        ? 'border-slate-800 hover:border-sky-500/50'
                         : 'border-amber-500/30 hover:border-amber-400/60'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-400 font-semibold">
-                        {canViewFullRevenue
-                          ? 'Total Revenue'
-                          : canBrowseSaleReportHistory
-                          ? 'My Sales Total (Filtered)'
-                          : 'Total Revenue'}
+                        Total Revenue
                       </span>
                       <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-400">
                         {canViewFullRevenue ? (
@@ -2729,12 +2766,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         )}
                       </span>
                     </div>
-                    <div className={`text-base font-extrabold font-mono mt-0.5 ${canViewFullRevenue ? 'text-blue-400' : canBrowseSaleReportHistory ? 'text-sky-400' : 'text-amber-300'}`}>
-                      {canViewFullRevenue
-                        ? (canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden (Restricted)')
-                        : canBrowseSaleReportHistory
-                        ? (canViewTodayOwnShiftTotal || canViewTotalSales ? formatMoney(reportData.totalRev) : 'Hidden')
-                        : 'Locked'}
+                    <div className={`text-base font-extrabold font-mono mt-0.5 ${canViewFullRevenue ? 'text-blue-400' : 'text-amber-300'}`}>
+                      {canViewFullRevenue ? formatMoney(reportData.totalRev) : 'Locked'}
                     </div>
                   </button>
                   <button
@@ -2812,7 +2845,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                               </div>
                               <div className="text-slate-300 text-center font-bold">{group.totalCount} Transactions</div>
                               <div className="text-right font-extrabold text-blue-400 flex items-center justify-end gap-2">
-                                <span>{canViewTotalSales ? formatMoney(group.totalRev) : 'Hidden'}</span>
+                                <span>{canViewFullRevenue ? formatMoney(group.totalRev) : 'Locked'}</span>
                                 <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-0.5 transition-transform" />
                               </div>
                             </div>

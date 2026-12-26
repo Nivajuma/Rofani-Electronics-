@@ -899,6 +899,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         financialPermissions: nextFp,
                         canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                         canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
+                        canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                        canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                         permissions: nextPerms,
                       });
                     }}
@@ -940,6 +942,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                       financialPermissions: nextFp,
                       canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                       canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
+                      canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                      canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                     });
                   }}
                   onNotify={(msg, type) => showToast(msg, type || 'info')}
@@ -1430,6 +1434,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                           financialPermissions: nextFp,
                           canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                           canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
+                          canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                          canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                           permissions: nextPerms,
                         });
                       }}
@@ -1472,6 +1478,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         financialPermissions: nextFp,
                         canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
                         canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
+                        canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
+                        canViewDateRanges: Boolean(nextFp.canViewDateRanges),
                       });
                     }}
                     onNotify={(msg, type) => showToast(msg, type || 'info')}

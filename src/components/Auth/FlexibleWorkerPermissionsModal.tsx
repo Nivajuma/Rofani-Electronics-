@@ -173,6 +173,8 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
       financialPermissions: { ...financialPermissions },
       canViewPreviousSales: Boolean(financialPermissions.canViewPreviousSales),
       canViewAccountBalance: Boolean(financialPermissions.canViewAccountBalance),
+      canViewTotalRevenue: Boolean(financialPermissions.canViewTotalRevenue),
+      canViewDateRanges: Boolean(financialPermissions.canViewDateRanges),
       customRoleTitle: customRoleTitle.trim() || undefined,
     };
     onUpdateWorker(updated);

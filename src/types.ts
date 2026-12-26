@@ -104,6 +104,8 @@ export interface WorkerFinancialPermissions {
   canViewTodayShiftTotal: boolean;      // default: true  — own cash/M-Pesa total for today
   canViewPreviousSales: boolean;        // default: false — browse previous dates & receipts in Sale Report
   canViewAccountBalance: boolean;       // default: false — show store wallet/till balance card & View & Transfer
+  canViewTotalRevenue: boolean;         // default: false — show Total Revenue amount in Sale Report
+  canViewDateRanges: boolean;           // default: false — allow changing Start/End dates and viewing previous days in Sale Report
   canViewAllSales: boolean;             // default: false — all workers' sales and receipts
   canViewBuyingPrices: boolean;         // default: false — item Buying Price (BP) in inventory & stock-in
   canViewProfitAndMargins: boolean;     // default: false — Bill Wise Profit, Profit Est., Stock Value
@@ -141,6 +143,8 @@ export interface User {
   financialPermissions?: Partial<WorkerFinancialPermissions>;
   canViewPreviousSales?: boolean; // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canViewAccountBalance?: boolean; // top-level mirror persisted on stores/{storeId}/workers/{workerId}
+  canViewTotalRevenue?: boolean;   // top-level mirror persisted on stores/{storeId}/workers/{workerId}
+  canViewDateRanges?: boolean;     // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   commissionRate?: number; // percentage e.g. 5 for 5%
   commissionType?: CommissionType; // 'percentage' | 'tiered' | 'fixed_per_sale' | 'profit_share'
   fixedCommissionPerSale?: number; // e.g. KSh 50 per sale

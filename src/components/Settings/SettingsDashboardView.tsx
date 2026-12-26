@@ -1128,6 +1128,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       financialPermissions: finalFp,
       canViewPreviousSales: Boolean(finalFp.canViewPreviousSales),
       canViewAccountBalance: Boolean(finalFp.canViewAccountBalance),
+      canViewTotalRevenue: Boolean(finalFp.canViewTotalRevenue),
+      canViewDateRanges: Boolean(finalFp.canViewDateRanges),
       updatedAt: new Date().toISOString(),
     };
 
@@ -1266,6 +1268,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           financialPermissions: finalFinancialPerms,
           canViewPreviousSales: Boolean(finalFinancialPerms.canViewPreviousSales),
           canViewAccountBalance: Boolean(finalFinancialPerms.canViewAccountBalance),
+          canViewTotalRevenue: Boolean(finalFinancialPerms.canViewTotalRevenue),
+          canViewDateRanges: Boolean(finalFinancialPerms.canViewDateRanges),
           status: workerStatus,
           isActive: workerStatus === 'active',
           hireDate: existing?.hireDate || new Date().toISOString().slice(0, 10),
@@ -1312,6 +1316,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           financialPermissions: finalFinancialPerms,
           canViewPreviousSales: Boolean(finalFinancialPerms.canViewPreviousSales),
           canViewAccountBalance: Boolean(finalFinancialPerms.canViewAccountBalance),
+          canViewTotalRevenue: Boolean(finalFinancialPerms.canViewTotalRevenue),
+          canViewDateRanges: Boolean(finalFinancialPerms.canViewDateRanges),
           hireDate: new Date().toISOString().slice(0, 10),
           updatedAt: new Date().toISOString(),
         };

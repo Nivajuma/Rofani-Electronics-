@@ -45,6 +45,8 @@ export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewTodayShiftTotal: true,
   canViewPreviousSales: false,
   canViewAccountBalance: false,
+  canViewTotalRevenue: false,
+  canViewDateRanges: false,
   canViewAllSales: false,
   canViewBuyingPrices: false,
   canViewProfitAndMargins: false,
@@ -62,6 +64,8 @@ export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewTodayShiftTotal: true,
   canViewPreviousSales: true,
   canViewAccountBalance: true,
+  canViewTotalRevenue: true,
+  canViewDateRanges: true,
   canViewAllSales: true,
   canViewBuyingPrices: true,
   canViewProfitAndMargins: true,
@@ -101,6 +105,20 @@ export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinit
     group: 'financial_reports',
     label: 'View Account Balance & Transfers',
     description: 'Show the store wallet/till balance card and View & Transfer action.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewTotalRevenue',
+    group: 'financial_reports',
+    label: 'View Total Revenue',
+    description: 'Show Total Revenue amount in Sale Report.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewDateRanges',
+    group: 'financial_reports',
+    label: 'View Date Ranges & Past Sales',
+    description: 'Allow changing Start/End dates and viewing previous days in Sale Report.',
     defaultValue: false,
   },
   {
@@ -187,6 +205,8 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewTodayShiftTotal: true,
       canViewPreviousSales: false,
       canViewAccountBalance: false,
+      canViewTotalRevenue: false,
+      canViewDateRanges: false,
       canViewAllSales: false,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
@@ -208,6 +228,8 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewTodayShiftTotal: true,
       canViewPreviousSales: false,
       canViewAccountBalance: false,
+      canViewTotalRevenue: false,
+      canViewDateRanges: false,
       canViewAllSales: false,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
@@ -229,6 +251,8 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canViewTodayShiftTotal: true,
       canViewPreviousSales: false,
       canViewAccountBalance: false,
+      canViewTotalRevenue: false,
+      canViewDateRanges: false,
       canViewAllSales: true,
       canViewBuyingPrices: false,
       canViewProfitAndMargins: false,
@@ -1809,6 +1833,14 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
       'canViewAccountBalance',
       typeof user.canViewAccountBalance === 'boolean' ? user.canViewAccountBalance : false
     ),
+    canViewTotalRevenue: pickBool(
+      'canViewTotalRevenue',
+      typeof user.canViewTotalRevenue === 'boolean' ? user.canViewTotalRevenue : false
+    ),
+    canViewDateRanges: pickBool(
+      'canViewDateRanges',
+      typeof user.canViewDateRanges === 'boolean' ? user.canViewDateRanges : false
+    ),
     canViewAllSales: pickBool('canViewAllSales', Boolean(legacy.canViewAllSales)),
     canViewBuyingPrices: pickBool('canViewBuyingPrices', legacyBuyingOrProfit),
     canViewProfitAndMargins: pickBool('canViewProfitAndMargins', legacyBuyingOrProfit || legacyReports),
@@ -1876,6 +1908,24 @@ export function canViewAccountBalancePermission(user?: User | null): boolean {
     return user.financialPermissions.canViewAccountBalance;
   }
   return Boolean(user.canViewAccountBalance);
+}
+
+export function canViewTotalRevenuePermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewTotalRevenue === 'boolean') {
+    return user.financialPermissions.canViewTotalRevenue;
+  }
+  return Boolean(user.canViewTotalRevenue);
+}
+
+export function canViewDateRangesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewDateRanges === 'boolean') {
+    return user.financialPermissions.canViewDateRanges;
+  }
+  return Boolean(user.canViewDateRanges);
 }
 
 export function canViewAllSalesPermission(user?: User | null): boolean {

@@ -105,14 +105,22 @@ import {
   normalizeShopFeatures,
   syncShopFeaturesToModuleSettings,
 } from '../../utils/shopFeatures';
-import { AssignedRolesPermissionsSection } from '../Auth/AssignedRolesPermissionsSection';
-import { FinancialPermissionsEditor } from '../Auth/FinancialPermissionsEditor';
+import {
+  CanonicalWorkerPermissionsEditor,
+  WorkerSaveStatus,
+  WorkerSaveStatusBadge,
+} from '../Auth/CanonicalWorkerPermissionsEditor';
 import {
   ADMIN_FINANCIAL_PERMISSIONS,
+  CANONICAL_PERMISSION_DEFINITIONS,
+  CanonicalPermissionsMap,
+  DEFAULT_EMPTY_CANONICAL_PERMISSIONS,
   DEFAULT_EMPTY_PERMISSIONS,
   DEFAULT_FINANCIAL_PERMISSIONS,
   DEFAULT_ROLE_WORKER_PERMISSIONS,
+  applyCanonicalPermissionUpdate,
   formatRoleDisplayLabel,
+  getCanonicalPermissionsForUser,
   getCombinedPermissionsForRoles,
   getUserRoles,
   getWorkerFinancialPermissions,
@@ -132,7 +140,10 @@ interface SettingsDashboardViewProps {
   attendanceRecords: AttendanceRecord[];
   allUsers: User[];
   onAddUser?: (newUser: User) => void;
-  onUpdateUser?: (updatedUser: User) => void;
+  onUpdateUser?: (
+    updatedUser: User,
+    options?: { immediate?: boolean }
+  ) => void | Promise<'saved' | 'queued' | 'error'>;
   onDeleteUser?: (userId: string) => void;
   stores?: StoreLocation[];
   activeStoreId?: string;
@@ -908,23 +919,57 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     return Array.isArray(fromStorage) ? fromStorage : [];
   });
 
-  const [dirtyInlineWorkerIds, setDirtyInlineWorkerIds] = useState<Record<string, boolean>>({});
-  const dirtyInlineWorkerIdsRef = useRef<Record<string, boolean>>({});
-  dirtyInlineWorkerIdsRef.current = dirtyInlineWorkerIds;
+  const [workerSaveStatuses, setWorkerSaveStatuses] = useState<Record<string, WorkerSaveStatus>>({});
+  const latestPendingWorkersRef = useRef<Record<string, User>>({});
+  const saveSequenceRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     if (allUsers && allUsers.length > 0) {
       setLocalStaffUsers((prev) => {
-        const dirtyMapState = dirtyInlineWorkerIdsRef.current;
-        const dirtyIds = Object.keys(dirtyMapState);
-        if (dirtyIds.length === 0) return allUsers;
-        const dirtyMap = new Map(
-          prev.filter((u) => dirtyMapState[u.id]).map((u) => [u.id, u])
-        );
-        return allUsers.map((u) => dirtyMap.get(u.id) || u);
+        const pendingIds = Object.keys(latestPendingWorkersRef.current);
+        if (pendingIds.length === 0) return allUsers;
+        return allUsers.map((u) => latestPendingWorkersRef.current[u.id] || u);
       });
     }
   }, [allUsers]);
+
+  const triggerWorkerAutoSave = async (nextUser: User, immediate = false) => {
+    if (!onUpdateUser) return;
+    const workerId = nextUser.id;
+    latestPendingWorkersRef.current[workerId] = nextUser;
+    const nextSeq = (saveSequenceRef.current[workerId] || 0) + 1;
+    saveSequenceRef.current[workerId] = nextSeq;
+    setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'saving' }));
+    setLocalStaffUsers((prev) => {
+      const nextList = prev.map((u) => (u.id === workerId ? nextUser : u));
+      persistWorkerListLocally(nextList);
+      return nextList;
+    });
+    try {
+      const result = await onUpdateUser(nextUser, immediate ? { immediate: true } : undefined);
+      if (saveSequenceRef.current[workerId] !== nextSeq) return;
+      if (result === 'queued') {
+        setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'offline_queued' }));
+      } else if (result === 'error') {
+        setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'error' }));
+      } else {
+        delete latestPendingWorkersRef.current[workerId];
+        setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'saved' }));
+      }
+    } catch {
+      if (saveSequenceRef.current[workerId] !== nextSeq) return;
+      setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'error' }));
+    }
+  };
+
+  const handleWorkerPermissionPatch = (
+    worker: User,
+    patch: Partial<CanonicalPermissionsMap>
+  ) => {
+    const baseWorker = latestPendingWorkersRef.current[worker.id] || worker;
+    const nextUser = applyCanonicalPermissionUpdate(baseWorker, patch);
+    void triggerWorkerAutoSave(nextUser);
+  };
 
   const effectiveWorkerCloudStoreId =
     (activeStoreId || (resolvedSettingsStoreId !== 'default' ? resolvedSettingsStoreId : '') || '').trim() || undefined;
@@ -944,12 +989,15 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
   const [workerPin, setWorkerPin] = useState('');
   const [workerPinError, setWorkerPinError] = useState<string | null>(null);
   const [isSavingWorker, setIsSavingWorker] = useState(false);
-  const [isSavingDirectory, setIsSavingDirectory] = useState(false);
   const [workerPermsObj, setWorkerPermsObj] = useState<WorkerPermissions>({
     ...DEFAULT_ROLE_WORKER_PERMISSIONS.Cashier,
   });
   const [workerFinancialPermsObj, setWorkerFinancialPermsObj] = useState<WorkerFinancialPermissions>({
     ...DEFAULT_FINANCIAL_PERMISSIONS,
+  });
+  const [workerCanonicalPermsObj, setWorkerCanonicalPermsObj] = useState<CanonicalPermissionsMap>({
+    ...DEFAULT_EMPTY_CANONICAL_PERMISSIONS,
+    canPreviewReceipt: true,
   });
   const [workerSearchQuery, setWorkerSearchQuery] = useState('');
   const [workerPendingDelete, setWorkerPendingDelete] = useState<{ id: string; name: string } | null>(null);
@@ -990,6 +1038,10 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     setWorkerPinError(null);
     setWorkerPermsObj({ ...DEFAULT_ROLE_WORKER_PERMISSIONS.Cashier });
     setWorkerFinancialPermsObj({ ...DEFAULT_FINANCIAL_PERMISSIONS });
+    setWorkerCanonicalPermsObj({
+      ...DEFAULT_EMPTY_CANONICAL_PERMISSIONS,
+      canPreviewReceipt: true,
+    });
     setWorkerModalOpen(true);
   };
 
@@ -1010,150 +1062,13 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
     setWorkerPinError(null);
     setWorkerPermsObj(getWorkerPermissions(u));
     setWorkerFinancialPermsObj(getWorkerFinancialPermissions(u));
+    setWorkerCanonicalPermsObj(getCanonicalPermissionsForUser(u));
     setWorkerModalOpen(true);
   };
 
   const persistWorkerListLocally = (nextList: User[]) => {
     safeSetJSON('pos_store_staff_users', nextList);
     safeSetJSON('retail_pos_users', nextList);
-  };
-
-  const commitWorkerUpdates = async (targets: User[], notifyLabel?: string) => {
-    if (targets.length === 0) {
-      triggerNotify(notifyLabel || 'Worker saved locally — tap Sync to upload!');
-      return;
-    }
-    const stampedTargets = targets.map((target) => {
-      const nextStatus: 'active' | 'inactive' =
-        target.status === 'inactive' || target.isActive === false ? 'inactive' : 'active';
-      return {
-        ...target,
-        status: nextStatus,
-        isActive: nextStatus === 'active',
-        updatedAt: new Date().toISOString(),
-      };
-    });
-
-    let nextSnapshot: User[] = localStaffUsers;
-    setLocalStaffUsers((prev) => {
-      const targetMap = new Map(stampedTargets.map((item) => [item.id, item]));
-      const nextList = prev.map((u) => targetMap.get(u.id) || u);
-      persistWorkerListLocally(nextList);
-      nextSnapshot = nextList;
-      return nextList;
-    });
-
-    for (const workerRecord of stampedTargets) {
-      if (onUpdateUser) {
-        onUpdateUser(workerRecord);
-      }
-    }
-
-    // Worker changes are queued locally by App.tsx and uploaded in 1 batch when the user taps Sync.
-
-    setDirtyInlineWorkerIds((prev) => {
-      const copy = { ...prev };
-      stampedTargets.forEach((t) => {
-        delete copy[t.id];
-      });
-      return copy;
-    });
-
-    triggerNotify(
-      notifyLabel ||
-        (stampedTargets.length === 1
-          ? `Worker saved — "${stampedTargets[0].name}" updated!`
-          : `Worker saved — ${stampedTargets.length} staff profiles updated!`)
-    );
-  };
-
-  const handleInlineUserRolesChange = (
-    targetUser: User,
-    next: {
-      roles: Role[];
-      permissions: WorkerPermissions;
-      primaryRole: Role;
-      financialPermissions?: WorkerFinancialPermissions;
-    }
-  ) => {
-    const isOwner = isProtectedOwnerAccount(targetUser);
-    const cleanRoles = next.roles.filter((r) => r !== 'Custom');
-    const finalRoles =
-      isOwner && !cleanRoles.includes('Admin')
-        ? (['Admin', ...cleanRoles] as Role[])
-        : cleanRoles;
-    const finalPrimary: Role = finalRoles.includes('Admin')
-      ? 'Admin'
-      : next.primaryRole || (finalRoles.length > 0 ? finalRoles[0] : 'Custom');
-
-    const resolvedStatus: 'active' | 'inactive' =
-      targetUser.status === 'inactive' || targetUser.isActive === false ? 'inactive' : 'active';
-
-    const prevCanAddExpenses = Boolean(targetUser.permissions?.canAddExpenses);
-    const nextCanAddExpenses = Boolean(next.permissions?.canAddExpenses);
-    const baseFp: WorkerFinancialPermissions = isOwner
-      ? { ...ADMIN_FINANCIAL_PERMISSIONS }
-      : next.financialPermissions
-      ? { ...next.financialPermissions }
-      : getWorkerFinancialPermissions(targetUser);
-    const finalFp: WorkerFinancialPermissions =
-      !isOwner && !next.financialPermissions && nextCanAddExpenses !== prevCanAddExpenses
-        ? {
-            ...baseFp,
-            canAddDailyExpense: nextCanAddExpenses,
-            canManageExpenses: Boolean(
-              nextCanAddExpenses ||
-                baseFp.canViewOwnExpenses ||
-                baseFp.canViewAllExpenses ||
-                baseFp.canEditOrDeleteExpenses
-            ),
-          }
-        : baseFp;
-
-    const syncedPerms: WorkerPermissions = isOwner
-      ? { ...DEFAULT_ROLE_WORKER_PERMISSIONS.Admin }
-      : syncLegacyPermissionsWithFinancial(
-          { ...DEFAULT_EMPTY_PERMISSIONS, ...next.permissions },
-          finalFp
-        );
-
-    const updatedUser: User = {
-      ...targetUser,
-      role: finalPrimary,
-      roles: finalRoles,
-      assignedRoles: finalRoles,
-      status: resolvedStatus,
-      isActive: resolvedStatus === 'active',
-      permissions: syncedPerms,
-      financialPermissions: finalFp,
-      canViewPreviousSales: Boolean(finalFp.canViewPreviousSales),
-      canViewAccountBalance: Boolean(finalFp.canViewAccountBalance),
-      canViewTotalRevenue: Boolean(finalFp.canViewTotalRevenue),
-      canViewAllReports: Boolean(finalFp.canViewAllReports),
-      canViewDateRanges: Boolean(finalFp.canViewDateRanges),
-      canExportReports: Boolean(finalFp.canExportReports),
-      canViewCreditCustomers: Boolean(finalFp.canViewCreditCustomers),
-      canViewSupplierBills: Boolean(finalFp.canViewSupplierBills),
-      canDeleteSupplierBills: Boolean(finalFp.canDeleteSupplierBills),
-      canViewSupplierBalances: Boolean(finalFp.canViewSupplierBalances),
-      canCreatePurchaseOrders: Boolean(finalFp.canCreatePurchaseOrders),
-      canRecordSupplierPayments: Boolean(finalFp.canRecordSupplierPayments),
-      canBulkImportProducts: Boolean(finalFp.canBulkImportProducts),
-      canQuickRestock: Boolean(finalFp.canQuickRestock),
-      canApplyDiscounts: Boolean(finalFp.canApplyDiscounts),
-      updatedAt: new Date().toISOString(),
-    };
-
-    setLocalStaffUsers((prev) => {
-      const nextList = prev.map((u) => (u.id === updatedUser.id ? updatedUser : u));
-      persistWorkerListLocally(nextList);
-      return nextList;
-    });
-
-    setDirtyInlineWorkerIds((prev) => ({
-      ...prev,
-      [updatedUser.id]: true,
-    }));
   };
 
   const duplicateWorkerMatch = useMemo(() => {
@@ -1306,15 +1221,9 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           return next;
         });
 
-        setDirtyInlineWorkerIds((prev) => {
-          if (!prev[updatedUser.id]) return prev;
-          const copy = { ...prev };
-          delete copy[updatedUser.id];
-          return copy;
-        });
-
+        delete latestPendingWorkersRef.current[updatedUser.id];
         if (onUpdateUser) {
-          onUpdateUser(updatedUser);
+          void onUpdateUser(updatedUser, { immediate: true });
         }
 
         triggerNotify(`Worker saved locally — "${trimmedName}" updated! Tap Sync to upload.`);
@@ -1393,7 +1302,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       return next;
     });
 
-    setDirtyInlineWorkerIds((prev) => {
+    delete latestPendingWorkersRef.current[id];
+    setWorkerSaveStatuses((prev) => {
       if (!prev[id]) return prev;
       const copy = { ...prev };
       delete copy[id];
@@ -3589,31 +3499,6 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                     </button>
                   </div>
 
-                  {Object.keys(dirtyInlineWorkerIds).length > 0 && (
-                    <div className="bg-amber-950/75 border border-amber-500/50 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="text-amber-200 font-semibold">
-                        Unsaved permission changes on {Object.keys(dirtyInlineWorkerIds).length} worker(s). Tap Save Changes to sync to cloud.
-                      </span>
-                      <button
-                        type="button"
-                        disabled={isSavingDirectory}
-                        onClick={async () => {
-                          setIsSavingDirectory(true);
-                          try {
-                            const dirtyTargets = localStaffUsers.filter((usr) => dirtyInlineWorkerIds[usr.id]);
-                            await commitWorkerUpdates(dirtyTargets);
-                          } finally {
-                            setIsSavingDirectory(false);
-                          }
-                        }}
-                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold flex items-center gap-1.5 shadow transition cursor-pointer"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>{isSavingDirectory ? 'Saving...' : 'Save Changes'}</span>
-                      </button>
-                    </div>
-                  )}
-
                   <div className="relative">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
@@ -3651,19 +3536,14 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                       return filteredWorkers.map((u) => {
                         const currentActiveUser = safeGetJSON<any>('pos_active_cashier', safeGetJSON<any>('pos_current_session', safeGetJSON<any>('retail_pos_active_user', null)));
                         const isOnlineActive = currentActiveUser && (currentActiveUser.id === u.id || currentActiveUser.name?.toLowerCase() === u.name?.toLowerCase());
-                        const userRoles = getUserRoles(u);
-                        const userPermissions = getWorkerPermissions(u);
                         const isInactive = u.status === 'inactive' || u.isActive === false;
-                        const isDirty = Boolean(dirtyInlineWorkerIds[u.id]);
+                        const activeSaveStatus = workerSaveStatuses[u.id] || 'idle';
+                        const displayWorker = latestPendingWorkersRef.current[u.id] || u;
 
                         return (
                         <div
                           key={u.id}
-                          className={`p-3.5 bg-slate-950 border rounded-2xl space-y-3 transition ${
-                            isDirty
-                              ? 'border-amber-500/65 shadow-lg shadow-amber-950/30'
-                              : 'border-slate-800 hover:border-slate-700'
-                          }`}
+                          className="p-3.5 bg-slate-950 border border-slate-800 hover:border-slate-700 rounded-2xl space-y-3 transition"
                         >
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div>
@@ -3702,6 +3582,13 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                                     Active
                                   </span>
                                 )}
+                                <WorkerSaveStatusBadge
+                                  status={activeSaveStatus}
+                                  onRetry={() => {
+                                    const pending = latestPendingWorkersRef.current[u.id] || u;
+                                    void triggerWorkerAutoSave(pending, true);
+                                  }}
+                                />
                               </div>
                               <div className="text-[11px] text-slate-400 font-mono flex items-center gap-3 mt-1 flex-wrap">
                                 <span>📞 {u.phone || 'No phone'}</span>
@@ -3716,24 +3603,6 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                              {isDirty && (
-                                <button
-                                  type="button"
-                                  disabled={isSavingDirectory}
-                                  onClick={async () => {
-                                    setIsSavingDirectory(true);
-                                    try {
-                                      await commitWorkerUpdates([u]);
-                                    } finally {
-                                      setIsSavingDirectory(false);
-                                    }
-                                  }}
-                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold rounded-xl text-xs flex items-center gap-1 shadow-md shadow-emerald-600/25 transition cursor-pointer"
-                                >
-                                  <Save className="w-3.5 h-3.5" />
-                                  <span>Save Changes</span>
-                                </button>
-                              )}
                               <button
                                 type="button"
                                 onClick={() => handleOpenEditWorker(u)}
@@ -3751,39 +3620,18 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                             </div>
                           </div>
 
-                          {/* Redesigned Assigned Roles & Categorized Permissions */}
-                          <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
-                            {canEditStoreSettings && !isProtectedOwnerAccount(u) && (
-                              <FinancialPermissionsEditor
+                          {/* Single Canonical 30-Toggle Permissions Editor (Auto-Save) */}
+                          {canEditStoreSettings && (
+                            <div className="pt-2 border-t border-slate-800/80">
+                              <CanonicalWorkerPermissionsEditor
                                 compact
-                                value={getWorkerFinancialPermissions(u)}
-                                onChange={(nextFp) => {
-                                  const nextPerms = syncLegacyPermissionsWithFinancial(
-                                    userPermissions,
-                                    nextFp
-                                  );
-                                  handleInlineUserRolesChange(u, {
-                                    roles: userRoles,
-                                    permissions: nextPerms,
-                                    financialPermissions: nextFp,
-                                    primaryRole: u.role || 'Cashier',
-                                  });
-                                }}
+                                value={getCanonicalPermissionsForUser(displayWorker)}
+                                isOwnerProtected={isProtectedOwnerAccount(u)}
+                                onPatch={(patch) => handleWorkerPermissionPatch(u, patch)}
                                 onNotify={(msg) => triggerNotify(msg)}
                               />
-                            )}
-
-                            <AssignedRolesPermissionsSection
-                              compact
-                              roles={userRoles}
-                              permissions={userPermissions}
-                              primaryRole={u.role || 'Cashier'}
-                              isOwnerProtected={isProtectedOwnerAccount(u)}
-                              canAssignAdmin
-                              onChange={(next) => handleInlineUserRolesChange(u, next)}
-                              onNotify={(msg) => triggerNotify(msg)}
-                            />
-                          </div>
+                            </div>
+                          )}
                         </div>
                       );
                     });
@@ -3862,33 +3710,9 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
               </button>
 
               {activeSubPanel === 'users' ? (
-                <button
-                  type="button"
-                  disabled={isSavingDirectory}
-                  onClick={async () => {
-                    setIsSavingDirectory(true);
-                    try {
-                      const dirtyIds = Object.keys(dirtyInlineWorkerIds);
-                      const targets =
-                        dirtyIds.length > 0
-                          ? localStaffUsers.filter((u) => dirtyInlineWorkerIds[u.id])
-                          : [];
-                      await commitWorkerUpdates(targets);
-                    } finally {
-                      setIsSavingDirectory(false);
-                    }
-                  }}
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 active:scale-95 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-blue-600/30 transition cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>
-                    {isSavingDirectory
-                      ? 'Saving...'
-                      : Object.keys(dirtyInlineWorkerIds).length > 0
-                      ? `Save Changes (${Object.keys(dirtyInlineWorkerIds).length})`
-                      : 'Save Changes'}
-                  </span>
-                </button>
+                <span className="text-[11px] text-slate-400 mr-auto">
+                  Permission toggles auto-save automatically
+                </span>
               ) : (
                 <button
                   type="button"
@@ -4131,13 +3955,22 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                       onChange={(e) => {
                         const newRole = e.target.value as Role;
                         setWorkerRole(newRole);
-                        if (newRole === 'Custom') {
-                          setWorkerRoles([]);
-                          setWorkerPermsObj({ ...DEFAULT_EMPTY_PERMISSIONS });
-                        } else {
-                          setWorkerRoles([newRole]);
-                          setWorkerPermsObj({ ...DEFAULT_ROLE_WORKER_PERMISSIONS[newRole] });
-                        }
+                        const nextPerms =
+                          newRole === 'Custom'
+                            ? { ...DEFAULT_EMPTY_PERMISSIONS }
+                            : { ...DEFAULT_ROLE_WORKER_PERMISSIONS[newRole] };
+                        setWorkerRoles(newRole === 'Custom' ? [] : [newRole]);
+                        setWorkerPermsObj(nextPerms);
+                        const draftUser: User = {
+                          id: editingWorkerId || 'draft',
+                          name: workerName || 'Worker',
+                          email: workerEmail || '',
+                          role: newRole,
+                          pin: workerPin || '0000',
+                          permissions: nextPerms,
+                          financialPermissions: workerFinancialPermsObj,
+                        };
+                        setWorkerCanonicalPermsObj(getCanonicalPermissionsForUser(draftUser));
                       }}
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
                     >
@@ -4194,41 +4027,38 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
                   </div>
                 </div>
 
-                {/* Split Financial Permissions & One-Tap Presets (Owner Only) */}
-                {canEditStoreSettings &&
-                  !isProtectedOwnerAccount(
-                    editingWorkerId ? localStaffUsers.find((u) => u.id === editingWorkerId) : null
-                  ) && (
-                    <div className="pt-2 border-t border-slate-800">
-                      <FinancialPermissionsEditor
-                        value={workerFinancialPermsObj}
-                        onChange={(nextFp) => {
-                          setWorkerFinancialPermsObj(nextFp);
-                          setWorkerPermsObj((prev) => syncLegacyPermissionsWithFinancial(prev, nextFp));
-                        }}
-                        onNotify={(msg) => triggerNotify(msg)}
-                      />
-                    </div>
-                  )}
-
-                {/* Redesigned Assigned Roles & Categorized Permissions */}
-                <div className="pt-2 border-t border-slate-800">
-                  <AssignedRolesPermissionsSection
-                    roles={workerRoles}
-                    permissions={workerPermsObj}
-                    primaryRole={workerRole}
-                    isOwnerProtected={isProtectedOwnerAccount(
-                      editingWorkerId ? localStaffUsers.find((u) => u.id === editingWorkerId) : null
-                    )}
-                    canAssignAdmin
-                    onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
-                      setWorkerRoles(nextRoles);
-                      setWorkerRole(primaryRole);
-                      setWorkerPermsObj(nextPerms);
-                    }}
-                    onNotify={(msg) => triggerNotify(msg)}
-                  />
-                </div>
+                {/* Single Canonical 30-Toggle Permissions Editor */}
+                {canEditStoreSettings && (
+                  <div className="pt-2 border-t border-slate-800">
+                    <CanonicalWorkerPermissionsEditor
+                      value={workerCanonicalPermsObj}
+                      isOwnerProtected={isProtectedOwnerAccount(
+                        editingWorkerId ? localStaffUsers.find((u) => u.id === editingWorkerId) : null
+                      )}
+                      onPatch={(patch) => {
+                        const existingTarget = editingWorkerId
+                          ? localStaffUsers.find((u) => u.id === editingWorkerId)
+                          : null;
+                        const baseDraft: User = {
+                          ...(existingTarget || {
+                            id: editingWorkerId || 'draft',
+                            name: workerName || 'Worker',
+                            email: workerEmail || '',
+                            role: workerRole,
+                            pin: workerPin || '0000',
+                          }),
+                          permissions: workerPermsObj,
+                          financialPermissions: workerFinancialPermsObj,
+                        };
+                        const applied = applyCanonicalPermissionUpdate(baseDraft, patch);
+                        setWorkerCanonicalPermsObj(getCanonicalPermissionsForUser(applied));
+                        setWorkerPermsObj(getWorkerPermissions(applied));
+                        setWorkerFinancialPermsObj(getWorkerFinancialPermissions(applied));
+                      }}
+                      onNotify={(msg) => triggerNotify(msg)}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Sticky Footer Bar so Save Changes / Save Worker is ALWAYS visible on mobile & desktop */}

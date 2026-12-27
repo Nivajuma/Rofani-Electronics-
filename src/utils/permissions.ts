@@ -42,6 +42,7 @@ export interface FinancialPermissionDefinition {
 
 export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnSales: true,
+  canViewTodaySales: true,
   canViewTodayShiftTotal: true,
   canViewAllReports: false,
   canViewPreviousSales: false,
@@ -72,6 +73,7 @@ export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
 
 export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canViewOwnSales: true,
+  canViewTodaySales: true,
   canViewTodayShiftTotal: true,
   canViewAllReports: true,
   canViewPreviousSales: true,
@@ -106,6 +108,13 @@ export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinit
     group: 'financial_reports',
     label: 'My Sales & Receipts',
     description: 'Worker sees receipts & items sold by themselves (default: ON).',
+    defaultValue: true,
+  },
+  {
+    key: 'canViewTodaySales',
+    group: 'financial_reports',
+    label: "View Today's Sales",
+    description: "Allow viewing today's sales and receipts without entering Store Owner PIN.",
     defaultValue: true,
   },
   {
@@ -301,6 +310,7 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
     description: 'Own sales & today shift total only',
     permissions: {
       canViewOwnSales: true,
+      canViewTodaySales: true,
       canViewTodayShiftTotal: true,
       canViewAllReports: false,
       canViewPreviousSales: false,
@@ -335,6 +345,7 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
     description: 'Cashier + Add & View Own Expenses',
     permissions: {
       canViewOwnSales: true,
+      canViewTodaySales: true,
       canViewTodayShiftTotal: true,
       canViewAllReports: false,
       canViewPreviousSales: false,
@@ -369,6 +380,7 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
     description: 'Senior Clerk + View All Sales & All Expenses (profit/bank/wages & edit/delete OFF)',
     permissions: {
       canViewOwnSales: true,
+      canViewTodaySales: true,
       canViewTodayShiftTotal: true,
       canViewAllReports: false,
       canViewPreviousSales: false,
@@ -1956,6 +1968,10 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
       'canViewOwnSales',
       typeof rawLegacy?.canViewOwnSales === 'boolean' ? rawLegacy.canViewOwnSales : true
     ),
+    canViewTodaySales: pickBool(
+      'canViewTodaySales',
+      typeof user.canViewTodaySales === 'boolean' ? user.canViewTodaySales : true
+    ),
     canViewTodayShiftTotal: pickBool('canViewTodayShiftTotal', true),
     canViewAllReports: pickBool(
       'canViewAllReports',
@@ -2063,6 +2079,18 @@ export function canViewOwnSalesPermission(user?: User | null): boolean {
   return getWorkerFinancialPermissions(user).canViewOwnSales;
 }
 
+export function canViewTodaySalesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewTodaySales === 'boolean') {
+    return user.financialPermissions.canViewTodaySales;
+  }
+  if (typeof user.canViewTodaySales === 'boolean') {
+    return user.canViewTodaySales;
+  }
+  return getWorkerFinancialPermissions(user).canViewTodaySales;
+}
+
 export function canViewTodayShiftTotalPermission(user?: User | null): boolean {
   if (!user) return false;
   return getWorkerFinancialPermissions(user).canViewTodayShiftTotal;
@@ -2071,10 +2099,13 @@ export function canViewTodayShiftTotalPermission(user?: User | null): boolean {
 export function canViewPreviousSalesPermission(user?: User | null): boolean {
   if (!user) return false;
   if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewDateRanges === 'boolean') {
+    return user.financialPermissions.canViewDateRanges;
+  }
   if (typeof user.financialPermissions?.canViewPreviousSales === 'boolean') {
     return user.financialPermissions.canViewPreviousSales;
   }
-  return Boolean(user.canViewPreviousSales);
+  return Boolean(user.canViewDateRanges || user.canViewPreviousSales);
 }
 
 export function canViewAccountBalancePermission(user?: User | null): boolean {
@@ -2101,7 +2132,10 @@ export function canViewDateRangesPermission(user?: User | null): boolean {
   if (typeof user.financialPermissions?.canViewDateRanges === 'boolean') {
     return user.financialPermissions.canViewDateRanges;
   }
-  return Boolean(user.canViewDateRanges);
+  if (typeof user.financialPermissions?.canViewPreviousSales === 'boolean') {
+    return user.financialPermissions.canViewPreviousSales;
+  }
+  return Boolean(user.canViewDateRanges || user.canViewPreviousSales);
 }
 
 export function canViewAllReportsPermission(user?: User | null): boolean {
@@ -2320,12 +2354,17 @@ export function canUserAccessTab(
   if (tab === 'mysales') {
     return (
       canViewOwnSalesPermission(user) ||
+      canViewTodaySalesPermission(user) ||
       canViewTodayShiftTotalPermission(user) ||
       canViewAllSalesPermission(user)
     );
   }
   if (tab === 'reports') {
-    return canViewFinancialReportsPermission(user) || canViewAllSalesPermission(user);
+    return (
+      canViewFinancialReportsPermission(user) ||
+      canViewAllSalesPermission(user) ||
+      canViewTodaySalesPermission(user)
+    );
   }
   if (tab === 'expenses') {
     return canManageExpensesPermission(user);
@@ -3043,3 +3082,596 @@ export const TAB_LABELS: Record<TabKey, string> = {
   menu: 'App Menu',
   about: 'About Us & Why Choose Us',
 };
+
+/* ============================================================================
+ * CANONICAL DEDUPLICATED WORKER PERMISSION SCHEMA (30 Unique Toggles)
+ * Single source of truth for Staff & Attendance per-worker permission editors.
+ * Maps legacy / duplicate flags on load so existing worker configs are preserved
+ * and mirrors them on save so every existing screen continues working unchanged.
+ * ============================================================================ */
+
+export type CanonicalPermissionGroupId =
+  | 'sales_history'
+  | 'pricing_margins'
+  | 'expenses'
+  | 'stock_suppliers';
+
+export type CanonicalPermissionKey =
+  // Sales & History (11)
+  | 'canViewOwnSales'
+  | 'canViewTodaySales'
+  | 'canViewTodayShiftTotal'
+  | 'canViewAllSales'
+  | 'canViewDateRanges'
+  | 'canViewTotalRevenue'
+  | 'canViewAllReports'
+  | 'canExportReports'
+  | 'canViewCreditCustomers'
+  | 'canViewAccountBalance'
+  | 'canPreviewReceipt'
+  // Pricing & Margins (7)
+  | 'canViewBuyingPrices'
+  | 'canViewProfitAndMargins'
+  | 'canViewBankAndTillStatement'
+  | 'canViewWagesAndCommissions'
+  | 'canApplyDiscounts'
+  | 'canGiveUnlimitedDiscounts'
+  | 'canBackdateEntries'
+  // Expenses (4)
+  | 'canAddDailyExpense'
+  | 'canViewOwnExpenses'
+  | 'canViewAllExpenses'
+  | 'canEditOrDeleteExpenses'
+  // Stock & Suppliers (9)
+  | 'canViewSupplierBills'
+  | 'canDeleteSupplierBills'
+  | 'canViewSupplierBalances'
+  | 'canCreatePurchaseOrders'
+  | 'canRecordSupplierPayments'
+  | 'canBulkImportProducts'
+  | 'canQuickRestock'
+  | 'canReturnStocks'
+  | 'canGenerateBarcode';
+
+export type CanonicalPermissionsMap = Record<CanonicalPermissionKey, boolean>;
+
+export interface CanonicalPermissionDefinition {
+  key: CanonicalPermissionKey;
+  group: CanonicalPermissionGroupId;
+  label: string;
+  description: string;
+  defaultValue: boolean;
+}
+
+export interface CanonicalPermissionGroup {
+  id: CanonicalPermissionGroupId;
+  title: string;
+  accent: 'emerald' | 'indigo' | 'amber' | 'sky';
+  items: CanonicalPermissionDefinition[];
+}
+
+export const CANONICAL_PERMISSION_GROUPS: CanonicalPermissionGroup[] = [
+  {
+    id: 'sales_history',
+    title: 'Sales & History',
+    accent: 'emerald',
+    items: [
+      {
+        key: 'canViewOwnSales',
+        group: 'sales_history',
+        label: 'My Sales & Receipts',
+        description: 'View receipts and items sold by this worker.',
+        defaultValue: true,
+      },
+      {
+        key: 'canViewTodaySales',
+        group: 'sales_history',
+        label: "View Today's Sales",
+        description: "Allow viewing today's sales and receipts without entering Store Owner PIN.",
+        defaultValue: true,
+      },
+      {
+        key: 'canViewTodayShiftTotal',
+        group: 'sales_history',
+        label: 'Today Shift Total',
+        description: 'View own Cash / M-Pesa total for today to balance the till.',
+        defaultValue: true,
+      },
+      {
+        key: 'canViewAllSales',
+        group: 'sales_history',
+        label: 'View All Store Sales',
+        description: "View all workers' sales and receipts across the store.",
+        defaultValue: false,
+      },
+      {
+        key: 'canViewDateRanges',
+        group: 'sales_history',
+        label: 'View Previous Sales / Date Ranges',
+        description: 'Browse Yesterday, Week, Month, custom date ranges, and past daily summaries.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewTotalRevenue',
+        group: 'sales_history',
+        label: 'View Total Revenue',
+        description: 'Show total revenue amounts in sales and report screens.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewAllReports',
+        group: 'sales_history',
+        label: 'Access All Reports',
+        description: 'Open specialized reports (Sale Report, All Transactions, Payment Modes, Discounts).',
+        defaultValue: false,
+      },
+      {
+        key: 'canExportReports',
+        group: 'sales_history',
+        label: 'Export & Download Reports',
+        description: 'Show CSV / PDF / Print / Download actions on reports.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewCreditCustomers',
+        group: 'sales_history',
+        label: 'View Customers on Credit',
+        description: 'View credit sales, outstanding balances, and customer debt lists.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewAccountBalance',
+        group: 'sales_history',
+        label: 'View Account Balance & Transfers',
+        description: 'Show store wallet / till balance card and transfer actions.',
+        defaultValue: false,
+      },
+      {
+        key: 'canPreviewReceipt',
+        group: 'sales_history',
+        label: 'Can preview receipt',
+        description: 'Preview, print, and share customer receipts.',
+        defaultValue: true,
+      },
+    ],
+  },
+  {
+    id: 'pricing_margins',
+    title: 'Pricing & Margins',
+    accent: 'indigo',
+    items: [
+      {
+        key: 'canViewBuyingPrices',
+        group: 'pricing_margins',
+        label: 'View Buying Prices (BP)',
+        description: 'See item Buying Price (BP) in inventory and stock-in screens.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewProfitAndMargins',
+        group: 'pricing_margins',
+        label: 'Profit, Margins & Stock Value',
+        description: 'Access Bill Wise Profit, P&L, margin %, and stock value.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewBankAndTillStatement',
+        group: 'pricing_margins',
+        label: 'Bank & Till Statement',
+        description: 'Access Bank Statement, Cashflow, and M-Pesa reconciliation.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewWagesAndCommissions',
+        group: 'pricing_margins',
+        label: 'Wages & Commissions Report',
+        description: 'Access Workers Wages & Commissions statement.',
+        defaultValue: false,
+      },
+      {
+        key: 'canApplyDiscounts',
+        group: 'pricing_margins',
+        label: 'Apply Discounts at Checkout',
+        description: 'Apply item or cart discounts on the Sell screen (up to 10%).',
+        defaultValue: false,
+      },
+      {
+        key: 'canGiveUnlimitedDiscounts',
+        group: 'pricing_margins',
+        label: 'Allow Unlimited Discounts',
+        description: 'Apply discounts above 10% without Owner PIN override.',
+        defaultValue: false,
+      },
+      {
+        key: 'canBackdateEntries',
+        group: 'pricing_margins',
+        label: 'Can backdate entries',
+        description: 'Record sales or entries with a past transaction date.',
+        defaultValue: false,
+      },
+    ],
+  },
+  {
+    id: 'expenses',
+    title: 'Expenses',
+    accent: 'amber',
+    items: [
+      {
+        key: 'canAddDailyExpense',
+        group: 'expenses',
+        label: 'Add Daily Expense',
+        description: 'Log new daily shop expenses and petty cash entries.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewOwnExpenses',
+        group: 'expenses',
+        label: 'View Own Expenses',
+        description: 'See expenses recorded by this worker only.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewAllExpenses',
+        group: 'expenses',
+        label: 'View All Store Expenses',
+        description: "See every worker's and store overhead expense entries.",
+        defaultValue: false,
+      },
+      {
+        key: 'canEditOrDeleteExpenses',
+        group: 'expenses',
+        label: 'Edit or Delete Expenses',
+        description: 'Modify, deduplicate, or delete expense entries.',
+        defaultValue: false,
+      },
+    ],
+  },
+  {
+    id: 'stock_suppliers',
+    title: 'Stock & Suppliers',
+    accent: 'sky',
+    items: [
+      {
+        key: 'canViewSupplierBills',
+        group: 'stock_suppliers',
+        label: 'View Supplier Bills & Items',
+        description: 'View supplier bill lists, PO details, and itemized breakdowns.',
+        defaultValue: false,
+      },
+      {
+        key: 'canDeleteSupplierBills',
+        group: 'stock_suppliers',
+        label: 'Delete Supplier Bills',
+        description: 'Delete supplier bills and purchase order records.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewSupplierBalances',
+        group: 'stock_suppliers',
+        label: 'View Supplier Payables & Balances',
+        description: 'Show Received Stock & Bills, Payables Due, and supplier balances.',
+        defaultValue: false,
+      },
+      {
+        key: 'canCreatePurchaseOrders',
+        group: 'stock_suppliers',
+        label: 'Create Purchase Orders',
+        description: 'Open Order From Supplier and submit new purchase orders.',
+        defaultValue: false,
+      },
+      {
+        key: 'canRecordSupplierPayments',
+        group: 'stock_suppliers',
+        label: 'Record Payment - Out',
+        description: 'Record and save supplier payments out.',
+        defaultValue: false,
+      },
+      {
+        key: 'canBulkImportProducts',
+        group: 'stock_suppliers',
+        label: 'Bulk Import Products',
+        description: 'Use Spreadsheet & Bulk Product Importer (CSV / Sheet).',
+        defaultValue: false,
+      },
+      {
+        key: 'canQuickRestock',
+        group: 'stock_suppliers',
+        label: 'Allow Quick Restock (+ Stock)',
+        description: 'Use + Stock, quick restock while selling, and stock adjustments.',
+        defaultValue: false,
+      },
+      {
+        key: 'canReturnStocks',
+        group: 'stock_suppliers',
+        label: 'Can return stocks',
+        description: 'Process customer returns, refunds, and credit notes.',
+        defaultValue: false,
+      },
+      {
+        key: 'canGenerateBarcode',
+        group: 'stock_suppliers',
+        label: 'Can generate barcodes',
+        description: 'Generate barcodes and print item labels.',
+        defaultValue: false,
+      },
+    ],
+  },
+];
+
+export const CANONICAL_PERMISSION_DEFINITIONS: CanonicalPermissionDefinition[] =
+  CANONICAL_PERMISSION_GROUPS.flatMap((g) => g.items);
+
+export const DEFAULT_EMPTY_CANONICAL_PERMISSIONS: CanonicalPermissionsMap = {
+  canViewOwnSales: true,
+  canViewTodaySales: true,
+  canViewTodayShiftTotal: true,
+  canViewAllSales: false,
+  canViewDateRanges: false,
+  canViewTotalRevenue: false,
+  canViewAllReports: false,
+  canExportReports: false,
+  canViewCreditCustomers: false,
+  canViewAccountBalance: false,
+  canPreviewReceipt: false,
+  canViewBuyingPrices: false,
+  canViewProfitAndMargins: false,
+  canViewBankAndTillStatement: false,
+  canViewWagesAndCommissions: false,
+  canApplyDiscounts: false,
+  canGiveUnlimitedDiscounts: false,
+  canBackdateEntries: false,
+  canAddDailyExpense: false,
+  canViewOwnExpenses: false,
+  canViewAllExpenses: false,
+  canEditOrDeleteExpenses: false,
+  canViewSupplierBills: false,
+  canDeleteSupplierBills: false,
+  canViewSupplierBalances: false,
+  canCreatePurchaseOrders: false,
+  canRecordSupplierPayments: false,
+  canBulkImportProducts: false,
+  canQuickRestock: false,
+  canReturnStocks: false,
+  canGenerateBarcode: false,
+};
+
+export interface CanonicalRolePreset {
+  id: 'sales_cashier' | 'senior_clerk' | 'store_manager';
+  label: string;
+  description: string;
+  permissions: CanonicalPermissionsMap;
+}
+
+export const CANONICAL_ROLE_PRESETS: CanonicalRolePreset[] = [
+  {
+    id: 'sales_cashier',
+    label: 'Sales Cashier',
+    description: 'Own sales, today shift total, and receipt preview only',
+    permissions: {
+      ...DEFAULT_EMPTY_CANONICAL_PERMISSIONS,
+      canViewOwnSales: true,
+      canViewTodaySales: true,
+      canViewTodayShiftTotal: true,
+      canPreviewReceipt: true,
+    },
+  },
+  {
+    id: 'senior_clerk',
+    label: 'Senior Clerk',
+    description: 'Cashier + Add & View Own Expenses',
+    permissions: {
+      ...DEFAULT_EMPTY_CANONICAL_PERMISSIONS,
+      canViewOwnSales: true,
+      canViewTodaySales: true,
+      canViewTodayShiftTotal: true,
+      canPreviewReceipt: true,
+      canAddDailyExpense: true,
+      canViewOwnExpenses: true,
+    },
+  },
+  {
+    id: 'store_manager',
+    label: 'Store Manager',
+    description: 'Senior Clerk + View All Sales & All Expenses (profits/bank/wages & edit/delete OFF)',
+    permissions: {
+      ...DEFAULT_EMPTY_CANONICAL_PERMISSIONS,
+      canViewOwnSales: true,
+      canViewTodaySales: true,
+      canViewTodayShiftTotal: true,
+      canViewAllSales: true,
+      canPreviewReceipt: true,
+      canAddDailyExpense: true,
+      canViewOwnExpenses: true,
+      canViewAllExpenses: true,
+    },
+  },
+];
+
+/**
+ * Reads a worker record and collapses legacy/duplicate permission keys into
+ * the single canonical 30-toggle schema without losing existing ON flags.
+ */
+export function getCanonicalPermissionsForUser(user?: User | null): CanonicalPermissionsMap {
+  if (!user) return { ...DEFAULT_EMPTY_CANONICAL_PERMISSIONS };
+  const fp = getWorkerFinancialPermissions(user);
+  const perms = getWorkerPermissions(user);
+  const rawFp = (user as any).financialPermissions || {};
+  const rawPerms = (user as any).permissions || {};
+
+  // Merge date ranges & legacy previous sales without dropping existing true values
+  const hasExplicitDateRanges =
+    typeof rawFp.canViewDateRanges === 'boolean' || typeof user.canViewDateRanges === 'boolean';
+  const resolvedDateRanges = hasExplicitDateRanges
+    ? Boolean(
+        (typeof rawFp.canViewDateRanges === 'boolean'
+          ? rawFp.canViewDateRanges
+          : user.canViewDateRanges) ||
+          (typeof rawFp.canViewPreviousSales === 'boolean'
+            ? rawFp.canViewPreviousSales
+            : user.canViewPreviousSales)
+      )
+    : Boolean(fp.canViewDateRanges || fp.canViewPreviousSales || user.canViewPreviousSales);
+
+  // Merge total revenue & legacy total sales amount
+  const resolvedTotalRevenue = Boolean(
+    rawFp.canViewTotalRevenue === true ||
+      user.canViewTotalRevenue === true ||
+      (rawFp.canViewTotalRevenue === undefined &&
+        user.canViewTotalRevenue === undefined &&
+        (perms.canViewTotalSalesAmount || rawPerms.canViewTotalSalesAmount === true))
+  );
+
+  // Merge checkout discounts & legacy canGiveDiscounts
+  const resolvedApplyDiscounts = Boolean(
+    fp.canApplyDiscounts ||
+      user.canApplyDiscounts === true ||
+      (rawFp.canApplyDiscounts === undefined &&
+        user.canApplyDiscounts === undefined &&
+        perms.canGiveDiscounts)
+  );
+
+  // Merge add daily expense & legacy canAddExpenses
+  const resolvedAddExpense = Boolean(
+    fp.canAddDailyExpense ||
+      (rawFp.canAddDailyExpense === undefined && perms.canAddExpenses)
+  );
+
+  return {
+    // Sales & History
+    canViewOwnSales: Boolean(fp.canViewOwnSales),
+    canViewTodaySales: Boolean(fp.canViewTodaySales),
+    canViewTodayShiftTotal: Boolean(fp.canViewTodayShiftTotal),
+    canViewAllSales: Boolean(fp.canViewAllSales),
+    canViewDateRanges: resolvedDateRanges,
+    canViewTotalRevenue: resolvedTotalRevenue,
+    canViewAllReports: Boolean(fp.canViewAllReports),
+    canExportReports: Boolean(fp.canExportReports),
+    canViewCreditCustomers: Boolean(fp.canViewCreditCustomers),
+    canViewAccountBalance: Boolean(fp.canViewAccountBalance),
+    canPreviewReceipt: Boolean(perms.canPreviewReceipt),
+    // Pricing & Margins
+    canViewBuyingPrices: Boolean(fp.canViewBuyingPrices),
+    canViewProfitAndMargins: Boolean(fp.canViewProfitAndMargins),
+    canViewBankAndTillStatement: Boolean(fp.canViewBankAndTillStatement),
+    canViewWagesAndCommissions: Boolean(fp.canViewWagesAndCommissions),
+    canApplyDiscounts: resolvedApplyDiscounts,
+    canGiveUnlimitedDiscounts: Boolean(perms.canGiveUnlimitedDiscounts),
+    canBackdateEntries: Boolean(perms.canBackdateEntries),
+    // Expenses
+    canAddDailyExpense: resolvedAddExpense,
+    canViewOwnExpenses: Boolean(fp.canViewOwnExpenses),
+    canViewAllExpenses: Boolean(fp.canViewAllExpenses),
+    canEditOrDeleteExpenses: Boolean(fp.canEditOrDeleteExpenses),
+    // Stock & Suppliers
+    canViewSupplierBills: Boolean(fp.canViewSupplierBills),
+    canDeleteSupplierBills: Boolean(fp.canDeleteSupplierBills),
+    canViewSupplierBalances: Boolean(fp.canViewSupplierBalances),
+    canCreatePurchaseOrders: Boolean(fp.canCreatePurchaseOrders),
+    canRecordSupplierPayments: Boolean(fp.canRecordSupplierPayments),
+    canBulkImportProducts: Boolean(fp.canBulkImportProducts),
+    canQuickRestock: Boolean(fp.canQuickRestock),
+    canReturnStocks: Boolean(perms.canReturnStocks),
+    canGenerateBarcode: Boolean(perms.canGenerateBarcode),
+  };
+}
+
+/**
+ * Applies a canonical permission patch to a worker record, mirroring legacy/duplicate
+ * fields cleanly so all existing screens stay in sync. Never elevates a non-owner worker to Admin.
+ */
+export function applyCanonicalPermissionUpdate(
+  user: User,
+  patch: Partial<CanonicalPermissionsMap>
+): User {
+  const current = getCanonicalPermissionsForUser(user);
+  const next: CanonicalPermissionsMap = { ...current, ...patch };
+  const anyExpense = Boolean(
+    next.canAddDailyExpense ||
+      next.canViewOwnExpenses ||
+      next.canViewAllExpenses ||
+      next.canEditOrDeleteExpenses
+  );
+
+  const nextFinancial: WorkerFinancialPermissions = {
+    canViewOwnSales: next.canViewOwnSales,
+    canViewTodaySales: next.canViewTodaySales,
+    canViewTodayShiftTotal: next.canViewTodayShiftTotal,
+    canViewAllReports: next.canViewAllReports,
+    canViewPreviousSales: next.canViewDateRanges,
+    canViewDateRanges: next.canViewDateRanges,
+    canViewTotalRevenue: next.canViewTotalRevenue,
+    canExportReports: next.canExportReports,
+    canViewCreditCustomers: next.canViewCreditCustomers,
+    canViewAccountBalance: next.canViewAccountBalance,
+    canViewAllSales: next.canViewAllSales,
+    canViewBuyingPrices: next.canViewBuyingPrices,
+    canViewProfitAndMargins: next.canViewProfitAndMargins,
+    canViewBankAndTillStatement: next.canViewBankAndTillStatement,
+    canViewWagesAndCommissions: next.canViewWagesAndCommissions,
+    canManageExpenses: anyExpense,
+    canAddDailyExpense: next.canAddDailyExpense,
+    canViewOwnExpenses: next.canViewOwnExpenses,
+    canViewAllExpenses: next.canViewAllExpenses,
+    canEditOrDeleteExpenses: next.canEditOrDeleteExpenses,
+    canViewSupplierBills: next.canViewSupplierBills,
+    canDeleteSupplierBills: next.canDeleteSupplierBills,
+    canViewSupplierBalances: next.canViewSupplierBalances,
+    canCreatePurchaseOrders: next.canCreatePurchaseOrders,
+    canRecordSupplierPayments: next.canRecordSupplierPayments,
+    canBulkImportProducts: next.canBulkImportProducts,
+    canQuickRestock: next.canQuickRestock,
+    canApplyDiscounts: next.canApplyDiscounts,
+  };
+
+  const baseLegacy = getWorkerPermissions(user);
+  const nextLegacy: WorkerPermissions = {
+    ...baseLegacy,
+    canViewOwnSales: next.canViewOwnSales,
+    canViewAllSales: next.canViewAllSales,
+    canViewTotalSalesAmount: next.canViewTotalRevenue,
+    canPreviewReceipt: next.canPreviewReceipt,
+    canGiveDiscounts: next.canApplyDiscounts,
+    canGiveUnlimitedDiscounts: next.canGiveUnlimitedDiscounts,
+    canBackdateEntries: next.canBackdateEntries,
+    canAddExpenses: next.canAddDailyExpense,
+    canManageExpenses: anyExpense,
+    canReturnStocks: next.canReturnStocks,
+    canGenerateBarcode: next.canGenerateBarcode,
+    canViewBuyingPricesAndProfit: next.canViewBuyingPrices && next.canViewProfitAndMargins,
+    canViewFinancialReports:
+      next.canViewAllReports ||
+      next.canViewProfitAndMargins ||
+      next.canViewBankAndTillStatement ||
+      next.canViewWagesAndCommissions,
+    ...(typeof patch.canViewSupplierBills === 'boolean'
+      ? { canViewManageSupplies: next.canViewSupplierBills }
+      : {}),
+    ...(typeof patch.canCreatePurchaseOrders === 'boolean'
+      ? { canManageSupplierOrders: next.canCreatePurchaseOrders }
+      : {}),
+  };
+
+  return {
+    ...user,
+    financialPermissions: nextFinancial,
+    permissions: nextLegacy,
+    // Mirror top-level flags expected by Firestore rules & report/inventory guards
+    canViewTodaySales: next.canViewTodaySales,
+    canViewPreviousSales: next.canViewDateRanges,
+    canViewDateRanges: next.canViewDateRanges,
+    canViewTotalRevenue: next.canViewTotalRevenue,
+    canViewAllReports: next.canViewAllReports,
+    canExportReports: next.canExportReports,
+    canViewCreditCustomers: next.canViewCreditCustomers,
+    canViewAccountBalance: next.canViewAccountBalance,
+    canViewSupplierBills: next.canViewSupplierBills,
+    canDeleteSupplierBills: next.canDeleteSupplierBills,
+    canViewSupplierBalances: next.canViewSupplierBalances,
+    canCreatePurchaseOrders: next.canCreatePurchaseOrders,
+    canRecordSupplierPayments: next.canRecordSupplierPayments,
+    canBulkImportProducts: next.canBulkImportProducts,
+    canQuickRestock: next.canQuickRestock,
+    canApplyDiscounts: next.canApplyDiscounts,
+    updatedAt: new Date().toISOString(),
+  };
+}

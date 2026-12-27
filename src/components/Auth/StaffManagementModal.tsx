@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { safeGetJSON, safeSetJSON } from '../../utils/safeStorage';
 import {
   Users,
@@ -67,13 +67,19 @@ import {
   PRIMARY_ROLES,
   formatRoleDisplayLabel,
   isProtectedOwnerAccount,
-  getWorkerFinancialPermissions,
-  syncLegacyPermissionsWithFinancial,
+  CANONICAL_PERMISSION_DEFINITIONS,
+  getCanonicalPermissionsForUser,
+  applyCanonicalPermissionUpdate,
+  CanonicalPermissionsMap,
 } from '../../utils/permissions';
 import { FlexibleWorkerPermissionsModal } from './FlexibleWorkerPermissionsModal';
 import { FlexibleRolesMatrixView } from './FlexibleRolesMatrixView';
 import { AssignedRolesPermissionsSection } from './AssignedRolesPermissionsSection';
-import { FinancialPermissionsEditor } from './FinancialPermissionsEditor';
+import {
+  CanonicalWorkerPermissionsEditor,
+  WorkerSaveStatus,
+  WorkerSaveStatusBadge,
+} from './CanonicalWorkerPermissionsEditor';
 import { findDuplicateWorker } from '../../utils/deduplicate';
 
 interface StaffManagementModalProps {
@@ -81,7 +87,10 @@ interface StaffManagementModalProps {
   onClose: () => void;
   users: User[];
   onAddUser: (newUser: User) => void;
-  onUpdateUser: (updatedUser: User) => void;
+  onUpdateUser: (
+    updatedUser: User,
+    options?: { immediate?: boolean }
+  ) => void | Promise<'saved' | 'queued' | 'error'>;
   onDeleteUser: (userId: string) => void;
   currentUser: User;
 }
@@ -173,6 +182,44 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
     ...DEFAULT_ROLE_WORKER_PERMISSIONS['Cashier'],
   }));
   const [showAddPermissionsSection, setShowAddPermissionsSection] = useState(false);
+  const [workerSaveStatuses, setWorkerSaveStatuses] = useState<Record<string, WorkerSaveStatus>>({});
+  const latestPendingWorkersRef = useRef<Record<string, User>>({});
+  const saveSequenceRef = useRef<Record<string, number>>({});
+
+  const triggerWorkerAutoSave = useCallback(
+    async (nextUser: User, immediate = false) => {
+      const workerId = nextUser.id;
+      latestPendingWorkersRef.current[workerId] = nextUser;
+      const nextSeq = (saveSequenceRef.current[workerId] || 0) + 1;
+      saveSequenceRef.current[workerId] = nextSeq;
+      setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'saving' }));
+      try {
+        const result = await onUpdateUser(nextUser, immediate ? { immediate: true } : undefined);
+        if (saveSequenceRef.current[workerId] !== nextSeq) return;
+        if (result === 'queued') {
+          setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'offline_queued' }));
+        } else if (result === 'error') {
+          setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'error' }));
+        } else {
+          delete latestPendingWorkersRef.current[workerId];
+          setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'saved' }));
+        }
+      } catch {
+        if (saveSequenceRef.current[workerId] !== nextSeq) return;
+        setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'error' }));
+      }
+    },
+    [onUpdateUser]
+  );
+
+  const handleWorkerPermissionPatch = useCallback(
+    (worker: User, patch: Partial<CanonicalPermissionsMap>) => {
+      const baseWorker = latestPendingWorkersRef.current[worker.id] || worker;
+      const nextUser = applyCanonicalPermissionUpdate(baseWorker, patch);
+      void triggerWorkerAutoSave(nextUser);
+    },
+    [triggerWorkerAutoSave]
+  );
 
   const duplicateAddWorkerMatch = useMemo(() => {
     if (!showAddModal) return null;
@@ -1175,15 +1222,24 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                             </span>
                           )}
                         </div>
-                        <span
-                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded self-start md:self-end ${
-                            isInactive
-                              ? 'bg-rose-950/60 text-rose-400 border border-rose-900/60'
-                              : 'bg-emerald-950/60 text-emerald-400 border border-emerald-900/60'
-                          }`}
-                        >
-                          {isInactive ? 'INACTIVE' : 'ACTIVE'}
-                        </span>
+                        <div className="flex flex-wrap items-center justify-start md:justify-end gap-1.5 self-start md:self-end">
+                          <WorkerSaveStatusBadge
+                            status={workerSaveStatuses[u.id] || 'idle'}
+                            onRetry={() => {
+                              const pending = latestPendingWorkersRef.current[u.id] || u;
+                              void triggerWorkerAutoSave(pending, true);
+                            }}
+                          />
+                          <span
+                            className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                              isInactive
+                                ? 'bg-rose-950/60 text-rose-400 border border-rose-900/60'
+                                : 'bg-emerald-950/60 text-emerald-400 border border-emerald-900/60'
+                            }`}
+                          >
+                            {isInactive ? 'INACTIVE' : 'ACTIVE'}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -1260,106 +1316,35 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                         </select>
                       </div>
 
-                      {/* Redesigned Assigned Roles & Categorized Permissions */}
-                      <AssignedRolesPermissionsSection
-                        compact
-                        roles={getUserRoles(u)}
-                        permissions={getWorkerPermissions(u)}
-                        primaryRole={u.role}
-                        isOwnerProtected={isProtectedOwnerAccount(u)}
-                        canAssignAdmin={effectiveRole === 'Admin'}
-                        onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
-                          const prevCanAddExpenses = Boolean(u.permissions?.canAddExpenses);
-                          const nextCanAddExpenses = Boolean(nextPerms?.canAddExpenses);
-                          const currentFp = getWorkerFinancialPermissions(u);
-                          const nextFp =
-                            !isProtectedOwnerAccount(u) && nextCanAddExpenses !== prevCanAddExpenses
-                              ? {
-                                  ...currentFp,
-                                  canAddDailyExpense: nextCanAddExpenses,
-                                  canManageExpenses: Boolean(
-                                    nextCanAddExpenses ||
-                                      currentFp.canViewOwnExpenses ||
-                                      currentFp.canViewAllExpenses ||
-                                      currentFp.canEditOrDeleteExpenses
-                                  ),
-                                }
-                              : currentFp;
-                          onUpdateUser({
-                            ...u,
-                            role: primaryRole,
-                            roles: nextRoles,
-                            assignedRoles: nextRoles,
-                            permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
-                            financialPermissions: nextFp,
-                            canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
-                            canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
-                            canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
-                            canViewAllReports: Boolean(nextFp.canViewAllReports),
-                            canViewDateRanges: Boolean(nextFp.canViewDateRanges),
-                            canExportReports: Boolean(nextFp.canExportReports),
-                            canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
-                            canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
-                            canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
-                            canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
-                            canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
-                            canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
-                            canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
-                            canQuickRestock: Boolean(nextFp.canQuickRestock),
-                            canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
-                          });
-                        }}
-                        onNotify={(msg, type) => showNotification(msg, type || 'info')}
-                      />
-
-                      {effectiveRole === 'Admin' && !isProtectedOwnerAccount(u) && (
-                        <div className="pt-2 border-t border-slate-800/80">
-                          <FinancialPermissionsEditor
-                            compact
-                            value={getWorkerFinancialPermissions(u)}
-                            onChange={(nextFp) => {
-                              const nextPerms = syncLegacyPermissionsWithFinancial(
-                                getWorkerPermissions(u),
-                                nextFp
-                              );
-                              onUpdateUser({
-                                ...u,
-                                financialPermissions: nextFp,
-                                canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
-                                canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
-                                canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
-                                canViewAllReports: Boolean(nextFp.canViewAllReports),
-                                canViewDateRanges: Boolean(nextFp.canViewDateRanges),
-                                canExportReports: Boolean(nextFp.canExportReports),
-                                canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
-                                canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
-                                canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
-                                canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
-                                canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
-                                canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
-                                canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
-                                canQuickRestock: Boolean(nextFp.canQuickRestock),
-                                canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
-                                permissions: nextPerms,
-                              });
-                            }}
-                            onNotify={(msg) => showNotification(msg, 'info')}
-                          />
-                        </div>
+                      {/* Single Canonical 30-Toggle Permissions Editor (Auto-Save) */}
+                      {effectiveRole === 'Admin' && (
+                        <CanonicalWorkerPermissionsEditor
+                          compact
+                          value={getCanonicalPermissionsForUser(
+                            latestPendingWorkersRef.current[u.id] || u
+                          )}
+                          isOwnerProtected={isProtectedOwnerAccount(u)}
+                          onPatch={(patch) => handleWorkerPermissionPatch(u, patch)}
+                          onNotify={(msg) => showNotification(msg, 'info')}
+                        />
                       )}
                     </div>
 
-                    {/* Flexible Roles & Permissions Summary */}
+                    {/* Canonical Permissions Summary */}
                     {(() => {
-                      const perms = getWorkerPermissions(u);
-                      const activeCount = Object.values(perms).filter(Boolean).length;
+                      const canonicalPerms = getCanonicalPermissionsForUser(
+                        latestPendingWorkersRef.current[u.id] || u
+                      );
+                      const activeCount = CANONICAL_PERMISSION_DEFINITIONS.filter(
+                        (def) => Boolean(canonicalPerms[def.key])
+                      ).length;
                       return (
                         <div className="bg-slate-900/60 border border-slate-800/80 px-2.5 py-2 md:py-1.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[11px] min-w-0 max-w-full">
                           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            <span className="text-slate-400">Total Active Roles:</span>
+                            <span className="text-slate-400">Active Permissions:</span>
                             <span className="font-mono font-bold text-emerald-300 tabular-nums">
-                              {activeCount} / {PERMISSION_DEFINITIONS.length} Capabilities
+                              {activeCount} / {CANONICAL_PERMISSION_DEFINITIONS.length} Permissions
                             </span>
                           </div>
                           <button
@@ -1902,24 +1887,19 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                   </div>
                 </div>
 
-                {/* Redesigned Assigned Roles & Categorized Permissions */}
-                <AssignedRolesPermissionsSection
-                  roles={getUserRoles(editingUser)}
-                  permissions={getWorkerPermissions(editingUser)}
-                  primaryRole={editingUser.role}
-                  isOwnerProtected={isProtectedOwnerAccount(editingUser)}
-                  canAssignAdmin={effectiveRole === 'Admin'}
-                  onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
-                    setEditingUser({
-                      ...editingUser,
-                      role: primaryRole,
-                      roles: nextRoles,
-                      assignedRoles: nextRoles,
-                      permissions: nextPerms,
-                    });
-                  }}
-                  onNotify={(msg, type) => showNotification(msg, type || 'info')}
-                />
+                {/* Single Canonical 30-Toggle Permissions Editor */}
+                {effectiveRole === 'Admin' && (
+                  <CanonicalWorkerPermissionsEditor
+                    value={getCanonicalPermissionsForUser(editingUser)}
+                    isOwnerProtected={isProtectedOwnerAccount(editingUser)}
+                    onPatch={(patch) =>
+                      setEditingUser((prev) =>
+                        prev ? applyCanonicalPermissionUpdate(prev, patch) : prev
+                      )
+                    }
+                    onNotify={(msg) => showNotification(msg, 'info')}
+                  />
+                )}
 
                 {/* Phone & Email */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2253,10 +2233,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
             isOpen={!!adjustingPermissionsUser}
             onClose={() => setAdjustingPermissionsUser(null)}
             worker={adjustingPermissionsUser}
-            onUpdateWorker={(updatedWorker) => {
-              onUpdateUser(updatedWorker);
-              setAdjustingPermissionsUser(null);
-              showNotification(`Updated flexible roles & permissions for "${updatedWorker.name}" successfully!`, 'success');
+            onUpdateWorker={(updatedWorker, options) => {
+              return onUpdateUser(updatedWorker, options);
             }}
             currentLoggedInUser={currentUser}
           />

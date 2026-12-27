@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useCallback } from 'react';
 import {
   Users,
   UserPlus,
@@ -49,13 +49,17 @@ import {
   getUserRoles,
   getCombinedPermissionsForRoles,
   getWorkerPermissions,
-  getWorkerFinancialPermissions,
-  syncLegacyPermissionsWithFinancial,
   formatRoleDisplayLabel,
   isProtectedOwnerAccount,
+  getCanonicalPermissionsForUser,
+  applyCanonicalPermissionUpdate,
+  CanonicalPermissionsMap,
 } from '../../utils/permissions';
-import { AssignedRolesPermissionsSection } from '../Auth/AssignedRolesPermissionsSection';
-import { FinancialPermissionsEditor } from '../Auth/FinancialPermissionsEditor';
+import {
+  CanonicalWorkerPermissionsEditor,
+  WorkerSaveStatus,
+  WorkerSaveStatusBadge,
+} from '../Auth/CanonicalWorkerPermissionsEditor';
 import { useCurrency } from '../../utils/currency';
 import { findDuplicateWorker } from '../../utils/deduplicate';
 import {
@@ -69,7 +73,10 @@ interface WorkerDirectoryViewProps {
   allUsers: User[];
   currentUser: User;
   onAddUser?: (newUser: User) => void;
-  onUpdateUser?: (updatedUser: User) => void;
+  onUpdateUser?: (
+    updatedUser: User,
+    options?: { immediate?: boolean }
+  ) => void | Promise<'saved' | 'queued' | 'error'>;
   onDeleteUser?: (userId: string) => void;
   onOpenStaffModal?: () => void;
   transactions?: Transaction[];
@@ -106,6 +113,45 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
   const [copiedPinId, setCopiedPinId] = useState<string | null>(null);
   const [copiedInviteWorkerId, setCopiedInviteWorkerId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [workerSaveStatuses, setWorkerSaveStatuses] = useState<Record<string, WorkerSaveStatus>>({});
+  const latestPendingWorkersRef = useRef<Record<string, User>>({});
+  const saveSequenceRef = useRef<Record<string, number>>({});
+
+  const triggerWorkerAutoSave = useCallback(
+    async (nextUser: User, immediate = false) => {
+      if (!onUpdateUser) return;
+      const workerId = nextUser.id;
+      latestPendingWorkersRef.current[workerId] = nextUser;
+      const nextSeq = (saveSequenceRef.current[workerId] || 0) + 1;
+      saveSequenceRef.current[workerId] = nextSeq;
+      setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'saving' }));
+      try {
+        const result = await onUpdateUser(nextUser, immediate ? { immediate: true } : undefined);
+        if (saveSequenceRef.current[workerId] !== nextSeq) return;
+        if (result === 'queued') {
+          setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'offline_queued' }));
+        } else if (result === 'error') {
+          setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'error' }));
+        } else {
+          delete latestPendingWorkersRef.current[workerId];
+          setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'saved' }));
+        }
+      } catch {
+        if (saveSequenceRef.current[workerId] !== nextSeq) return;
+        setWorkerSaveStatuses((prev) => ({ ...prev, [workerId]: 'error' }));
+      }
+    },
+    [onUpdateUser]
+  );
+
+  const handleWorkerPermissionPatch = useCallback(
+    (worker: User, patch: Partial<CanonicalPermissionsMap>) => {
+      const baseWorker = latestPendingWorkersRef.current[worker.id] || worker;
+      const nextUser = applyCanonicalPermissionUpdate(baseWorker, patch);
+      void triggerWorkerAutoSave(nextUser);
+    },
+    [triggerWorkerAutoSave]
+  );
 
   const cleanActiveStoreId = (activeStoreId || '').trim();
   const canShareWorkerInvite =
@@ -756,15 +802,24 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         </span>
                       )}
                     </div>
-                    <span
-                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded self-start md:self-end ${
-                        isInactive
-                          ? 'bg-rose-950/60 text-rose-400 border border-rose-900/60'
-                          : 'bg-emerald-950/60 text-emerald-400 border border-emerald-900/60'
-                      }`}
-                    >
-                      {isInactive ? 'INACTIVE' : 'ACTIVE'}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-start md:justify-end gap-1.5 self-start md:self-end">
+                      <WorkerSaveStatusBadge
+                        status={workerSaveStatuses[u.id] || 'idle'}
+                        onRetry={() => {
+                          const pending = latestPendingWorkersRef.current[u.id] || u;
+                          void triggerWorkerAutoSave(pending, true);
+                        }}
+                      />
+                      <span
+                        className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                          isInactive
+                            ? 'bg-rose-950/60 text-rose-400 border border-rose-900/60'
+                            : 'bg-emerald-950/60 text-emerald-400 border border-emerald-900/60'
+                        }`}
+                      >
+                        {isInactive ? 'INACTIVE' : 'ACTIVE'}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
@@ -883,93 +938,18 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                   </div>
                 )}
 
-                {/* Redesigned Scannable Assigned Roles & Permissions */}
-                {hasRole(currentUser, 'Admin') && !isProtectedOwnerAccount(u) && (
-                  <FinancialPermissionsEditor
+                {/* Single Canonical 30-Toggle Permissions Editor (Auto-Save) */}
+                {hasRole(currentUser, 'Admin') && (
+                  <CanonicalWorkerPermissionsEditor
                     compact
-                    value={getWorkerFinancialPermissions(u)}
-                    onChange={(nextFp) => {
-                      if (!onUpdateUser) return;
-                      const nextPerms = syncLegacyPermissionsWithFinancial(
-                        getWorkerPermissions(u),
-                        nextFp
-                      );
-                      onUpdateUser({
-                        ...u,
-                        financialPermissions: nextFp,
-                        canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
-                        canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
-                        canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
-                        canViewAllReports: Boolean(nextFp.canViewAllReports),
-                        canViewDateRanges: Boolean(nextFp.canViewDateRanges),
-                        canExportReports: Boolean(nextFp.canExportReports),
-                        canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
-                        canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
-                        canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
-                        canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
-                        canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
-                        canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
-                        canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
-                        canQuickRestock: Boolean(nextFp.canQuickRestock),
-                        canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
-                        permissions: nextPerms,
-                      });
-                    }}
+                    value={getCanonicalPermissionsForUser(
+                      latestPendingWorkersRef.current[u.id] || u
+                    )}
+                    isOwnerProtected={isProtectedOwnerAccount(u)}
+                    onPatch={(patch) => handleWorkerPermissionPatch(u, patch)}
                     onNotify={(msg) => showToast(msg, 'info')}
                   />
                 )}
-
-                <AssignedRolesPermissionsSection
-                  compact
-                  roles={getUserRoles(u)}
-                  permissions={getWorkerPermissions(u)}
-                  primaryRole={u.role}
-                  isOwnerProtected={isProtectedOwnerAccount(u)}
-                  canAssignAdmin={hasRole(currentUser, 'Admin')}
-                  onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
-                    if (!onUpdateUser) return;
-                    const prevCanAddExpenses = Boolean(u.permissions?.canAddExpenses);
-                    const nextCanAddExpenses = Boolean(nextPerms?.canAddExpenses);
-                    const currentFp = getWorkerFinancialPermissions(u);
-                    const nextFp =
-                      !isProtectedOwnerAccount(u) && nextCanAddExpenses !== prevCanAddExpenses
-                        ? {
-                            ...currentFp,
-                            canAddDailyExpense: nextCanAddExpenses,
-                            canManageExpenses: Boolean(
-                              nextCanAddExpenses ||
-                                currentFp.canViewOwnExpenses ||
-                                currentFp.canViewAllExpenses ||
-                                currentFp.canEditOrDeleteExpenses
-                            ),
-                          }
-                        : currentFp;
-                    onUpdateUser({
-                      ...u,
-                      role: primaryRole,
-                      roles: nextRoles,
-                      assignedRoles: nextRoles,
-                      permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
-                      financialPermissions: nextFp,
-                      canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
-                      canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
-                      canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
-                      canViewAllReports: Boolean(nextFp.canViewAllReports),
-                      canViewDateRanges: Boolean(nextFp.canViewDateRanges),
-                      canExportReports: Boolean(nextFp.canExportReports),
-                      canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
-                      canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
-                      canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
-                      canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
-                      canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
-                      canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
-                      canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
-                      canQuickRestock: Boolean(nextFp.canQuickRestock),
-                      canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
-                    });
-                  }}
-                  onNotify={(msg, type) => showToast(msg, type || 'info')}
-                />
 
                 {/* Direct Worker Access Link Bar */}
                 {canShareWorkerInvite && !isInactive && (
@@ -1441,94 +1421,21 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                   />
                 </div>
 
-                {/* Financial & Reports + Split Expense Controls (Owner Only) */}
-                {hasRole(currentUser, 'Admin') && !isProtectedOwnerAccount(editingUser) && (
+                {/* Single Canonical 30-Toggle Permissions Editor */}
+                {hasRole(currentUser, 'Admin') && (
                   <div className="col-span-1 sm:col-span-2">
-                    <FinancialPermissionsEditor
-                      value={getWorkerFinancialPermissions(editingUser)}
-                      onChange={(nextFp) => {
-                        const nextPerms = syncLegacyPermissionsWithFinancial(
-                          getWorkerPermissions(editingUser),
-                          nextFp
-                        );
-                        setEditingUser({
-                          ...editingUser,
-                          financialPermissions: nextFp,
-                          canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
-                          canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
-                          canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
-                          canViewAllReports: Boolean(nextFp.canViewAllReports),
-                          canViewDateRanges: Boolean(nextFp.canViewDateRanges),
-                          canExportReports: Boolean(nextFp.canExportReports),
-                          canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
-                          canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
-                          canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
-                          canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
-                          canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
-                          canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
-                          canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
-                          canQuickRestock: Boolean(nextFp.canQuickRestock),
-                          canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
-                          permissions: nextPerms,
-                        });
-                      }}
+                    <CanonicalWorkerPermissionsEditor
+                      value={getCanonicalPermissionsForUser(editingUser)}
+                      isOwnerProtected={isProtectedOwnerAccount(editingUser)}
+                      onPatch={(patch) =>
+                        setEditingUser((prev) =>
+                          prev ? applyCanonicalPermissionUpdate(prev, patch) : prev
+                        )
+                      }
                       onNotify={(msg) => showToast(msg, 'info')}
                     />
                   </div>
                 )}
-
-                {/* Redesigned Assigned Roles & Categorized Permissions */}
-                <div className="col-span-1 sm:col-span-2">
-                  <AssignedRolesPermissionsSection
-                    roles={getUserRoles(editingUser)}
-                    permissions={getWorkerPermissions(editingUser)}
-                    primaryRole={editingUser.role}
-                    isOwnerProtected={isProtectedOwnerAccount(editingUser)}
-                    canAssignAdmin={hasRole(currentUser, 'Admin')}
-                    onChange={({ roles: nextRoles, permissions: nextPerms, primaryRole }) => {
-                      const prevCanAddExpenses = Boolean(editingUser.permissions?.canAddExpenses);
-                      const nextCanAddExpenses = Boolean(nextPerms?.canAddExpenses);
-                      const currentFp = getWorkerFinancialPermissions(editingUser);
-                      const nextFp =
-                        !isProtectedOwnerAccount(editingUser) && nextCanAddExpenses !== prevCanAddExpenses
-                          ? {
-                              ...currentFp,
-                              canAddDailyExpense: nextCanAddExpenses,
-                              canManageExpenses: Boolean(
-                                nextCanAddExpenses ||
-                                  currentFp.canViewOwnExpenses ||
-                                  currentFp.canViewAllExpenses ||
-                                  currentFp.canEditOrDeleteExpenses
-                              ),
-                            }
-                          : currentFp;
-                      setEditingUser({
-                        ...editingUser,
-                        role: primaryRole,
-                        roles: nextRoles,
-                        assignedRoles: nextRoles,
-                        permissions: syncLegacyPermissionsWithFinancial(nextPerms, nextFp),
-                        financialPermissions: nextFp,
-                        canViewPreviousSales: Boolean(nextFp.canViewPreviousSales),
-                        canViewAccountBalance: Boolean(nextFp.canViewAccountBalance),
-                        canViewTotalRevenue: Boolean(nextFp.canViewTotalRevenue),
-                        canViewAllReports: Boolean(nextFp.canViewAllReports),
-                        canViewDateRanges: Boolean(nextFp.canViewDateRanges),
-                        canExportReports: Boolean(nextFp.canExportReports),
-                        canViewCreditCustomers: Boolean(nextFp.canViewCreditCustomers),
-                        canViewSupplierBills: Boolean(nextFp.canViewSupplierBills),
-                        canDeleteSupplierBills: Boolean(nextFp.canDeleteSupplierBills),
-                        canViewSupplierBalances: Boolean(nextFp.canViewSupplierBalances),
-                        canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
-                        canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
-                        canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
-                        canQuickRestock: Boolean(nextFp.canQuickRestock),
-                        canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
-                      });
-                    }}
-                    onNotify={(msg, type) => showToast(msg, type || 'info')}
-                  />
-                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -101,6 +101,7 @@ export interface WorkerPermissions {
 export interface WorkerFinancialPermissions {
   // Financial & Reports
   canViewOwnSales: boolean;             // default: true  — receipts & items sold by themselves
+  canViewTodaySales: boolean;           // default: true  — view today's sales & receipts without Store Owner PIN
   canViewTodayShiftTotal: boolean;      // default: true  — own cash/M-Pesa total for today
   canViewAllReports: boolean;           // default: false — master toggle to open Specialized Report Views
   canViewPreviousSales: boolean;        // default: false — browse previous dates & receipts in Sale Report
@@ -154,6 +155,7 @@ export interface User {
   customRoleTitle?: string;
   permissions?: Partial<WorkerPermissions>;
   financialPermissions?: Partial<WorkerFinancialPermissions>;
+  canViewTodaySales?: boolean;     // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canViewAllReports?: boolean;     // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canViewPreviousSales?: boolean; // top-level mirror persisted on stores/{storeId}/workers/{workerId}
   canViewAccountBalance?: boolean; // top-level mirror persisted on stores/{storeId}/workers/{workerId}

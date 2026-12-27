@@ -5352,6 +5352,9 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
   const path = `${getScopedCollectionPath('users', sid)}/${user.id}`;
   const stampedUser: User = {
     ...user,
+    canViewTodaySales: Boolean(
+      user.financialPermissions?.canViewTodaySales ?? user.canViewTodaySales ?? true
+    ),
     canViewPreviousSales: Boolean(
       user.financialPermissions?.canViewPreviousSales ?? user.canViewPreviousSales ?? false
     ),

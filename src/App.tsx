@@ -283,6 +283,7 @@ import {
   fetchStoreMasterPinOnce,
   StoreSecurityConfig,
   saveUserToCloud,
+  invalidateSessionWorkerCache,
   deleteUserFromCloud,
   bulkUploadUsersToCloud,
   saveAuditLogToCloud,
@@ -9475,10 +9476,18 @@ export default function App() {
     }
   };
 
-  const handleUpdateUser = (updatedUser: User) => {
+  const workerAutoSaveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const workerAutoSaveResolversRef = useRef<
+    Map<string, Array<(status: 'saved' | 'queued' | 'error') => void>>
+  >(new Map());
+
+  const handleUpdateUser = (
+    updatedUser: User,
+    options?: { immediate?: boolean }
+  ): Promise<'saved' | 'queued' | 'error'> => {
     if (!isShopOwner) {
       blockRestrictedWorkerAction('cannot modify staff accounts or permissions');
-      return;
+      return Promise.resolve('error');
     }
     const roles = getUserRoles(updatedUser);
     const sanitizedUser: User = {
@@ -9502,23 +9511,68 @@ export default function App() {
     if (targetStoreId) {
       cacheTenantArrayLocally('retail_pos_users', targetStoreId, nextList, 'users');
     }
+    // Immediately invalidate per-session worker permission cache (does not clear IndexedDB queues)
+    invalidateSessionWorkerCache(targetStoreId, sanitizedUser.id, sanitizedUser.email);
     if (currentUser.id === sanitizedUser.id) {
       currentUserRef.current = sanitizedUser;
       setCurrentUser(sanitizedUser);
       safeSetJSON('retail_pos_active_user', sanitizedUser);
     }
-    if (canAutoSyncCloud()) {
-      saveUserToCloud(sanitizedUser, targetStoreId)
-        .then(() => {
-          clearPendingSyncItemsForRecord('user', sanitizedUser.id);
-        })
-        .catch(() => {
-          // Non-fatal background sync error: keep optimistic local state & queue offline
-          addPendingSyncItem({ type: 'user', description: `Update Staff: ${sanitizedUser.name}`, data: sanitizedUser });
-        });
-    } else {
-      addPendingSyncItem({ type: 'user', description: `Update Staff: ${sanitizedUser.name}`, data: sanitizedUser });
+
+    const existingTimer = workerAutoSaveTimersRef.current.get(sanitizedUser.id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      workerAutoSaveTimersRef.current.delete(sanitizedUser.id);
     }
+
+    const flushResolvers = (status: 'saved' | 'queued' | 'error') => {
+      const pending = workerAutoSaveResolversRef.current.get(sanitizedUser.id) || [];
+      workerAutoSaveResolversRef.current.delete(sanitizedUser.id);
+      pending.forEach((resolveFn) => resolveFn(status));
+    };
+
+    const runCloudWrite = async () => {
+      const latestUser =
+        (allUsersRef.current || []).find((u) => u.id === sanitizedUser.id) || sanitizedUser;
+      if (!canAutoSyncCloud()) {
+        addPendingSyncItem({
+          type: 'user',
+          description: `Update Staff: ${latestUser.name}`,
+          data: latestUser,
+        });
+        flushResolvers('queued');
+        return;
+      }
+      try {
+        await saveUserToCloud(latestUser, targetStoreId);
+        clearPendingSyncItemsForRecord('user', latestUser.id);
+        invalidateSessionWorkerCache(targetStoreId, latestUser.id, latestUser.email);
+        flushResolvers('saved');
+      } catch {
+        // Non-fatal background sync error: keep optimistic local state & queue offline
+        addPendingSyncItem({
+          type: 'user',
+          description: `Update Staff: ${latestUser.name}`,
+          data: latestUser,
+        });
+        flushResolvers('queued');
+      }
+    };
+
+    return new Promise<'saved' | 'queued' | 'error'>((resolve) => {
+      const prevResolvers = workerAutoSaveResolversRef.current.get(sanitizedUser.id) || [];
+      workerAutoSaveResolversRef.current.set(sanitizedUser.id, [...prevResolvers, resolve]);
+
+      if (options?.immediate) {
+        void runCloudWrite();
+      } else {
+        const timer = setTimeout(() => {
+          workerAutoSaveTimersRef.current.delete(sanitizedUser.id);
+          void runCloudWrite();
+        }, 300);
+        workerAutoSaveTimersRef.current.set(sanitizedUser.id, timer);
+      }
+    });
   };
 
   const handleDeleteUser = (userId: string) => {

@@ -106,6 +106,7 @@ import {
   canViewWagesAndCommissionsPermission,
   canViewBuyingPricesPermission,
   canManageExpensesPermission,
+  canViewTodaySalesPermission,
   canViewTodayShiftTotalPermission,
   canViewAccountBalancePermission,
   canViewTotalRevenuePermission,
@@ -339,11 +340,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     Boolean(currentUser && canViewTotalRevenuePermission(currentUser));
   const canBrowseSaleReportHistory = canViewDateRanges;
   const canViewFullRevenue = canViewTotalRevenue;
-  const canViewSalesTrend = canViewHistoricalReports;
+  const canViewSalesTrend =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    (canViewDateRanges && canViewAllStoreSales);
   const canViewCashBalance =
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
     Boolean(currentUser && canViewAccountBalancePermission(currentUser));
+  const canViewTodaySales =
+    isOwnerOrAdmin ||
+    ownerProfitUnlocked ||
+    Boolean(currentUser && canViewTodaySalesPermission(currentUser));
   const canViewTodayOwnShiftTotal =
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
@@ -371,17 +379,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     ]
   );
   const myTodayShiftSummary = useMemo(() => {
-    const ownTodayTxs = rawTransactions.filter(
-      (tx) =>
-        isSaleMadeByUser(tx as any, currentUser) &&
-        getTransactionLocalDateKey(tx as any) === todayDateKey
+    const todayScopedTxs = transactions.filter(
+      (tx) => getTransactionLocalDateKey(tx as any) === todayDateKey
     );
-    const total = ownTodayTxs.reduce(
+    const total = todayScopedTxs.reduce(
       (sum, tx) => sum + Number((tx as any).finalTotal ?? (tx as any).totalAmount ?? (tx as any).total ?? 0),
       0
     );
-    return { count: ownTodayTxs.length, total, dateKey: todayDateKey };
-  }, [rawTransactions, currentUser, todayDateKey]);
+    return { count: todayScopedTxs.length, total, dateKey: todayDateKey };
+  }, [transactions, todayDateKey]);
   const canViewTotalSales =
     isOwnerOrAdmin ||
     ownerProfitUnlocked ||
@@ -476,17 +482,32 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       triggerToast('Restricted: Profit & Margins or Buying Prices permission is OFF.');
       return;
     }
+    const isTodaySaleReport = report.id === 'sale_report';
+    if (isTodaySaleReport && !canBrowseSaleReportHistory) {
+      setDatePreset('today');
+    }
+    const isTodaySaleReportBypass =
+      isTodaySaleReport &&
+      canViewTodaySales &&
+      !metricDetail;
+    const isTodaySaleReportDenied =
+      isTodaySaleReport &&
+      !canViewTodaySales &&
+      !isOwnerOrAdmin &&
+      !ownerProfitUnlocked;
     const needsOwnerGate =
-      !canAccessAllReports ||
-      (!canViewCreditCustomers && CREDIT_REPORT_IDS.has(report.id)) ||
-      (!canViewProfit &&
-        (PROFIT_REPORT_IDS.has(report.id) ||
-          report.id === 'balance_sheet' ||
-          report.id === 'trial_balance' ||
-          report.id === 'multi_branch_combined' ||
-          metricDetail === 'profit' ||
-          metricDetail === 'netprofit')) ||
-      (!canViewFullRevenue && metricDetail === 'revenue');
+      isTodaySaleReportDenied ||
+      (!isTodaySaleReportBypass &&
+        (!canAccessAllReports ||
+          (!canViewCreditCustomers && CREDIT_REPORT_IDS.has(report.id)) ||
+          (!canViewProfit &&
+            (PROFIT_REPORT_IDS.has(report.id) ||
+              report.id === 'balance_sheet' ||
+              report.id === 'trial_balance' ||
+              report.id === 'multi_branch_combined' ||
+              metricDetail === 'profit' ||
+              metricDetail === 'netprofit')) ||
+          (!canViewFullRevenue && metricDetail === 'revenue')));
     if (needsOwnerGate) {
       setPendingOwnerProfitAction({ type: 'report', report, metricDetail });
       return;
@@ -2267,7 +2288,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           expenses={expenses}
           cashTransactions={cashTransactions}
           canViewProfit={canViewProfit}
-          canViewTotalSales={canViewFullRevenue ? canViewTotalSales : canViewTodayOwnShiftTotal}
+          canViewTotalSales={
+            canViewFullRevenue
+              ? canViewTotalSales
+              : canViewTodaySales && canViewTodayOwnShiftTotal
+          }
           canViewSalesTrend={canViewSalesTrend}
           canViewCashBalance={canViewCashBalance}
           canExportReports={canExportReports}
@@ -2356,14 +2381,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
       {/* 100% Full-Screen Report Modal Overlay */}
       {selectedReport && reportData && (() => {
+        const isTodayOnlySaleReportAllowed =
+          selectedReport.id === 'sale_report' && canViewTodaySales;
+        const isTodaySaleReportDenied =
+          selectedReport.id === 'sale_report' &&
+          !canViewTodaySales &&
+          !isOwnerOrAdmin &&
+          !ownerProfitUnlocked;
         const isSelectedReportProfitLocked =
-          !canAccessAllReports ||
-          (!canViewCreditCustomers && CREDIT_REPORT_IDS.has(selectedReport.id)) ||
-          (!canViewProfit &&
-            (PROFIT_REPORT_IDS.has(selectedReport.id) ||
-              selectedReport.id === 'balance_sheet' ||
-              selectedReport.id === 'trial_balance' ||
-              selectedReport.id === 'multi_branch_combined'));
+          isTodaySaleReportDenied ||
+          (!isTodayOnlySaleReportAllowed &&
+            (!canAccessAllReports ||
+              (!canViewCreditCustomers && CREDIT_REPORT_IDS.has(selectedReport.id)) ||
+              (!canViewProfit &&
+                (PROFIT_REPORT_IDS.has(selectedReport.id) ||
+                  selectedReport.id === 'balance_sheet' ||
+                  selectedReport.id === 'trial_balance' ||
+                  selectedReport.id === 'multi_branch_combined'))));
         return (
         <div className={`fixed inset-0 w-full h-[100dvh] max-h-[100dvh] z-[60] flex flex-col m-0 p-0 rounded-none overflow-hidden animate-fade-in print-unlock-overflow ${isSelectedReportProfitLocked || selectedReport.id === 'workers_wages_commissions' || selectedReport.id === 'multi_branch_combined' ? 'bg-slate-950 text-slate-100 print:bg-white print:text-slate-900' : 'bg-white text-slate-900'}`}>
           {/* Sticky Full-Width Header */}
@@ -2847,17 +2881,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <div className="bg-slate-900 border border-sky-500/30 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
-                        My Shift Today ({formatLocalYmd(myTodayShiftSummary.dateKey)})
+                        {canViewAllStoreSales
+                          ? `Today's Store Sales (${formatLocalYmd(myTodayShiftSummary.dateKey)})`
+                          : `My Shift Today (${formatLocalYmd(myTodayShiftSummary.dateKey)})`}
                       </div>
                       <div className="text-sm font-extrabold text-white mt-0.5 tabular-nums">
                         {myTodayShiftSummary.count} receipt(s)
                         <span className="text-slate-500 mx-2">•</span>
                         <span className="text-sky-400 font-mono">
-                          {canViewTodayOwnShiftTotal ? formatMoney(myTodayShiftSummary.total) : 'Hidden'}
+                          {canViewTodayOwnShiftTotal || canViewTodaySales
+                            ? formatMoney(myTodayShiftSummary.total)
+                            : 'Hidden'}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Date ranges &amp; past sales are OFF for this account. Showing only your own receipts for Today.
+                        {canViewAllStoreSales
+                          ? 'Date ranges & past sales are OFF for this account. Showing all store receipts for Today.'
+                          : 'Date ranges & past sales are OFF for this account. Showing only your own receipts for Today.'}
                       </p>
                     </div>
                     <button
@@ -2914,6 +2954,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           ? 'Transactions Count'
                           : canBrowseSaleReportHistory
                           ? 'My Receipts (Filtered)'
+                          : canViewAllStoreSales
+                          ? "Today's Store Receipts"
                           : 'My Today Receipts'}
                       </span>
                       <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-300">
@@ -2991,12 +3033,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <div ref={reportTableRef} className="w-full space-y-3">
                     <div className="w-full bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
                       <div className="p-3 bg-slate-900/90 border-b border-slate-800 font-bold text-slate-200 flex items-center justify-between gap-2">
-                        <span>My Today&apos;s Receipts ({formatLocalYmd(todayDateKey)})</span>
+                        <span>
+                          {canViewAllStoreSales
+                            ? `Today's Store Receipts (${formatLocalYmd(todayDateKey)})`
+                            : `My Today's Receipts (${formatLocalYmd(todayDateKey)})`}
+                        </span>
                         <span className="font-mono text-sky-400 text-xs">{myTodayShiftSummary.count} receipt(s)</span>
                       </div>
                       {reportData.salesByDate.filter((g) => g.dateStr === todayDateKey).length === 0 ? (
                         <div className="p-6 text-center text-slate-400 text-xs">
-                          No receipts recorded under your account today.
+                          {canViewAllStoreSales
+                            ? 'No store receipts recorded today.'
+                            : 'No receipts recorded under your account today.'}
                         </div>
                       ) : (
                         reportData.salesByDate
@@ -3012,11 +3060,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                                   <Calendar className="w-3.5 h-3.5 text-sky-400" />
                                   <span>{formatLocalYmd(group.dateStr)}</span>
                                 </div>
-                                <span className="text-[10px] text-sky-400 font-bold">Tap to view your receipts today &gt;</span>
+                                <span className="text-[10px] text-sky-400 font-bold">
+                                  {canViewAllStoreSales
+                                    ? 'Tap to view today’s receipts >'
+                                    : 'Tap to view your receipts today >'}
+                                </span>
                               </div>
                               <div className="text-slate-300 text-center font-bold">{group.totalCount} Receipts</div>
                               <div className="text-right font-extrabold text-sky-400 flex items-center justify-end gap-2">
-                                <span>{canViewTodayOwnShiftTotal ? formatMoney(group.totalRev) : 'Hidden'}</span>
+                                <span>
+                                  {canViewTodayOwnShiftTotal || canViewTodaySales
+                                    ? formatMoney(group.totalRev)
+                                    : 'Hidden'}
+                                </span>
                                 <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-0.5 transition-transform" />
                               </div>
                             </div>

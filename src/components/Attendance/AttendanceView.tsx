@@ -41,7 +41,7 @@ interface AttendanceViewProps {
   onRepayLoan: (loanId: string, repayment: WorkerLoanRepayment) => void;
   onUpdateLoanStatus?: (loanId: string, status: WorkerLoan['status']) => void;
   onAddUser?: (newUser: Employee) => void;
-  onUpdateUser?: (updatedUser: Employee) => void;
+  onUpdateUser?: (updatedUser: Employee, options?: { immediate?: boolean }) => void | Promise<'saved' | 'queued' | 'error'>;
   onDeleteUser?: (userId: string) => void;
   onOpenStaffModal?: () => void;
   salaryPayouts?: WorkerSalaryPayout[];

@@ -141,7 +141,10 @@ interface DataManagementViewProps {
   attendanceRecords: AttendanceRecord[];
   allUsers: User[];
   onAddUser?: (newUser: User) => void;
-  onUpdateUser?: (updatedUser: User) => void;
+  onUpdateUser?: (
+    updatedUser: User,
+    options?: { immediate?: boolean }
+  ) => void | Promise<'saved' | 'queued' | 'error'>;
   onDeleteUser?: (userId: string) => void;
   stores?: StoreLocation[];
   activeStoreId?: string | null;

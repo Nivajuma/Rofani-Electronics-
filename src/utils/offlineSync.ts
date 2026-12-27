@@ -43,6 +43,7 @@ export interface PendingSyncItem {
     | 'expense_categories'
     | 'offer'
     | 'stock_count_audit'
+    | 'stock_audit_log'
     | 'bad_stock'
     | 'purchase_order'
     | 'purchase_return'

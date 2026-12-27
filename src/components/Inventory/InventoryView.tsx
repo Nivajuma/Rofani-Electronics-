@@ -74,6 +74,7 @@ import {
   BusinessTypeId,
   OfferDeal,
   StockCountAudit,
+  StockAuditLog,
   BadStockRecord,
   PurchaseOrder,
   CustomerReturnRecord,
@@ -90,6 +91,7 @@ import {
   canViewGrossProfit,
   canEditCostPrices,
   canBulkImportProductsPermission,
+  canQuickRestockPermission,
   isShopOwnerRole,
 } from '../../utils/permissions';
 import { SpreadsheetImportModal } from './SpreadsheetImportModal';
@@ -143,6 +145,7 @@ import { useI18n } from '../../utils/i18n';
 import { useCurrency } from '../../utils/currency';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
+import { getOrCreateDeviceId } from '../../utils/deviceId';
 
 interface InventoryViewProps {
   products: Product[];
@@ -183,9 +186,16 @@ interface InventoryViewProps {
       supplierId?: string;
       receiptRef?: string;
       skipExpense?: boolean;
+      usedOwnerPin?: boolean;
+      skipAuditLog?: boolean;
     }
   ) => void;
-  onAdjustStockQuantity?: (productId: string, newQuantity: number, reason: string) => void;
+  onAdjustStockQuantity?: (
+    productId: string,
+    newQuantity: number,
+    reason: string,
+    options?: { usedOwnerPin?: boolean }
+  ) => void;
   onOpenItemAuditMiniPage?: (product: Product) => void;
   onOpenCategoryManager?: () => void;
   activeStoreId?: string;
@@ -197,6 +207,8 @@ interface InventoryViewProps {
   onToggleOffer?: (offerId: string) => void;
   onDeleteOffer?: (offerId: string) => void;
   stockAudits?: StockCountAudit[];
+  stockAuditLogs?: StockAuditLog[];
+  onRecordStockAuditLog?: (entry: StockAuditLog) => void;
   onApplyStockAdjustment?: (updatedProducts: Product[], audit: StockCountAudit) => void;
   badStockRecords?: BadStockRecord[];
   onAddBadStock?: (record: Omit<BadStockRecord, 'id'>) => void;
@@ -210,6 +222,7 @@ interface InventoryViewProps {
     openImport?: boolean;
   } | null;
   onOpenQrGenerator?: () => void;
+  masterPin?: string;
 }
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
@@ -254,6 +267,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onToggleOffer,
   onDeleteOffer,
   stockAudits = [],
+  stockAuditLogs = [],
+  onRecordStockAuditLog,
   onApplyStockAdjustment,
   badStockRecords = [],
   onAddBadStock,
@@ -263,6 +278,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   purchaseReturns = [],
   navIntent,
   onOpenQrGenerator,
+  masterPin = '',
 }) => {
   const { dir, t } = useI18n();
   const { formatMoney, symbol } = useCurrency();
@@ -288,9 +304,54 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const canDoStockCounts = hasWorkerPermission(currentUser, 'canCountUpdateStockBalance');
   const canRecordBadStock = hasWorkerPermission(currentUser, 'canAddBadStock');
   const isShopOwner = Boolean(currentUser && isShopOwnerRole(currentUser));
-  const canViewProfit = Boolean(currentUser && canViewGrossProfit(currentUser));
-  const canSeeCost = Boolean(currentUser && canEditCostPrices(currentUser));
-  const canBulkImport = Boolean(isShopOwner || canBulkImportProductsPermission(currentUser));
+  const [ownerPinUnlocked, setOwnerPinUnlocked] = useState(false);
+  const [showInventoryPinModal, setShowInventoryPinModal] = useState(false);
+  const [inventoryPinInput, setInventoryPinInput] = useState('');
+  const [inventoryPinError, setInventoryPinError] = useState('');
+  const [pendingInventoryPinAction, setPendingInventoryPinAction] = useState<(() => void) | null>(null);
+  const effectiveOwnerUnlocked = isShopOwner || ownerPinUnlocked;
+  const canViewProfit = Boolean(
+    effectiveOwnerUnlocked || (currentUser && canViewGrossProfit(currentUser))
+  );
+  const canSeeCost = Boolean(
+    effectiveOwnerUnlocked || (currentUser && canEditCostPrices(currentUser))
+  );
+  const canBulkImport = Boolean(
+    effectiveOwnerUnlocked || canBulkImportProductsPermission(currentUser)
+  );
+  const canQuickRestock = Boolean(
+    effectiveOwnerUnlocked || canQuickRestockPermission(currentUser)
+  );
+  const requestOwnerPinForInventoryAction = (action: () => void) => {
+    setPendingInventoryPinAction(() => action);
+    setInventoryPinInput('');
+    setInventoryPinError('');
+    setShowInventoryPinModal(true);
+  };
+  const handleVerifyInventoryOwnerPin = (e: React.FormEvent) => {
+    e.preventDefault();
+    const entered = inventoryPinInput.trim();
+    if (!entered) {
+      setInventoryPinError('Please enter the Owner PIN.');
+      return;
+    }
+    const cleanMaster = String(masterPin || '').trim();
+    const matchesMaster = Boolean(cleanMaster && entered === cleanMaster);
+    const matchesOwnerUser = (allUsers || []).some(
+      (u) => u && isShopOwnerRole(u) && String(u.pin || '').trim() === entered
+    );
+    if (matchesMaster || matchesOwnerUser) {
+      setOwnerPinUnlocked(true);
+      setShowInventoryPinModal(false);
+      setInventoryPinInput('');
+      setInventoryPinError('');
+      const pending = pendingInventoryPinAction;
+      setPendingInventoryPinAction(null);
+      if (pending) pending();
+      return;
+    }
+    setInventoryPinError('Invalid Owner PIN. Please try again.');
+  };
   const [activeInventoryTab, setActiveInventoryTab] = useState<'stock' | 'offers' | 'stock_counts' | 'bad_stock'>('stock');
   const [showExpiringOnly, setShowExpiringOnly] = useState(false);
 
@@ -550,12 +611,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const handleQuickRestockProduct = (
     productId: string,
     addedQuantity: number,
-    reason: string = 'Store manager quick restock update',
+    reason: string = '',
     updatedUnitCost?: number
   ) => {
+    if (!canQuickRestock) {
+      requestOwnerPinForInventoryAction(() => {});
+      return;
+    }
+    const cleanNote = String(reason || '').trim();
+    if (addedQuantity <= 0 || cleanNote.length < 3) {
+      setQuickRestockError('Please enter a quantity > 0 and a note/reason (at least 3 characters).');
+      return;
+    }
     const existing = products.find((p) => p.id === productId);
     if (!existing) return;
-    const currentStock = Number(existing.stockQuantity ?? existing.stock ?? 0);
+    const beforeQty = Number(existing.stockQuantity ?? existing.stock ?? 0);
+    const afterQty = beforeQty + addedQuantity;
+    const nowIso = new Date().toISOString();
     const effectiveUnitCost =
       updatedUnitCost !== undefined && !isNaN(updatedUnitCost)
         ? Math.max(0, updatedUnitCost)
@@ -577,13 +649,35 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       costPrice: effectiveUnitCost > 0 ? effectiveUnitCost : existing.costPrice,
       sellingPrice: nextSellingPrice,
       profitMargin: nextMargin,
-      stockQuantity: currentStock + addedQuantity,
-      stock: currentStock + addedQuantity,
-      updatedAt: new Date().toISOString()
+      stockQuantity: afterQty,
+      stock: afterQty,
+      updatedAt: nowIso
     };
     onSaveProduct(updatedProduct);
 
-    // Also record restock / adjustment in restock records if prop available
+    const usedOwnerPin = Boolean(!isShopOwner && ownerPinUnlocked);
+    const auditEntry: StockAuditLog = {
+      id: `sal-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      storeId: activeStoreId,
+      productId: existing.id,
+      sku: existing.sku || '',
+      itemName: existing.name,
+      deltaQty: addedQuantity,
+      beforeQty,
+      afterQty,
+      note: cleanNote,
+      actorId: currentUser?.id || 'unknown',
+      actorName: currentUser?.name || 'Staff',
+      role: currentUser?.customRoleTitle || currentUser?.role || 'Staff',
+      usedOwnerPin,
+      deviceId: getOrCreateDeviceId(),
+      createdAt: nowIso,
+    };
+    if (onRecordStockAuditLog) {
+      onRecordStockAuditLog(auditEntry);
+    }
+
+    // Also record restock / adjustment in restock records if prop available (skipAuditLog avoids duplicate entry)
     if (onAddRestock) {
       onAddRestock(
         existing.id,
@@ -591,33 +685,57 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         effectiveUnitCost,
         existing.supplierName || 'General Stock Adjustment',
         `BATCH-${Date.now().toString().slice(-6)}`,
-        `Reason: ${reason}`
+        cleanNote,
+        { usedOwnerPin, skipAuditLog: Boolean(onRecordStockAuditLog) }
       );
     }
   };
 
   // Interactive Quick Restock Modal States
+  const QUICK_RESTOCK_NOTE_CHIPS = ['Delivery', 'Return', 'Recount', 'Transfer'] as const;
   const [quickRestockModalProduct, setQuickRestockModalProduct] = useState<Product | null>(null);
   const [quickRestockAddAmount, setQuickRestockAddAmount] = useState<string>('10');
   const [quickRestockUnitCost, setQuickRestockUnitCost] = useState<string>('');
-  const [quickRestockReason, setQuickRestockReason] = useState<string>('Supplier Delivery');
+  const [quickRestockReason, setQuickRestockReason] = useState<string>('');
   const [quickRestockError, setQuickRestockError] = useState<string | null>(null);
   const [quickRestockSuccessToast, setQuickRestockSuccessToast] = useState<string | null>(null);
   const [productFormError, setProductFormError] = useState<string | null>(null);
 
   const openQuickRestockModal = (p: Product) => {
+    if (!canQuickRestock) {
+      requestOwnerPinForInventoryAction(() => {
+        setQuickRestockModalProduct(p);
+        setQuickRestockAddAmount('10');
+        setQuickRestockUnitCost(String(p.costPrice || p.buyingPrice || ''));
+        setQuickRestockReason('');
+        setQuickRestockError(null);
+      });
+      return;
+    }
     setQuickRestockModalProduct(p);
     setQuickRestockAddAmount('10');
     setQuickRestockUnitCost(String(p.costPrice || p.buyingPrice || ''));
-    setQuickRestockReason('Supplier Delivery');
+    setQuickRestockReason('');
     setQuickRestockError(null);
   };
 
   const handleSaveQuickRestockModal = (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickRestockModalProduct) return;
+    if (!canQuickRestock) {
+      requestOwnerPinForInventoryAction(() => {});
+      return;
+    }
     const addQty = parseInt(quickRestockAddAmount, 10);
-    if (isNaN(addQty) || addQty <= 0) return;
+    if (isNaN(addQty) || addQty <= 0) {
+      setQuickRestockError('Please enter a quantity greater than 0.');
+      return;
+    }
+    const trimmedNote = quickRestockReason.trim();
+    if (trimmedNote.length < 3) {
+      setQuickRestockError('A reason / note (at least 3 characters) is required for every stock adjustment.');
+      return;
+    }
 
     const parsedCost = parseFloat(quickRestockUnitCost);
     const effectiveCost = !isNaN(parsedCost) && parsedCost >= 0
@@ -660,7 +778,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setQuickRestockAddAmount('10');
     setQuickRestockUnitCost('');
     setQuickRestockError(null);
-    setQuickRestockReason('Supplier Delivery');
+    setQuickRestockReason('');
   };
 
   // Bulk Edit Selection State & Handlers
@@ -5336,15 +5454,27 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       {/* Actions Row with Three-Dot Sheet Trigger (⋮) */}
                       <div className="space-y-2 pt-1">
                         <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openQuickRestockModal(p)}
-                            className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                            title="Interactive Stock Adjustment / Quick Restock"
-                          >
-                            <Package className="w-4 h-4 shrink-0" />
-                            <span className="truncate">+ Stock</span>
-                          </button>
+                          {canQuickRestock ? (
+                            <button
+                              type="button"
+                              onClick={() => openQuickRestockModal(p)}
+                              className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                              title="Interactive Stock Adjustment / Quick Restock"
+                            >
+                              <Package className="w-4 h-4 shrink-0" />
+                              <span className="truncate">+ Stock</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openQuickRestockModal(p)}
+                              className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-amber-950/50 hover:bg-amber-900/60 border border-amber-800/70 text-amber-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                              title="Owner PIN required for Quick Restock (+ Stock)"
+                            >
+                              <Lock className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">Owner PIN</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -5374,9 +5504,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             <span>History</span>
                           </button>
 
-                          <span className="text-slate-400 font-mono text-[10px] tabular-nums">
-                            {margin.marginPercent.toFixed(0)}% margin
-                          </span>
+                          {canViewProfit && (
+                            <span className="text-slate-400 font-mono text-[10px] tabular-nums">
+                              {margin.marginPercent.toFixed(0)}% margin
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -7723,7 +7855,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         products={products}
         transactions={transactions}
         storeName={storeName}
-        onQuickRestockProduct={handleQuickRestockProduct}
+        onQuickRestockProduct={canQuickRestock ? handleQuickRestockProduct : undefined}
         onOpenAiAssistantWithPrompt={onOpenAiAssistantWithPrompt}
         currentUser={currentUser}
       />
@@ -7808,8 +7940,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             currentUser={currentUser}
             activeStoreId={activeStoreId}
             onBack={() => setLocalAuditProduct(null)}
-            onAddRestock={onAddRestock}
-            onAdjustStockQuantity={onAdjustStockQuantity}
+            onAddRestock={canQuickRestock ? onAddRestock : undefined}
+            onAdjustStockQuantity={canQuickRestock ? onAdjustStockQuantity : undefined}
+            stockAuditLogs={stockAuditLogs}
+            ownerPinUnlocked={effectiveOwnerUnlocked}
           />
         </div>
       )}
@@ -7946,20 +8080,49 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 })()}
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-300 block">Reason for Adjustment</label>
-                <select
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-300 flex items-center justify-between">
+                  <span>Reason / Audit Note <span className="text-rose-400">*</span></span>
+                  <span className="text-[10px] font-mono text-slate-500">Min 3 chars</span>
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_RESTOCK_NOTE_CHIPS.map((chip) => {
+                    const isSelected = quickRestockReason.trim().toLowerCase() === chip.toLowerCase();
+                    return (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => {
+                          setQuickRestockReason(chip);
+                          setQuickRestockError(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-emerald-600 border-emerald-500 text-white'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        {chip}
+                      </button>
+                    );
+                  })}
+                </div>
+                <textarea
+                  rows={2}
+                  required
                   value={quickRestockReason}
-                  onChange={(e) => setQuickRestockReason(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 font-medium"
-                >
-                  <option value="Supplier Delivery">Supplier Delivery</option>
-                  <option value="Damaged">Damaged / Write-Off</option>
-                  <option value="Returned">Customer Returned</option>
-                  <option value="Internal Use">Internal Use / Sample</option>
-                  <option value="Physical Count Variance">Physical Count Variance Audit</option>
-                  <option value="Other">Other Adjustment</option>
-                </select>
+                  onChange={(e) => {
+                    setQuickRestockReason(e.target.value);
+                    setQuickRestockError(null);
+                  }}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 resize-none"
+                  placeholder="Required note (e.g. Delivery note #104, shelf recount, return from client...)"
+                  maxLength={500}
+                />
+                <p className="text-[10px] text-slate-500 flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                  <span>Saved permanently to the append-only Stock Audit Log with your name &amp; timestamp.</span>
+                </p>
               </div>
 
               {quickRestockError && (
@@ -7969,22 +8132,30 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setQuickRestockModalProduct(null)}
-                  className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black transition shadow-lg shadow-emerald-600/30 cursor-pointer flex items-center gap-1.5"
-                >
-                  <Package className="w-4 h-4" />
-                  <span>Update Stock Level</span>
-                </button>
-              </div>
+              {(() => {
+                const parsedQty = parseInt(quickRestockAddAmount, 10);
+                const isFormValid =
+                  !isNaN(parsedQty) && parsedQty > 0 && quickRestockReason.trim().length >= 3;
+                return (
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setQuickRestockModalProduct(null)}
+                      className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!isFormValid}
+                      className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:shadow-none disabled:cursor-not-allowed text-white rounded-xl text-xs font-black transition shadow-lg shadow-emerald-600/30 cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Package className="w-4 h-4" />
+                      <span>Update Stock Level</span>
+                    </button>
+                  </div>
+                );
+              })()}
             </form>
           </div>
         </div>
@@ -8126,6 +8297,47 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   onClick={() => {
                     const target = sheetProd;
                     setActionSheetProduct(null);
+                    openQuickRestockModal(target);
+                  }}
+                  className={`w-full min-h-[48px] px-4 py-3 rounded-2xl border text-left flex items-center justify-between gap-3 transition cursor-pointer ${
+                    canQuickRestock
+                      ? 'bg-emerald-950/50 hover:bg-emerald-950 border-emerald-700/70'
+                      : 'bg-amber-950/35 hover:bg-amber-950/60 border-amber-800/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center ${
+                        canQuickRestock
+                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                          : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                      }`}
+                    >
+                      {canQuickRestock ? <Package className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                    </div>
+                    <div>
+                      <span
+                        className={`text-sm font-bold block ${
+                          canQuickRestock ? 'text-emerald-200' : 'text-amber-300'
+                        }`}
+                      >
+                        Quick Restock / Adjust Stock
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {canQuickRestock
+                          ? 'Add incoming units or adjust balance'
+                          : 'Owner PIN required'}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className={`w-4 h-4 ${canQuickRestock ? 'text-emerald-400' : 'text-amber-400'}`} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = sheetProd;
+                    setActionSheetProduct(null);
                     handleOpenEditModal(target);
                   }}
                   className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left flex items-center justify-between gap-3 transition cursor-pointer"
@@ -8218,6 +8430,76 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         );
       })()}
+
+      {/* Local Owner PIN Gate Modal for Quick Restock / Stock Adjustments (never elevates worker role) */}
+      {showInventoryPinModal && (
+        <div
+          className="fixed inset-0 z-[270] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowInventoryPinModal(false)}
+        >
+          <form
+            onSubmit={handleVerifyInventoryOwnerPin}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs bg-slate-900 border border-amber-500/40 rounded-2xl p-5 space-y-4 shadow-2xl text-slate-100"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Owner PIN Required</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Unlock quick restock &amp; stock adjustments
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInventoryPinModal(false)}
+                className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                autoFocus
+                value={inventoryPinInput}
+                onChange={(e) => {
+                  setInventoryPinInput(e.target.value);
+                  setInventoryPinError('');
+                }}
+                placeholder="Enter Owner PIN"
+                className="w-full bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-xl px-3 py-2.5 text-center font-mono text-lg tracking-widest text-white focus:outline-none"
+              />
+              {inventoryPinError && (
+                <p className="text-[11px] text-rose-400 mt-1.5 text-center font-semibold">
+                  {inventoryPinError}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowInventoryPinModal(false)}
+                className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black cursor-pointer"
+              >
+                Unlock
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Dark-Mode Delete Confirmation Safeguard Modal (Owner/Admin Only) */}
       {deleteConfirmProduct && (() => {

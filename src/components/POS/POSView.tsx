@@ -86,7 +86,7 @@ import { KraTotComplianceCenter } from '../Reports/KraTotComplianceCenter';
 import { HomepageSummaryStrip } from './HomepageSummaryStrip';
 import { isAutoSmsEnabled, setAutoSmsEnabled, sendTransactionSummarySms } from '../../utils/smsService';
 import { computeProductsPerformance, ProductPerformanceInfo } from '../../utils/salesPerformance';
-import { hasWorkerPermission, isShopOwnerRole } from '../../utils/permissions';
+import { canApplyDiscountsPermission, canViewProfitAndMarginsPermission, hasWorkerPermission, isShopOwnerRole } from '../../utils/permissions';
 import { resolveActiveCheckoutSeller } from '../../utils/seller';
 import { isContactPickerSupported, pickFromDevicePhonebook, parseContactFile } from '../../utils/phoneContacts';
 import { useNetworkStatus } from '../../utils/offlineSync';
@@ -263,6 +263,7 @@ interface POSViewProps {
   bankAccounts?: BankAccount[];
   onOpenCustomerProfile?: (customerId?: string, customerName?: string) => void;
   onSummaryCardDrillDown?: (cardKey: import('./HomepageSummaryStrip').HomepageSummaryCardKey) => void;
+  masterPin?: string;
 }
 
 const getCartLinePriceKey = (unitPrice: number): string =>
@@ -304,6 +305,23 @@ const isProductSelectedInCart = (
   return cartItems.some(
     (item) => item.product.id === productId && getCartLineKey(item) === selectedKey
   );
+};
+
+const getCartItemCatalogSellingPrice = (item: CartItem): number => {
+  const tierPrice =
+    item.priceTier === 'wholesale' && Number(item.product.wholesalePrice) > 0
+      ? Number(item.product.wholesalePrice)
+      : Number(item.product.sellingPrice) || 0;
+  const orig = Number(item.originalPrice);
+  return Number.isFinite(orig) && orig > 0 ? orig : tierPrice;
+};
+
+const hasActualItemDiscountOrMarkdown = (item: CartItem): boolean => {
+  const lineDiscount = Number(item.discount) || 0;
+  if (lineDiscount > 0) return true;
+  const catalogSP = getCartItemCatalogSellingPrice(item);
+  const effectiveUnitPrice = Number(item.unitPrice) || 0;
+  return catalogSP > 0 && effectiveUnitPrice < catalogSP - 0.01;
 };
 
 export const POSView: React.FC<POSViewProps> = ({
@@ -348,6 +366,7 @@ export const POSView: React.FC<POSViewProps> = ({
   bankAccounts = [],
   onOpenCustomerProfile,
   onSummaryCardDrillDown,
+  masterPin = '',
 }) => {
   const { dir, t } = useI18n();
   const { symbol, formatMoney } = useCurrency();
@@ -371,10 +390,27 @@ export const POSView: React.FC<POSViewProps> = ({
   const enableExpiryTracking = shopFeatures.enableExpiryManagement;
   const expiryAlertDays = itemSettings.expiryAlertDays;
   const isShopOwner = isShopOwnerRole(currentUser);
+  const [ownerPinUnlocked, setOwnerPinUnlocked] = useState(false);
+  const [backdatePinUnlocked, setBackdatePinUnlocked] = useState(false);
+  const [showBackdatePinModal, setShowBackdatePinModal] = useState(false);
+  const [backdatePinInput, setBackdatePinInput] = useState('');
+  const [backdatePinError, setBackdatePinError] = useState('');
+  const canApplyDiscounts = Boolean(
+    isShopOwner || ownerPinUnlocked || canApplyDiscountsPermission(currentUser)
+  );
+  const canLowerPriceBelowSelling = canApplyDiscounts;
   const canViewCostAndProfit = isShopOwner;
+  const canViewProfitPreview = Boolean(
+    isShopOwner || ownerPinUnlocked || canViewProfitAndMarginsPermission(currentUser)
+  );
+  const canBackdateEntries = Boolean(
+    isShopOwner || backdatePinUnlocked || hasWorkerPermission(currentUser, 'canBackdateEntries')
+  );
   const canViewTotalSales = isShopOwner && hasWorkerPermission(currentUser, 'canViewTotalSalesAmount');
   const canViewStockQty = hasWorkerPermission(currentUser, 'canViewStockBalance');
-  const canGiveUnlimitedDiscounts = hasWorkerPermission(currentUser, 'canGiveUnlimitedDiscounts');
+  const canGiveUnlimitedDiscounts = Boolean(
+    isShopOwner || ownerPinUnlocked || hasWorkerPermission(currentUser, 'canGiveUnlimitedDiscounts')
+  );
 
   const [kraTaxModeSetting, setKraTaxModeSetting] = useState<'none' | 'tot' | 'vat'>(() =>
     safeGetJSON<'none' | 'tot' | 'vat'>('rofani_settings_tax_mode', 'none')
@@ -1488,6 +1524,10 @@ export const POSView: React.FC<POSViewProps> = ({
       setDiscountAuthorizedBy(null);
     }
     setBelowCostOverrideAuthorizedBy(null);
+    setBackdatePinUnlocked(false);
+    setShowBackdatePinModal(false);
+    setBackdatePinInput('');
+    setBackdatePinError('');
     setCreditCustName('');
     setCreditCustPhone('');
     setCreditCustLocation('');
@@ -1973,6 +2013,10 @@ export const POSView: React.FC<POSViewProps> = ({
       setTaxRate(0);
       setSaleNotes('');
       setSaleDate(getLocalDateString());
+      setBackdatePinUnlocked(false);
+      setShowBackdatePinModal(false);
+      setBackdatePinInput('');
+      setBackdatePinError('');
       setSelectedSalesRepId(currentUser.id);
       setHasCustomPaymentSelection(false);
       setPaymentEntries([{ method: getPreferredDefaultPaymentMethod(), amount: 0, reference: '' }]);
@@ -2164,7 +2208,7 @@ export const POSView: React.FC<POSViewProps> = ({
     const clean = dateVal.trim();
     // Format: YYYY-MM-DD
     if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
-      const clamped = clean > todayLocal ? todayLocal : clean;
+      const clamped = !canBackdateEntries || clean > todayLocal ? todayLocal : clean;
       const [y, m, d] = clamped.split('-').map(Number);
       const target = new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds());
       return { isoDate: target.toISOString(), timestamp: target.getTime(), saleDate: clamped };
@@ -2566,6 +2610,27 @@ export const POSView: React.FC<POSViewProps> = ({
 
   // Item-level manual custom unit price override (keeps stable lineId while typing inline; never alters catalog)
   const handleUpdateItemUnitPrice = (lineKeyOrProductId: string, newUnitPrice: number) => {
+    const safePrice = Math.max(0, newUnitPrice);
+    if (!canLowerPriceBelowSelling) {
+      const targetItem =
+        cartRef.current.find((item) => getCartLineKey(item) === lineKeyOrProductId) ||
+        cartRef.current.find((item) => item.product.id === lineKeyOrProductId);
+      if (targetItem) {
+        const baseCatalogPrice = getCartItemCatalogSellingPrice(targetItem);
+        if (baseCatalogPrice > 0 && safePrice < baseCatalogPrice - 0.01) {
+          setPosNotice({
+            type: 'info',
+            message: `Lowering ${targetItem.product.name} below ${formatMoney(baseCatalogPrice)} requires Owner PIN.`,
+          });
+          setPendingDiscountOverride(null);
+          setTempDiscountVal(0);
+          setAdminPinInput('');
+          setAdminAuthError('');
+          setShowAdminDiscountAuthModal(true);
+          return;
+        }
+      }
+    }
     setCart((prev) => {
       const matchesExactKey = prev.some((item) => getCartLineKey(item) === lineKeyOrProductId);
       return prev.map((item) => {
@@ -2573,7 +2638,6 @@ export const POSView: React.FC<POSViewProps> = ({
           ? getCartLineKey(item) === lineKeyOrProductId
           : item.product.id === lineKeyOrProductId;
         if (isMatch) {
-          const safePrice = Math.max(0, newUnitPrice);
           const safeDiscount = Math.min(safePrice, item.discount);
           const baseCatalogPrice =
             item.originalPrice ??
@@ -2726,6 +2790,18 @@ export const POSView: React.FC<POSViewProps> = ({
     const catalogPrice = isWholesaleTier
       ? Number(product.wholesalePrice)
       : product.sellingPrice;
+    if (!canLowerPriceBelowSelling && catalogPrice > 0 && safePrice < catalogPrice - 0.01) {
+      setPosNotice({
+        type: 'info',
+        message: `Lowering ${product.name} below ${formatMoney(catalogPrice)} requires Owner PIN.`,
+      });
+      setPendingDiscountOverride(null);
+      setTempDiscountVal(0);
+      setAdminPinInput('');
+      setAdminAuthError('');
+      setShowAdminDiscountAuthModal(true);
+      return;
+    }
     const currentCart = cartRef.current;
     const targetLineId = makeCartLineId(product.id, safePrice);
     const prevGrand = grandTotal;
@@ -2965,6 +3041,18 @@ export const POSView: React.FC<POSViewProps> = ({
   const handleApplyGrandTotalOverride = (rawTargetTotal: number) => {
     if (cart.length === 0) return;
     const targetTotal = Math.max(0, Number(rawTargetTotal) || 0);
+    if (!canLowerPriceBelowSelling && targetTotal < grandTotal - 0.01) {
+      setPosNotice({
+        type: 'info',
+        message: `Lowering grand total below ${formatMoney(grandTotal)} requires Owner PIN.`,
+      });
+      setPendingDiscountOverride(null);
+      setTempDiscountVal(0);
+      setAdminPinInput('');
+      setAdminAuthError('');
+      setShowAdminDiscountAuthModal(true);
+      return;
+    }
     const desiredAfterDiscount =
       isTaxExclusive && configuredTaxRate > 0
         ? Math.max(0, (targetTotal - activeAdditionalCharge + activePaymentDiscount) / (1 + configuredTaxRate / 100))
@@ -3100,7 +3188,7 @@ export const POSView: React.FC<POSViewProps> = ({
           ? (value / itemsSubtotal) * 100
           : 0;
       const needsSupervisorCapOverride =
-        !hasWorkerPermission(currentUser, 'canGiveDiscounts') ||
+        !canApplyDiscounts ||
         (pctEquivalent > 10 && !canGiveUnlimitedDiscounts);
 
       if (!needsSupervisorCapOverride) {
@@ -3128,7 +3216,7 @@ export const POSView: React.FC<POSViewProps> = ({
         setShowAdminDiscountAuthModal(true);
       }
     }
-  }, [externalQuickDiscountRequest, currentUser, itemsSubtotal, canGiveUnlimitedDiscounts]);
+  }, [externalQuickDiscountRequest, currentUser, itemsSubtotal, canApplyDiscounts, canGiveUnlimitedDiscounts]);
 
   const handledClearDiscountNonceRef = useRef<number>(0);
   useEffect(() => {
@@ -3516,17 +3604,34 @@ export const POSView: React.FC<POSViewProps> = ({
         : 0;
     })();
 
-    const requiresUnlimited = targetPct > 10;
-    const matchedSupervisor = allUsers.find(
-      (u) =>
-        u.pin === adminPinInput.trim() &&
-        (requiresUnlimited
-          ? hasWorkerPermission(u, 'canGiveUnlimitedDiscounts')
-          : hasWorkerPermission(u, 'canGiveDiscounts'))
+    const cleanPin = adminPinInput.trim();
+    const cleanMasterPin = String(masterPin || '').trim();
+    const isMasterPinMatch = Boolean(cleanMasterPin && cleanPin === cleanMasterPin);
+    const matchedOwnerUser = allUsers.find(
+      (u) => isShopOwnerRole(u) && String(u.pin || '').trim() === cleanPin && cleanPin.length > 0
     );
+    const requiresUnlimited = targetPct > 10;
+    const matchedSupervisor =
+      matchedOwnerUser ||
+      allUsers.find(
+        (u) =>
+          String(u.pin || '').trim() === cleanPin &&
+          cleanPin.length > 0 &&
+          (requiresUnlimited
+            ? hasWorkerPermission(u, 'canGiveUnlimitedDiscounts')
+            : canApplyDiscountsPermission(u) || hasWorkerPermission(u, 'canGiveDiscounts'))
+      );
 
-    if (matchedSupervisor) {
-      setDiscountAuthorizedBy(`${matchedSupervisor.name} (${matchedSupervisor.customRoleTitle || matchedSupervisor.role})`);
+    if (isMasterPinMatch || matchedSupervisor) {
+      if (isMasterPinMatch || matchedOwnerUser) {
+        // Temporary local checkout unlock only — never elevates worker role/session
+        setOwnerPinUnlocked(true);
+      }
+      setDiscountAuthorizedBy(
+        matchedSupervisor
+          ? `${matchedSupervisor.name} (${matchedSupervisor.customRoleTitle || matchedSupervisor.role})`
+          : 'Owner PIN'
+      );
       if (pending?.kind === 'item' && (pending.lineKey || pending.productId)) {
         const targetKey = pending.lineKey || pending.productId!;
         const targetItem = pending.lineKey
@@ -3546,7 +3651,7 @@ export const POSView: React.FC<POSViewProps> = ({
             ? Math.round((Math.min(100, val) / 100) * afterDiscountAmount)
             : Math.min(afterDiscountAmount, val);
         setPaymentDiscountAmount(computedPayDisc);
-      } else {
+      } else if (pending || val > 0) {
         if (supervisorDiscountMode === 'percentage') {
           setDiscountMode('percentage');
           setDiscountInputVal(String(val));
@@ -3564,8 +3669,8 @@ export const POSView: React.FC<POSViewProps> = ({
     } else {
       setAdminAuthError(
         requiresUnlimited
-          ? 'Invalid PIN! Supervisor with Unlimited Discount (>10%) permission required.'
-          : 'Invalid Security PIN! Manager or authorized staff permission required to grant discounts.'
+          ? 'Invalid PIN! Owner PIN or Unlimited Discount (>10%) permission required.'
+          : 'Invalid Security PIN! Owner PIN or authorized discount permission required.'
       );
     }
   };
@@ -3702,6 +3807,26 @@ export const POSView: React.FC<POSViewProps> = ({
     }
   }, [belowCostCartItems.length, belowCostOverrideAuthorizedBy]);
 
+  const requiresPaymentReference = (method: PaymentMethod): boolean =>
+    ['Bank', 'bank_transfer', 'cheque', 'mpesa', 'upi'].includes(String(method || ''));
+
+  const missingReferencePaymentMethods = React.useMemo(() => {
+    const missing = new Set<string>();
+    paymentEntries.forEach((p) => {
+      if (!requiresPaymentReference(p.method)) return;
+      const amt = Number(p.amount) || 0;
+      const isOnlyRow = paymentEntries.length === 1 && applyDepositAmount < grandTotal;
+      if ((amt > 0 || isOnlyRow) && !String(p.reference || '').trim()) {
+        if (p.method === 'mpesa') missing.add('Mobile');
+        else if (p.method === 'cheque') missing.add('Cheque');
+        else missing.add('Bank');
+      }
+    });
+    return Array.from(missing);
+  }, [paymentEntries, applyDepositAmount, grandTotal]);
+
+  const hasMissingPaymentReference = missingReferencePaymentMethods.length > 0;
+
   // Process Final Sale (supports optional direct override payments e.g. 1-tap Mobile Cash checkout)
   const handleFinalizeSale = (
     overridePayments?: PaymentBreakdown[] | unknown,
@@ -3721,6 +3846,26 @@ export const POSView: React.FC<POSViewProps> = ({
     const appliedDeposit = Array.isArray(overridePayments)
       ? 0
       : Math.min(availableCustomerDeposit, Math.max(0, Number(applyDepositAmount) || 0), grandTotal);
+    const missingRefMethods = Array.from(
+      new Set(
+        activePayments
+          .filter((p) => {
+            if (!requiresPaymentReference(p.method)) return false;
+            const amt = Number(p.amount) || 0;
+            const isOnlyRow = activePayments.length === 1 && appliedDeposit < grandTotal;
+            return (amt > 0 || isOnlyRow) && !String(p.reference || '').trim();
+          })
+          .map((p) => (p.method === 'mpesa' ? 'Mobile' : p.method === 'cheque' ? 'Cheque' : 'Bank'))
+      )
+    );
+    if (missingRefMethods.length > 0) {
+      setPosNotice({
+        type: 'warning',
+        message: `Enter Reference / Receipt No. for ${missingRefMethods.join(', ')} before completing this sale.`,
+      });
+      setShowCheckoutModal(true);
+      return;
+    }
     const cashAndDigitalPaid = activePayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     const totalPaid = cashAndDigitalPaid + appliedDeposit;
     const balanceDue = Math.max(0, grandTotal - totalPaid);
@@ -3752,6 +3897,21 @@ export const POSView: React.FC<POSViewProps> = ({
         Array.isArray(overridePayments) ? (overridePayments as PaymentBreakdown[]) : undefined
       );
       setShowZeroPriceWarningModal(true);
+      return;
+    }
+
+    if (
+      !canApplyDiscounts &&
+      !discountAuthorizedBy &&
+      (numDiscount > 0 ||
+        activePaymentDiscount > 0 ||
+        cart.some((it) => hasActualItemDiscountOrMarkdown(it)))
+    ) {
+      setPendingDiscountOverride(null);
+      setTempDiscountVal(0);
+      setAdminPinInput('');
+      setAdminAuthError('');
+      setShowAdminDiscountAuthModal(true);
       return;
     }
 
@@ -4354,8 +4514,19 @@ export const POSView: React.FC<POSViewProps> = ({
                     type="number"
                     min="0"
                     step="1"
+                    readOnly={!canLowerPriceBelowSelling}
                     value={item.unitPrice === 0 ? '' : item.unitPrice}
+                    onClick={(e) => {
+                      if (!canLowerPriceBelowSelling) {
+                        e.stopPropagation();
+                        openQuickPriceOverrideForProduct(item.product, lineKey);
+                      }
+                    }}
                     onFocus={(e) => {
+                      if (!canLowerPriceBelowSelling) {
+                        e.target.blur();
+                        return;
+                      }
                       e.target.select();
                       setIsKeyboardActive(true);
                       const inputEl = e.currentTarget;
@@ -4367,12 +4538,15 @@ export const POSView: React.FC<POSViewProps> = ({
                     }}
                     onBlur={() => setIsKeyboardActive(false)}
                     onChange={(e) => {
+                      if (!canLowerPriceBelowSelling) return;
                       const val = e.target.value;
                       const num = val === '' ? 0 : parseFloat(val);
                       handleUpdateItemUnitPrice(lineKey, isNaN(num) ? 0 : num);
                     }}
-                    className="w-20 bg-slate-950 border border-sky-700/60 text-sky-300 font-extrabold px-1.5 py-0.5 rounded text-xs outline-none font-mono focus:border-sky-400"
-                    title="Selling Unit Price"
+                    className={`w-20 bg-slate-950 border border-sky-700/60 text-sky-300 font-extrabold px-1.5 py-0.5 rounded text-xs outline-none font-mono focus:border-sky-400 ${
+                      !canLowerPriceBelowSelling ? 'cursor-pointer' : ''
+                    }`}
+                    title={canLowerPriceBelowSelling ? 'Selling Unit Price' : 'Selling Unit Price (cannot lower below selling price without Owner PIN)'}
                   />
                   <button
                     type="button"
@@ -4553,12 +4727,12 @@ export const POSView: React.FC<POSViewProps> = ({
                 </div>
               )}
 
-              {/* Item Discount Action Bar & Editor (gated on itemWiseDiscount setting) */}
-              {itemWiseDiscountEnabled && (
+              {/* Item Discount Action Bar & Editor — only show PIN badge if an actual discount or below-SP price exists */}
+              {(canApplyDiscounts ? itemWiseDiscountEnabled : hasActualItemDiscountOrMarkdown(item)) && (
                 <>
                   <div className="flex items-center justify-between pt-1 border-t border-slate-900 text-[11px]">
                     <div className="flex items-center gap-2">
-                      {hasWorkerPermission(currentUser, 'canGiveDiscounts') ? (
+                      {canApplyDiscounts ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -4583,15 +4757,21 @@ export const POSView: React.FC<POSViewProps> = ({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setShowAdminDiscountAuthModal(true)}
+                          onClick={() => {
+                            setPendingDiscountOverride(null);
+                            setTempDiscountVal(0);
+                            setAdminPinInput('');
+                            setAdminAuthError('');
+                            setShowAdminDiscountAuthModal(true);
+                          }}
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold bg-amber-950/40 border border-amber-900/60 text-amber-400 hover:bg-amber-900/60 transition cursor-pointer"
-                          title="Manager permission required to give item discounts"
+                          title="Owner PIN required for this discount or below-selling-price adjustment"
                         >
                           <Lock className="w-3 h-3 text-amber-400" />
-                          <span>🔒 Request Manager Discount PIN</span>
+                          <span>Request Manager Discount PIN</span>
                         </button>
                       )}
-                      {item.discount > 0 && hasWorkerPermission(currentUser, 'canGiveDiscounts') && (
+                      {item.discount > 0 && canApplyDiscounts && (
                         <button
                           type="button"
                           onClick={() => handleUpdateItemDiscount(lineKey, 0)}
@@ -4610,7 +4790,7 @@ export const POSView: React.FC<POSViewProps> = ({
                   </div>
 
                   {/* Inline Item Discount Popover/Editor */}
-                  {editingItemDiscountId === lineKey && hasWorkerPermission(currentUser, 'canGiveDiscounts') && (
+                  {editingItemDiscountId === lineKey && canApplyDiscounts && (
                     <div className="p-2.5 bg-slate-900/90 rounded-xl border border-amber-800/60 space-y-2 mt-1">
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-amber-300 text-[11px] flex items-center gap-1">
@@ -4799,51 +4979,69 @@ export const POSView: React.FC<POSViewProps> = ({
 
       {/* Financial Summary */}
       <div className="bg-slate-950/80 p-3 rounded-2xl border border-slate-800 space-y-2.5 text-xs">
-        {/* Transaction-wise Discount Control */}
-        {discountsEnabled && txSettings.enableTransactionWiseDiscount && hasWorkerPermission(currentUser, 'canGiveDiscounts') && cart.length > 0 && (
+        {/* Transaction-wise Discount Control — only show locked badge if an actual cart discount > 0 exists */}
+        {discountsEnabled && txSettings.enableTransactionWiseDiscount && cart.length > 0 && (canApplyDiscounts || numDiscount > 0) && (
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
             <span className="text-[11px] font-semibold text-slate-300">{t('pos.discount')}:</span>
-            <div className="flex items-center gap-1">
+            {canApplyDiscounts ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setDiscountMode((m) => (m === 'fixed' ? 'percentage' : 'fixed'))}
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[10px] font-bold text-amber-300 cursor-pointer"
+                >
+                  {discountMode === 'percentage' ? '%' : symbol}
+                </button>
+                <input
+                  type="number"
+                  min={0}
+                  value={discountInputVal}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const num = parseFloat(val) || 0;
+                    const pctEquiv =
+                      discountMode === 'percentage'
+                        ? num
+                        : itemsSubtotal > 0
+                        ? (num / itemsSubtotal) * 100
+                        : 0;
+                    if (pctEquiv > 10 && !canGiveUnlimitedDiscounts) {
+                      setPendingDiscountOverride({ kind: 'sale', mode: discountMode, value: num });
+                      setSupervisorDiscountMode(discountMode);
+                      setTempDiscountVal(num);
+                      setAdminPinInput('');
+                      setAdminAuthError('');
+                      setShowAdminDiscountAuthModal(true);
+                      return;
+                    }
+                    setDiscountInputVal(val);
+                    setDiscountAmount(
+                      discountMode === 'percentage'
+                        ? Math.round((Math.min(100, num) / 100) * itemsSubtotal)
+                        : Math.min(itemsSubtotal, num)
+                    );
+                  }}
+                  placeholder="0"
+                  className="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-amber-300 text-right focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={() => setDiscountMode((m) => (m === 'fixed' ? 'percentage' : 'fixed'))}
-                className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[10px] font-bold text-amber-300 cursor-pointer"
-              >
-                {discountMode === 'percentage' ? '%' : symbol}
-              </button>
-              <input
-                type="number"
-                min={0}
-                value={discountInputVal}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  const num = parseFloat(val) || 0;
-                  const pctEquiv =
-                    discountMode === 'percentage'
-                      ? num
-                      : itemsSubtotal > 0
-                      ? (num / itemsSubtotal) * 100
-                      : 0;
-                  if (pctEquiv > 10 && !canGiveUnlimitedDiscounts) {
-                    setPendingDiscountOverride({ kind: 'sale', mode: discountMode, value: num });
-                    setSupervisorDiscountMode(discountMode);
-                    setTempDiscountVal(num);
-                    setAdminPinInput('');
-                    setAdminAuthError('');
-                    setShowAdminDiscountAuthModal(true);
-                    return;
-                  }
-                  setDiscountInputVal(val);
-                  setDiscountAmount(
-                    discountMode === 'percentage'
-                      ? Math.round((Math.min(100, num) / 100) * itemsSubtotal)
-                      : Math.min(itemsSubtotal, num)
-                  );
+                onClick={() => {
+                  setPendingDiscountOverride(null);
+                  setTempDiscountVal(0);
+                  setAdminPinInput('');
+                  setAdminAuthError('');
+                  setShowAdminDiscountAuthModal(true);
                 }}
-                placeholder="0"
-                className="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-amber-300 text-right focus:outline-none focus:border-amber-500"
-              />
-            </div>
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-950/40 border border-amber-900/60 text-amber-400 hover:bg-amber-900/60 text-[10px] font-bold transition cursor-pointer"
+                title="Owner PIN required to apply cart discounts"
+              >
+                <Lock className="w-3 h-3" />
+                <span>Owner PIN</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -4925,7 +5123,7 @@ export const POSView: React.FC<POSViewProps> = ({
             </span>
           </div>
 
-          {txSettings.showProfitOnSaleInvoice && canViewCostAndProfit && cart.length > 0 && (
+          {txSettings.showProfitOnSaleInvoice && canViewProfitPreview && cart.length > 0 && (
             <div className="mt-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-950/60 border border-emerald-700/50 flex items-center justify-between text-[11px]">
               <span className="font-sans font-semibold text-emerald-300">
                 Est. Owner Profit ({estimatedProfitMarginPct}%):
@@ -5148,12 +5346,18 @@ export const POSView: React.FC<POSViewProps> = ({
   const renderMobileDateSelector = () => {
     const todayLocalDate = getLocalDateString();
     const yesterdayLocalDate = getYesterdayLocalDateString();
-    const canBackdate = hasWorkerPermission(currentUser, 'canBackdateEntries');
+    const canBackdate = canBackdateEntries;
     const effectiveSaleDate =
       saleDate && /^\d{4}-\d{2}-\d{2}$/.test(saleDate) && saleDate <= todayLocalDate
         ? saleDate
         : todayLocalDate;
     const isBackdated = effectiveSaleDate < todayLocalDate;
+
+    const openBackdateOwnerPin = () => {
+      setBackdatePinInput('');
+      setBackdatePinError('');
+      setShowBackdatePinModal(true);
+    };
 
     const displayFormatted = (() => {
       const dt = parseLocalYmd(effectiveSaleDate);
@@ -5193,6 +5397,7 @@ export const POSView: React.FC<POSViewProps> = ({
             value={effectiveSaleDate}
             max={todayLocalDate}
             onChange={(e) => {
+              if (!canBackdate) return;
               const val = e.target.value;
               if (!val) {
                 setSaleDate(todayLocalDate);
@@ -5200,18 +5405,22 @@ export const POSView: React.FC<POSViewProps> = ({
               }
               setSaleDate(val > todayLocalDate ? todayLocalDate : val);
             }}
-            className="flex-1 min-w-[148px] bg-slate-950 border border-slate-800 text-slate-100 px-3 py-2 rounded-xl text-xs font-mono font-bold outline-none focus:border-sky-500 disabled:opacity-50 cursor-pointer [color-scheme:dark]"
+            className="flex-1 min-w-[148px] bg-slate-950 border border-slate-800 text-slate-100 px-3 py-2 rounded-xl text-xs font-mono font-bold outline-none focus:border-sky-500 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer [color-scheme:dark]"
           />
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
+                if (!canBackdate && isBackdated) {
+                  openBackdateOwnerPin();
+                  return;
+                }
                 setSaleDate(todayLocalDate);
                 if (isBackdated) {
                   setPosNotice({
                     type: 'success',
-                    message: `Sale date unlocked and reset to Today (${todayLocalDate}).`,
+                    message: `Sale date reset to Today (${todayLocalDate}).`,
                   });
                 }
               }}
@@ -5227,16 +5436,21 @@ export const POSView: React.FC<POSViewProps> = ({
               type="button"
               disabled={!canBackdate}
               onClick={() => {
-                if (!canBackdate) return;
+                if (!canBackdate) {
+                  openBackdateOwnerPin();
+                  return;
+                }
                 setSaleDate(yesterdayLocalDate);
               }}
-              className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+              title={!canBackdate ? 'Owner PIN required to select Yesterday' : 'Switch sale date to Yesterday'}
+              className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 effectiveSaleDate === yesterdayLocalDate
                   ? 'bg-amber-500/25 border-amber-500/70 text-amber-300 shadow-sm'
                   : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-300'
               }`}
             >
-              Yesterday
+              {!canBackdate && <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />}
+              <span>Yesterday</span>
             </button>
           </div>
         </div>
@@ -5259,20 +5473,15 @@ export const POSView: React.FC<POSViewProps> = ({
             {!canBackdate && (
               <button
                 type="button"
-                onClick={() => {
-                  setSaleDate(todayLocalDate);
-                  setPosNotice({
-                    type: 'success',
-                    message: `Sale date unlocked and reset to Today (${todayLocalDate}).`,
-                  });
-                }}
-                className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                onClick={openBackdateOwnerPin}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
                   isBackdated
-                    ? 'bg-emerald-600/25 hover:bg-emerald-600/35 border-emerald-500/70 text-emerald-200'
+                    ? 'bg-amber-950/60 hover:bg-amber-900/70 border-amber-700/70 text-amber-200'
                     : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
                 }`}
               >
-                Unlock / Reset to Today
+                <Lock className="w-2.5 h-2.5 shrink-0" />
+                <span>Unlock / Reset to Today</span>
               </button>
             )}
           </div>
@@ -6572,7 +6781,10 @@ export const POSView: React.FC<POSViewProps> = ({
               <div className="flex items-center gap-2.5 min-w-0">
                 <button
                   type="button"
-                  onClick={() => setShowCheckoutModal(false)}
+                  onClick={() => {
+                    setBackdatePinUnlocked(false);
+                    setShowCheckoutModal(false);
+                  }}
                   className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition flex items-center gap-1 text-xs font-bold shrink-0 cursor-pointer"
                   title="Back to Cart"
                 >
@@ -6586,7 +6798,10 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setShowCheckoutModal(false)}
+                onClick={() => {
+                  setBackdatePinUnlocked(false);
+                  setShowCheckoutModal(false);
+                }}
                 className="p-2 bg-slate-800 hover:bg-slate-700 rounded-xl text-slate-300 hover:text-white transition shrink-0 cursor-pointer"
                 aria-label="Close checkout"
               >
@@ -6917,19 +7132,48 @@ export const POSView: React.FC<POSViewProps> = ({
                     </div>
 
                     {/* Reference info for Bank / cheque / M-Pesa / UPI / Card / Credit */}
-                    {['Bank', 'bank_transfer', 'cheque', 'mpesa', 'upi', 'credit_card', 'credit'].includes(p.method) && (
-                      <input
-                        type="text"
-                        placeholder={
-                          p.method === 'Bank' || p.method === 'bank_transfer'
-                            ? 'Bank Name / Reference No. (e.g. Equity, KCB, Co-op, PesaLink)'
-                            : `Reference / M-Pesa Code / Auth # for ${p.method.toUpperCase()}`
-                        }
-                        value={p.reference || ''}
-                        onChange={(e) => updatePaymentRow(idx, 'reference', e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 text-slate-300 px-3 py-1.5 rounded-lg text-xs font-mono focus:outline-none"
-                      />
-                    )}
+                    {['Bank', 'bank_transfer', 'cheque', 'mpesa', 'upi', 'credit_card', 'credit'].includes(p.method) && (() => {
+                      const isRefRequired = requiresPaymentReference(p.method);
+                      const isRefMissing =
+                        isRefRequired &&
+                        ((Number(p.amount) || 0) > 0 || (paymentEntries.length === 1 && applyDepositAmount < grandTotal)) &&
+                        !String(p.reference || '').trim();
+                      return (
+                        <div className="space-y-1">
+                          {isRefRequired && (
+                            <label
+                              className={`text-[10px] font-bold flex items-center justify-between ${
+                                isRefMissing ? 'text-amber-300' : 'text-emerald-400'
+                              }`}
+                            >
+                              <span>Reference / Receipt No. *</span>
+                              <span>{isRefMissing ? 'Required to complete sale' : 'Added'}</span>
+                            </label>
+                          )}
+                          <input
+                            type="text"
+                            required={isRefRequired}
+                            aria-invalid={isRefMissing}
+                            placeholder={
+                              p.method === 'Bank' || p.method === 'bank_transfer'
+                                ? 'Bank Name / Reference No. (e.g. Equity, KCB, Co-op, PesaLink)'
+                                : p.method === 'cheque'
+                                ? 'Cheque No. / Bank Name (Required)'
+                                : p.method === 'mpesa'
+                                ? 'M-Pesa / Mobile Receipt Code (Required)'
+                                : `Reference / M-Pesa Code / Auth # for ${p.method.toUpperCase()}`
+                            }
+                            value={p.reference || ''}
+                            onChange={(e) => updatePaymentRow(idx, 'reference', e.target.value)}
+                            className={`w-full bg-slate-900 border text-slate-200 px-3 py-1.5 rounded-lg text-xs font-mono focus:outline-none ${
+                              isRefMissing
+                                ? 'border-amber-500/80 focus:border-amber-400 placeholder-amber-300/50'
+                                : 'border-slate-800 focus:border-sky-500'
+                            }`}
+                          />
+                        </div>
+                      );
+                    })()}
 
                     {/* Optional Bank / Till Account link for Bank Transfers, Cheques, Cards, or M-Pesa Paybill/Till */}
                     {bankAccounts.length > 0 &&
@@ -6979,18 +7223,38 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
 
               {/* Discount during Payment & Link Payments */}
-              {((discountsEnabled && txSettings.discountDuringPayment) || txSettings.linkPaymentsToInvoices) && (
+              {((discountsEnabled && txSettings.discountDuringPayment && (canApplyDiscounts || paymentDiscountAmount > 0)) || txSettings.linkPaymentsToInvoices) && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs">
-                  {discountsEnabled && txSettings.discountDuringPayment && (
+                  {discountsEnabled && txSettings.discountDuringPayment && (canApplyDiscounts || paymentDiscountAmount > 0) && (
                     <div>
-                      <label className="text-[11px] text-amber-300 font-semibold block mb-1">
-                        Discount During Payment ({symbol})
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-[11px] text-amber-300 font-semibold block">
+                          Discount During Payment ({symbol})
+                        </label>
+                        {!canApplyDiscounts && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingDiscountOverride(null);
+                              setTempDiscountVal(0);
+                              setAdminPinInput('');
+                              setAdminAuthError('');
+                              setShowAdminDiscountAuthModal(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/60 border border-amber-800/70 text-[10px] font-bold text-amber-300 hover:bg-amber-900/70 cursor-pointer"
+                          >
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>Owner PIN</span>
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="number"
                         min={0}
+                        disabled={!canApplyDiscounts}
                         value={paymentDiscountAmount === 0 ? '' : paymentDiscountAmount}
                         onChange={(e) => {
+                          if (!canApplyDiscounts) return;
                           const num = Math.max(0, parseFloat(e.target.value) || 0);
                           const pctEquiv = afterDiscountAmount > 0 ? (num / afterDiscountAmount) * 100 : 0;
                           if (pctEquiv > 10 && !canGiveUnlimitedDiscounts) {
@@ -7004,8 +7268,8 @@ export const POSView: React.FC<POSViewProps> = ({
                           }
                           setPaymentDiscountAmount(num);
                         }}
-                        placeholder="0"
-                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-amber-300 focus:outline-none focus:border-amber-500"
+                        placeholder={canApplyDiscounts ? '0' : 'Locked — Owner PIN'}
+                        className="w-full bg-slate-900 border border-slate-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg px-2.5 py-1.5 text-xs font-mono text-amber-300 focus:outline-none focus:border-amber-500"
                       />
                     </div>
                   )}
@@ -7538,35 +7802,54 @@ export const POSView: React.FC<POSViewProps> = ({
             </div>
 
             {/* Modal Footer */}
-            <div className="sticky bottom-0 z-20 shrink-0 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMpesaPromptAmount(grandTotal);
-                  setMpesaActiveRowIndex(0);
-                  setIsDirectMpesaCheckout(false);
-                  setShowMpesaPromptModal(true);
-                }}
-                className="bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300 font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
-              >
-                <Smartphone className="w-4 h-4" />
-                <span>{t('pos.mpesaStkPush')}</span>
-              </button>
+            <div className="sticky bottom-0 z-20 shrink-0 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 space-y-2">
+              {hasMissingPaymentReference && (
+                <div className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-800/70 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 font-medium">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>
+                    Enter Reference / Receipt No. for {missingReferencePaymentMethods.join(', ')} to enable Complete Sale.
+                  </span>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMpesaPromptAmount(grandTotal);
+                    setMpesaActiveRowIndex(0);
+                    setIsDirectMpesaCheckout(false);
+                    setShowMpesaPromptModal(true);
+                  }}
+                  className="bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300 font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Smartphone className="w-4 h-4" />
+                  <span>{t('pos.mpesaStkPush')}</span>
+                </button>
 
-              <div className="flex items-center gap-2 ml-auto">
-                <button
-                  onClick={() => setShowCheckoutModal(false)}
-                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold px-4 py-2.5 rounded-xl text-xs transition cursor-pointer"
-                >
-                  {t('pos.cancel')}
-                </button>
-                <button
-                  id="btn-confirm-finalize-sale"
-                  onClick={() => handleFinalizeSale()}
-                  className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-5 py-2.5 rounded-xl text-xs transition shadow-lg shadow-emerald-600/20 flex items-center gap-2 cursor-pointer"
-                >
-                  <CheckCircle className="w-4 h-4" /> {t('pos.completeSaleAndPrint')}
-                </button>
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    onClick={() => {
+                      setBackdatePinUnlocked(false);
+                      setShowCheckoutModal(false);
+                    }}
+                    className="bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold px-4 py-2.5 rounded-xl text-xs transition cursor-pointer"
+                  >
+                    {t('pos.cancel')}
+                  </button>
+                  <button
+                    id="btn-confirm-finalize-sale"
+                    disabled={hasMissingPaymentReference}
+                    title={
+                      hasMissingPaymentReference
+                        ? `Enter Reference / Receipt No. for ${missingReferencePaymentMethods.join(', ')}`
+                        : undefined
+                    }
+                    onClick={() => handleFinalizeSale()}
+                    className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 text-white font-bold px-5 py-2.5 rounded-xl text-xs transition shadow-lg shadow-emerald-600/20 flex items-center gap-2 cursor-pointer"
+                  >
+                    <CheckCircle className="w-4 h-4" /> {t('pos.completeSaleAndPrint')}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -8237,16 +8520,21 @@ export const POSView: React.FC<POSViewProps> = ({
               onSubmit={(e) => {
                 e.preventDefault();
                 const cleanPin = belowCostPinInput.trim();
+                const cleanMasterPin = String(masterPin || '').trim();
+                const isMasterMatch = Boolean(cleanMasterPin && cleanPin === cleanMasterPin);
                 const matchedApprover = allUsers.find(
                   (u) =>
-                    (u.role === 'Admin' || u.role === 'Manager' || hasWorkerPermission(u, 'canGiveDiscounts')) &&
-                    u.pin === cleanPin
+                    (isShopOwnerRole(u) || u.role === 'Manager' || canApplyDiscountsPermission(u)) &&
+                    String(u.pin || '').trim() === cleanPin &&
+                    cleanPin.length > 0
                 );
-                if (!matchedApprover) {
-                  setBelowCostPinError('Invalid Admin or Manager Security PIN.');
+                if (!isMasterMatch && !matchedApprover) {
+                  setBelowCostPinError('Invalid Owner or Manager Security PIN.');
                   return;
                 }
-                const authLabel = `${matchedApprover.name} (${matchedApprover.role})`;
+                const authLabel = matchedApprover
+                  ? `${matchedApprover.name} (${matchedApprover.role})`
+                  : 'Owner PIN';
                 setBelowCostOverrideAuthorizedBy(authLabel);
                 setShowBelowCostOverrideModal(false);
                 setBelowCostPinInput('');
@@ -8289,6 +8577,108 @@ export const POSView: React.FC<POSViewProps> = ({
                   className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
                 >
                   Authorize Sale
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* OWNER PIN MODAL: UNLOCK / RESET SALE DATE / BACKDATE MODE */}
+      {showBackdatePinModal && (
+        <div className="fixed inset-0 z-[143] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-amber-500/50 rounded-2xl w-full max-w-sm p-5 shadow-2xl space-y-4 text-slate-100">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-sm text-white">Owner PIN Required</h4>
+                  <p className="text-[11px] text-slate-400">Unlock Sale Date / Backdate Mode for this sale only</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBackdatePinModal(false);
+                  setBackdatePinInput('');
+                  setBackdatePinError('');
+                }}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleanPin = backdatePinInput.trim();
+                const cleanMasterPin = String(masterPin || '').trim();
+                const isMasterPinMatch = Boolean(cleanMasterPin && cleanPin === cleanMasterPin);
+                const matchedOwnerUser = allUsers.find(
+                  (u) => isShopOwnerRole(u) && String(u.pin || '').trim() === cleanPin && cleanPin.length > 0
+                );
+                if (!isMasterPinMatch && !matchedOwnerUser) {
+                  setBackdatePinError('Invalid Owner PIN. Only the store owner can unlock or change backdate mode.');
+                  return;
+                }
+                const todayLocalDate = getLocalDateString();
+                // Temporary checkout-only unlock — never elevates worker role/session
+                setBackdatePinUnlocked(true);
+                setSaleDate(todayLocalDate);
+                setShowBackdatePinModal(false);
+                setBackdatePinInput('');
+                setBackdatePinError('');
+                setPosNotice({
+                  type: 'success',
+                  message: `Sale date unlocked and reset to Today (${todayLocalDate}) for this sale.`,
+                });
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">
+                  Enter Owner Security PIN *
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoFocus
+                  required
+                  value={backdatePinInput}
+                  onChange={(e) => {
+                    setBackdatePinInput(e.target.value);
+                    setBackdatePinError('');
+                  }}
+                  placeholder="••••"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-center tracking-widest text-lg font-mono font-bold text-white focus:outline-none focus:border-amber-400"
+                />
+                {backdatePinError && (
+                  <p className="text-[11px] text-rose-400 font-semibold mt-1">{backdatePinError}</p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBackdatePinModal(false);
+                    setBackdatePinInput('');
+                    setBackdatePinError('');
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer flex items-center justify-center gap-1"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Unlock Date</span>
                 </button>
               </div>
             </form>
@@ -8455,6 +8845,26 @@ export const POSView: React.FC<POSViewProps> = ({
 
         const submitOverride = () => {
           if (!isValid) return;
+          if (
+            !canLowerPriceBelowSelling &&
+            priceOverrideModal.originalPrice > 0 &&
+            parsedVal < priceOverrideModal.originalPrice - 0.01
+          ) {
+            setPriceOverrideModal(null);
+            setPosNotice({
+              type: 'info',
+              message:
+                priceOverrideModal.mode === 'grand_total'
+                  ? `Lowering total below ${formatMoney(priceOverrideModal.originalPrice)} requires Owner PIN.`
+                  : `Lowering price below ${formatMoney(priceOverrideModal.originalPrice)} requires Owner PIN.`,
+            });
+            setPendingDiscountOverride(null);
+            setTempDiscountVal(0);
+            setAdminPinInput('');
+            setAdminAuthError('');
+            setShowAdminDiscountAuthModal(true);
+            return;
+          }
           if (priceOverrideModal.mode === 'grand_total') {
             handleApplyGrandTotalOverride(parsedVal);
           } else if (priceOverrideModal.product) {

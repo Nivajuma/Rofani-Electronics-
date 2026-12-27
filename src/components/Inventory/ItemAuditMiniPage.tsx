@@ -25,9 +25,10 @@ import {
   X,
   DollarSign,
   FileText,
-  Download
+  Download,
+  Lock
 } from 'lucide-react';
-import { Product, RestockRecord, Transaction, User } from '../../types';
+import { Product, RestockRecord, StockAuditLog, Transaction, User } from '../../types';
 import { formatKSh, useCurrency } from '../../utils/currency';
 import { calculateProfitMargin } from '../../utils/margin';
 import { ProductQrCodeModal } from './ProductQrCodeModal';
@@ -35,8 +36,9 @@ import { exportItemAuditReportPDF } from '../../utils/pdfGenerator';
 import { useItemSettings } from '../../utils/itemSettings';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from '../Common/ExportShareBar';
-import { isShopOwnerRole, canViewGrossProfit } from '../../utils/permissions';
+import { isShopOwnerRole, canViewGrossProfit, canQuickRestockPermission } from '../../utils/permissions';
 import { resolveSellerNameFromFields } from '../../utils/seller';
+import { fetchStockAuditLogsForProductFromCloud } from '../../lib/cloudSync';
 import QRCode from 'qrcode';
 import {
   ResponsiveContainer,
@@ -61,10 +63,21 @@ interface ItemAuditMiniPageProps {
     unitCost: number,
     supplierName: string,
     batchNo: string,
-    notes: string
+    notes: string,
+    options?: {
+      usedOwnerPin?: boolean;
+      skipAuditLog?: boolean;
+    }
   ) => void;
-  onAdjustStockQuantity?: (productId: string, newQuantity: number, reason: string) => void;
+  onAdjustStockQuantity?: (
+    productId: string,
+    newQuantity: number,
+    reason: string,
+    options?: { usedOwnerPin?: boolean }
+  ) => void;
+  stockAuditLogs?: StockAuditLog[];
   activeStoreId?: string;
+  ownerPinUnlocked?: boolean;
 }
 
 export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
@@ -76,11 +89,18 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
   onBack,
   onAddRestock,
   onAdjustStockQuantity,
+  stockAuditLogs = [],
   activeStoreId,
+  ownerPinUnlocked = false,
 }) => {
   const { symbol } = useCurrency();
   const isShopOwner = Boolean(currentUser && isShopOwnerRole(currentUser));
-  const canSeeValuation = Boolean(currentUser && canViewGrossProfit(currentUser));
+  const canQuickRestock = Boolean(
+    isShopOwner || ownerPinUnlocked || canQuickRestockPermission(currentUser)
+  );
+  const canSeeValuation = Boolean(
+    isShopOwner || ownerPinUnlocked || (currentUser && canViewGrossProfit(currentUser))
+  );
   const { isBusy: isExportBusy, isActionActive, runLockedAction } = useExportShareLock();
   const [itemSettings] = useItemSettings(activeStoreId);
   const showImageUI = itemSettings.enableProductImages;
@@ -91,7 +111,7 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
   const [showQuickRestockForm, setShowQuickRestockForm] = useState(false);
   const [showAdjustStockModal, setShowAdjustStockModal] = useState(false);
   const [newPhysicalCount, setNewPhysicalCount] = useState<string>(product.stockQuantity.toString());
-  const [adjustReason, setAdjustReason] = useState<string>('Physical stock audit count');
+  const [adjustReason, setAdjustReason] = useState<string>('');
   const [showQrModal, setShowQrModal] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
@@ -100,8 +120,35 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
   const [restockCost, setRestockCost] = useState<string>(product.costPrice.toString());
   const [restockSupplier, setRestockSupplier] = useState<string>(product.supplierName || 'General Supplier');
   const [restockBatch, setRestockBatch] = useState<string>(`BATCH-${Math.floor(1000 + Math.random() * 9000)}`);
-  const [restockNotes, setRestockNotes] = useState<string>('Manager shelf audit restock');
+  const [restockNotes, setRestockNotes] = useState<string>('');
   const [restockSuccessMsg, setRestockSuccessMsg] = useState<string | null>(null);
+  const [cloudAuditLogs, setCloudAuditLogs] = useState<StockAuditLog[]>([]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    if (typeof navigator !== 'undefined' && navigator.onLine && product?.id && activeStoreId) {
+      fetchStockAuditLogsForProductFromCloud(product.id, activeStoreId, 100)
+        .then((logs) => {
+          if (!cancelled && logs.length > 0) setCloudAuditLogs(logs);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [product?.id, activeStoreId]);
+
+  const productAuditLogs = useMemo(() => {
+    const map = new Map<string, StockAuditLog>();
+    [...(stockAuditLogs || []), ...cloudAuditLogs].forEach((log) => {
+      if (log?.id && log.productId === product.id && !map.has(log.id)) {
+        map.set(log.id, log);
+      }
+    });
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
+  }, [stockAuditLogs, cloudAuditLogs, product.id]);
 
   // Filter restock records specifically for this product
   const productBatches = useMemo(() => {
@@ -322,9 +369,11 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
 
   const handleSaveRestock = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canQuickRestock) return;
     const qty = parseInt(restockQty, 10);
     const cost = parseFloat(restockCost);
-    if (isNaN(qty) || qty <= 0 || isNaN(cost) || cost < 0) return;
+    const cleanNote = restockNotes.trim();
+    if (isNaN(qty) || qty <= 0 || isNaN(cost) || cost < 0 || cleanNote.length < 3) return;
 
     if (onAddRestock) {
       onAddRestock(
@@ -333,22 +382,29 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
         cost,
         restockSupplier.trim() || product.supplierName || 'General Supplier',
         restockBatch.trim() || `BATCH-${Date.now().toString().slice(-6)}`,
-        restockNotes.trim()
+        cleanNote,
+        { usedOwnerPin: Boolean(!isShopOwner && ownerPinUnlocked) }
       );
       setRestockSuccessMsg(`Successfully restocked +${qty} ${product.unit} under ${restockBatch}!`);
       setTimeout(() => setRestockSuccessMsg(null), 4000);
       setShowQuickRestockForm(false);
+      setRestockNotes('');
       setRestockBatch(`BATCH-${Math.floor(1000 + Math.random() * 9000)}`);
     }
   };
 
   const handleSavePhysicalAdjust = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canQuickRestock) return;
     const parsed = parseInt(newPhysicalCount, 10);
-    if (isNaN(parsed) || parsed < 0) return;
+    const cleanNote = adjustReason.trim();
+    if (isNaN(parsed) || parsed < 0 || cleanNote.length < 3) return;
 
     if (onAdjustStockQuantity) {
-      onAdjustStockQuantity(product.id, parsed, adjustReason.trim() || 'Physical stock audit adjustment');
+      onAdjustStockQuantity(product.id, parsed, cleanNote, {
+        usedOwnerPin: Boolean(!isShopOwner && ownerPinUnlocked),
+      });
+      setAdjustReason('');
       setShowAdjustStockModal(false);
     }
   };
@@ -625,27 +681,36 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setNewPhysicalCount(product.stockQuantity.toString());
-                  setShowAdjustStockModal(true);
-                }}
-                className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-2xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-95"
-              >
-                <Edit3 className="w-4 h-4 text-amber-400" />
-                <span>Adjust Physical Count</span>
-              </button>
+              {canQuickRestock ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewPhysicalCount(product.stockQuantity.toString());
+                      setShowAdjustStockModal(true);
+                    }}
+                    className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-2xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-95"
+                  >
+                    <Edit3 className="w-4 h-4 text-amber-400" />
+                    <span>Adjust Physical Count</span>
+                  </button>
 
-              {onAddRestock && (
-                <button
-                  type="button"
-                  onClick={() => setShowQuickRestockForm(true)}
-                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl text-xs font-black transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 cursor-pointer active:scale-95"
-                >
-                  <PlusCircle className="w-4 h-4" />
-                  <span>+ Receive Restock Batch</span>
-                </button>
+                  {onAddRestock && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickRestockForm(true)}
+                      className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl text-xs font-black transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 cursor-pointer active:scale-95"
+                    >
+                      <PlusCircle className="w-4 h-4" />
+                      <span>+ Receive Restock Batch</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <span className="px-3.5 py-2.5 bg-amber-950/40 border border-amber-800/60 text-amber-300 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Restock &amp; Adjust Locked (Owner PIN)</span>
+                </span>
               )}
             </div>
           </div>
@@ -957,7 +1022,7 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                     )}
                   </button>
                 )}
-                {onAddRestock && (
+                {onAddRestock && canQuickRestock && (
                   <button
                     type="button"
                     onClick={() => setShowQuickRestockForm(true)}
@@ -970,6 +1035,61 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
               </div>
             </div>
 
+            {/* Read-only Append-Only Stock Audit Trail */}
+            {productAuditLogs.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl">
+                <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-white flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Stock Audit Trail ({productAuditLogs.length})</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    Read-only · Append-only
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-800/70">
+                  {productAuditLogs.map((log) => (
+                    <div key={log.id} className="p-3.5 flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-xs font-semibold text-slate-100 break-words">
+                          {log.note}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+                          <span className="font-medium text-slate-300">
+                            {log.actorName} ({log.role})
+                          </span>
+                          {log.usedOwnerPin && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px] font-bold">
+                              Owner PIN
+                            </span>
+                          )}
+                          <span className="font-mono tabular-nums">
+                            {new Date(log.createdAt).toLocaleDateString()}{' '}
+                            {new Date(log.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">
+                            {log.deviceId}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <div
+                          className={`text-sm font-black ${
+                            log.deltaQty >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {log.deltaQty >= 0 ? `+${log.deltaQty}` : log.deltaQty} {product.unit}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {log.beforeQty} → {log.afterQty}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {productBatches.length === 0 ? (
               <div className="p-12 text-center bg-slate-900 border border-slate-800 rounded-3xl space-y-3">
                 <Truck className="w-12 h-12 mx-auto text-slate-600" />
@@ -977,7 +1097,7 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
                   No shipments have been logged for this product. Use the button below to record the first restock batch.
                 </p>
-                {onAddRestock && (
+                {onAddRestock && canQuickRestock && (
                   <button
                     type="button"
                     onClick={() => setShowQuickRestockForm(true)}
@@ -1236,15 +1356,34 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
               </div>
 
               <div>
-                <label className="text-slate-300 font-bold block mb-1">
-                  Audit Notes / Shipment Remarks
+                <label className="text-slate-300 font-bold flex items-center justify-between mb-1.5">
+                  <span>Reason / Audit Note <span className="text-rose-400">*</span></span>
+                  <span className="text-[10px] font-mono text-slate-500">Min 3 chars</span>
                 </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {(['Delivery', 'Return', 'Recount', 'Transfer'] as const).map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => setRestockNotes(chip)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition ${
+                        restockNotes.trim().toLowerCase() === chip.toLowerCase()
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
                 <textarea
                   rows={2}
+                  required
+                  maxLength={500}
                   value={restockNotes}
                   onChange={(e) => setRestockNotes(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl px-3 py-2 text-white text-xs outline-none resize-none"
-                  placeholder="e.g. Received directly by manager; intact carton seal"
+                  placeholder="Required note (e.g. Delivery note #104, return from client...)"
                 />
               </div>
 
@@ -1284,21 +1423,28 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowQuickRestockForm(false)}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-bold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold shadow-md cursor-pointer"
-                >
-                  Save Restock Batch
-                </button>
-              </div>
+              {(() => {
+                const parsedQty = parseInt(restockQty, 10);
+                const validRestock = !isNaN(parsedQty) && parsedQty > 0 && restockNotes.trim().length >= 3;
+                return (
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickRestockForm(false)}
+                      className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!validRestock}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-xl font-bold shadow-md cursor-pointer"
+                    >
+                      Save Restock Batch
+                    </button>
+                  </div>
+                );
+              })()}
             </form>
           </div>
         </div>
@@ -1343,16 +1489,34 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
               </div>
 
               <div>
-                <label className="text-slate-300 font-bold block mb-1">
-                  Audit Reason / Discrepancy Note
+                <label className="text-slate-300 font-bold flex items-center justify-between mb-1.5">
+                  <span>Audit Reason / Note <span className="text-rose-400">*</span></span>
+                  <span className="text-[10px] font-mono text-slate-500">Min 3 chars</span>
                 </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {(['Delivery', 'Return', 'Recount', 'Transfer'] as const).map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => setAdjustReason(chip)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition ${
+                        adjustReason.trim().toLowerCase() === chip.toLowerCase()
+                          ? 'bg-amber-600 border-amber-500 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
                 <input
                   type="text"
                   required
+                  maxLength={500}
                   value={adjustReason}
                   onChange={(e) => setAdjustReason(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 rounded-xl px-3 py-2 text-white text-xs outline-none"
-                  placeholder="e.g. Physical stocktake recount; shelf shrinkage adjustment"
+                  placeholder="Required note (e.g. Physical stocktake recount; shelf shrinkage)"
                 />
               </div>
 
@@ -1380,7 +1544,8 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl font-bold shadow-md cursor-pointer"
+                  disabled={adjustReason.trim().length < 3}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-xl font-bold shadow-md cursor-pointer"
                 >
                   Update Stock Balance
                 </button>

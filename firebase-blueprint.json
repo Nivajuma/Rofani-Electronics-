@@ -593,6 +593,44 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "label", "periodStart", "periodEnd", "closedAt", "closedBy"]
+    },
+    "StockAuditLog": {
+      "title": "StockAuditLog",
+      "description": "Append-only stock movement audit entry recorded for quick restocks and stock quantity adjustments",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "sku": { "type": "string", "maxLength": 128 },
+        "itemName": { "type": "string", "maxLength": 240 },
+        "deltaQty": { "type": "number" },
+        "beforeQty": { "type": "number" },
+        "afterQty": { "type": "number" },
+        "note": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "maxLength": 80 },
+        "usedOwnerPin": { "type": "boolean" },
+        "deviceId": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "productId",
+        "sku",
+        "itemName",
+        "deltaQty",
+        "beforeQty",
+        "afterQty",
+        "note",
+        "actorId",
+        "actorName",
+        "role",
+        "usedOwnerPin",
+        "deviceId",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -703,6 +741,10 @@
     "/stores/{storeId}/stock_count_audits/{auditId}": {
       "schema": { "$ref": "#/entities/StockCountAudit" },
       "description": "Tenant-isolated physical stock count audit history records"
+    },
+    "/stores/{storeId}/stockAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StockAuditLog" },
+      "description": "Append-only tenant-isolated stock movement audit trail for quick restocks and stock adjustments"
     },
     "/stores/{storeId}/bad_stock/{recordId}": {
       "schema": { "$ref": "#/entities/BadStockRecord" },

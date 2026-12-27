@@ -1305,6 +1305,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                             canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
                             canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
                             canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
+                            canQuickRestock: Boolean(nextFp.canQuickRestock),
+                            canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
                           });
                         }}
                         onNotify={(msg, type) => showNotification(msg, type || 'info')}
@@ -1336,6 +1338,8 @@ export const StaffManagementModal: React.FC<StaffManagementModalProps> = ({
                                 canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
                                 canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
                                 canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
+                                canQuickRestock: Boolean(nextFp.canQuickRestock),
+                                canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
                                 permissions: nextPerms,
                               });
                             }}

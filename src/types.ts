@@ -129,6 +129,8 @@ export interface WorkerFinancialPermissions {
   canCreatePurchaseOrders: boolean;     // default: false — Order From Supplier / Submit Order
   canRecordSupplierPayments: boolean;   // default: false — Record Payment - Out / Save Payment Out
   canBulkImportProducts: boolean;       // default: false — Spreadsheet & Bulk Product Importer
+  canQuickRestock: boolean;             // default: false — + Stock button, quick restock while selling & stock adjustments
+  canApplyDiscounts: boolean;           // default: false — item or cart discounts & markdowns on the Sell screen
 }
 
 export interface User {
@@ -165,6 +167,8 @@ export interface User {
   canCreatePurchaseOrders?: boolean;
   canRecordSupplierPayments?: boolean;
   canBulkImportProducts?: boolean;
+  canQuickRestock?: boolean;
+  canApplyDiscounts?: boolean;
   commissionRate?: number; // percentage e.g. 5 for 5%
   commissionType?: CommissionType; // 'percentage' | 'tiered' | 'fixed_per_sale' | 'profit_share'
   fixedCommissionPerSale?: number; // e.g. KSh 50 per sale
@@ -759,6 +763,24 @@ export interface StockCountAudit {
   notes: string;
   source?: 'manual' | 'csv_import' | 'scanner';
   updatedAt?: string;
+}
+
+export interface StockAuditLog {
+  id: string;
+  storeId?: string;
+  productId: string;
+  sku: string;
+  itemName: string;
+  deltaQty: number;
+  beforeQty: number;
+  afterQty: number;
+  note: string;
+  actorId: string;
+  actorName: string;
+  role: string;
+  usedOwnerPin: boolean;
+  deviceId: string;
+  createdAt: string; // ISO string for offline queue safety
 }
 
 export type BadStockReason =

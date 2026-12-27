@@ -1139,6 +1139,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
       canCreatePurchaseOrders: Boolean(finalFp.canCreatePurchaseOrders),
       canRecordSupplierPayments: Boolean(finalFp.canRecordSupplierPayments),
       canBulkImportProducts: Boolean(finalFp.canBulkImportProducts),
+      canQuickRestock: Boolean(finalFp.canQuickRestock),
+      canApplyDiscounts: Boolean(finalFp.canApplyDiscounts),
       updatedAt: new Date().toISOString(),
     };
 
@@ -1288,6 +1290,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           canCreatePurchaseOrders: Boolean(finalFinancialPerms.canCreatePurchaseOrders),
           canRecordSupplierPayments: Boolean(finalFinancialPerms.canRecordSupplierPayments),
           canBulkImportProducts: Boolean(finalFinancialPerms.canBulkImportProducts),
+          canQuickRestock: Boolean(finalFinancialPerms.canQuickRestock),
+          canApplyDiscounts: Boolean(finalFinancialPerms.canApplyDiscounts),
           status: workerStatus,
           isActive: workerStatus === 'active',
           hireDate: existing?.hireDate || new Date().toISOString().slice(0, 10),
@@ -1345,6 +1349,8 @@ export const SettingsDashboardView: React.FC<SettingsDashboardViewProps> = ({
           canCreatePurchaseOrders: Boolean(finalFinancialPerms.canCreatePurchaseOrders),
           canRecordSupplierPayments: Boolean(finalFinancialPerms.canRecordSupplierPayments),
           canBulkImportProducts: Boolean(finalFinancialPerms.canBulkImportProducts),
+          canQuickRestock: Boolean(finalFinancialPerms.canQuickRestock),
+          canApplyDiscounts: Boolean(finalFinancialPerms.canApplyDiscounts),
           hireDate: new Date().toISOString().slice(0, 10),
           updatedAt: new Date().toISOString(),
         };

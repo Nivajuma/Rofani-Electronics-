@@ -910,6 +910,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
                         canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
                         canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
+                        canQuickRestock: Boolean(nextFp.canQuickRestock),
+                        canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
                         permissions: nextPerms,
                       });
                     }}
@@ -962,6 +964,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                       canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
                       canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
                       canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
+                      canQuickRestock: Boolean(nextFp.canQuickRestock),
+                      canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
                     });
                   }}
                   onNotify={(msg, type) => showToast(msg, type || 'info')}
@@ -1463,6 +1467,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                           canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
                           canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
                           canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
+                          canQuickRestock: Boolean(nextFp.canQuickRestock),
+                          canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
                           permissions: nextPerms,
                         });
                       }}
@@ -1516,6 +1522,8 @@ export const WorkerDirectoryView: React.FC<WorkerDirectoryViewProps> = ({
                         canCreatePurchaseOrders: Boolean(nextFp.canCreatePurchaseOrders),
                         canRecordSupplierPayments: Boolean(nextFp.canRecordSupplierPayments),
                         canBulkImportProducts: Boolean(nextFp.canBulkImportProducts),
+                        canQuickRestock: Boolean(nextFp.canQuickRestock),
+                        canApplyDiscounts: Boolean(nextFp.canApplyDiscounts),
                       });
                     }}
                     onNotify={(msg, type) => showToast(msg, type || 'info')}

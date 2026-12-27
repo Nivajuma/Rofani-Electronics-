@@ -77,6 +77,7 @@ import {
   User,
   Role,
   StockCountAudit,
+  StockAuditLog,
   CashTransaction,
   RestockRecord,
   StaffCommissionPayout,
@@ -342,6 +343,7 @@ import {
   saveOfferToCloud,
   deleteOfferFromCloud,
   saveStockCountAuditToCloud,
+  saveStockAuditLogToCloud,
   saveBadStockRecordToCloud,
   deleteBadStockRecordFromCloud,
   saveExpenseCategoriesToCloud,
@@ -401,6 +403,7 @@ import {
 } from './utils/staffInvite';
 import { registerNativeBiometricCredential } from './utils/biometricAuth';
 import { resolveActiveCheckoutSeller } from './utils/seller';
+import { getOrCreateDeviceId } from './utils/deviceId';
 import { getLocalDateString, getTransactionLocalDateKey } from './utils/dateHelpers';
 import {
   normalizeProductsList,
@@ -2220,6 +2223,7 @@ export default function App() {
     setFinancingFacilities(loadArr<FinancingFacility>('retail_pos_financing_facilities', INITIAL_FINANCING_FACILITIES));
     setOffers(loadArr<OfferDeal>('retail_pos_offers', INITIAL_OFFERS));
     setStockAudits(loadArr<StockCountAudit>('retail_pos_stock_audits', []));
+    setStockAuditLogs(loadArr<StockAuditLog>('retail_pos_stock_audit_logs', []));
     setBadStockRecords(loadArr<BadStockRecord>('retail_pos_bad_stock', []));
     setOnlineOrders(loadArr<OnlineOrder>('retail_pos_online_orders', INITIAL_ONLINE_ORDERS));
     setStockTransfers(loadArr<StockTransferRecord>('retail_pos_stock_transfers', INITIAL_STOCK_TRANSFERS));
@@ -3358,6 +3362,7 @@ export default function App() {
         idbCustomerReturns,
         idbOffers,
         idbStockAudits,
+        idbStockAuditLogs,
         idbBadStock,
         idbOnlineOrders,
         idbStockTransfers,
@@ -3393,6 +3398,7 @@ export default function App() {
         getFromIDB(resolveTenantStorageKey('retail_pos_customer_returns', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_offers', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_stock_audits', activeScope)).catch(() => null),
+        getFromIDB(resolveTenantStorageKey('retail_pos_stock_audit_logs', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_bad_stock', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_online_orders', activeScope)).catch(() => null),
         getFromIDB(resolveTenantStorageKey('retail_pos_stock_transfers', activeScope)).catch(() => null),
@@ -3830,6 +3836,7 @@ export default function App() {
       hydrateSecondaryArray(idbCustomerReturns, setCustomerReturns);
       hydrateSecondaryArray(idbOffers, setOffers);
       hydrateSecondaryArray(idbStockAudits, setStockAudits);
+      hydrateSecondaryArray(idbStockAuditLogs, setStockAuditLogs);
       hydrateSecondaryArray(idbBadStock, setBadStockRecords);
       hydrateSecondaryArray(idbOnlineOrders, setOnlineOrders);
       hydrateSecondaryArray(idbStockTransfers, setStockTransfers);
@@ -4827,6 +4834,9 @@ export default function App() {
   const [stockAudits, setStockAudits] = useState<StockCountAudit[]>(() =>
     safeGetJSON<StockCountAudit[]>('retail_pos_stock_audits', [])
   );
+  const [stockAuditLogs, setStockAuditLogs] = useState<StockAuditLog[]>(() =>
+    safeGetJSON<StockAuditLog[]>('retail_pos_stock_audit_logs', [])
+  );
   const [badStockRecords, setBadStockRecords] = useState<BadStockRecord[]>(() =>
     safeGetJSON<BadStockRecord[]>('retail_pos_bad_stock', [])
   );
@@ -5195,6 +5205,11 @@ export default function App() {
     if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
     safeSetJSON('retail_pos_stock_audits', stockAudits);
   }, [stockAudits, isClientDemoMode]);
+
+  useEffect(() => {
+    if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
+    safeSetJSON('retail_pos_stock_audit_logs', stockAuditLogs);
+  }, [stockAuditLogs, isClientDemoMode]);
 
   useEffect(() => {
     if (!hasHydratedCoreFromIdbRef.current && !isClientDemoMode) return;
@@ -12722,6 +12737,36 @@ export default function App() {
     return result;
   };
 
+  const handleRecordStockAuditLog = (entry: StockAuditLog) => {
+    const sid = effectiveCloudStoreId || getActiveTenantStoreId();
+    const stampedEntry: StockAuditLog = {
+      ...entry,
+      storeId: entry.storeId || sid,
+      createdAt: entry.createdAt || new Date().toISOString(),
+    };
+    setStockAuditLogs((prev) => {
+      if (prev.some((existing) => existing.id === stampedEntry.id)) return prev;
+      return [stampedEntry, ...prev];
+    });
+    if (canAutoSyncCloud()) {
+      saveStockAuditLogToCloud(stampedEntry, sid).catch(() => {
+        addPendingSyncItem({
+          type: 'stock_audit_log',
+          description: `Stock Audit: ${stampedEntry.itemName} (${stampedEntry.deltaQty >= 0 ? `+${stampedEntry.deltaQty}` : stampedEntry.deltaQty})`,
+          data: stampedEntry,
+          storeId: sid,
+        });
+      });
+    } else {
+      addPendingSyncItem({
+        type: 'stock_audit_log',
+        description: `Stock Audit: ${stampedEntry.itemName} (${stampedEntry.deltaQty >= 0 ? `+${stampedEntry.deltaQty}` : stampedEntry.deltaQty})`,
+        data: stampedEntry,
+        storeId: sid,
+      });
+    }
+  };
+
   const handleAddRestockRecord = (
     productId: string,
     quantityAdded: number,
@@ -12734,6 +12779,8 @@ export default function App() {
       supplierId?: string;
       receiptRef?: string;
       skipExpense?: boolean;
+      usedOwnerPin?: boolean;
+      skipAuditLog?: boolean;
     }
   ) => {
     if (!canRestock(currentUser, isShopOwner)) {
@@ -12802,6 +12849,28 @@ export default function App() {
       });
     } else {
       addPendingSyncItem({ type: 'restock', description: `Restock IN: ${prod.name}`, data: newRestock });
+    }
+
+    if (!options?.skipAuditLog) {
+      const cleanNote = (notes || '').trim();
+      const safeNote = cleanNote.length >= 3 ? cleanNote : `Restock: ${resolvedSupplier}`;
+      handleRecordStockAuditLog({
+        id: `sal-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
+        productId: prod.id,
+        sku: prod.sku || '',
+        itemName: prod.name,
+        deltaQty: safeQty,
+        beforeQty: prevStock,
+        afterQty: newStock,
+        note: safeNote,
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        role: currentUser.customRoleTitle || currentUser.role,
+        usedOwnerPin: Boolean(options?.usedOwnerPin),
+        deviceId: getOrCreateDeviceId(),
+        createdAt: nowIso,
+      });
     }
 
     const activeItemSettings = loadItemSettings(resolvedSettingsStoreId);
@@ -12957,11 +13026,18 @@ export default function App() {
     }
   };
 
-  const handleSingleProductStockAdjust = (productId: string, newQuantity: number, reason: string) => {
+  const handleSingleProductStockAdjust = (
+    productId: string,
+    newQuantity: number,
+    reason: string,
+    options?: { usedOwnerPin?: boolean }
+  ) => {
     const targetProduct = products.find((p) => p.id === productId);
     if (!targetProduct) return;
-    const variance = newQuantity - targetProduct.stockQuantity;
-    const updatedProduct = { ...targetProduct, stockQuantity: newQuantity, updatedAt: new Date().toISOString() };
+    const beforeQty = Number(targetProduct.stockQuantity ?? targetProduct.stock ?? 0);
+    const variance = newQuantity - beforeQty;
+    const nowIso = new Date().toISOString();
+    const updatedProduct = { ...targetProduct, stockQuantity: newQuantity, updatedAt: nowIso };
     const updatedProducts = products.map((p) => (p.id === productId ? updatedProduct : p));
     setProducts(updatedProducts);
     if (canAutoSyncCloud()) {
@@ -12984,14 +13060,33 @@ export default function App() {
       setAuditUrlProduct(updatedProduct);
     }
 
+    const cleanNote = (reason || '').trim();
+    handleRecordStockAuditLog({
+      id: `sal-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      storeId: effectiveCloudStoreId || getActiveTenantStoreId(),
+      productId: targetProduct.id,
+      sku: targetProduct.sku || '',
+      itemName: targetProduct.name,
+      deltaQty: variance,
+      beforeQty,
+      afterQty: newQuantity,
+      note: cleanNote.length >= 3 ? cleanNote : 'Physical stock recount adjustment',
+      actorId: currentUser.id,
+      actorName: currentUser.name,
+      role: currentUser.customRoleTitle || currentUser.role,
+      usedOwnerPin: Boolean(options?.usedOwnerPin),
+      deviceId: getOrCreateDeviceId(),
+      createdAt: nowIso,
+    });
+
     const log = buildSensitiveActionLog({
       actionType: 'ADJUST_STOCK',
       actionTitle: `Single Item Audit Adjust: ${targetProduct.name}`,
       user: currentUser,
       authorizingRole: currentUser.role,
       details: {
-        summary: `Store manager physical count adjustment for ${targetProduct.name} from ${targetProduct.stockQuantity} to ${newQuantity} ${targetProduct.unit} (Variance: ${variance > 0 ? `+${variance}` : variance})`,
-        metadata: { productId, previousQuantity: targetProduct.stockQuantity, newQuantity, variance },
+        summary: `Store manager physical count adjustment for ${targetProduct.name} from ${beforeQty} to ${newQuantity} ${targetProduct.unit} (Variance: ${variance > 0 ? `+${variance}` : variance})`,
+        metadata: { productId, previousQuantity: beforeQty, newQuantity, variance },
       },
       reason,
       severity: 'medium',
@@ -16886,6 +16981,7 @@ export default function App() {
           activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
           storeKraPin={storeProfile?.kraPin}
           requirePinOnStartup={requirePinOnStartup}
+          masterPin={masterPin}
           expenses={expenses}
           restockRecords={restockRecords}
           onlineOrders={onlineOrders}
@@ -16963,6 +17059,7 @@ export default function App() {
           onOpenStoreManagerModal={() => setShowStoreManagerModal(true)}
           currentUser={currentUser}
           allUsers={allUsers}
+          masterPin={masterPin}
           scanLogs={scanLogs}
           onRecordScanLog={handleRecordScanLog}
           onClearScanLogs={handleClearScanLogs}
@@ -16991,6 +17088,8 @@ export default function App() {
           onToggleOffer={handleToggleOffer}
           onDeleteOffer={handleDeleteOffer}
           stockAudits={stockAudits}
+          stockAuditLogs={stockAuditLogs}
+          onRecordStockAuditLog={handleRecordStockAuditLog}
           onApplyStockAdjustment={handleApplyStockAdjustment}
           badStockRecords={badStockRecords}
           onAddBadStock={handleAddBadStockRecord}
@@ -21141,6 +21240,7 @@ export default function App() {
           badStockRecords={badStockRecords}
           customerReturns={customerReturns}
           purchaseReturns={purchaseReturns}
+          stockAuditLogs={stockAuditLogs}
           storeName={stores.find((s) => s.id === activeStoreId)?.name || storeProfile?.storeName || 'Rofani POS'}
         />
       )}
@@ -21175,6 +21275,7 @@ export default function App() {
             }}
             onAddRestock={handleAddRestockRecord}
             onAdjustStockQuantity={handleSingleProductStockAdjust}
+            stockAuditLogs={stockAuditLogs}
             activeStoreId={resolvedSettingsStoreId}
           />
         </div>

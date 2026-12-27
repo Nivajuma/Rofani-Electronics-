@@ -66,6 +66,8 @@ export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canCreatePurchaseOrders: false,
   canRecordSupplierPayments: false,
   canBulkImportProducts: false,
+  canQuickRestock: false,
+  canApplyDiscounts: false,
 };
 
 export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
@@ -94,6 +96,8 @@ export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canCreatePurchaseOrders: true,
   canRecordSupplierPayments: true,
   canBulkImportProducts: true,
+  canQuickRestock: true,
+  canApplyDiscounts: true,
 };
 
 export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinition[] = [
@@ -265,6 +269,20 @@ export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinit
     description: 'Allow using Spreadsheet & Bulk Product Importer to import products.',
     defaultValue: false,
   },
+  {
+    key: 'canQuickRestock',
+    group: 'suppliers_import',
+    label: 'Allow Quick Restock (+ Stock)',
+    description: 'Allow using the + Stock button, quick restock while selling, and stock adjustments in Stock & Inventory.',
+    defaultValue: false,
+  },
+  {
+    key: 'canApplyDiscounts',
+    group: 'suppliers_import',
+    label: 'Apply Discounts at Checkout',
+    description: 'Allow applying item or cart discounts on the Sell screen.',
+    defaultValue: false,
+  },
 ];
 
 export type FinancialRolePresetId = 'sales_cashier' | 'senior_clerk' | 'store_manager';
@@ -307,6 +325,8 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canCreatePurchaseOrders: false,
       canRecordSupplierPayments: false,
       canBulkImportProducts: false,
+      canQuickRestock: false,
+      canApplyDiscounts: false,
     },
   },
   {
@@ -339,6 +359,8 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canCreatePurchaseOrders: false,
       canRecordSupplierPayments: false,
       canBulkImportProducts: false,
+      canQuickRestock: false,
+      canApplyDiscounts: false,
     },
   },
   {
@@ -371,6 +393,8 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canCreatePurchaseOrders: false,
       canRecordSupplierPayments: false,
       canBulkImportProducts: false,
+      canQuickRestock: false,
+      canApplyDiscounts: false,
     },
   },
 ];
@@ -1995,6 +2019,14 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
       'canBulkImportProducts',
       typeof user.canBulkImportProducts === 'boolean' ? user.canBulkImportProducts : false
     ),
+    canQuickRestock: pickBool(
+      'canQuickRestock',
+      typeof user.canQuickRestock === 'boolean' ? user.canQuickRestock : false
+    ),
+    canApplyDiscounts: pickBool(
+      'canApplyDiscounts',
+      typeof user.canApplyDiscounts === 'boolean' ? user.canApplyDiscounts : false
+    ),
   };
 }
 
@@ -2151,6 +2183,24 @@ export function canBulkImportProductsPermission(user?: User | null): boolean {
     return user.financialPermissions.canBulkImportProducts;
   }
   return Boolean(user.canBulkImportProducts);
+}
+
+export function canQuickRestockPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canQuickRestock === 'boolean') {
+    return user.financialPermissions.canQuickRestock;
+  }
+  return Boolean(user.canQuickRestock);
+}
+
+export function canApplyDiscountsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canApplyDiscounts === 'boolean') {
+    return user.financialPermissions.canApplyDiscounts;
+  }
+  return Boolean(user.canApplyDiscounts);
 }
 
 export function canViewAllSalesPermission(user?: User | null): boolean {

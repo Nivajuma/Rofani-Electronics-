@@ -184,6 +184,8 @@ export const FlexibleWorkerPermissionsModal: React.FC<FlexibleWorkerPermissionsM
       canCreatePurchaseOrders: Boolean(financialPermissions.canCreatePurchaseOrders),
       canRecordSupplierPayments: Boolean(financialPermissions.canRecordSupplierPayments),
       canBulkImportProducts: Boolean(financialPermissions.canBulkImportProducts),
+      canQuickRestock: Boolean(financialPermissions.canQuickRestock),
+      canApplyDiscounts: Boolean(financialPermissions.canApplyDiscounts),
       customRoleTitle: customRoleTitle.trim() || undefined,
     };
     onUpdateWorker(updated);

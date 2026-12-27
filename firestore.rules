@@ -160,6 +160,58 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isValidStockAuditLog(data, logId, storeId) {
+      return data.keys().hasAll([
+          'id',
+          'productId',
+          'sku',
+          'itemName',
+          'deltaQty',
+          'beforeQty',
+          'afterQty',
+          'note',
+          'actorId',
+          'actorName',
+          'role',
+          'usedOwnerPin',
+          'deviceId',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'storeId',
+          'productId',
+          'sku',
+          'itemName',
+          'deltaQty',
+          'beforeQty',
+          'afterQty',
+          'note',
+          'actorId',
+          'actorName',
+          'role',
+          'usedOwnerPin',
+          'deviceId',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == logId
+        && (!('storeId' in data) || data.storeId == storeId)
+        && data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128
+        && data.sku is string && data.sku.size() <= 128
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 240
+        && data.deltaQty is number
+        && data.beforeQty is number
+        && data.afterQty is number
+        && data.note is string && data.note.size() >= 3 && data.note.size() <= 500
+        && data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 160
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 80
+        && data.usedOwnerPin is bool
+        && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 80
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
     function isValidFeatureRequest(data) {
       return data.keys().hasAll([
           'id',
@@ -617,6 +669,16 @@ service cloud.firestore {
         allow create, update: if hasStoreOperationalAccess(storeId) && isValidDocId(auditId);
         allow delete: if isStoreOwnerOrAdmin(storeId) && isValidDocId(auditId);
         allow list: if canListStoreSubcollection(storeId);
+      }
+
+      // Append-only stock movement audit logs: readable by store staff/owner, create-only with strict schema validation
+      match /stockAuditLogs/{logId} {
+        allow get: if hasStoreOperationalAccess(storeId) && isValidId(logId);
+        allow list: if canListStoreSubcollection(storeId);
+        allow create: if hasStoreOperationalAccess(storeId)
+          && isValidId(logId)
+          && isValidStockAuditLog(incoming(), logId, storeId);
+        allow update, delete: if false;
       }
 
       match /bad_stock/{recordId} {

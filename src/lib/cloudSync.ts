@@ -110,6 +110,7 @@ import {
   ShopFeaturesConfig,
   OfferDeal,
   StockCountAudit,
+  StockAuditLog,
   BadStockRecord,
   PurchaseOrder,
   PurchaseReturnRecord,
@@ -5227,6 +5228,12 @@ function buildCompactStoreWorkersArray(users: User[]): Array<Record<string, any>
       canBulkImportProducts: Boolean(
         u.financialPermissions?.canBulkImportProducts ?? u.canBulkImportProducts ?? false
       ),
+      canQuickRestock: Boolean(
+        u.financialPermissions?.canQuickRestock ?? u.canQuickRestock ?? false
+      ),
+      canApplyDiscounts: Boolean(
+        u.financialPermissions?.canApplyDiscounts ?? u.canApplyDiscounts ?? false
+      ),
       ...(u.commissionRate !== undefined ? { commissionRate: u.commissionRate } : {}),
       ...(u.commissionType ? { commissionType: u.commissionType } : {}),
       ...(u.payType ? { payType: u.payType } : {}),
@@ -5383,6 +5390,12 @@ export async function saveUserToCloud(user: User, storeId?: string): Promise<voi
     ),
     canBulkImportProducts: Boolean(
       user.financialPermissions?.canBulkImportProducts ?? user.canBulkImportProducts ?? false
+    ),
+    canQuickRestock: Boolean(
+      user.financialPermissions?.canQuickRestock ?? user.canQuickRestock ?? false
+    ),
+    canApplyDiscounts: Boolean(
+      user.financialPermissions?.canApplyDiscounts ?? user.canApplyDiscounts ?? false
     ),
     updatedAt: user.updatedAt || new Date().toISOString(),
   };
@@ -9381,6 +9394,100 @@ export async function saveStockCountAuditToCloud(
   }
 }
 
+export function sanitizeStockAuditLogPayload(
+  entry: StockAuditLog,
+  storeId: string
+): StockAuditLog {
+  const safeId = String(entry.id || `sal-${Date.now()}-${Math.floor(Math.random() * 10000)}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .slice(0, 128);
+  const cleanNote = String(entry.note || '').trim().slice(0, 500);
+  const safeNote = cleanNote.length >= 3 ? cleanNote : 'Stock adjustment';
+  const beforeQty = Number(entry.beforeQty);
+  const afterQty = Number(entry.afterQty);
+  const deltaQty = Number(entry.deltaQty);
+  return {
+    id: safeId,
+    storeId,
+    productId: String(entry.productId || 'unknown').slice(0, 128),
+    sku: String(entry.sku || '').slice(0, 128),
+    itemName: (String(entry.itemName || 'Item').trim() || 'Item').slice(0, 240),
+    deltaQty: Number.isFinite(deltaQty) ? deltaQty : 0,
+    beforeQty: Number.isFinite(beforeQty) ? beforeQty : 0,
+    afterQty: Number.isFinite(afterQty) ? afterQty : 0,
+    note: safeNote,
+    actorId: (String(entry.actorId || 'unknown').trim() || 'unknown').slice(0, 128),
+    actorName: (String(entry.actorName || 'Staff').trim() || 'Staff').slice(0, 160),
+    role: (String(entry.role || 'Staff').trim() || 'Staff').slice(0, 80),
+    usedOwnerPin: Boolean(entry.usedOwnerPin),
+    deviceId: (String(entry.deviceId || 'unknown').trim() || 'unknown').slice(0, 80),
+    createdAt: String(entry.createdAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+/**
+ * Append-only write to stores/{storeId}/stockAuditLogs/{logId}.
+ * Intentionally does NOT use merge or update so Firestore rules enforce strict immutability.
+ */
+export async function saveStockAuditLogToCloud(
+  entry: StockAuditLog,
+  storeId?: string
+): Promise<void> {
+  const sid = resolveCloudStoreId(storeId || entry.storeId);
+  const sanitized = sanitizeStockAuditLogPayload(entry, sid);
+  const path = `${getScopedCollectionPath('stockAuditLogs', sid)}/${sanitized.id}`;
+  try {
+    const docRef = getScopedDocRef('stockAuditLogs', sanitized.id, sid);
+    await withFirestoreTimeout(
+      setDoc(docRef, sanitized),
+      `appending stock audit log ${sanitized.id}`
+    );
+    upsertCachedCollectionItem(sid, 'stockAuditLogs', sanitized);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+/**
+ * Bounded one-time fetch of append-only stock audit logs for a single product.
+ * Intentionally uses getDocs (never onSnapshot) to protect read quotas.
+ */
+export async function fetchStockAuditLogsForProductFromCloud(
+  productId: string,
+  storeId?: string,
+  maxItems: number = 100
+): Promise<StockAuditLog[]> {
+  if (!productId) return [];
+  const sid = resolveCloudStoreId(storeId);
+  const colPath = getScopedCollectionPath('stockAuditLogs', sid);
+  try {
+    const colRef = collection(db, 'stores', sid, 'stockAuditLogs');
+    const q = query(
+      colRef,
+      where('productId', '==', productId),
+      limit(Math.max(1, Math.min(200, maxItems)))
+    );
+    const snap = await withFirestoreTimeout(
+      getDocs(q),
+      `fetching stock audit logs for ${productId}`
+    );
+    recordDevFirestoreRead({
+      collection: colPath,
+      docsCount: snap.size || 1,
+      source: `fetchStockAuditLogsForProductFromCloud (${productId})`,
+      mode: 'bounded',
+    });
+    const logs = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) } as StockAuditLog))
+      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    return logs;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
 export async function saveBadStockRecordToCloud(
   record: BadStockRecord,
   storeId?: string
@@ -10830,6 +10937,16 @@ export async function commitQueuedSyncBatchToCloud(
         collectionPath = `stores/${sid}/stock_count_audits`;
         docId = String(d.id);
         payload = cleanForFirestore({ ...d, storeId: d.storeId || sid, updatedAt: d.updatedAt || nowIso });
+        break;
+      }
+      case 'stock_audit_log': {
+        if (!d.id) break;
+        // Append-only: never allow delete/update ops, and send exact blueprint keys only
+        if (d._deleted) break;
+        const sanitizedLog = sanitizeStockAuditLogPayload(d as StockAuditLog, sid);
+        collectionPath = `stores/${sid}/stockAuditLogs`;
+        docId = sanitizedLog.id;
+        payload = sanitizedLog;
         break;
       }
       case 'bad_stock': {

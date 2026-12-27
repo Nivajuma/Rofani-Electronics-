@@ -10,6 +10,7 @@ import {
   Layers,
   LineChart as LineChartIcon,
   List as ListIcon,
+  Lock,
   Package,
   PlusCircle,
   ShoppingBag,
@@ -35,6 +36,7 @@ import {
   PurchaseOrder,
   PurchaseReturnRecord,
   RestockRecord,
+  StockAuditLog,
   Supplier,
   Transaction,
   User,
@@ -43,8 +45,9 @@ import { useCurrency } from '../../utils/currency';
 import { calculateProfitMargin } from '../../utils/margin';
 import { useItemSettings } from '../../utils/itemSettings';
 import { computeProductHistoryAnalysis } from '../../utils/productHistory';
-import { isShopOwnerRole } from '../../utils/permissions';
+import { isShopOwnerRole, canQuickRestockPermission } from '../../utils/permissions';
 import { getFromIDB } from '../../utils/idbStorage';
+import { fetchStockAuditLogsForProductFromCloud } from '../../lib/cloudSync';
 import { getActiveTenantStoreId, resolveTenantStorageKey, UNAUTHENTICATED_SCOPE_ID } from '../../utils/tenantScope';
 
 export interface ItemHistoryModalProps {
@@ -61,14 +64,20 @@ export interface ItemHistoryModalProps {
     unitCost: number,
     supplierName: string,
     batchNo: string,
-    notes: string
+    notes: string,
+    options?: {
+      usedOwnerPin?: boolean;
+      skipAuditLog?: boolean;
+    }
   ) => void;
   activeStoreId?: string;
   purchaseOrders?: PurchaseOrder[];
   badStockRecords?: BadStockRecord[];
   customerReturns?: CustomerReturnRecord[];
   purchaseReturns?: PurchaseReturnRecord[];
+  stockAuditLogs?: StockAuditLog[];
   storeName?: string;
+  ownerPinUnlocked?: boolean;
 }
 
 type HistoryTab = 'status' | 'sales' | 'in' | 'bad';
@@ -110,10 +119,15 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
   badStockRecords = [],
   customerReturns = [],
   purchaseReturns = [],
+  stockAuditLogs = [],
   storeName = 'Rofani POS',
+  ownerPinUnlocked = false,
 }) => {
   const { formatMoney, symbol } = useCurrency();
   const isShopOwner = isShopOwnerRole(currentUser);
+  const canQuickRestock = Boolean(
+    isShopOwner || ownerPinUnlocked || canQuickRestockPermission(currentUser)
+  );
   const [itemSettings] = useItemSettings(activeStoreId);
   const currentYear = new Date().getFullYear();
 
@@ -140,6 +154,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
   const [cachedBadStock, setCachedBadStock] = useState<BadStockRecord[]>([]);
   const [cachedCustomerReturns, setCachedCustomerReturns] = useState<CustomerReturnRecord[]>([]);
   const [cachedPurchaseReturns, setCachedPurchaseReturns] = useState<PurchaseReturnRecord[]>([]);
+  const [cachedStockAuditLogs, setCachedStockAuditLogs] = useState<StockAuditLog[]>([]);
   const [isLoadingLocalHistory, setIsLoadingLocalHistory] = useState(false);
   const [historyLoadError, setHistoryLoadError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -169,6 +184,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
       setCachedBadStock([]);
       setCachedCustomerReturns([]);
       setCachedPurchaseReturns([]);
+      setCachedStockAuditLogs([]);
       if (!tenantScope || tenantScope === UNAUTHENTICATED_SCOPE_ID) {
         setIsLoadingLocalHistory(false);
         return;
@@ -189,6 +205,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
           badIdb,
           custRetIdb,
           purchRetIdb,
+          auditLogsIdb,
           lastSnap,
         ] = await Promise.all([
           readList<Transaction>('retail_pos_transactions'),
@@ -198,6 +215,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
           readList<BadStockRecord>('retail_pos_bad_stock'),
           readList<CustomerReturnRecord>('retail_pos_customer_returns'),
           readList<PurchaseReturnRecord>('retail_pos_purchase_returns'),
+          readList<StockAuditLog>('retail_pos_stock_audit_logs'),
           getFromIDB(resolveTenantStorageKey('rofani_pos_last_snapshot', tenantScope)).catch(() => null),
         ]);
 
@@ -225,6 +243,24 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
         setCachedBadStock(badIdb);
         setCachedCustomerReturns(custRetIdb);
         setCachedPurchaseReturns(purchRetIdb);
+        setCachedStockAuditLogs(auditLogsIdb);
+
+        // One-time non-realtime fetch of append-only audit logs for this item (no onSnapshot listener)
+        if (typeof navigator !== 'undefined' && navigator.onLine && product?.id) {
+          fetchStockAuditLogsForProductFromCloud(product.id, activeStoreId || tenantScope, 100)
+            .then((cloudLogs) => {
+              if (!cancelled && cloudLogs.length > 0) {
+                setCachedStockAuditLogs((prev) => {
+                  const map = new Map<string, StockAuditLog>();
+                  [...cloudLogs, ...prev].forEach((log) => {
+                    if (log?.id && !map.has(log.id)) map.set(log.id, log);
+                  });
+                  return Array.from(map.values());
+                });
+              }
+            })
+            .catch(() => {});
+        }
       } catch (err: any) {
         if (!cancelled) {
           setHistoryLoadError(
@@ -289,6 +325,13 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
     () => mergeById(purchaseReturns, cachedPurchaseReturns),
     [purchaseReturns, cachedPurchaseReturns]
   );
+  const productAuditLogs = useMemo(() => {
+    if (!product) return [];
+    const merged = mergeById(stockAuditLogs, cachedStockAuditLogs);
+    return merged
+      .filter((log) => log.productId === product.id)
+      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  }, [stockAuditLogs, cachedStockAuditLogs, product?.id]);
 
   const analysisResult = useMemo(() => {
     if (!product) return { data: null, error: null as string | null };
@@ -478,10 +521,11 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
 
   const handleSubmitRestock = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onAddRestock) return;
+    if (!onAddRestock || !canQuickRestock) return;
     const qty = parseInt(quantityAdded, 10);
     const cost = isShopOwner ? parseFloat(unitCost) : Number(product.costPrice ?? product.buyingPrice ?? 0) || 0;
-    if (isNaN(qty) || qty <= 0 || isNaN(cost) || cost < 0) return;
+    const cleanNote = notes.trim();
+    if (isNaN(qty) || qty <= 0 || isNaN(cost) || cost < 0 || cleanNote.length < 3) return;
 
     onAddRestock(
       product.id,
@@ -489,7 +533,8 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
       cost,
       supplierName || product.supplierName || 'General Supplier',
       batchNo.trim() || `BATCH-${Date.now().toString().slice(-6)}`,
-      notes.trim()
+      cleanNote,
+      { usedOwnerPin: Boolean(!isShopOwner && ownerPinUnlocked) }
     );
     setQuantityAdded('');
     setBatchNo('');
@@ -1175,7 +1220,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                   )}
                 </div>
 
-                {onAddRestock && (
+                {onAddRestock && (canQuickRestock ? (
                   <button
                     type="button"
                     onClick={() => setShowAddRestockForm((prev) => !prev)}
@@ -1184,10 +1229,15 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                     <PlusCircle className="w-4 h-4" />
                     <span>{showAddRestockForm ? 'Close Form' : 'Quick Restock'}</span>
                   </button>
-                )}
+                ) : (
+                  <span className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-950/40 border border-amber-800/60 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Restock Locked (Owner PIN)</span>
+                  </span>
+                ))}
               </div>
 
-              {showAddRestockForm && onAddRestock && (
+              {showAddRestockForm && onAddRestock && canQuickRestock && (
                 <form
                   onSubmit={handleSubmitRestock}
                   className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 space-y-3 text-xs"
@@ -1265,10 +1315,31 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-slate-400 mb-1">Notes</label>
+                      <label className="flex items-center justify-between text-slate-400 mb-1">
+                        <span>Reason / Audit Note <span className="text-rose-400">*</span></span>
+                        <span className="text-[10px] font-mono text-slate-500">Min 3 chars</span>
+                      </label>
+                      <div className="flex flex-wrap gap-1.5 mb-2">
+                        {(['Delivery', 'Return', 'Recount', 'Transfer'] as const).map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => setNotes(chip)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer transition ${
+                              notes.trim().toLowerCase() === chip.toLowerCase()
+                                ? 'bg-emerald-600 border-emerald-500 text-white'
+                                : 'bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
                       <input
                         type="text"
-                        placeholder="Optional delivery note"
+                        required
+                        maxLength={500}
+                        placeholder="Required delivery/adjustment note..."
                         value={notes}
                         onFocus={scrollInputOnFocus}
                         onChange={(e) => setNotes(e.target.value)}
@@ -1277,22 +1348,84 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex justify-end gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowAddRestockForm(false)}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 font-semibold"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
-                    >
-                      Save Stock-In
-                    </button>
-                  </div>
+                  {(() => {
+                    const parsedQty = parseInt(quantityAdded, 10);
+                    const isValidRestock =
+                      !isNaN(parsedQty) && parsedQty > 0 && notes.trim().length >= 3;
+                    return (
+                      <div className="flex justify-end gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddRestockForm(false)}
+                          className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={!isValidRestock}
+                          className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-bold cursor-pointer"
+                        >
+                          Save Stock-In
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </form>
+              )}
+
+              {/* Read-only Append-Only Stock Audit Trail */}
+              {productAuditLogs.length > 0 && (
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                  <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Stock Audit Trail ({productAuditLogs.length})</span>
+                    </span>
+                    <span className="text-[10px] text-slate-500 font-mono">
+                      Read-only · Append-only
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-800/80">
+                    {productAuditLogs.map((log) => (
+                      <div key={log.id} className="p-3.5 flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-xs font-semibold text-slate-100 break-words">
+                            {log.note}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+                            <span className="font-medium text-slate-300">
+                              {log.actorName} ({log.role})
+                            </span>
+                            {log.usedOwnerPin && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px] font-bold">
+                                Owner PIN
+                              </span>
+                            )}
+                            <span className="font-mono tabular-nums">
+                              {formatShortDate(log.createdAt)} {formatShortTime(log.createdAt)}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-500">
+                              {log.deviceId}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-right font-mono tabular-nums shrink-0">
+                          <div
+                            className={`text-sm font-bold ${
+                              log.deltaQty >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {log.deltaQty >= 0 ? `+${log.deltaQty}` : log.deltaQty} {product.unit || 'pcs'}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {log.beforeQty} → {log.afterQty}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
 
               {analysis.yearIns.length === 0 ? (

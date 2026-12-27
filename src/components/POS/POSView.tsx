@@ -3313,10 +3313,19 @@ export const POSView: React.FC<POSViewProps> = ({
     if (!hasCustomPaymentSelection) {
       setApplyDepositAmount(0);
     }
-    // IMPORTANT: Preserve existing backdated saleDate if selected; only default if empty
-    if (!saleDate) {
-      setSaleDate(getLocalDateString());
+    // Ensure Today / safe date and clear stale PIN error flags on checkout open
+    const todayLocal = getLocalDateString();
+    if (
+      !saleDate ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(saleDate.trim()) ||
+      saleDate.trim() > todayLocal ||
+      (!canBackdateEntries && saleDate.trim() < todayLocal)
+    ) {
+      setSaleDate(todayLocal);
     }
+    setBackdatePinError('');
+    setAdminAuthError('');
+    setBelowCostPinError('');
     setShowCheckoutModal(true);
   };
 
@@ -3441,6 +3450,7 @@ export const POSView: React.FC<POSViewProps> = ({
       date: finalTxDate,
       saleDate: finalSaleDate,
       timestamp: finalTxTimestamp,
+      updatedAt: new Date().toISOString(),
       items: [...cart],
       subtotal,
       discountTotal: totalDiscount,
@@ -3827,6 +3837,51 @@ export const POSView: React.FC<POSViewProps> = ({
 
   const hasMissingPaymentReference = missingReferencePaymentMethods.length > 0;
 
+  const hasStaffId = Boolean(currentUser && String(currentUser.id || '').trim());
+  const canProcessSales = Boolean(
+    isShopOwner || ownerPinUnlocked || backdatePinUnlocked || hasWorkerPermission(currentUser, 'canMakeSales')
+  );
+  const todayLocalForValidation = getLocalDateString();
+  const hasInvalidUnlockedDate = Boolean(
+    canBackdateEntries &&
+      saleDate &&
+      saleDate.trim() &&
+      (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate.trim()) || saleDate.trim() > todayLocalForValidation)
+  );
+
+  const cartCheckoutBlockReason: string | null =
+    cart.length === 0
+      ? 'Add at least one item to start checkout.'
+      : !hasStaffId
+      ? 'Missing staff ID — please sign in again.'
+      : !canProcessSales
+      ? 'Selling permission is off for this staff role.'
+      : hasInvalidUnlockedDate
+      ? 'Invalid sale date — reset Sale Date to Today.'
+      : null;
+
+  const mpesaModalBlockReason: string | null =
+    cart.length === 0
+      ? 'Add at least one item to send an M-Pesa Push.'
+      : !hasStaffId
+      ? 'Missing staff ID — please sign in again.'
+      : !canProcessSales
+      ? 'Selling permission is off for this staff role.'
+      : null;
+
+  const checkoutSubmitBlockReason: string | null =
+    cart.length === 0
+      ? 'Add at least one item to complete the sale.'
+      : !hasStaffId
+      ? 'Missing staff ID — please sign in again.'
+      : !canProcessSales
+      ? 'Selling permission is off for this staff role.'
+      : hasInvalidUnlockedDate
+      ? 'Invalid sale date — reset Sale Date to Today.'
+      : hasMissingPaymentReference
+      ? `Enter Reference / Receipt No. for ${missingReferencePaymentMethods.join(', ')} to enable Complete Sale.`
+      : null;
+
   // Process Final Sale (supports optional direct override payments e.g. 1-tap Mobile Cash checkout)
   const handleFinalizeSale = (
     overridePayments?: PaymentBreakdown[] | unknown,
@@ -3986,6 +4041,7 @@ export const POSView: React.FC<POSViewProps> = ({
       date: finalTxDate,
       saleDate: finalSaleDate,
       timestamp: finalTxTimestamp,
+      updatedAt: new Date().toISOString(),
       items: [...cart],
       subtotal,
       discountTotal: totalDiscount + activePaymentDiscount,
@@ -5300,15 +5356,23 @@ export const POSView: React.FC<POSViewProps> = ({
 
         {renderMobileDateSelector()}
 
+        {cartCheckoutBlockReason && (
+          <div className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-800/70 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 font-medium truncate">
+            <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="truncate">{cartCheckoutBlockReason}</span>
+          </div>
+        )}
+
         {paymentEntries.length === 1 &&
         (paymentEntries[0]?.method === 'Bank' || paymentEntries[0]?.method === 'bank_transfer') ? (
           <div>
             <button
               id="btn-pos-checkout"
               type="button"
-              disabled={cart.length === 0 || !hasWorkerPermission(currentUser, 'canMakeSales')}
+              disabled={Boolean(cartCheckoutBlockReason)}
+              title={cartCheckoutBlockReason || undefined}
               onClick={handleOpenCheckout}
-              className="w-full bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 active:scale-95 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm cursor-pointer"
+              className="w-full bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm cursor-pointer"
             >
               <Landmark className="w-4 h-4 shrink-0" />
               <span className="truncate">{t('pos.completeSale')}</span>
@@ -5319,9 +5383,10 @@ export const POSView: React.FC<POSViewProps> = ({
             <button
               id="btn-pos-mpesa-fast-prompt"
               type="button"
-              disabled={cart.length === 0 || !hasWorkerPermission(currentUser, 'canMakeSales')}
+              disabled={Boolean(cartCheckoutBlockReason)}
+              title={cartCheckoutBlockReason || undefined}
               onClick={handleOpenMpesaStkPushDirect}
-              className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-40 text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm border border-emerald-400/40 cursor-pointer"
+              className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm border border-emerald-400/40 cursor-pointer"
             >
               <Smartphone className="w-4 h-4 shrink-0" />
               <span className="truncate">{t('pos.mpesaPush')}</span>
@@ -5330,9 +5395,10 @@ export const POSView: React.FC<POSViewProps> = ({
             <button
               id="btn-pos-checkout"
               type="button"
-              disabled={cart.length === 0 || !hasWorkerPermission(currentUser, 'canMakeSales')}
+              disabled={Boolean(cartCheckoutBlockReason)}
+              title={cartCheckoutBlockReason || undefined}
               onClick={handleOpenCheckout}
-              className="bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 active:scale-95 disabled:opacity-50 text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm cursor-pointer"
+              className="bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold py-2.5 px-3 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5 text-xs sm:text-sm cursor-pointer"
             >
               <CreditCard className="w-4 h-4 shrink-0" />
               <span className="truncate">{t('pos.completeSale')}</span>
@@ -7803,24 +7869,24 @@ export const POSView: React.FC<POSViewProps> = ({
 
             {/* Modal Footer */}
             <div className="sticky bottom-0 z-20 shrink-0 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 space-y-2">
-              {hasMissingPaymentReference && (
-                <div className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-800/70 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 font-medium">
+              {(checkoutSubmitBlockReason || mpesaModalBlockReason) && (
+                <div className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-800/70 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 font-medium truncate">
                   <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span>
-                    Enter Reference / Receipt No. for {missingReferencePaymentMethods.join(', ')} to enable Complete Sale.
-                  </span>
+                  <span className="truncate">{checkoutSubmitBlockReason || mpesaModalBlockReason}</span>
                 </div>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
+                  disabled={Boolean(mpesaModalBlockReason)}
+                  title={mpesaModalBlockReason || undefined}
                   onClick={() => {
                     setMpesaPromptAmount(grandTotal);
                     setMpesaActiveRowIndex(0);
                     setIsDirectMpesaCheckout(false);
                     setShowMpesaPromptModal(true);
                   }}
-                  className="bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300 font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
+                  className="bg-emerald-600/20 hover:bg-emerald-600/35 disabled:opacity-40 disabled:cursor-not-allowed border border-emerald-500/50 text-emerald-300 font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <Smartphone className="w-4 h-4" />
                   <span>{t('pos.mpesaStkPush')}</span>
@@ -7838,12 +7904,8 @@ export const POSView: React.FC<POSViewProps> = ({
                   </button>
                   <button
                     id="btn-confirm-finalize-sale"
-                    disabled={hasMissingPaymentReference}
-                    title={
-                      hasMissingPaymentReference
-                        ? `Enter Reference / Receipt No. for ${missingReferencePaymentMethods.join(', ')}`
-                        : undefined
-                    }
+                    disabled={Boolean(checkoutSubmitBlockReason)}
+                    title={checkoutSubmitBlockReason || undefined}
                     onClick={() => handleFinalizeSale()}
                     className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 text-white font-bold px-5 py-2.5 rounded-xl text-xs transition shadow-lg shadow-emerald-600/20 flex items-center gap-2 cursor-pointer"
                   >
@@ -8625,12 +8687,19 @@ export const POSView: React.FC<POSViewProps> = ({
                   return;
                 }
                 const todayLocalDate = getLocalDateString();
-                // Temporary checkout-only unlock — never elevates worker role/session
+                // Temporary checkout-only unlock — clears stale PIN/date locks without dropping currentUser or elevating role
                 setBackdatePinUnlocked(true);
                 setSaleDate(todayLocalDate);
                 setShowBackdatePinModal(false);
                 setBackdatePinInput('');
                 setBackdatePinError('');
+                setAdminAuthError('');
+                setBelowCostPinError('');
+                setCreditCustError('');
+                setPendingDiscountOverride(null);
+                setPendingBelowCostPayments(undefined);
+                setPendingZeroPricePayments(undefined);
+                setShowAdminDiscountAuthModal(false);
                 setPosNotice({
                   type: 'success',
                   message: `Sale date unlocked and reset to Today (${todayLocalDate}) for this sale.`,

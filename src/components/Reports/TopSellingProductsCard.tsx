@@ -428,6 +428,7 @@ export const TopSellingProductsCard: React.FC<TopSellingProductsCardProps> = ({
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
+                key={`tsp-${startDate}-${endDate}-${metricMode}-${filteredTransactions.length}-${Math.round(totalRevenueFromItems)}`}
                 data={chartData}
                 layout="vertical"
                 margin={{ top: 10, right: 25, left: 20, bottom: 5 }}

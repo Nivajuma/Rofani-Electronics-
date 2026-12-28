@@ -771,7 +771,11 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               {chartViewMode === 'revenue' ? (
-                <AreaChart data={chartData} margin={{ top: 10, right: 15, left: 0, bottom: 0 }}>
+                <AreaChart
+                  key={`dsp-rev-${startDate}-${endDate}-${rangePreset}-${multiDayAggregation}-${rangeTransactions.length}-${Math.round(totalRevenue)}`}
+                  data={chartData}
+                  margin={{ top: 10, right: 15, left: 0, bottom: 0 }}
+                >
                   <defs>
                     <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.8} />
@@ -805,7 +809,11 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
                   />
                 </AreaChart>
               ) : chartViewMode === 'orders' ? (
-                <BarChart data={chartData} margin={{ top: 10, right: 15, left: 0, bottom: 0 }}>
+                <BarChart
+                  key={`dsp-ord-${startDate}-${endDate}-${rangePreset}-${multiDayAggregation}-${rangeTransactions.length}-${Math.round(totalRevenue)}`}
+                  data={chartData}
+                  margin={{ top: 10, right: 15, left: 0, bottom: 0 }}
+                >
                   <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                   <XAxis
                     dataKey="label"
@@ -824,7 +832,11 @@ export const DailySalesPerformanceCard: React.FC<DailySalesPerformanceCardProps>
                   />
                 </BarChart>
               ) : (
-                <ComposedChart data={chartData} margin={{ top: 10, right: 15, left: 0, bottom: 0 }}>
+                <ComposedChart
+                  key={`dsp-cmb-${startDate}-${endDate}-${rangePreset}-${multiDayAggregation}-${rangeTransactions.length}-${Math.round(totalRevenue)}`}
+                  data={chartData}
+                  margin={{ top: 10, right: 15, left: 0, bottom: 0 }}
+                >
                   <defs>
                     <linearGradient id="colorRevenueCombined" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="#6366f1" stopOpacity={0.6} />

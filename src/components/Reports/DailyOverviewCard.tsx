@@ -260,6 +260,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
   }, [transactions, products, expenses, cashTransactions, trendWindowDays]);
 
   const profitIsNegative = analytics.todayNetProfit < 0;
+  const chartResetKey = `${trendWindowDays}-${analytics.dailyTrendData.length}-${analytics.todayTxCount}-${analytics.totalStockUnits}-${Math.round(analytics.periodTotalSales)}`;
 
   const handleExportOverviewCsv = () =>
     runLockedAction('excel', () => {
@@ -477,6 +478,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
             {canViewTotalSales && effectiveCanViewSalesTrend ? (
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
+                  key={`sales-mini-${chartResetKey}`}
                   data={analytics.dailyTrendData}
                   margin={{ top: 4, right: 2, left: 2, bottom: 2 }}
                 >
@@ -588,6 +590,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
             <div className="h-14 w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
+                  key={`profit-mini-${chartResetKey}`}
                   data={analytics.dailyTrendData}
                   margin={{ top: 4, right: 2, left: 2, bottom: 2 }}
                 >
@@ -712,6 +715,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           <div className="h-14 w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart
+                key={`turnover-mini-${chartResetKey}`}
                 data={analytics.dailyTrendData}
                 margin={{ top: 4, right: 2, left: 2, bottom: 2 }}
               >
@@ -901,6 +905,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
           {canViewTotalSales && effectiveCanViewSalesTrend ? (
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart
+                key={`sales-main-${chartResetKey}`}
                 data={analytics.dailyTrendData}
                 margin={{ top: 6, right: 6, left: 6, bottom: 0 }}
               >

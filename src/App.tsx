@@ -6510,6 +6510,18 @@ export default function App() {
             .catch(handleQuotaOrWarn);
         }
         if (
+          !hasLocalCacheMarker(storeId, 'cash_transactions') &&
+          !hasFetchedThisSession(storeId, 'cash_transactions') &&
+          !isStoreChannelCacheFresh('cash_transactions', storeId, TWO_HOURS_CACHE_TTL_MS)
+        ) {
+          fetchCashTransactionsFromCloud(storeId)
+            .then((cloudCash) => {
+              if (cancelled || !cloudCash || cloudCash.length === 0) return;
+              setCashTransactions((prev) => mergeByTimestampList(prev, cloudCash, 'date'));
+            })
+            .catch(handleQuotaOrWarn);
+        }
+        if (
           activeTab === 'cashmanagement' &&
           !hasLocalCacheMarker(storeId, 'expenses') &&
           !hasFetchedThisSession(storeId, 'expenses') &&
@@ -8245,11 +8257,19 @@ export default function App() {
           isShopOwnerRef.current ||
           canViewAllExpensesPermission(activeActor) ||
           canViewOwnExpensesPermission(activeActor);
+        const allowCashSync =
+          isShopOwnerRef.current ||
+          canViewBankAndTillStatementPermission(activeActor) ||
+          allowSalesSync ||
+          allowExpensesSync;
+        const allowBankSync = isShopOwnerRef.current;
         const res = await syncStoreIncrementalDeltaFromCloud(effectiveCloudStoreId || undefined, {
           force,
           bypassCooldown: extraOpts?.bypassCooldown,
           skipProducts: extraOpts?.skipProducts,
-          skipFinancials: !(allowSalesSync || allowExpensesSync),
+          skipFinancials: !(allowSalesSync || allowExpensesSync || allowCashSync || allowBankSync),
+          skipCashTransactions: !allowCashSync,
+          skipBankAccounts: !allowBankSync,
           skipSettingsBundle: extraOpts?.skipSettingsBundle,
           allowManual: extraOpts?.allowManual,
           localCounts: {
@@ -8257,12 +8277,16 @@ export default function App() {
             transactions: transactionsRef.current.length,
             expenses: expensesRef.current.length,
             users: allUsersRef.current.length,
+            cashTransactions: cashTransactionsRef.current.length,
+            bankAccounts: bankAccountsRef.current.length,
           },
           fallbackCursors: {
             products: computeMaxUpdatedAtIso(productsRef.current),
             transactions: computeMaxUpdatedAtIso(transactionsRef.current),
             expenses: computeMaxUpdatedAtIso(expensesRef.current),
             users: computeMaxUpdatedAtIso(allUsersRef.current),
+            cashTransactions: computeMaxUpdatedAtIso(cashTransactionsRef.current as any[]),
+            bankAccounts: computeMaxUpdatedAtIso(bankAccountsRef.current as any[]),
           },
         });
         if (res.skipped) {
@@ -8327,6 +8351,28 @@ export default function App() {
             saveToIDB(resolveTenantStorageKey('retail_pos_expenses'), merged);
           } catch {}
           deltaConflicts.push(...conflicts);
+        }
+
+        if (allowCashSync && res.cashTransactions.length > 0) {
+          const finalCash = mergeByTimestampList(cashTransactionsRef.current, res.cashTransactions, 'date');
+          if (haveIdTimestampListsChanged(cashTransactionsRef.current, finalCash)) {
+            cashTransactionsRef.current = finalCash;
+            setCashTransactions(finalCash);
+            try {
+              saveToIDB(resolveTenantStorageKey('retail_pos_cash_transactions'), finalCash);
+            } catch {}
+          }
+        }
+
+        if (allowBankSync && res.bankAccounts.length > 0) {
+          const finalBanks = mergeByTimestampList(bankAccountsRef.current, res.bankAccounts, 'updatedAt');
+          if (haveIdTimestampListsChanged(bankAccountsRef.current, finalBanks)) {
+            bankAccountsRef.current = finalBanks;
+            setBankAccounts(finalBanks);
+            try {
+              saveToIDB(resolveTenantStorageKey('retail_pos_bank_accounts'), finalBanks);
+            } catch {}
+          }
         }
 
         if (res.users.length > 0) {
@@ -8466,8 +8512,9 @@ export default function App() {
     };
   }, [effectiveCloudStoreId, handleSyncDeltaFromCloud, pushActivityAlert]);
 
-  const MANUAL_SYNC_COOLDOWN_MS = 30000;
+  const MANUAL_SYNC_COOLDOWN_MS = 5000;
   const lastManualRefreshAtRef = useRef<number>(0);
+  const lastManualSyncFailedRef = useRef<boolean>(false);
   const pullInFlightRef = useRef<boolean>(false);
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const [manualSyncCooldownSec, setManualSyncCooldownSec] = useState(0);
@@ -8483,11 +8530,12 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [manualSyncCooldownSec]);
 
-  const handleManualCloudRefresh = useCallback(async () => {
+  const handleManualCloudRefresh = useCallback(async (options?: { forceOverrideCooldown?: boolean }) => {
     if (isManualRefreshing) return;
     const nowMs = Date.now();
     const elapsedMs = nowMs - lastManualRefreshAtRef.current;
-    if (lastManualRefreshAtRef.current > 0 && elapsedMs < MANUAL_SYNC_COOLDOWN_MS) {
+    const bypassCooldown = Boolean(options?.forceOverrideCooldown || lastManualSyncFailedRef.current);
+    if (!bypassCooldown && lastManualRefreshAtRef.current > 0 && elapsedMs < MANUAL_SYNC_COOLDOWN_MS) {
       const remainingSec = Math.max(1, Math.ceil((MANUAL_SYNC_COOLDOWN_MS - elapsedMs) / 1000));
       setManualSyncCooldownSec(remainingSec);
       pushActivityAlert(
@@ -8540,6 +8588,8 @@ export default function App() {
       }
     }
 
+    lastManualSyncFailedRef.current = false;
+    let syncHadIssue = false;
     lastManualRefreshAtRef.current = nowMs;
     setManualSyncCooldownSec(Math.ceil(MANUAL_SYNC_COOLDOWN_MS / 1000));
     setIsManualRefreshing(true);
@@ -8605,13 +8655,23 @@ export default function App() {
       if (hasValidStore && !isClientDemoMode && !isCloudQuotaExceeded && canAttemptCloudRead()) {
         const beforeCount = productsRef.current.length;
         const cloudProdCount = await fetchStoreProductsCountFromCloud(targetSid);
+        const totalStockUnits = productsRef.current.reduce(
+          (sum, p) => sum + Math.max(0, p.stockQuantity ?? p.stock ?? 0),
+          0
+        );
         console.info('[Rofani Sync Check]', {
           storeId: targetSid,
           workerId: scopedWorkerId || currentUserRef.current?.id || 'owner',
           role: currentUserRef.current?.role || 'Staff',
           localProducts: beforeCount,
           cloudProducts: cloudProdCount,
+          stockUnits: totalStockUnits,
+          transactions: transactionsRef.current.length,
+          expenses: expensesRef.current.length,
+          cashTransactions: cashTransactionsRef.current.length,
+          bankAccounts: bankAccountsRef.current.length,
           pendingQueueCount: getPendingSyncCount(),
+          deltaSkipped: deltaResult.skipped,
           lastSyncedAt: new Date().toISOString(),
         });
         if (cloudProdCount !== null && cloudProdCount !== beforeCount) {
@@ -8709,6 +8769,9 @@ export default function App() {
       }
 
       setLastSyncedTime(new Date().toLocaleTimeString());
+      if (deltaResult.skipped || queueRes.remainingCount > 0) {
+        syncHadIssue = true;
+      }
       const uploadedText =
         queueRes.syncedCount > 0 ? `Uploaded ${queueRes.syncedCount} pending record(s). ` : '';
       const remainingText =
@@ -8729,11 +8792,19 @@ export default function App() {
         productsCount: deltaResult.syncedDocsCount,
       };
     } catch {
+      syncHadIssue = true;
       pushActivityAlert('warning', 'Refresh Incomplete', 'Could not reach Cloud right now. Local data is safe.');
       return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
     } finally {
-      lastManualRefreshAtRef.current = Date.now();
-      setManualSyncCooldownSec(Math.ceil(MANUAL_SYNC_COOLDOWN_MS / 1000));
+      lastManualSyncFailedRef.current = syncHadIssue;
+      if (syncHadIssue) {
+        // Never lock the user out on "Wait Xs" after a failed or partial pull.
+        lastManualRefreshAtRef.current = 0;
+        setManualSyncCooldownSec(0);
+      } else {
+        lastManualRefreshAtRef.current = Date.now();
+        setManualSyncCooldownSec(Math.ceil(MANUAL_SYNC_COOLDOWN_MS / 1000));
+      }
       setIsManualRefreshing(false);
     }
   }, [
@@ -20595,8 +20666,8 @@ export default function App() {
               <button
                 type="button"
                 id="btn-responsive-mobile-sync-now"
-                onClick={() => void handleManualCloudRefresh()}
-                disabled={isManualRefreshing || manualSyncCooldownSec > 0}
+                onClick={() => void handleManualCloudRefresh({ forceOverrideCooldown: manualSyncCooldownSec > 0 })}
+                disabled={isManualRefreshing}
                 className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition disabled:opacity-60 disabled:cursor-not-allowed ${
                   pendingSyncBadgeCount > 0
                     ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
@@ -21253,8 +21324,8 @@ export default function App() {
             <button
               type="button"
               id="btn-desktop-manual-sync-now"
-              onClick={() => void handleManualCloudRefresh()}
-              disabled={isManualRefreshing || manualSyncCooldownSec > 0}
+              onClick={() => void handleManualCloudRefresh({ forceOverrideCooldown: manualSyncCooldownSec > 0 })}
+              disabled={isManualRefreshing}
               title={
                 `${
                   pendingSyncBadgeCount > 0

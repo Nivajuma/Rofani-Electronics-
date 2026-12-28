@@ -9838,7 +9838,7 @@ export async function deletePurchaseReturnFromCloud(
 
 export async function fetchCashTransactionsFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean; allowManual?: boolean }
 ): Promise<CashTransaction[]> {
   const sid = resolveCloudStoreId(storeId);
   const localCash = readCachedLocalArray<CashTransaction>('retail_pos_cash_transactions', sid);
@@ -9856,6 +9856,7 @@ export async function fetchCashTransactionsFromCloud(
     forceRefresh: options?.forceRefresh,
     fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
+    allowManual: options?.allowManual,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: DEFAULT_DELTA_FALLBACK_LIMIT,
   };
@@ -9919,7 +9920,7 @@ export async function deleteCashTransactionFromCloud(
 
 export async function fetchBankAccountsFromCloud(
   storeId?: string,
-  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean }
+  options?: { forceRefresh?: boolean; fullRebuild?: boolean; bypassQuotaLock?: boolean; allowManual?: boolean }
 ): Promise<BankAccount[]> {
   const sid = resolveCloudStoreId(storeId);
   const localAccounts = readCachedLocalArray<BankAccount>('retail_pos_bank_accounts', sid);
@@ -9937,6 +9938,7 @@ export async function fetchBankAccountsFromCloud(
     forceRefresh: options?.forceRefresh,
     fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
+    allowManual: options?.allowManual,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: DEFAULT_DELTA_FALLBACK_LIMIT,
   };
@@ -10229,6 +10231,8 @@ export interface IncrementalDeltaSyncResult {
   transactions: Transaction[];
   expenses: Expense[];
   users: User[];
+  cashTransactions: CashTransaction[];
+  bankAccounts: BankAccount[];
   settingsBundle: StoreSettingsBundle | null;
   syncedDocsCount: number;
   skipped: boolean;
@@ -10373,6 +10377,8 @@ export async function syncStoreIncrementalDeltaFromCloud(
     bypassCooldown?: boolean;
     skipProducts?: boolean;
     skipFinancials?: boolean;
+    skipCashTransactions?: boolean;
+    skipBankAccounts?: boolean;
     skipSettingsBundle?: boolean;
     allowManual?: boolean;
     localCounts?: {
@@ -10380,50 +10386,41 @@ export async function syncStoreIncrementalDeltaFromCloud(
       transactions?: number;
       expenses?: number;
       users?: number;
+      cashTransactions?: number;
+      bankAccounts?: number;
     };
     fallbackCursors?: {
       products?: string | null;
       transactions?: string | null;
       expenses?: string | null;
       users?: string | null;
+      cashTransactions?: string | null;
+      bankAccounts?: string | null;
     };
   }
 ): Promise<IncrementalDeltaSyncResult> {
   const sid = resolveCloudStoreId(storeId);
+  const emptyResult: IncrementalDeltaSyncResult = {
+    products: [],
+    transactions: [],
+    expenses: [],
+    users: [],
+    cashTransactions: [],
+    bankAccounts: [],
+    settingsBundle: null,
+    syncedDocsCount: 0,
+    skipped: true,
+  };
   if (!canAttemptCloudRead({ allowManual: options?.allowManual })) {
-    return {
-      products: [],
-      transactions: [],
-      expenses: [],
-      users: [],
-      settingsBundle: null,
-      syncedDocsCount: 0,
-      skipped: true,
-    };
+    return emptyResult;
   }
   const nowMs = Date.now();
   const lastAttemptMs = lastDeltaSyncAttemptAtMap.get(sid) || 0;
   if (!options?.bypassCooldown && lastAttemptMs > 0 && nowMs - lastAttemptMs < DELTA_SYNC_COOLDOWN_MS) {
-    return {
-      products: [],
-      transactions: [],
-      expenses: [],
-      users: [],
-      settingsBundle: null,
-      syncedDocsCount: 0,
-      skipped: true,
-    };
+    return emptyResult;
   }
   if (!options?.force && isCollectionCacheFresh(sid, 'delta_interval', DEFAULT_COLLECTION_CACHE_TTL_MS)) {
-    return {
-      products: [],
-      transactions: [],
-      expenses: [],
-      users: [],
-      settingsBundle: null,
-      syncedDocsCount: 0,
-      skipped: true,
-    };
+    return emptyResult;
   }
 
   // Single-flight deduplication so rapid double-taps / concurrent triggers share one request
@@ -10437,7 +10434,7 @@ export async function syncStoreIncrementalDeltaFromCloud(
     await hydrateSyncMetaFromIDB(sid);
 
     // Hydrate local arrays from IndexedDB before assuming any collection is empty or missing a cursor
-    const [localProductsArr, localTransactionsArr, localExpensesArr, localUsersArr] = await Promise.all([
+    const [localProductsArr, localTransactionsArr, localExpensesArr, localUsersArr, localCashArr, localBanksArr] = await Promise.all([
       (options?.localCounts?.products ?? 0) > 0
         ? Promise.resolve(readCachedLocalArray<Product>('retail_pos_products', sid))
         : loadCachedCollectionArray<Product>('retail_pos_products', sid),
@@ -10450,6 +10447,12 @@ export async function syncStoreIncrementalDeltaFromCloud(
       (options?.localCounts?.users ?? 0) > 0
         ? Promise.resolve(readCachedLocalArray<User>('retail_pos_users', sid))
         : loadCachedCollectionArray<User>('retail_pos_users', sid),
+      (options?.localCounts?.cashTransactions ?? 0) > 0
+        ? Promise.resolve(readCachedLocalArray<CashTransaction>('retail_pos_cash_transactions', sid))
+        : loadCachedCollectionArray<CashTransaction>('retail_pos_cash_transactions', sid),
+      (options?.localCounts?.bankAccounts ?? 0) > 0
+        ? Promise.resolve(readCachedLocalArray<BankAccount>('retail_pos_bank_accounts', sid))
+        : loadCachedCollectionArray<BankAccount>('retail_pos_bank_accounts', sid),
     ]);
 
     const hasLocalProducts =
@@ -10473,6 +10476,16 @@ export async function syncStoreIncrementalDeltaFromCloud(
       (options?.localCounts?.users ?? 0) > 0 ||
       hasLocalCacheMarker(sid, 'users') ||
       Boolean(getDeltaCursor(sid, 'users'));
+    const hasLocalCash =
+      localCashArr.length > 0 ||
+      (options?.localCounts?.cashTransactions ?? 0) > 0 ||
+      hasLocalCacheMarker(sid, 'cash_transactions') ||
+      Boolean(getDeltaCursor(sid, 'cash_transactions'));
+    const hasLocalBanks =
+      localBanksArr.length > 0 ||
+      (options?.localCounts?.bankAccounts ?? 0) > 0 ||
+      hasLocalCacheMarker(sid, 'bankAccounts') ||
+      Boolean(getDeltaCursor(sid, 'bankAccounts'));
 
     const prodCursor =
       getLastCatalogSync(sid) ||
@@ -10495,13 +10508,23 @@ export async function syncStoreIncrementalDeltaFromCloud(
       (hasLocalUsers ? options?.fallbackCursors?.users : null) ||
       (localUsersArr.length > 0 ? computeMaxUpdatedAtIso(localUsersArr) : null) ||
       (hasLocalUsers ? new Date().toISOString() : null);
+    const cashCursor =
+      getDeltaCursor(sid, 'cash_transactions') ||
+      (hasLocalCash ? options?.fallbackCursors?.cashTransactions : null) ||
+      (localCashArr.length > 0 ? computeMaxUpdatedAtIso(localCashArr as any[]) : null) ||
+      null;
+    const bankCursor =
+      getDeltaCursor(sid, 'bankAccounts') ||
+      (hasLocalBanks ? options?.fallbackCursors?.bankAccounts : null) ||
+      (localBanksArr.length > 0 ? computeMaxUpdatedAtIso(localBanksArr as any[]) : null) ||
+      null;
 
     const skipProductsForFreshCache =
       Boolean(options?.skipProducts) ||
       (!options?.force && hasLocalProducts && isCollectionCacheFresh(sid, 'products', CATALOG_DELTA_CACHE_TTL_MS));
 
     const deltaOpts = { allowManual: options?.allowManual };
-    const [products, transactions, expenses, users, settingsBundle] = await Promise.all([
+    const [products, transactions, expenses, users, cashTransactions, bankAccounts, settingsBundle] = await Promise.all([
       skipProductsForFreshCache
         ? Promise.resolve([] as Product[])
         : fetchCollectionDeltaSince<Product>('products', sid, prodCursor, DELTA_QUERY_SAFETY_LIMIT, undefined, deltaOpts),
@@ -10512,6 +10535,12 @@ export async function syncStoreIncrementalDeltaFromCloud(
         ? Promise.resolve([] as Expense[])
         : fetchCollectionDeltaSince<Expense>('expenses', sid, expCursor, DEFAULT_EXPENSES_FETCH_LIMIT, 'date', deltaOpts),
       fetchCollectionDeltaSince<User>('users', sid, usrCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, deltaOpts),
+      options?.skipCashTransactions || options?.skipFinancials
+        ? Promise.resolve([] as CashTransaction[])
+        : fetchCollectionDeltaSince<CashTransaction>('cash_transactions', sid, cashCursor, DEFAULT_DELTA_FALLBACK_LIMIT, 'date', deltaOpts),
+      options?.skipBankAccounts || options?.skipFinancials
+        ? Promise.resolve([] as BankAccount[])
+        : fetchCollectionDeltaSince<BankAccount>('bankAccounts', sid, bankCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, deltaOpts),
       options?.skipSettingsBundle ||
       hasFetchedThisSession(sid, 'settings_bundle') ||
       isCollectionCacheFresh(sid, 'settings_bundle', DEFAULT_SETTINGS_CACHE_TTL_MS)
@@ -10520,12 +10549,20 @@ export async function syncStoreIncrementalDeltaFromCloud(
     ]);
 
     markCollectionSynced(sid, 'delta_interval');
-    const syncedDocsCount = products.length + transactions.length + expenses.length + users.length;
+    const syncedDocsCount =
+      products.length +
+      transactions.length +
+      expenses.length +
+      users.length +
+      cashTransactions.length +
+      bankAccounts.length;
     return {
       products,
       transactions,
       expenses,
       users,
+      cashTransactions,
+      bankAccounts,
       settingsBundle,
       syncedDocsCount,
       skipped: false,

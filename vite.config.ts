@@ -86,7 +86,7 @@ export default defineConfig(({command}) => {
       tailwindcss(),
       rofaniVersionManifestPlugin(appVersion, buildId),
       VitePWA({
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         filename: 'sw.js',
         manifestFilename: 'manifest.json',
         includeAssets: [
@@ -133,12 +133,13 @@ export default defineConfig(({command}) => {
           ],
         },
         workbox: {
+          cacheId: `rofani-pos-${buildId}`,
           globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/version.json', '**/manifest.json', '**/index.html'],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           clientsClaim: true,
-          skipWaiting: false,
+          skipWaiting: true,
           navigateFallback: null,
           runtimeCaching: [
             {
@@ -146,14 +147,29 @@ export default defineConfig(({command}) => {
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: ({request}) => request.mode === 'navigate',
+              urlPattern: ({request, url}) =>
+                request.mode === 'navigate' || url.pathname === '/index.html',
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'rofani-html-pages',
+                cacheName: `rofani-html-pages-${buildId}`,
                 networkTimeoutSeconds: 4,
                 expiration: {
                   maxEntries: 5,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+              },
+            },
+            {
+              urlPattern: ({url}) => url.pathname.startsWith('/assets/'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: `rofani-assets-${buildId}`,
+                expiration: {
+                  maxEntries: 200,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
                 },
               },
             },

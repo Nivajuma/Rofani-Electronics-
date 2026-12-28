@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { ROFANI_FLUSH_DRAFTS_EVENT } from '../../utils/useAppUpdate';
+import { ROFANI_FLUSH_DRAFTS_EVENT, setAppCheckoutBusy } from '../../utils/useAppUpdate';
 import {
   Search,
   Scan,
@@ -3125,6 +3125,13 @@ export const POSView: React.FC<POSViewProps> = ({
     afterDiscountAmount > 0 ? Math.round((estimatedCartProfit / afterDiscountAmount) * 100) : 0;
 
   const isAnyCheckoutSheetOpen = mobileTab === 'cart' || showCheckoutModal || showMpesaPromptModal;
+
+  useEffect(() => {
+    setAppCheckoutBusy(Boolean(showCheckoutModal || showMpesaPromptModal));
+    return () => {
+      setAppCheckoutBusy(false);
+    };
+  }, [showCheckoutModal, showMpesaPromptModal]);
 
   useEffect(() => {
     onMobileCartOpenChange?.(isAnyCheckoutSheetOpen);

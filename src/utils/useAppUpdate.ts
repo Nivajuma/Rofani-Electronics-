@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_BUILD_ID, APP_VERSION, type VersionManifest } from './appVersion';
+import { getPendingSyncCount, subscribeToSyncQueue } from './offlineSync';
 
 interface UseAppUpdateOptions {
   /** Synchronous callback executed immediately before reload to flush pending drafts/caches. */
@@ -11,18 +12,24 @@ export interface UseAppUpdateResult {
   latestVersion: string | null;
   dismissed: boolean;
   isRefreshing: boolean;
+  autoUpdating: boolean;
+  pendingQueueCount: number;
+  isBusy: boolean;
   checkForUpdates: () => Promise<boolean>;
   dismissUpdate: () => void;
   triggerSafeRefresh: () => Promise<void>;
 }
 
 const MIN_CHECK_INTERVAL_MS = 30 * 1000; // 30s throttle between version checks
+const PERIODIC_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes while online
 const POST_RELOAD_COOLDOWN_MS = 30 * 1000; // 30s modal & reload suppression right after update reload
+const AUTO_RELOAD_TOAST_DELAY_MS = 650; // brief toast visibility before single safe reload
 
 const LAST_APPLIED_VERSION_KEY = 'lastAppliedVersion';
 const UPDATE_RELOADED_AT_KEY = 'updateReloadedAt';
 const APPLIED_BUILD_STORAGE_KEY = 'rofani_applied_build_id';
 const DISMISSED_BUILD_STORAGE_KEY = 'rofani_dismissed_build_id';
+const SESSION_RELOADED_BUILD_KEY = 'rofani_pwa_reloaded_build';
 
 export const ROFANI_FLUSH_DRAFTS_EVENT = 'rofani:flush-pending-drafts';
 
@@ -47,10 +54,47 @@ let tabReloadExecuted = false;
 let activeWaitingWorker: ServiceWorker | null = null;
 let pendingRemoteVersion: string | null = null;
 let pendingRemoteBuildKey: string | null = null;
+let appCheckoutBusy = false;
+const checkoutBusySubscribers = new Set<() => void>();
 const attachedRegistrations = new WeakSet<ServiceWorkerRegistration>();
 const attachedWorkers = new WeakSet<ServiceWorker>();
 const controllerChangeSubscribers = new Set<() => void>();
 const swWaitingSubscribers = new Set<() => void>();
+const swControllerUpdatedSubscribers = new Set<() => void>();
+
+/**
+ * Called by POS checkout / payment modals so automatic PWA updates never interrupt an active sale.
+ */
+export function setAppCheckoutBusy(busy: boolean): void {
+  const next = Boolean(busy);
+  if (appCheckoutBusy === next) return;
+  appCheckoutBusy = next;
+  checkoutBusySubscribers.forEach((cb) => cb());
+}
+
+const isUserBusyWithCheckoutOrModal = (): boolean => {
+  if (appCheckoutBusy) return true;
+  if (typeof document === 'undefined') return false;
+  try {
+    const activeDialog = document.querySelector('[role="dialog"], [aria-modal="true"]');
+    if (activeDialog) return true;
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      (activeEl.tagName === 'INPUT' ||
+        activeEl.tagName === 'TEXTAREA' ||
+        activeEl.tagName === 'SELECT')
+    ) {
+      const inputType = (activeEl as HTMLInputElement).type?.toLowerCase();
+      if (inputType !== 'checkbox' && inputType !== 'radio' && inputType !== 'button') {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore DOM query errors
+  }
+  return false;
+};
 
 const getCurrentBuildKey = (): string => APP_BUILD_ID || APP_VERSION;
 
@@ -88,6 +132,28 @@ const safeWriteStorage = (key: string, value: string): void => {
     } catch {
       // Ignore storage errors
     }
+  }
+};
+
+const hasSessionAlreadyReloadedBuild = (buildKey?: string | null): boolean => {
+  if (typeof window === 'undefined') return false;
+  const target = (buildKey || getCurrentBuildKey()).trim();
+  if (!target) return false;
+  try {
+    return window.sessionStorage?.getItem(SESSION_RELOADED_BUILD_KEY) === target;
+  } catch {
+    return false;
+  }
+};
+
+const markSessionReloadedBuild = (buildKey?: string | null): void => {
+  if (typeof window === 'undefined') return;
+  const target = (buildKey || pendingRemoteBuildKey || getCurrentBuildKey()).trim();
+  if (!target) return;
+  try {
+    window.sessionStorage?.setItem(SESSION_RELOADED_BUILD_KEY, target);
+  } catch {
+    // Ignore sessionStorage errors
   }
 };
 
@@ -181,10 +247,11 @@ const latchAppliedUpdateBeforeReload = (buildKey?: string | null, version?: stri
   if (cleanVer) {
     safeWriteStorage(LAST_APPLIED_VERSION_KEY, cleanVer);
   }
-  if (cleanBuild && cleanBuild !== 'sw-waiting') {
+  if (cleanBuild && cleanBuild !== 'sw-waiting' && cleanBuild !== 'sw-activated') {
     writeStoredBuildRecord(APPLIED_BUILD_STORAGE_KEY, cleanBuild, cleanVer || undefined);
   }
   safeWriteStorage(UPDATE_RELOADED_AT_KEY, String(Date.now()));
+  markSessionReloadedBuild(cleanBuild);
 };
 
 const ensureGlobalServiceWorkerListeners = (): void => {
@@ -201,12 +268,11 @@ const ensureGlobalServiceWorkerListeners = (): void => {
     attachedWorkers.add(installing);
     installing.addEventListener('statechange', () => {
       if (
-        installing.state === 'installed' &&
+        (installing.state === 'installed' || installing.state === 'activated') &&
         typeof navigator !== 'undefined' &&
         navigator.serviceWorker.controller
       ) {
-        activeWaitingWorker = reg.waiting || installing;
-        // Never trigger skipWaiting automatically before the user clicks Update/Reload
+        activeWaitingWorker = reg.waiting || (installing.state === 'installed' ? installing : null);
         if (!isInPostReloadCooldown()) {
           swWaitingSubscribers.forEach((cb) => cb());
         }
@@ -216,9 +282,15 @@ const ensureGlobalServiceWorkerListeners = (): void => {
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (shouldSkipVersionCheck()) return;
-    // Ignore duplicate controllerchange events from other tabs or background activations
-    if (!tabInitiatedRefresh || tabReloadExecuted) return;
-    controllerChangeSubscribers.forEach((cb) => cb());
+    if (tabReloadExecuted) return;
+    if (tabInitiatedRefresh) {
+      controllerChangeSubscribers.forEach((cb) => cb());
+      return;
+    }
+    // New SW took over automatically via skipWaiting() + clientsClaim() — notify safe auto-updater
+    if (!isInPostReloadCooldown()) {
+      swControllerUpdatedSubscribers.forEach((cb) => cb());
+    }
   });
 
   navigator.serviceWorker
@@ -249,29 +321,67 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [autoUpdating, setAutoUpdating] = useState(false);
+  const [pendingQueueCount, setPendingQueueCount] = useState<number>(() => getPendingSyncCount());
+  const [isBusy, setIsBusy] = useState<boolean>(() => isUserBusyWithCheckoutOrModal());
 
   const onBeforeReloadRef = useRef(options?.onBeforeReload);
   onBeforeReloadRef.current = options?.onBeforeReload;
 
   const isReloadingRef = useRef<boolean>(false);
   const updateAvailableRef = useRef<boolean>(false);
+  const autoReloadTimerRef = useRef<number | null>(null);
   updateAvailableRef.current = updateAvailable;
+
+  // Keep pending IndexedDB sync queue count reactive
+  useEffect(() => {
+    setPendingQueueCount(getPendingSyncCount());
+    return subscribeToSyncQueue((count) => {
+      setPendingQueueCount(count);
+    });
+  }, []);
+
+  // Track checkout/modal busy state immediately on explicit checkout updates & lightly while update is pending
+  useEffect(() => {
+    const syncBusy = () => setIsBusy(isUserBusyWithCheckoutOrModal());
+    checkoutBusySubscribers.add(syncBusy);
+    document.addEventListener('focusin', syncBusy);
+    document.addEventListener('focusout', syncBusy);
+
+    let pollId: number | null = null;
+    if (updateAvailable) {
+      syncBusy();
+      pollId = window.setInterval(syncBusy, 1500);
+    }
+
+    return () => {
+      checkoutBusySubscribers.delete(syncBusy);
+      document.removeEventListener('focusin', syncBusy);
+      document.removeEventListener('focusout', syncBusy);
+      if (pollId !== null) window.clearInterval(pollId);
+    };
+  }, [updateAvailable]);
 
   const markUpdateDetected = useCallback(
     (remoteVersion?: string | null, remoteBuildKey?: string | null): boolean => {
-      // Suppress update modal completely during the 30-second post-reload cooldown
       if (isInPostReloadCooldown()) {
         return false;
       }
 
       const cleanVersion = (remoteVersion || '').trim() || null;
-      const resolvedKey = (remoteBuildKey || '').trim() || cleanVersion || 'sw-waiting';
+      const resolvedKey = (remoteBuildKey || '').trim() || cleanVersion || 'sw-activated';
 
-      // Never re-prompt if remoteVersion === lastAppliedVersion or already applied/current
-      if (resolvedKey !== 'sw-waiting' && isBuildOrVersionAlreadyApplied(resolvedKey, cleanVersion)) {
+      if (
+        resolvedKey !== 'sw-waiting' &&
+        resolvedKey !== 'sw-activated' &&
+        isBuildOrVersionAlreadyApplied(resolvedKey, cleanVersion)
+      ) {
         return false;
       }
-      if (resolvedKey === 'sw-waiting' && isBuildOrVersionAlreadyApplied(pendingRemoteBuildKey, pendingRemoteVersion)) {
+      if (
+        (resolvedKey === 'sw-waiting' || resolvedKey === 'sw-activated') &&
+        isBuildOrVersionAlreadyApplied(pendingRemoteBuildKey, pendingRemoteVersion)
+      ) {
         return false;
       }
 
@@ -289,17 +399,13 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
 
   const performSafeReload = useCallback(async (targetBuildKey?: string | null) => {
     if (isReloadingRef.current || tabReloadExecuted) return;
-
-    // Enforce cooldown if another reload happened < 30s ago
-    if (isInPostReloadCooldown()) {
-      return;
-    }
+    if (isInPostReloadCooldown()) return;
 
     isReloadingRef.current = true;
     tabInitiatedRefresh = true;
     setIsRefreshing(true);
 
-    // 1. Latch lastAppliedVersion + updateReloadedAt BEFORE skipWaiting() / reload()
+    // 1. Latch lastAppliedVersion + sessionStorage loop guard BEFORE reload
     latchAppliedUpdateBeforeReload(targetBuildKey, pendingRemoteVersion);
 
     const executeSingleReload = () => {
@@ -312,7 +418,7 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
 
     try {
       // 2. Synchronously flush all app & POS selling drafts/caches BEFORE reload.
-      // Never clear localStorage or IndexedDB store data.
+      // Never clear localStorage or IndexedDB store data or log out the worker.
       try {
         onBeforeReloadRef.current?.();
       } catch {
@@ -326,8 +432,7 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
 
       await new Promise((resolve) => window.setTimeout(resolve, 75));
 
-      // 3. Purge stale HTTP/SW asset & HTML caches so the reload pulls fresh Vercel assets
-      // (never touch localStorage or IndexedDB).
+      // 3. Purge stale SW HTML & outdated precache buckets only (never IndexedDB / localStorage)
       if (typeof window !== 'undefined' && 'caches' in window) {
         try {
           const cacheKeys = await window.caches.keys();
@@ -346,7 +451,7 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
         }
       }
 
-      // 4. Activate waiting Service Worker via SKIP_WAITING and reload EXACTLY ONCE
+      // 4. Activate waiting Service Worker (if any) and reload EXACTLY ONCE
       let waiting = activeWaitingWorker;
       if (!waiting && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         try {
@@ -388,6 +493,52 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
     }
   }, []);
 
+  // Safe auto-reload ONLY when no unsynced IndexedDB sales exist and worker is not mid-checkout/mid-edit
+  useEffect(() => {
+    if (!updateAvailable || isRefreshing || isReloadingRef.current || tabReloadExecuted) {
+      return;
+    }
+    if (isInPostReloadCooldown()) return;
+
+    const targetKey = pendingRemoteBuildKey || getCurrentBuildKey();
+    if (hasSessionAlreadyReloadedBuild(targetKey)) {
+      setAutoUpdating(false);
+      return;
+    }
+
+    const canReloadSafelyNow = pendingQueueCount === 0 && !isBusy;
+    if (!canReloadSafelyNow) {
+      setAutoUpdating(false);
+      if (autoReloadTimerRef.current !== null) {
+        window.clearTimeout(autoReloadTimerRef.current);
+        autoReloadTimerRef.current = null;
+      }
+      return;
+    }
+
+    setAutoUpdating(true);
+    autoReloadTimerRef.current = window.setTimeout(() => {
+      autoReloadTimerRef.current = null;
+      // Re-verify right before reloading to avoid racing a sale added during the 650ms toast window
+      if (getPendingSyncCount() > 0 || isUserBusyWithCheckoutOrModal()) {
+        setAutoUpdating(false);
+        return;
+      }
+      if (hasSessionAlreadyReloadedBuild(targetKey)) {
+        setAutoUpdating(false);
+        return;
+      }
+      void performSafeReload(targetKey);
+    }, AUTO_RELOAD_TOAST_DELAY_MS);
+
+    return () => {
+      if (autoReloadTimerRef.current !== null) {
+        window.clearTimeout(autoReloadTimerRef.current);
+        autoReloadTimerRef.current = null;
+      }
+    };
+  }, [updateAvailable, pendingQueueCount, isBusy, isRefreshing, performSafeReload]);
+
   const probeServiceWorkerWaiting = useCallback(async (triggerUpdateCheck: boolean): Promise<boolean> => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return false;
     try {
@@ -414,7 +565,6 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
     async (force = false): Promise<boolean> => {
       if (shouldSkipVersionCheck()) return false;
 
-      // Always suppress checks & banner during the 30s post-reload cooldown
       if (isInPostReloadCooldown()) {
         setUpdateAvailable(false);
         return false;
@@ -451,7 +601,6 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
               const versionChanged = Boolean(remoteVersion && remoteVersion !== APP_VERSION);
               const buildChanged = Boolean(remoteBuildId && APP_BUILD_ID && remoteBuildId !== APP_BUILD_ID);
 
-              // If remoteVersion matches lastAppliedVersion, never re-prompt
               if (
                 (versionChanged || buildChanged) &&
                 !isBuildOrVersionAlreadyApplied(remoteBuildKey, remoteVersion)
@@ -464,7 +613,6 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
                 };
               }
 
-              // Remote matches running or already-applied version -> do not trigger banner from stale SW
               return { hasUpdate: false, version: null, buildKey: null };
             }
           }
@@ -496,13 +644,12 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
     [markUpdateDetected, probeServiceWorkerWaiting]
   );
 
-  // Mount-once lifecycle setup using singleton SW listener registration
+  // Mount-once lifecycle: SW listeners, visibilitychange, online, and 15-minute online polling
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     ensureGlobalServiceWorkerListeners();
 
-    // Sync dismiss / applied latch across open tabs
     const handleStorageSync = (e: StorageEvent) => {
       if (e.key === DISMISSED_BUILD_STORAGE_KEY && pendingRemoteBuildKey) {
         setDismissed(isBuildDismissed(pendingRemoteBuildKey));
@@ -514,6 +661,7 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
           isBuildOrVersionAlreadyApplied(pendingRemoteBuildKey, pendingRemoteVersion))
       ) {
         setUpdateAvailable(false);
+        setAutoUpdating(false);
         setDismissed(true);
       }
     };
@@ -524,8 +672,39 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
       }
     };
 
+    const handleSwControllerUpdated = () => {
+      if (!isInPostReloadCooldown()) {
+        void checkForUpdates(true).then((detected) => {
+          if (!detected && !isBuildOrVersionAlreadyApplied(pendingRemoteBuildKey, pendingRemoteVersion)) {
+            markUpdateDetected(pendingRemoteVersion, pendingRemoteBuildKey || 'sw-activated');
+          }
+        });
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !isInPostReloadCooldown()) {
+        void checkForUpdates(false);
+      }
+    };
+
+    const handleOnline = () => {
+      if (!isInPostReloadCooldown()) {
+        void checkForUpdates(true);
+      }
+    };
+
     window.addEventListener('storage', handleStorageSync);
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     swWaitingSubscribers.add(handleSwWaiting);
+    swControllerUpdatedSubscribers.add(handleSwControllerUpdated);
+
+    const periodicTimer = window.setInterval(() => {
+      if (navigator.onLine !== false && !isInPostReloadCooldown()) {
+        void checkForUpdates(true);
+      }
+    }, PERIODIC_CHECK_INTERVAL_MS);
 
     if (!isInPostReloadCooldown()) {
       void checkForUpdates(true);
@@ -533,9 +712,13 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
 
     return () => {
       window.removeEventListener('storage', handleStorageSync);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       swWaitingSubscribers.delete(handleSwWaiting);
+      swControllerUpdatedSubscribers.delete(handleSwControllerUpdated);
+      window.clearInterval(periodicTimer);
     };
-  }, [checkForUpdates]);
+  }, [checkForUpdates, markUpdateDetected]);
 
   const dismissUpdate = useCallback(() => {
     const key = pendingRemoteBuildKey || getCurrentBuildKey();
@@ -556,6 +739,9 @@ export function useAppUpdate(options?: UseAppUpdateOptions): UseAppUpdateResult 
     latestVersion,
     dismissed,
     isRefreshing,
+    autoUpdating,
+    pendingQueueCount,
+    isBusy,
     checkForUpdates: () => checkForUpdates(true),
     dismissUpdate,
     triggerSafeRefresh,

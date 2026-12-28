@@ -4625,6 +4625,9 @@ export default function App() {
     latestVersion,
     dismissed: updateBannerDismissed,
     isRefreshing: isAppRefreshing,
+    autoUpdating,
+    pendingQueueCount,
+    isBusy: isAppUpdateBusy,
     dismissUpdate,
     triggerSafeRefresh,
   } = useAppUpdate({ onBeforeReload: flushPendingLocalStateToStorage });
@@ -6802,6 +6805,90 @@ export default function App() {
 
     return () => {
       cancelled = true;
+    };
+  }, [
+    isCloudAuthReady,
+    isClientDemoMode,
+    isCloudQuotaExceeded,
+    activeMasterPinSyncStoreId,
+    isStaffInviteModeActive,
+    staffPinSession,
+    firebaseUser?.email,
+    reconcileActiveWorkerWithRoster,
+  ]);
+
+  // Reconnect & app-resume worker permission refresh (throttled >= 30s, keeps IndexedDB queue and session intact)
+  useEffect(() => {
+    if (
+      !isCloudAuthReady ||
+      isClientDemoMode ||
+      isCloudQuotaExceeded ||
+      !activeMasterPinSyncStoreId ||
+      (!isStaffInviteModeActive && !staffPinSession)
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let lastRefreshAt = 0;
+    const MIN_REFRESH_INTERVAL_MS = 30_000;
+
+    const refreshWorkerPermissions = () => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (!canAttemptCloudRead()) return;
+      const now = Date.now();
+      if (now - lastRefreshAt < MIN_REFRESH_INTERVAL_MS) return;
+
+      const targetWorkerId = (staffPinSession?.workerId || currentUserRef.current?.id || '').trim();
+      const targetWorkerEmail = (currentUserRef.current?.email || firebaseUser?.email || '').trim().toLowerCase();
+      if ((!targetWorkerId || targetWorkerId === 'usr-guest') && !targetWorkerEmail) return;
+
+      lastRefreshAt = now;
+      const scopedWorkerId = targetWorkerId && targetWorkerId !== 'usr-guest' ? targetWorkerId : null;
+      const scopedWorkerEmail = targetWorkerEmail || null;
+
+      // Invalidate per-session cache only (never clears IndexedDB pending sale queues or logs out)
+      invalidateSessionWorkerCache(activeMasterPinSyncStoreId, scopedWorkerId, scopedWorkerEmail);
+
+      fetchSingleWorkerFromCloud(activeMasterPinSyncStoreId, scopedWorkerId, scopedWorkerEmail, {
+        forceRefresh: true,
+      })
+        .then((freshWorker) => {
+          if (cancelled || !freshWorker) return;
+          const { merged } = mergeRecordsWithConflictDetection<User>({
+            recordType: 'user',
+            localRecords: allUsersRef.current,
+            incomingRecords: [freshWorker],
+            pendingMap: getPendingRecordMap<User>('user'),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Staff Reconnect Permission Sync',
+          });
+          if (haveUserListsChanged(allUsersRef.current, merged)) {
+            allUsersRef.current = merged;
+            setAllUsers(merged);
+            cacheTenantArrayLocally('retail_pos_users', activeMasterPinSyncStoreId, merged, 'users');
+          }
+          reconcileActiveWorkerWithRoster(merged);
+        })
+        .catch(() => {});
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshWorkerPermissions();
+      }
+    };
+
+    window.addEventListener('online', refreshWorkerPermissions);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('resume', refreshWorkerPermissions as EventListener);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', refreshWorkerPermissions);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('resume', refreshWorkerPermissions as EventListener);
     };
   }, [
     isCloudAuthReady,
@@ -18535,11 +18622,14 @@ export default function App() {
             ) : undefined
           }
           topUpdateBanner={
-            updateAvailable && !updateBannerDismissed ? (
+            autoUpdating || isAppRefreshing || (updateAvailable && !updateBannerDismissed) ? (
               <AppUpdateBanner
                 compact
                 latestVersion={latestVersion}
                 isRefreshing={isAppRefreshing}
+                autoUpdating={autoUpdating}
+                pendingQueueCount={pendingQueueCount}
+                isBusy={isAppUpdateBusy}
                 onRefreshNow={() => void triggerSafeRefresh()}
                 onDismiss={dismissUpdate}
               />
@@ -20066,11 +20156,14 @@ export default function App() {
         )}
 
         {/* Non-Intrusive App Update Banner */}
-        {updateAvailable && !updateBannerDismissed && (
+        {(autoUpdating || isAppRefreshing || (updateAvailable && !updateBannerDismissed)) && (
           <div className="print:hidden shrink-0 z-30">
             <AppUpdateBanner
               latestVersion={latestVersion}
               isRefreshing={isAppRefreshing}
+              autoUpdating={autoUpdating}
+              pendingQueueCount={pendingQueueCount}
+              isBusy={isAppUpdateBusy}
               onRefreshNow={() => void triggerSafeRefresh()}
               onDismiss={dismissUpdate}
             />

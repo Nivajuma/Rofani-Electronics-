@@ -118,7 +118,7 @@ import {
 } from '../../utils/supportConfig';
 import { useExportShareLock } from '../../utils/useExportShareLock';
 import { DownProgressLabel } from './ExportShareBar';
-import { APP_VERSION_TAG } from '../../utils/appVersion';
+import { APP_VERSION_TAG, APP_BUILD_ID } from '../../utils/appVersion';
 import { getBackupSettings, saveBackupSettings, BackupSettings } from '../../lib/gmailService';
 import {
   formatLastBackupTimestamp,
@@ -2596,9 +2596,16 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
           </section>
         )}
 
-        <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 px-4 py-3.5 flex items-center justify-between">
+        <section className="bg-[#1e293b] rounded-2xl border border-slate-700/70 px-4 py-3.5 flex items-center justify-between gap-2">
           <span className="text-[13px] font-semibold text-slate-200">App Version</span>
-          <span className="text-[13px] font-mono tabular-nums font-bold text-[#38bdf8]">{APP_VERSION_TAG}</span>
+          <div className="flex flex-col items-end">
+            <span className="text-[13px] font-mono tabular-nums font-bold text-[#38bdf8]">{APP_VERSION_TAG}</span>
+            {APP_BUILD_ID && (
+              <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                Build {APP_BUILD_ID}
+              </span>
+            )}
+          </div>
         </section>
 
         <div className="pt-2 pb-6 flex flex-col items-center text-center space-y-3">

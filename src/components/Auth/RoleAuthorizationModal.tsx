@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { Role, User, SensitiveActionType } from '../../types';
 import { SENSITIVE_ACTION_SPECS } from '../../utils/auditLogger';
-import { getUserRoles } from '../../utils/permissions';
+import { getUserRoles, formatRoleDisplayLabel } from '../../utils/permissions';
 
 export interface RoleAuthorizationRequest {
   actionType: SensitiveActionType;
@@ -259,7 +259,9 @@ export const RoleAuthorizationModal: React.FC<RoleAuthorizationModalProps> = ({ 
                       : 'bg-slate-900 text-slate-400 border-slate-800'
                   }`}
                 >
-                  {r === selectedRole ? `✓ ${r} (Active)` : r}
+                  {r === selectedRole
+                    ? `✓ ${formatRoleDisplayLabel(r)} (Active)`
+                    : formatRoleDisplayLabel(r)}
                 </span>
               ))}
             </div>

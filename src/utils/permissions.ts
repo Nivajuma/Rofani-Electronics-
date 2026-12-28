@@ -1490,7 +1490,7 @@ export const ALL_21_GRANULAR_ROLES: GranularRoleInfo[] = [
     description: 'Auto-generate unique QR codes and batch print sticky product QR labels.',
   },
   {
-    role: 'Can previer receipt',
+    role: 'Can preview receipt',
     key: 'canPreviewReceipt',
     label: 'Preview Receipt',
     category: 'other',
@@ -1535,7 +1535,8 @@ const ROLE_DISPLAY_LABEL_MAP: Record<string, string> = {
   'Can backdate entries': 'Backdate Entries',
   'Can return stocks': 'Return Stocks',
   'Can generate barcode': 'Generate QR Codes',
-  'Can previer receipt': 'Preview Receipt',
+  'Can preview receipt': 'Can preview receipt',
+  'Can previer receipt': 'Can preview receipt',
 };
 
 export function formatRoleDisplayLabel(role: string): string {

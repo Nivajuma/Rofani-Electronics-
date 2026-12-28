@@ -34,6 +34,7 @@ export type Granular21Role =
   | 'Can backdate entries'
   | 'Can return stocks'
   | 'Can generate barcode'
+  | 'Can preview receipt'
   | 'Can previer receipt'
   // 4 Granular Retail & Security Controls (25 Total)
   | 'View total sales amount'

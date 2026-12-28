@@ -104,7 +104,7 @@ const PERMISSION_GROUPS: PermissionGroupSection[] = [
       { id: 'perm-canBackdateEntries', label: 'Can backdate entries', description: 'Record entries with a past transaction date', kind: 'permission', permKey: 'canBackdateEntries', roleValue: 'Can backdate entries' },
       { id: 'perm-canReturnStocks', label: 'Can return stocks', description: 'Process customer returns, refunds, and credit notes', kind: 'permission', permKey: 'canReturnStocks', roleValue: 'Can return stocks' },
       { id: 'perm-canGenerateBarcode', label: 'Can generate barcodes', description: 'Generate barcodes and print item labels', kind: 'permission', permKey: 'canGenerateBarcode', roleValue: 'Can generate barcode' },
-      { id: 'perm-canPreviewReceipt', label: 'Can preview receipt', description: 'Preview, print, and share customer receipts', kind: 'permission', permKey: 'canPreviewReceipt', roleValue: 'Can previer receipt' },
+      { id: 'perm-canPreviewReceipt', label: 'Can preview receipt', description: 'Preview, print, and share customer receipts', kind: 'permission', permKey: 'canPreviewReceipt', roleValue: 'Can preview receipt' },
     ],
   },
 ];

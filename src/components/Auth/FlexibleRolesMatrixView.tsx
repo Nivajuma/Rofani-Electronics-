@@ -25,6 +25,7 @@ import {
   hasRole,
   ALL_21_GRANULAR_ROLES,
   assignAll21RolesToWorker,
+  formatRoleDisplayLabel,
 } from '../../utils/permissions';
 
 interface FlexibleRolesMatrixViewProps {
@@ -327,7 +328,7 @@ export const FlexibleRolesMatrixView: React.FC<FlexibleRolesMatrixViewProps> = (
                                   key={r}
                                   className="text-[8px] bg-slate-900/90 border border-slate-700/80 text-slate-300 px-1 py-0.2 rounded font-mono"
                                 >
-                                  {r}
+                                  {formatRoleDisplayLabel(r)}
                                 </span>
                               ))}
                             </div>

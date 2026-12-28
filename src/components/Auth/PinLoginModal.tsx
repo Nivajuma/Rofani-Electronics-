@@ -31,6 +31,7 @@ import {
   getUserRoles,
   DEFAULT_ROLE_WORKER_PERMISSIONS,
   ALL_ROLES,
+  formatRoleDisplayLabel,
 } from '../../utils/permissions';
 import { BiometricScannerModal } from './BiometricScannerModal';
 import { isUserBiometricEnrolled } from '../../utils/biometricAuth';
@@ -423,11 +424,44 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
     'Expenses Role': 'bg-orange-500/20 text-orange-300 border-orange-500/40',
   };
 
+  const ROLE_PRIORITY = [
+    'Admin',
+    'Manager',
+    'Cashier',
+    'Inventory Staff',
+    'Sales Role',
+    'Stock Ins Role',
+    'Stock Setup Role',
+    'Expenses Role',
+  ];
+
+  const getPrimaryRole = (u: User): { key: string; label: string } => {
+    const roles = getUserRoles(u);
+    const matched = ROLE_PRIORITY.find((r) =>
+      roles.some((ur) => ur.toLowerCase() === r.toLowerCase()) ||
+      (u.accountType || '').toLowerCase() === r.toLowerCase() ||
+      (u.role || '').toLowerCase() === r.toLowerCase()
+    );
+    const raw = (matched || u.accountType || u.role || roles[0] || 'Staff').trim();
+    const label = formatRoleDisplayLabel(raw) || raw;
+    return { key: matched || raw, label };
+  };
+
+  const getUserInitials = (name?: string): string => {
+    const parts = (name || '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (parts.length === 0) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0].charAt(0)}${parts[parts.length - 1].charAt(0)}`.toUpperCase();
+  };
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md overflow-y-auto p-2 sm:p-4 flex items-center justify-center min-h-screen">
-      <div className="my-auto bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[96vh] sm:max-h-[92vh]">
+    <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md overflow-y-auto p-2 sm:p-4 flex items-center justify-center min-h-[100dvh]">
+      <div className="my-auto bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[96dvh] sm:max-h-[92dvh]">
         {showRecoveryView ? (
           /* ================= EMERGENCY ADMIN RECOVERY SCREEN ================= */
           <div className="p-6 sm:p-10 flex flex-col justify-between min-h-[520px]">
@@ -817,20 +851,17 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                           users[0];
                         const isAdminSelected = selectedUser?.id === adminAcc?.id;
                         return (
-                          <div className="mb-2.5 bg-gradient-to-r from-rose-950/60 to-purple-950/60 border border-rose-800/60 rounded-2xl p-2.5 flex items-center justify-between gap-2 shadow-sm">
-                            <div className="flex items-center gap-2 min-w-0">
+                          <div className="mb-3 bg-gradient-to-r from-rose-950/60 to-purple-950/50 border border-rose-800/60 rounded-2xl p-3 flex items-center justify-between gap-2.5 shadow-sm">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
                               <div className="w-8 h-8 rounded-xl bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center justify-center shrink-0">
                                 <ShieldAlert className="w-4 h-4" />
                               </div>
-                              <div className="min-w-0">
-                                <div className="text-xs font-black text-rose-200 truncate flex items-center gap-1.5">
-                                  <span>Store Administrator</span>
-                                  <span className="text-[9px] bg-rose-500/20 text-rose-300 px-1.5 py-0.2 rounded border border-rose-500/30 font-mono font-bold">
-                                    Full Access
-                                  </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-bold text-rose-100 truncate">
+                                  Store Administrator
                                 </div>
-                                <div className="text-[10px] text-rose-300/80">
-                                  {adminAcc ? adminAcc.name : 'Store Owner'} • Administrator Account
+                                <div className="text-[11px] text-rose-200/80 truncate">
+                                  {adminAcc ? adminAcc.name : 'Store Owner'} · Full Access
                                 </div>
                               </div>
                             </div>
@@ -841,13 +872,13 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                                   handleSelectUser(adminAcc);
                                 }
                               }}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition shadow cursor-pointer ${
+                              className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition shadow cursor-pointer ${
                                 isAdminSelected
                                   ? 'bg-rose-500 text-white ring-2 ring-rose-400'
                                   : 'bg-rose-600 hover:bg-rose-500 text-white'
                               }`}
                             >
-                              {isAdminSelected ? 'Admin Selected' : 'Sign in as Admin'}
+                              {isAdminSelected ? 'Selected' : 'Sign in as Admin'}
                             </button>
                           </div>
                         );
@@ -909,8 +940,8 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                         ))}
                       </div>
 
-                      {/* Staff list cards with dedicated scrollbar */}
-                      <div className="space-y-1.5 max-h-[200px] sm:max-h-[240px] md:max-h-[280px] overflow-y-auto pr-1">
+                      {/* Compact staff list cards (single deduplicated role badge, no permission pill walls) */}
+                      <div className="space-y-1.5 max-h-[340px] sm:max-h-[360px] md:max-h-[340px] overflow-y-auto pr-0.5">
                         {filteredUsers.length === 0 ? (
                           <div className="text-center py-6 bg-slate-950/40 border border-dashed border-slate-800 rounded-xl p-3">
                             <p className="text-xs text-slate-400">No workers match "{searchQuery}"</p>
@@ -920,7 +951,7 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                                 setSearchQuery('');
                                 setRoleFilter('all');
                               }}
-                              className="text-[11px] text-sky-400 hover:underline mt-1"
+                              className="text-[11px] text-sky-400 hover:underline mt-1 cursor-pointer"
                             >
                               Clear filters
                             </button>
@@ -928,7 +959,10 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                         ) : (
                           filteredUsers.map((u) => {
                             const isSelected = selectedUser?.id === u.id;
-                            const userRoles = getUserRoles(u);
+                            const primaryRole = getPrimaryRole(u);
+                            const hasFingerprint =
+                              biometricUnlockEnabled &&
+                              (isUserBiometricEnrolled(u.id) || Boolean(u.biometricEnrolled));
                             return (
                               <div
                                 key={u.id}
@@ -941,67 +975,66 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                                     handleSelectUser(u);
                                   }
                                 }}
-                                className={`w-full text-left p-2 rounded-xl border transition flex items-center justify-between cursor-pointer ${
+                                className={`w-full min-h-[56px] text-left px-3 py-2.5 rounded-xl border transition flex items-center justify-between gap-2.5 cursor-pointer ${
                                   isSelected
-                                    ? 'bg-slate-800 border-sky-500 shadow-md shadow-sky-500/10 text-white ring-1 ring-sky-500'
-                                    : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-800/60 hover:border-slate-700'
+                                    ? 'bg-slate-800 border-sky-500 text-white shadow-sm'
+                                    : 'bg-slate-900/70 border-slate-800 text-slate-200 hover:bg-slate-800/70 hover:border-slate-700'
                                 }`}
                               >
-                                <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                   <div
-                                    className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
+                                    className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 ${
                                       isSelected
                                         ? 'bg-sky-500 text-slate-950'
                                         : 'bg-slate-800 text-slate-300'
                                     }`}
                                   >
-                                    {u.name.charAt(0)}
+                                    {getUserInitials(u.name)}
                                   </div>
-                                  <div className="min-w-0">
-                                    <div className="font-bold text-xs leading-tight truncate flex items-center gap-1.5">
-                                      <span className="truncate">{u.name}</span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-baseline gap-1.5 min-w-0">
+                                      <span className="font-bold text-xs sm:text-[13px] text-slate-100 leading-tight truncate">
+                                        {u.name}
+                                      </span>
                                       {u.username && (
-                                        <span className="text-[9px] font-mono text-slate-400 shrink-0">@{u.username}</span>
+                                        <span className="text-[11px] font-mono text-slate-400 truncate shrink-0">
+                                          @{u.username}
+                                        </span>
                                       )}
                                     </div>
-                                    <div className="flex flex-wrap gap-1 mt-0.5">
-                                      {u.accountType && (
-                                        <span className="px-1.5 py-0.2 rounded border text-[9px] font-semibold bg-purple-500/15 text-purple-300 border-purple-500/30">
-                                          {u.accountType}
-                                        </span>
-                                      )}
-                                      {userRoles.map((r) => (
-                                        <span
-                                          key={r}
-                                          className={`px-1.5 py-0.2 rounded border text-[9px] font-mono font-bold ${
-                                            roleBadges[r] ||
-                                            'bg-slate-800 text-slate-300 border-slate-700'
-                                          }`}
-                                        >
-                                          {r}
-                                        </span>
-                                      ))}
+                                    <div className="mt-1 flex items-center">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none whitespace-nowrap ${
+                                          roleBadges[primaryRole.key] ||
+                                          'bg-slate-800 text-slate-300 border-slate-700'
+                                        }`}
+                                      >
+                                        {primaryRole.label}
+                                      </span>
                                     </div>
                                   </div>
                                 </div>
 
                                 <div className="flex items-center gap-1.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    title={`Fingerprint login as ${u.name}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setSelectedUser(u);
-                                      setShowBiometricModal(true);
-                                    }}
-                                    className="p-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/25 text-emerald-400 hover:text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
-                                  >
-                                    <Fingerprint className="w-3.5 h-3.5" />
-                                  </button>
+                                  {hasFingerprint && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Fingerprint login as ${u.name}`}
+                                      title={`Fingerprint login as ${u.name}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSelectedUser(u);
+                                        setShowBiometricModal(true);
+                                      }}
+                                      className="w-8 h-8 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center transition cursor-pointer"
+                                    >
+                                      <Fingerprint className="w-4 h-4" />
+                                    </button>
+                                  )}
                                   {isSelected ? (
-                                    <CheckCircle2 className="w-4 h-4 text-sky-400" />
+                                    <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />
                                   ) : (
-                                    <ChevronRight className="w-3.5 h-3.5 text-slate-600" />
+                                    <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
                                   )}
                                 </div>
                               </div>
@@ -1041,154 +1074,174 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                 </div>
               </div>
 
-              {/* RIGHT PANEL: PIN PAD & ALL NUMERIC NUMBERS */}
+              {/* RIGHT PANEL: COMPACT ZERO-SCROLL PIN PAD */}
               <div
-                className={`md:col-span-7 p-4 sm:p-5 lg:p-6 flex-col justify-between items-center text-center overflow-y-auto ${
+                className={`md:col-span-7 px-3.5 py-3 sm:p-5 flex-col justify-between items-center text-center overflow-y-auto ${
                   activeMobileTab === 'keypad' ? 'flex' : 'hidden md:flex'
                 }`}
               >
-                <div className="w-full max-w-sm space-y-3">
-                  {/* Selected Worker Info on Mobile */}
-                  {selectedUser && loginMode === 'staff' && (
-                    <div className="md:hidden flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl p-2 mb-1 text-left">
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-lg bg-sky-500 text-slate-950 font-bold text-xs flex items-center justify-center">
-                          {selectedUser.name.charAt(0)}
+                <div className="w-full max-w-[300px] sm:max-w-[320px] space-y-2.5">
+                  {/* Compact Identity Header (Avatar + Name + 1 Role badge + Switch Staff) */}
+                  {loginMode === 'master' ? (
+                    <div className="flex items-center justify-between gap-2.5 bg-slate-950/80 border border-purple-500/35 rounded-2xl px-3 py-2 text-left">
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="w-9 h-9 rounded-xl bg-purple-950/80 border border-purple-500/40 text-purple-300 flex items-center justify-center shrink-0">
+                          <KeyRound className="w-4 h-4" />
                         </div>
-                        <div>
-                          <div className="text-xs font-bold text-white leading-none">{selectedUser.name}</div>
-                          <span className="text-[9px] text-sky-400 font-mono">{selectedUser.role}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-slate-100 leading-tight truncate">
+                            Master Store PIN
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            Store owner passcode
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginMode('staff');
+                          setPinInput('');
+                          setErrorMsg('');
+                          setActiveMobileTab('workers');
+                        }}
+                        className="text-xs font-semibold text-sky-400 hover:text-sky-300 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Switch Staff
+                      </button>
+                    </div>
+                  ) : selectedUser ? (
+                    (() => {
+                      const primaryRole = getPrimaryRole(selectedUser);
+                      return (
+                        <div className="flex items-center justify-between gap-2.5 bg-slate-950/80 border border-slate-800 rounded-2xl px-3 py-2 text-left">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div className="w-9 h-9 rounded-xl bg-sky-500 text-slate-950 font-bold text-xs flex items-center justify-center shrink-0">
+                              {getUserInitials(selectedUser.name)}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-sm font-bold text-slate-100 leading-tight truncate">
+                                {selectedUser.name}
+                              </div>
+                              <div className="mt-1 flex items-center">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none whitespace-nowrap ${
+                                    roleBadges[primaryRole.key] ||
+                                    'bg-slate-800 text-slate-300 border-slate-700'
+                                  }`}
+                                >
+                                  {primaryRole.label}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPinInput('');
+                              setErrorMsg('');
+                              setActiveMobileTab('workers');
+                            }}
+                            className="text-xs font-semibold text-sky-400 hover:text-sky-300 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Switch Staff
+                          </button>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <div className="flex items-center justify-between gap-2.5 bg-slate-950/80 border border-dashed border-slate-800 rounded-2xl px-3 py-2 text-left">
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 flex items-center justify-center shrink-0">
+                          <UserIcon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-slate-100 leading-tight truncate">
+                            Select Your Account
+                          </div>
+                          <div className="text-[11px] text-amber-400 truncate">
+                            Pick a staff name to continue
+                          </div>
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => setActiveMobileTab('workers')}
-                        className="text-[11px] text-sky-400 hover:text-sky-300 underline font-semibold cursor-pointer"
+                        className="md:hidden text-xs font-semibold text-sky-400 hover:text-sky-300 whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        Switch Staff
+                        Staff List
                       </button>
                     </div>
                   )}
 
-                  {/* Header for PIN Entry */}
-                  <div>
-                    <div className="w-10 h-10 rounded-2xl bg-sky-950 border border-sky-800 text-sky-400 flex items-center justify-center mx-auto mb-1.5 shadow-inner">
-                      {loginMode === 'master' ? (
-                        <KeyRound className="w-5 h-5 text-purple-400" />
-                      ) : (
-                        <UserCheck className="w-5 h-5" />
-                      )}
-                    </div>
-                    <h2 className="text-lg sm:text-xl font-black text-slate-100">
-                      {loginMode === 'master'
-                        ? 'Enter Master Store PIN'
-                        : selectedUser
-                        ? 'Enter Staff PIN'
-                        : 'Select Your Account'}
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      {loginMode === 'master' ? (
-                        <span>Enter store master passcode to unlock this terminal</span>
-                      ) : selectedUser ? (
-                        <>
-                          Authenticating as <span className="text-sky-400 font-bold">{selectedUser.name}</span>{' '}
-                          <span className="inline-flex flex-wrap gap-1 align-middle ml-1">
-                            {getUserRoles(selectedUser).map((r) => (
-                              <span
-                                key={r}
-                                className={`px-1.5 py-0.2 rounded border text-[9px] font-mono font-bold ${
-                                  roleBadges[r] || 'bg-slate-800 text-slate-300 border-slate-700'
-                                }`}
-                              >
-                                {r}
-                              </span>
-                            ))}
-                          </span>
-                        </>
-                      ) : (
-                        <span className="text-amber-400 font-semibold">
-                          Please select your staff name to enter your PIN
-                        </span>
-                      )}
-                    </p>
-                  </div>
-
-                  {/* PIN Bullet Dots Display / Password Input or Placeholder */}
+                  {/* Main Input Area */}
                   {!selectedUser && loginMode === 'staff' ? (
-                    <div className="py-4 px-4 bg-slate-950/80 border border-dashed border-slate-800 rounded-2xl text-center space-y-2">
-                      <div className="text-sky-400 font-semibold text-xs flex items-center justify-center gap-1.5 mb-1">
-                        <UserIcon className="w-4 h-4" />
-                        <span>Choose Your Account First</span>
-                      </div>
-                      <p className="text-[11px] text-slate-400">
-                        Select your name from the staff directory{biometricUnlockEnabled ? ', or tap below to authenticate with your fingerprint scanner.' : '.'}
+                    <div className="py-5 px-4 bg-slate-950/70 border border-dashed border-slate-800 rounded-2xl text-center space-y-3">
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Choose your name from the staff list{biometricUnlockEnabled ? ', or use fingerprint unlock below.' : '.'}
                       </p>
                       {biometricUnlockEnabled && (
                         <button
                           type="button"
                           onClick={() => setShowBiometricModal(true)}
-                          className="w-full py-2 px-3 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold rounded-xl text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                          className="w-full h-10 px-3 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold rounded-xl text-xs flex items-center justify-center gap-2 transition cursor-pointer"
                         >
                           <Fingerprint className="w-4 h-4 text-emerald-400" />
-                          <span>Biometric Fingerprint Log In</span>
+                          <span>Log In with Fingerprint</span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setActiveMobileTab('workers')}
-                        className="md:hidden py-1.5 px-4 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold rounded-xl text-xs transition cursor-pointer"
+                        className="md:hidden w-full h-10 px-4 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold rounded-xl text-xs transition cursor-pointer"
                       >
-                        View Workers Directory
+                        Open Staff List
                       </button>
                     </div>
                   ) : (
-                    <div className="py-1">
-                      {selectedUser && biometricUnlockEnabled && (
-                        <div className="mb-2">
-                          <button
-                            type="button"
-                            onClick={() => setShowBiometricModal(true)}
-                            className="w-full py-2 px-3 bg-gradient-to-r from-emerald-950/70 via-slate-900 to-sky-950/70 hover:from-emerald-900/80 hover:to-sky-900/80 border border-emerald-500/40 hover:border-emerald-400 text-emerald-300 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition shadow-md cursor-pointer active:scale-98"
-                          >
-                            <Fingerprint className="w-4 h-4 text-emerald-400 animate-pulse" />
-                            <span>Log In with Fingerprint ({selectedUser.name})</span>
-                          </button>
-                        </div>
+                    <div className="space-y-2.5">
+                      {selectedUser && loginMode === 'staff' && biometricUnlockEnabled && (
+                        <button
+                          type="button"
+                          onClick={() => setShowBiometricModal(true)}
+                          className="w-full h-10 px-3 bg-emerald-950/50 hover:bg-emerald-900/50 border border-emerald-500/40 text-emerald-300 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99]"
+                        >
+                          <Fingerprint className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="truncate">Log In with Fingerprint</span>
+                        </button>
                       )}
 
                       {showPasswordTextField ? (
-                        <div className="max-w-[280px] mx-auto space-y-2">
-                          <div className="relative">
-                            <input
-                              type={showPinText ? 'text' : 'password'}
-                              value={pinInput}
-                              onChange={(e) => {
-                                setPinInput(e.target.value);
-                                setErrorMsg('');
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' && pinInput) {
-                                  e.preventDefault();
-                                  if (loginMode === 'master') verifyMasterPin(pinInput);
-                                  else if (selectedUser) verifyPin(pinInput, selectedUser);
-                                }
-                              }}
-                              placeholder="Enter Password or PIN"
-                              className="w-full bg-slate-950 border-2 border-sky-500/70 rounded-xl pl-3.5 pr-10 py-3 text-sm font-mono font-bold text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                              autoFocus
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setShowPinText(!showPinText)}
-                              aria-label={showPinText ? 'Hide password' : 'Show password'}
-                              className="absolute right-3 top-3 text-slate-400 hover:text-slate-200 cursor-pointer"
-                            >
-                              {showPinText ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                            </button>
-                          </div>
+                        <div className="relative">
+                          <input
+                            type={showPinText ? 'text' : 'password'}
+                            value={pinInput}
+                            onChange={(e) => {
+                              setPinInput(e.target.value);
+                              setErrorMsg('');
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && pinInput) {
+                                e.preventDefault();
+                                if (loginMode === 'master') verifyMasterPin(pinInput);
+                                else if (selectedUser) verifyPin(pinInput, selectedUser);
+                              }
+                            }}
+                            placeholder="Enter Password or PIN"
+                            className="w-full bg-slate-950 border-2 border-sky-500/70 rounded-xl pl-3.5 pr-10 py-2.5 text-sm font-mono font-bold text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPinText(!showPinText)}
+                            aria-label={showPinText ? 'Hide password' : 'Show password'}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                          >
+                            {showPinText ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
                         </div>
                       ) : (
-                        <div className="flex justify-center items-center gap-2">
+                        <div className="flex justify-center items-center gap-2.5 py-0.5">
                           {Array.from({
                             length: Math.max(
                               4,
@@ -1204,11 +1257,11 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                             return (
                               <div
                                 key={idx}
-                                className={`w-10 h-11 sm:w-11 sm:h-12 rounded-xl sm:rounded-2xl border-2 flex items-center justify-center text-lg font-mono font-bold transition-all duration-200 ${
+                                className={`w-11 h-11 sm:w-12 sm:h-12 rounded-xl border-2 flex items-center justify-center text-lg font-mono tabular-nums font-bold transition-colors ${
                                   isFilled
                                     ? loginMode === 'master'
-                                      ? 'border-purple-500 bg-purple-950/60 text-purple-300 shadow-lg shadow-purple-500/20 scale-105'
-                                      : 'border-sky-500 bg-sky-950/60 text-sky-300 shadow-lg shadow-sky-500/20 scale-105'
+                                      ? 'border-purple-500 bg-purple-950/60 text-purple-200'
+                                      : 'border-sky-500 bg-sky-950/60 text-sky-200'
                                     : 'border-slate-800 bg-slate-950 text-slate-600'
                                 }`}
                               >
@@ -1219,17 +1272,20 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                         </div>
                       )}
 
-                      {/* Toggle Show PIN Text & Keyboard Password Input */}
-                      <div className="mt-2 flex items-center justify-center gap-3 flex-wrap">
+                      {/* Single-line toggles: Show Digits · Type Password */}
+                      <div className="flex items-center justify-center gap-3 text-[11px]">
                         {!showPasswordTextField && (
                           <button
                             type="button"
                             onClick={() => setShowPinText(!showPinText)}
-                            className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-slate-200 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 transition cursor-pointer whitespace-nowrap"
                           >
                             {showPinText ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                             <span>{showPinText ? 'Hide Digits' : 'Show Digits'}</span>
                           </button>
+                        )}
+                        {!showPasswordTextField && !requiresTextPassword && (
+                          <span className="text-slate-700" aria-hidden="true">·</span>
                         )}
                         {!requiresTextPassword && (
                           <button
@@ -1238,110 +1294,93 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                               setUseKeyboardInput((v) => !v);
                               setErrorMsg('');
                             }}
-                            className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 transition cursor-pointer whitespace-nowrap"
                           >
                             <KeyRound className="w-3 h-3" />
-                            <span>{useKeyboardInput ? 'Use Numeric Keypad' : 'Type Password'}</span>
+                            <span>{useKeyboardInput ? 'Use Keypad' : 'Type Password'}</span>
                           </button>
                         )}
                       </div>
+
+                      {/* Error Banner (only when invalid) */}
+                      {errorMsg && (
+                        <div className="bg-rose-950/80 border border-rose-800 text-rose-200 text-[11px] font-medium px-3 py-1.5 rounded-xl flex items-center justify-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                          <span className="text-left leading-snug">{errorMsg}</span>
+                        </div>
+                      )}
+
+                      {/* Numeric Keypad Grid (48px mobile touch targets, zero scroll) */}
+                      {!showPasswordTextField && (
+                        <div className="grid grid-cols-3 gap-2 pt-0.5">
+                          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                            <button
+                              key={digit}
+                              type="button"
+                              onClick={() => handleKeyPress(digit)}
+                              className="h-12 bg-slate-800/85 hover:bg-slate-700 active:bg-sky-600 text-slate-100 font-mono tabular-nums font-bold text-xl rounded-xl border border-slate-700/80 transition active:scale-[0.97] flex items-center justify-center cursor-pointer select-none"
+                            >
+                              {digit}
+                            </button>
+                          ))}
+
+                          <button
+                            type="button"
+                            onClick={handleClear}
+                            className="h-12 bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-rose-400 font-bold text-[11px] tracking-wide rounded-xl border border-slate-800 transition active:scale-[0.97] flex items-center justify-center cursor-pointer select-none"
+                          >
+                            CLEAR
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleKeyPress('0')}
+                            className="h-12 bg-slate-800/85 hover:bg-slate-700 active:bg-sky-600 text-slate-100 font-mono tabular-nums font-bold text-xl rounded-xl border border-slate-700/80 transition active:scale-[0.97] flex items-center justify-center cursor-pointer select-none"
+                          >
+                            0
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleBackspace}
+                            aria-label="Backspace"
+                            className="h-12 bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-amber-400 font-bold text-xs rounded-xl border border-slate-800 transition active:scale-[0.97] flex items-center justify-center cursor-pointer select-none"
+                          >
+                            <Delete className="w-5 h-5" />
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Primary Unlock Button */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (loginMode === 'master') {
+                            verifyMasterPin(pinInput);
+                          } else if (selectedUser) {
+                            verifyPin(pinInput, selectedUser);
+                          } else {
+                            setErrorMsg('Please select your staff account from the list first.');
+                          }
+                        }}
+                        disabled={!pinInput}
+                        className={`w-full h-10 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition shadow-sm ${
+                          pinInput
+                            ? loginMode === 'master'
+                              ? 'bg-purple-600 hover:bg-purple-500 text-white cursor-pointer active:scale-[0.99]'
+                              : 'bg-sky-600 hover:bg-sky-500 text-white cursor-pointer active:scale-[0.99]'
+                            : 'bg-slate-900 text-slate-500 border border-slate-800 cursor-not-allowed'
+                        }`}
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Unlock / Sign In</span>
+                      </button>
                     </div>
                   )}
-
-                  {/* Error Banner */}
-                  {errorMsg && (
-                    <div className="bg-rose-950/80 border border-rose-800 text-rose-300 text-xs px-3 py-1.5 rounded-xl flex items-center justify-center gap-2 animate-shake">
-                      <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                      <span>{errorMsg}</span>
-                    </div>
-                  )}
-
-                  {/* NUMERIC KEYPAD GRID (hidden when typing alphanumeric password) */}
-                  {!showPasswordTextField && (
-                    <div className="grid grid-cols-3 gap-2 sm:gap-2.5 max-w-[260px] sm:max-w-[280px] mx-auto pt-0.5">
-                      {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
-                        <button
-                          key={digit}
-                          type="button"
-                          onClick={() => handleKeyPress(digit)}
-                          className="h-11 sm:h-12 md:h-12.5 bg-slate-800/80 hover:bg-slate-700 active:bg-sky-600 text-slate-100 font-mono font-bold text-lg sm:text-xl rounded-xl sm:rounded-2xl border border-slate-700/80 transition shadow-sm active:scale-95 flex items-center justify-center py-2 cursor-pointer select-none"
-                        >
-                          {digit}
-                        </button>
-                      ))}
-
-                      <button
-                        type="button"
-                        onClick={handleClear}
-                        className="h-11 sm:h-12 md:h-12.5 bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-rose-400 font-bold text-xs rounded-xl sm:rounded-2xl border border-slate-800 transition active:scale-95 flex items-center justify-center py-2 cursor-pointer select-none"
-                      >
-                        CLEAR
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleKeyPress('0')}
-                        className="h-11 sm:h-12 md:h-12.5 bg-slate-800/80 hover:bg-slate-700 active:bg-sky-600 text-slate-100 font-mono font-bold text-lg sm:text-xl rounded-xl sm:rounded-2xl border border-slate-700/80 transition shadow-sm active:scale-95 flex items-center justify-center py-2 cursor-pointer select-none"
-                      >
-                        0
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleBackspace}
-                        className="h-11 sm:h-12 md:h-12.5 bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-amber-400 font-bold text-xs rounded-xl sm:rounded-2xl border border-slate-800 transition active:scale-95 flex items-center justify-center py-2 cursor-pointer select-none"
-                      >
-                        <Delete className="w-5 h-5" />
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Explicit Unlock Button */}
-                  <div className="pt-1 max-w-[260px] sm:max-w-[280px] mx-auto w-full">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (loginMode === 'master') {
-                          verifyMasterPin(pinInput);
-                        } else if (selectedUser) {
-                          verifyPin(pinInput, selectedUser);
-                        } else {
-                          setErrorMsg('Please select your staff account from the list first.');
-                        }
-                      }}
-                      disabled={!pinInput}
-                      className={`w-full py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-md ${
-                        pinInput
-                          ? loginMode === 'master'
-                            ? 'bg-purple-600 hover:bg-purple-500 text-white shadow-purple-600/25 active:scale-[0.98]'
-                            : 'bg-sky-600 hover:bg-sky-500 text-white shadow-sky-600/25 active:scale-[0.98]'
-                          : 'bg-slate-900 text-slate-500 border border-slate-800 cursor-not-allowed'
-                      }`}
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>Unlock Terminal / Sign In</span>
-                    </button>
-                    {biometricUnlockEnabled && (
-                      <button
-                        type="button"
-                        onClick={() => setShowBiometricModal(true)}
-                        className="w-full mt-2 py-2 rounded-xl text-xs font-semibold text-emerald-300 hover:text-emerald-200 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-500/30 flex items-center justify-center gap-2 transition cursor-pointer shadow-sm active:scale-[0.98]"
-                      >
-                        <Fingerprint className="w-4 h-4 text-emerald-400" />
-                        <span>Use Biometric Fingerprint Recognition</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <p className="text-[10px] text-slate-500">
-                    {showPasswordTextField
-                      ? 'Press Enter or tap Unlock Terminal to sign in'
-                      : 'Keyboard numpad & digits 0-9 also supported'}
-                  </p>
                 </div>
 
-                {/* Footer controls */}
-                <div className="mt-3 w-full max-w-sm flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-800">
+                {/* Compact Footer Controls */}
+                <div className="mt-2.5 w-full max-w-[300px] sm:max-w-[320px] flex items-center justify-between text-[11px] pt-2 border-t border-slate-800">
                   <button
                     type="button"
                     onClick={() => {
@@ -1350,7 +1389,7 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                       setRecoveryIdentifier('');
                       setRecoveryError('');
                     }}
-                    className="text-amber-400/90 hover:text-amber-300 transition flex items-center gap-1 text-[11px] underline cursor-pointer"
+                    className="text-amber-400/90 hover:text-amber-300 transition flex items-center gap-1 underline cursor-pointer"
                   >
                     <HelpCircle className="w-3 h-3" />
                     <span>Forgot PIN? / Reset</span>
@@ -1360,7 +1399,7 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
                     <button
                       type="button"
                       onClick={onClose}
-                      className="text-slate-400 hover:text-white transition underline text-[11px] cursor-pointer"
+                      className="text-slate-400 hover:text-white transition underline cursor-pointer"
                     >
                       Cancel
                     </button>

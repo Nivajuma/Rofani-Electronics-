@@ -2361,6 +2361,8 @@ export function isExpenseRecordedByUser(
   expense: {
     recordedBy?: string;
     recordedById?: string;
+    createdById?: string;
+    workerId?: string;
     recordedByEmail?: string;
   } | null | undefined,
   user: User | null | undefined
@@ -2368,21 +2370,19 @@ export function isExpenseRecordedByUser(
   if (!expense || !user) return false;
   const norm = (v?: string | null) => String(v || '').trim().toLowerCase();
   const uid = norm(user.id);
-  const name = norm(user.name);
-  const username = norm(user.username);
   const email = norm(user.email);
 
   const recId = norm(expense.recordedById);
+  const createdId = norm(expense.createdById);
+  const expWorkerId = norm(expense.workerId);
   const recEmail = norm(expense.recordedByEmail);
-  const recBy = norm(expense.recordedBy);
 
-  if (uid && recId && recId === uid) return true;
-  if (email && recEmail && recEmail === email) return true;
-  if (recBy) {
-    if (name && recBy === name) return true;
-    if (username && recBy === username) return true;
-    if (email && recBy === email) return true;
-    if (uid && recBy === uid) return true;
+  const hasAnyId = Boolean(recId || createdId || expWorkerId);
+  if (uid && uid !== 'usr-guest' && hasAnyId) {
+    return recId === uid || createdId === uid || expWorkerId === uid;
+  }
+  if (!hasAnyId && email && recEmail) {
+    return recEmail === email;
   }
   return false;
 }

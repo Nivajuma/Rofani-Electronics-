@@ -701,6 +701,7 @@ export interface Expense {
   bankAccountName?: string;
   recordedBy: string;
   recordedById?: string;
+  createdById?: string;
   recordedByEmail?: string;
   receiptNo?: string;
   recurringType?: RecurringFrequency;

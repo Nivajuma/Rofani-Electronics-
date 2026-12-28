@@ -72,9 +72,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   const canAddExpense = isOwnerOrSuperAdmin || canAddDailyExpensePermission(currentUser);
   const canViewOwnExpenses = isOwnerOrSuperAdmin || canViewOwnExpensesPermission(currentUser);
   const canViewAllExpenses =
-    isOwnerOrSuperAdmin ||
-    canViewAllExpensesPermission(currentUser) ||
-    canEditOrDeleteExpensesPermission(currentUser);
+    isOwnerOrSuperAdmin || canViewAllExpensesPermission(currentUser);
   const canEditOrDeleteExpense =
     isOwnerOrSuperAdmin || canEditOrDeleteExpensesPermission(currentUser);
 
@@ -310,19 +308,21 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
   const todayStr = localTodayYmd;
 
-  // Duplicate expenses detection (scoped to visible expenses; only actionable for edit/delete permission)
-  const duplicateExpenseGroups = canEditOrDeleteExpense ? detectDuplicateExpenses(visibleExpenses) : [];
+  // Duplicate expenses detection (owner/all-expenses access only)
+  const duplicateExpenseGroups =
+    canViewAllExpenses && canEditOrDeleteExpense ? detectDuplicateExpenses(visibleExpenses) : [];
   const totalDuplicateExpensesCount = duplicateExpenseGroups.reduce((acc, g) => acc + g.duplicateExpenses.length, 0);
 
-  // Due recurring expenses detection
-  const dueRecurringExpenses = canAddExpense
-    ? visibleExpenses.filter(
-        (e) => e.recurringType && e.recurringType !== 'One-Time' && e.nextDueDate && e.nextDueDate <= todayStr
-      )
-    : [];
+  // Due recurring expenses detection (owner/all-expenses access only)
+  const dueRecurringExpenses =
+    canViewAllExpenses && canAddExpense
+      ? visibleExpenses.filter(
+          (e) => e.recurringType && e.recurringType !== 'One-Time' && e.nextDueDate && e.nextDueDate <= todayStr
+        )
+      : [];
 
   const handleConfirmDeduplicate = () => {
-    if (!canEditOrDeleteExpense) return;
+    if (!canViewAllExpenses || !canEditOrDeleteExpense) return;
     const result = deduplicateExpenses(expenses);
     if (onBatchUpdateExpenses) {
       onBatchUpdateExpenses(result.cleanedExpenses);
@@ -337,16 +337,10 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   };
 
   const handleAutoProcessDueRecurring = () => {
-    if (!canAddExpense) return;
+    if (!canViewAllExpenses || !canAddExpense) return;
     const { newExpenses, processedCount } = processDueRecurringExpenses(visibleExpenses, currentUser.name);
     if (processedCount > 0 && onBatchUpdateExpenses) {
-      const merged = canViewAllExpenses
-        ? newExpenses
-        : [
-            ...newExpenses.filter((ne) => !expenses.some((old) => old.id === ne.id)),
-            ...expenses.map((old) => newExpenses.find((ne) => ne.id === old.id) || old),
-          ];
-      onBatchUpdateExpenses(merged);
+      onBatchUpdateExpenses(newExpenses);
       setActionToast(`✨ Auto-processed ${processedCount} due recurring expense cycles and updated schedule dates!`);
     } else {
       setActionToast(`No due recurring expenses were pending processing.`);
@@ -411,6 +405,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       ...(linkedBank ? { bankAccountId: linkedBank.id, bankAccountName: linkedBank.name } : {}),
       recordedBy: currentUser.name,
       recordedById: currentUser.id,
+      createdById: currentUser.id,
       ...(currentUser.email ? { recordedByEmail: currentUser.email } : {}),
       receiptNo: receiptNo.trim() || `REC-${Math.floor(100 + Math.random() * 900)}`,
       recurringType,
@@ -422,6 +417,9 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     };
 
     onAddExpense(newExp);
+    if (!canViewAllExpenses && !canViewOwnExpenses) {
+      setActionToast(`Recorded expense "${effectiveDesc}" (${formatMoney(parsedAmt, { showDecimals: true })}).`);
+    }
     setShowModal(false);
     setIsAddingCategoryInline(false);
     setInlineNewCatName('');
@@ -558,6 +556,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   };
 
   const handleProcessNextCycle = (exp: Expense) => {
+    if (!canViewAllExpenses || !canAddExpense) return;
     if (!exp.recurringType || exp.recurringType === 'One-Time') return;
     const processDate = exp.nextDueDate || new Date().toISOString().slice(0, 10);
     const newNextDue = computeNextDueDate(processDate, exp.recurringType);
@@ -570,18 +569,23 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       amount: exp.amount,
       paymentMethod: exp.paymentMethod,
       recordedBy: currentUser.name,
+      recordedById: currentUser.id,
+      createdById: currentUser.id,
+      ...(currentUser.email ? { recordedByEmail: currentUser.email } : {}),
       receiptNo: `RNW-${Math.floor(1000 + Math.random() * 9000)}`,
       recurringType: exp.recurringType,
       isRecurring: true,
       nextDueDate: newNextDue,
-      status: 'Paid'
+      status: 'Paid',
+      ...(activeStoreId ? { storeId: activeStoreId } : {}),
     };
 
     onAddExpense(nextCycleExp);
   };
 
-  const handleExportExpensesPdf = () =>
-    runLockedAction('pdf', () => {
+  const handleExportExpensesPdf = () => {
+    if (!canViewAllExpenses) return;
+    return runLockedAction('pdf', () => {
       const doc = new jsPDF();
       doc.setFillColor(15, 23, 42);
       doc.rect(0, 0, 210, 26, 'F');
@@ -627,9 +631,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       doc.save(`Expenses_Report_${todayStr}.pdf`);
       setActionToast(`Expense PDF downloaded (${filteredExpenses.length} entries).`);
     });
+  };
 
-  const handleExportExpensesCsv = () =>
-    runLockedAction('excel', () => {
+  const handleExportExpensesCsv = () => {
+    if (!canViewAllExpenses) return;
+    return runLockedAction('excel', () => {
       const headers = ['Date', 'Category', 'Description', 'Amount', 'Payment Method', 'Receipt No', 'Schedule', 'Recorded By'];
       const rows = filteredExpenses.map((e) => [
         e.date,
@@ -647,9 +653,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       downloadBlobFile(csv, `Expenses_${todayStr}.csv`);
       setActionToast(`Expense Excel/CSV downloaded (${filteredExpenses.length} rows).`);
     });
+  };
 
-  const handleShareExpenses = () =>
-    runLockedAction('share', async () => {
+  const handleShareExpenses = () => {
+    if (!canViewAllExpenses) return;
+    return runLockedAction('share', async () => {
       const topLines = categoryEntries
         .slice(0, 5)
         .map(([cat, total]) => `• ${cat}: ${formatMoney(total, { showDecimals: true })}`)
@@ -657,6 +665,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       const text = `*Expense Summary (${filterCategory} / ${filterRecurring})*\nEntries: ${filteredExpenses.length}\nTotal Expenses: ${formatMoney(totalExpenseAmount, { showDecimals: true })}\nEst. Monthly Recurring: ${formatMoney(totalRecurringMonthlyEst, { showDecimals: true })}${topLines ? `\n\n*By Category:*\n${topLines}` : ''}`;
       await triggerNativeOrWhatsAppShare({ title: 'Expense Summary', text });
     });
+  };
 
   return (
     <div dir={dir} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
@@ -669,17 +678,21 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           <div>
             <h2 className="font-bold text-lg text-slate-100">{t('expenses.heading')}</h2>
             <p className="text-xs text-slate-400">
-              {t('expenses.subtitle')}
+              {canViewAllExpenses
+                ? t('expenses.subtitle')
+                : canViewOwnExpenses
+                ? 'Showing only expenses recorded by you'
+                : 'Record your daily shop expenses'}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {canEditOrDeleteExpense && (
+          {canViewAllExpenses && canEditOrDeleteExpense && (
             <button
               id="btn-auto-delete-duplicate-expenses"
               onClick={() => setShowDeduplicateModal(true)}
-              className="bg-amber-950/80 hover:bg-amber-900 border border-amber-600/80 text-amber-200 font-extrabold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg relative"
+              className="bg-amber-950/80 hover:bg-amber-900 border border-amber-600/80 text-amber-200 font-extrabold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg relative cursor-pointer"
               title="Scan expense logs for duplicate/repeated records and auto-delete redundant entries"
             >
               <Trash2 className="w-4 h-4 text-amber-400" />
@@ -692,11 +705,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             </button>
           )}
 
-          {canAddExpense && dueRecurringExpenses.length > 0 && (
+          {canViewAllExpenses && canAddExpense && dueRecurringExpenses.length > 0 && (
             <button
               id="btn-auto-process-due-recurring"
               onClick={handleAutoProcessDueRecurring}
-              className="bg-indigo-950 hover:bg-indigo-900 border border-indigo-600/80 text-indigo-200 font-extrabold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg relative"
+              className="bg-indigo-950 hover:bg-indigo-900 border border-indigo-600/80 text-indigo-200 font-extrabold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg relative cursor-pointer"
               title="Auto process due recurring expenses for the current cycle"
             >
               <RefreshCw className="w-4 h-4 text-indigo-400 animate-spin" />
@@ -704,40 +717,41 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             </button>
           )}
 
-          {canAddExpense && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setCategory('Salaries');
-                  setRecurringType('One-Time');
-                  setExpenseDate(todayStr);
-                  if (allUsers.length > 0 && !selectedWorkerId) {
-                    setSelectedWorkerId(allUsers[0].id);
-                    if (!description.trim()) {
-                      setDescription(`Daily Wage - ${allUsers[0].name}`);
-                    }
+          {canViewAllExpenses && canAddExpense && (
+            <button
+              type="button"
+              onClick={() => {
+                setCategory('Salaries');
+                setRecurringType('One-Time');
+                setExpenseDate(todayStr);
+                if (allUsers.length > 0 && !selectedWorkerId) {
+                  setSelectedWorkerId(allUsers[0].id);
+                  if (!description.trim()) {
+                    setDescription(`Daily Wage - ${allUsers[0].name}`);
                   }
-                  setShowModal(true);
-                }}
-                className="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg cursor-pointer"
-              >
-                <Plus className="w-4 h-4" /> Log Daily Wage
-              </button>
-              <button
-                id="btn-add-expense"
-                onClick={() => {
-                  setExpenseDate(todayStr);
-                  setShowModal(true);
-                }}
-                className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-4 py-2.5 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-sky-600/20"
-              >
-                <Plus className="w-4 h-4" /> {t('expenses.addExpense')}
-              </button>
-            </>
+                }
+                setShowModal(true);
+              }}
+              className="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> Log Daily Wage
+            </button>
           )}
 
-          {onOpenAuditLogs && (
+          {canAddExpense && (canViewAllExpenses || canViewOwnExpenses) && (
+            <button
+              id="btn-add-expense"
+              onClick={() => {
+                setExpenseDate(todayStr);
+                setShowModal(true);
+              }}
+              className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-4 py-2.5 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-sky-600/20 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> {t('expenses.addExpense')}
+            </button>
+          )}
+
+          {canViewAllExpenses && onOpenAuditLogs && (
             <button
               type="button"
               onClick={onOpenAuditLogs}
@@ -749,21 +763,25 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            id="btn-manage-expense-categories"
-            onClick={() => setShowCategoryManagerModal(true)}
-            className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-sm cursor-pointer"
-            title="Add, edit, or delete expense categories"
-          >
-            <Tag className="w-4 h-4 text-sky-400" />
-            <span>Manage Categories</span>
-          </button>
+          {canViewAllExpenses && (
+            <button
+              type="button"
+              id="btn-manage-expense-categories"
+              onClick={() => setShowCategoryManagerModal(true)}
+              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold px-3.5 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+              title="Add, edit, or delete expense categories"
+            >
+              <Tag className="w-4 h-4 text-sky-400" />
+              <span>Manage Categories</span>
+            </button>
+          )}
 
-          <HeaderDownloadButton
-            onClick={() => setIsDownloadModalOpen(true)}
-            isBusy={isExportBusy}
-          />
+          {canViewAllExpenses && (
+            <HeaderDownloadButton
+              onClick={() => setIsDownloadModalOpen(true)}
+              isBusy={isExportBusy}
+            />
+          )}
         </div>
       </div>
 
@@ -780,8 +798,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       )}
 
-      {/* Alert Banner: Due Recurring Overheads */}
-      {dueRecurringExpenses.length > 0 && (
+      {/* Alert Banner: Due Recurring Overheads (owner/all-expenses access only) */}
+      {canViewAllExpenses && dueRecurringExpenses.length > 0 && (
         <div className="bg-gradient-to-r from-indigo-950/90 via-slate-900 to-indigo-950/90 border border-indigo-500/80 p-4 rounded-2xl shadow-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-indigo-200">
           <div className="flex items-center gap-3">
             <div className="p-2.5 bg-indigo-500/20 text-indigo-400 rounded-xl border border-indigo-500/40 shrink-0">
@@ -802,7 +820,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
           <button
             onClick={handleAutoProcessDueRecurring}
-            className="bg-indigo-500 hover:bg-indigo-400 text-slate-950 font-extrabold px-4 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg shadow-indigo-500/20 shrink-0"
+            className="bg-indigo-500 hover:bg-indigo-400 text-slate-950 font-extrabold px-4 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg shadow-indigo-500/20 shrink-0 cursor-pointer"
           >
             <Sparkles className="w-4 h-4 text-slate-950" />
             <span>Auto Process Due Overheads ({dueRecurringExpenses.length})</span>
@@ -810,8 +828,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       )}
 
-      {/* Alert Banner: Duplicate / Repeated Expense Records */}
-      {duplicateExpenseGroups.length > 0 && (
+      {/* Alert Banner: Duplicate / Repeated Expense Records (owner/all-expenses access only) */}
+      {canViewAllExpenses && duplicateExpenseGroups.length > 0 && (
         <div className="bg-gradient-to-r from-amber-950/90 via-slate-900 to-amber-950/90 border border-amber-500/80 p-4 rounded-2xl shadow-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-amber-200">
           <div className="flex items-center gap-3">
             <div className="p-2.5 bg-amber-500/20 text-amber-400 rounded-xl border border-amber-500/40 shrink-0">
@@ -832,7 +850,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
           <button
             onClick={() => setShowDeduplicateModal(true)}
-            className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold px-4 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg shadow-amber-500/20 shrink-0"
+            className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold px-4 py-2.5 rounded-xl text-xs transition flex items-center gap-1.5 shadow-lg shadow-amber-500/20 shrink-0 cursor-pointer"
           >
             <Sparkles className="w-4 h-4 text-slate-950" />
             <span>Auto Delete Repeated Expenses ({totalDuplicateExpensesCount})</span>
@@ -840,7 +858,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       )}
 
-      {/* Summary Stat Cards */}
+      {/* Summary Stat Cards (store-wide totals hidden unless View All Store Expenses is ON) */}
+      {canViewAllExpenses && (
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
         <button
           type="button"
@@ -957,21 +976,149 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           </div>
         </div>
       </div>
+      )}
 
-      {/* Monthly Expense Breakdown Chart (Recharts Library) */}
-      <MonthlyExpenseCategoryChart
-        expenses={visibleExpenses}
-        activeCategoryFilter={filterCategory}
-        onCategoryFilterChange={setFilterCategory}
-        activeStoreId={activeStoreId}
-      />
+      {/* Monthly Expense Breakdown Chart (hidden unless View All Store Expenses is ON) */}
+      {canViewAllExpenses && (
+        <MonthlyExpenseCategoryChart
+          expenses={visibleExpenses}
+          activeCategoryFilter={filterCategory}
+          onCategoryFilterChange={setFilterCategory}
+          activeStoreId={activeStoreId}
+        />
+      )}
 
-      {/* Expense Logs Table */}
+      {/* Expense Logs Table (or inline Record Expense form when View Own & View All are both OFF) */}
+      {!canViewAllExpenses && !canViewOwnExpenses ? (
+        canAddExpense ? (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl max-w-xl mx-auto">
+            <div className="flex items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-800">
+              <div>
+                <h3 className="font-bold text-sm text-slate-100">Record Daily Expense</h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Submit a new expense entry for this shift. Expense history is restricted for your role.
+                </p>
+              </div>
+              <button
+                type="button"
+                id="btn-add-expense"
+                onClick={() => {
+                  setExpenseDate(todayStr);
+                  setShowModal(true);
+                }}
+                className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> Full Form
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateExpense} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Expense Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={expenseDate}
+                    onChange={(e) => setExpenseDate(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Category *</label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                  >
+                    {allFilterCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {formatExpenseCategoryLabel(cat)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Description / Particulars *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Electricity tokens or rider fare"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Amount ({symbol}) *</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="1"
+                    required
+                    placeholder="0"
+                    value={amount === '0' || amount === '' ? '' : amount}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => setAmount(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Payment Method</label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-sky-500"
+                  >
+                    <option value="cash">Cash</option>
+                    <option value="mpesa">M-Pesa</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                    <option value="cheque">Cheque</option>
+                    <option value="credit_card">Credit Card</option>
+                    <option value="upi">UPI</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Receipt / Voucher No. (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. REC-9921"
+                  value={receiptNo}
+                  onChange={(e) => setReceiptNo(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  type="submit"
+                  className="w-full sm:w-auto bg-sky-600 hover:bg-sky-500 text-white font-bold px-5 py-2.5 rounded-xl text-xs transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Record Expense</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-slate-400 text-xs">
+            Expense viewing and entry are disabled for your account. Ask the store owner to update your permissions.
+          </div>
+        )
+      ) : (
       <div id="expense-audit-records-table" className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl scroll-mt-6">
         <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-slate-950/40">
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
-              <h3 className="font-bold text-sm text-slate-200">Expense Audit Records</h3>
+              <h3 className="font-bold text-sm text-slate-200">
+                {canViewAllExpenses ? 'Expense Audit Records' : 'My Recorded Expenses'}
+              </h3>
               {(filterCategory !== 'All' || filterRecurring !== 'All') && (
                 <button
                   type="button"
@@ -1004,9 +1151,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               )}
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              {filterCategory !== 'All'
-                ? `Showing ${filteredExpenses.length} ${filteredExpenses.length === 1 ? 'item' : 'items'} in "${filterCategory}" (Total: ${formatMoney(totalExpenseAmount, { showDecimals: true })})`
-                : 'Track standard operating costs & recurring scheduled expenses'}
+              {canViewAllExpenses
+                ? filterCategory !== 'All'
+                  ? `Showing ${filteredExpenses.length} ${filteredExpenses.length === 1 ? 'item' : 'items'} in "${filterCategory}" (Total: ${formatMoney(totalExpenseAmount, { showDecimals: true })})`
+                  : 'Track standard operating costs & recurring scheduled expenses'
+                : 'Showing only expenses recorded by you'}
             </p>
           </div>
 
@@ -1151,20 +1300,20 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                     </td>
 
                     <td className="p-3.5 text-right flex items-center justify-end gap-1.5">
-                      {canAddExpense && exp.recurringType && exp.recurringType !== 'One-Time' && (
+                      {canViewAllExpenses && canAddExpense && exp.recurringType && exp.recurringType !== 'One-Time' && (
                         <button
                           onClick={() => handleProcessNextCycle(exp)}
-                          className="px-2.5 py-1 bg-indigo-950 hover:bg-indigo-900 border border-indigo-800 text-indigo-300 rounded-lg text-[10px] font-bold transition flex items-center gap-1"
+                          className="px-2.5 py-1 bg-indigo-950 hover:bg-indigo-900 border border-indigo-800 text-indigo-300 rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer"
                           title={`Process next ${exp.recurringType} cycle`}
                         >
                           <RefreshCw className="w-3 h-3 text-indigo-400" />
                           <span>Renew</span>
                         </button>
                       )}
-                      {canEditOrDeleteExpense && (
+                      {canEditOrDeleteExpense && (canViewAllExpenses || isExpenseRecordedByUser(exp, currentUser)) && (
                         <button
                           onClick={() => onDeleteExpense(exp.id)}
-                          className="p-1.5 hover:bg-slate-800 text-slate-500 hover:text-rose-400 rounded-lg transition"
+                          className="p-1.5 hover:bg-slate-800 text-slate-500 hover:text-rose-400 rounded-lg transition cursor-pointer"
                           title="Delete record"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -1178,6 +1327,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           </table>
         </div>
       </div>
+      )}
 
       {/* MODAL: LOG EXPENSE */}
       {showModal && (
@@ -1292,15 +1442,17 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                         <Plus className="w-3 h-3" />
                         <span>New</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowCategoryManagerModal(true)}
-                        className="text-[11px] font-bold text-sky-400 hover:text-sky-300 bg-sky-950/60 hover:bg-sky-900/70 border border-sky-700/60 px-2 py-0.5 rounded-lg inline-flex items-center gap-0.5 transition cursor-pointer"
-                        title="Edit or remove expense categories"
-                      >
-                        <Settings2 className="w-3 h-3" />
-                        <span>Manage</span>
-                      </button>
+                      {canViewAllExpenses && (
+                        <button
+                          type="button"
+                          onClick={() => setShowCategoryManagerModal(true)}
+                          className="text-[11px] font-bold text-sky-400 hover:text-sky-300 bg-sky-950/60 hover:bg-sky-900/70 border border-sky-700/60 px-2 py-0.5 rounded-lg inline-flex items-center gap-0.5 transition cursor-pointer"
+                          title="Edit or remove expense categories"
+                        >
+                          <Settings2 className="w-3 h-3" />
+                          <span>Manage</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                   <select
@@ -1382,7 +1534,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                 </div>
               )}
 
-              {category === 'Salaries' && allUsers.length > 0 && (
+              {canViewAllExpenses && category === 'Salaries' && allUsers.length > 0 && (
                 <div>
                   <label className="block text-slate-400 mb-1">Worker / Attendant (Links to Wages Report)</label>
                   <select
@@ -1529,8 +1681,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       )}
 
-      {/* MODAL: AUTO DELETE REPEATED EXPENSES */}
-      {showDeduplicateModal && (
+      {/* MODAL: AUTO DELETE REPEATED EXPENSES (owner/all-expenses access only) */}
+      {canViewAllExpenses && canEditOrDeleteExpense && showDeduplicateModal && (
         <div className="fixed inset-0 z-[115] bg-slate-950/90 backdrop-blur-md flex items-stretch sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
           <div className="bg-slate-900 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-3xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh]">
             {/* Header */}
@@ -1665,28 +1817,32 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       )}
 
-      <ExpenseCategoryManagerModal
-        isOpen={showCategoryManagerModal}
-        onClose={() => setShowCategoryManagerModal(false)}
-        categories={managedExpenseCategories}
-        expenses={expenses}
-        onAddCategory={handleAddExpenseCategory}
-        onRenameCategory={handleRenameExpenseCategoryLocalOrRemote}
-        onDeleteCategory={handleDeleteExpenseCategoryLocalOrRemote}
-        onRestoreDefaults={handleRestoreDefaultCategories}
-        onSelectCategory={(catName) => setCategory(catName)}
-      />
+      {canViewAllExpenses && (
+        <ExpenseCategoryManagerModal
+          isOpen={showCategoryManagerModal}
+          onClose={() => setShowCategoryManagerModal(false)}
+          categories={managedExpenseCategories}
+          expenses={visibleExpenses}
+          onAddCategory={handleAddExpenseCategory}
+          onRenameCategory={handleRenameExpenseCategoryLocalOrRemote}
+          onDeleteCategory={handleDeleteExpenseCategoryLocalOrRemote}
+          onRestoreDefaults={handleRestoreDefaultCategories}
+          onSelectCategory={(catName) => setCategory(catName)}
+        />
+      )}
 
-      <DownloadAsModal
-        isOpen={isDownloadModalOpen}
-        onClose={() => setIsDownloadModalOpen(false)}
-        subtitle={`Expenses • ${filterCategory} (${filteredExpenses.length} entries)`}
-        activeAction={exportAction}
-        isBusy={isExportBusy}
-        onExportExcel={handleExportExpensesCsv}
-        onExportPdf={handleExportExpensesPdf}
-        onShare={handleShareExpenses}
-      />
+      {canViewAllExpenses && (
+        <DownloadAsModal
+          isOpen={isDownloadModalOpen}
+          onClose={() => setIsDownloadModalOpen(false)}
+          subtitle={`Expenses • ${filterCategory} (${filteredExpenses.length} entries)`}
+          activeAction={exportAction}
+          isBusy={isExportBusy}
+          onExportExcel={handleExportExpensesCsv}
+          onExportPdf={handleExportExpensesPdf}
+          onShare={handleShareExpenses}
+        />
+      )}
     </div>
   );
 };

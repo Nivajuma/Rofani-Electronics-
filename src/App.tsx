@@ -229,6 +229,8 @@ import {
   canUpdateCatalogPrice,
   canEditInventory,
   isShopOwnerRole,
+  canViewAllExpensesPermission,
+  isExpenseRecordedByUser,
   isOwnerOnlyFinancialTab,
   canUserAccessTab,
   canViewOwnSalesPermission,
@@ -13389,6 +13391,9 @@ export default function App() {
     }
     const stampedExp: Expense = {
       ...exp,
+      recordedById: exp.recordedById || currentUser?.id,
+      createdById: exp.createdById || exp.recordedById || currentUser?.id,
+      recordedByEmail: exp.recordedByEmail || currentUser?.email || undefined,
       updatedAt: exp.updatedAt || new Date().toISOString(),
     };
     setExpenses((prev) => [stampedExp, ...prev]);
@@ -13415,6 +13420,12 @@ export default function App() {
       return;
     }
     const exp = expenses.find((e) => e.id === expId);
+    const hasAllExpensesAccess =
+      isShopOwner || isShopOwnerRole(currentUser) || canViewAllExpensesPermission(currentUser);
+    if (!hasAllExpensesAccess && exp && !isExpenseRecordedByUser(exp, currentUser)) {
+      blockRestrictedWorkerAction('cannot delete another worker\'s expense');
+      return;
+    }
     const qualifyingRoles = getQualifyingRolesForAction(currentUser, 'DELETE_EXPENSE');
     const userRoles = getUserRoles(currentUser);
 

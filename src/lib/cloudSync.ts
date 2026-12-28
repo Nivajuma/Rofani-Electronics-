@@ -286,6 +286,53 @@ export function clearCollectionReadBackoff(storeId: string, channel: string): vo
   }
 }
 
+export function getSyncDiagnostics(storeId?: string): {
+  storeId: string;
+  lastError: string | null;
+  backoffChannels: Array<{ channel: string; lastError: string; permissionDenied: boolean; nextRetryAt: number }>;
+} {
+  let sid = 'local';
+  try {
+    sid = resolveCloudStoreId(storeId) || 'local';
+  } catch {
+    sid = storeId || 'local';
+  }
+  const storedMap = readCollectionBackoffMapFromStorage(sid);
+  const backoffChannels: Array<{ channel: string; lastError: string; permissionDenied: boolean; nextRetryAt: number }> = [];
+  const seen = new Set<string>();
+  const now = Date.now();
+  for (const [channel, entry] of Object.entries(storedMap)) {
+    if (entry && entry.nextRetryAt > now) {
+      seen.add(channel);
+      backoffChannels.push({
+        channel,
+        lastError: entry.lastError || 'read-error',
+        permissionDenied: Boolean(entry.permissionDenied),
+        nextRetryAt: entry.nextRetryAt,
+      });
+    }
+  }
+  const prefix = `${sid}::`;
+  for (const [k, entry] of Array.from(collectionErrorBackoffMemory.entries())) {
+    if (k.startsWith(prefix) && entry && entry.nextRetryAt > now) {
+      const channel = k.slice(prefix.length);
+      if (!seen.has(channel)) {
+        backoffChannels.push({
+          channel,
+          lastError: entry.lastError || 'read-error',
+          permissionDenied: Boolean(entry.permissionDenied),
+          nextRetryAt: entry.nextRetryAt,
+        });
+      }
+    }
+  }
+  const topErr =
+    backoffChannels.length > 0
+      ? `${backoffChannels[0].channel}: ${backoffChannels[0].lastError}`
+      : null;
+  return { storeId: sid, lastError: topErr, backoffChannels };
+}
+
 function parseCollectionPathForBackoff(collectionPath: string): { storeId: string; channel: string } | null {
   const segments = collectionPath.split('/').filter(Boolean);
   if (segments.length === 3 && segments[0] === 'stores') {
@@ -10236,6 +10283,8 @@ export interface IncrementalDeltaSyncResult {
   settingsBundle: StoreSettingsBundle | null;
   syncedDocsCount: number;
   skipped: boolean;
+  channelErrors?: string[];
+  lastError?: string | null;
 }
 
 async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
@@ -10245,9 +10294,14 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
   fallbackLimit?: number,
   orderByField?: string,
   options?: { bypassBackoff?: boolean; allowManual?: boolean }
-): Promise<{ items: T[]; succeeded: boolean }> {
+): Promise<{ items: T[]; succeeded: boolean; error?: string }> {
   if (!options?.bypassBackoff && isCollectionInErrorBackoff(storeId, subCollectionName)) {
-    return { items: [], succeeded: false };
+    const entry = getBackoffEntry(storeId, subCollectionName);
+    return {
+      items: [],
+      succeeded: false,
+      error: entry?.lastError ? `backoff(${entry.lastError})` : 'error-backoff',
+    };
   }
   const colRef = getScopedCollectionRef(subCollectionName, storeId);
   const path = getScopedCollectionPath(subCollectionName, storeId);
@@ -10347,7 +10401,8 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
     if (isQuotaExceededError(error)) {
       throw error;
     }
-    return { items: [], succeeded: false };
+    const errMsg = String((error as any)?.code || (error as any)?.message || error || 'read-error').slice(0, 140);
+    return { items: [], succeeded: false, error: errMsg };
   }
 }
 
@@ -10523,24 +10578,25 @@ export async function syncStoreIncrementalDeltaFromCloud(
       Boolean(options?.skipProducts) ||
       (!options?.force && hasLocalProducts && isCollectionCacheFresh(sid, 'products', CATALOG_DELTA_CACHE_TTL_MS));
 
-    const deltaOpts = { allowManual: options?.allowManual };
-    const [products, transactions, expenses, users, cashTransactions, bankAccounts, settingsBundle] = await Promise.all([
+    // Manual Sync Now bypasses stale 30-min error backoff so transient permission/network glitches self-heal.
+    const deltaOpts = { allowManual: options?.allowManual, bypassBackoff: Boolean(options?.allowManual) };
+    const [productsRes, transactionsRes, expensesRes, usersRes, cashRes, banksRes, settingsBundle] = await Promise.all([
       skipProductsForFreshCache
-        ? Promise.resolve([] as Product[])
-        : fetchCollectionDeltaSince<Product>('products', sid, prodCursor, DELTA_QUERY_SAFETY_LIMIT, undefined, deltaOpts),
+        ? Promise.resolve({ items: [] as Product[], succeeded: true, error: undefined as string | undefined })
+        : fetchCollectionDeltaSinceWithStatus<Product>('products', sid, prodCursor, DELTA_QUERY_SAFETY_LIMIT, undefined, deltaOpts),
       options?.skipFinancials
-        ? Promise.resolve([] as Transaction[])
-        : fetchCollectionDeltaSince<Transaction>('transactions', sid, txCursor, LIVE_TRANSACTIONS_QUERY_LIMIT, 'date', deltaOpts),
+        ? Promise.resolve({ items: [] as Transaction[], succeeded: true, error: undefined as string | undefined })
+        : fetchCollectionDeltaSinceWithStatus<Transaction>('transactions', sid, txCursor, LIVE_TRANSACTIONS_QUERY_LIMIT, 'date', deltaOpts),
       options?.skipFinancials
-        ? Promise.resolve([] as Expense[])
-        : fetchCollectionDeltaSince<Expense>('expenses', sid, expCursor, DEFAULT_EXPENSES_FETCH_LIMIT, 'date', deltaOpts),
-      fetchCollectionDeltaSince<User>('users', sid, usrCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, deltaOpts),
+        ? Promise.resolve({ items: [] as Expense[], succeeded: true, error: undefined as string | undefined })
+        : fetchCollectionDeltaSinceWithStatus<Expense>('expenses', sid, expCursor, DEFAULT_EXPENSES_FETCH_LIMIT, 'date', deltaOpts),
+      fetchCollectionDeltaSinceWithStatus<User>('users', sid, usrCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, deltaOpts),
       options?.skipCashTransactions || options?.skipFinancials
-        ? Promise.resolve([] as CashTransaction[])
-        : fetchCollectionDeltaSince<CashTransaction>('cash_transactions', sid, cashCursor, DEFAULT_DELTA_FALLBACK_LIMIT, 'date', deltaOpts),
+        ? Promise.resolve({ items: [] as CashTransaction[], succeeded: true, error: undefined as string | undefined })
+        : fetchCollectionDeltaSinceWithStatus<CashTransaction>('cash_transactions', sid, cashCursor, DEFAULT_DELTA_FALLBACK_LIMIT, 'date', deltaOpts),
       options?.skipBankAccounts || options?.skipFinancials
-        ? Promise.resolve([] as BankAccount[])
-        : fetchCollectionDeltaSince<BankAccount>('bankAccounts', sid, bankCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, deltaOpts),
+        ? Promise.resolve({ items: [] as BankAccount[], succeeded: true, error: undefined as string | undefined })
+        : fetchCollectionDeltaSinceWithStatus<BankAccount>('bankAccounts', sid, bankCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, deltaOpts),
       options?.skipSettingsBundle ||
       hasFetchedThisSession(sid, 'settings_bundle') ||
       isCollectionCacheFresh(sid, 'settings_bundle', DEFAULT_SETTINGS_CACHE_TTL_MS)
@@ -10548,7 +10604,23 @@ export async function syncStoreIncrementalDeltaFromCloud(
         : fetchStoreSettingsBundleFromCloud(sid, { forceRefresh: false, allowManual: options?.allowManual }).catch(() => null),
     ]);
 
-    markCollectionSynced(sid, 'delta_interval');
+    const channelErrors: string[] = [];
+    if (!productsRes.succeeded) channelErrors.push(`products: ${productsRes.error || 'failed'}`);
+    if (!transactionsRes.succeeded) channelErrors.push(`transactions: ${transactionsRes.error || 'failed'}`);
+    if (!expensesRes.succeeded) channelErrors.push(`expenses: ${expensesRes.error || 'failed'}`);
+    if (!usersRes.succeeded) channelErrors.push(`users: ${usersRes.error || 'failed'}`);
+    if (!cashRes.succeeded) channelErrors.push(`cash_transactions: ${cashRes.error || 'failed'}`);
+    if (!banksRes.succeeded) channelErrors.push(`bankAccounts: ${banksRes.error || 'failed'}`);
+
+    if (channelErrors.length === 0) {
+      markCollectionSynced(sid, 'delta_interval');
+    }
+    const products = productsRes.items;
+    const transactions = transactionsRes.items;
+    const expenses = expensesRes.items;
+    const users = usersRes.items;
+    const cashTransactions = cashRes.items;
+    const bankAccounts = banksRes.items;
     const syncedDocsCount =
       products.length +
       transactions.length +
@@ -10566,6 +10638,8 @@ export async function syncStoreIncrementalDeltaFromCloud(
       settingsBundle,
       syncedDocsCount,
       skipped: false,
+      channelErrors,
+      lastError: channelErrors.length > 0 ? channelErrors[0] : null,
     };
   };
 

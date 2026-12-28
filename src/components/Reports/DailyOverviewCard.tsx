@@ -52,6 +52,8 @@ interface DailyOverviewCardProps {
   canViewCashBalance?: boolean;
   canExportReports?: boolean;
   onRequestOwnerUnlock?: () => void;
+  syncError?: string | null;
+  onRetrySync?: () => void;
 }
 
 interface DailyTrendPoint {
@@ -89,6 +91,8 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
   canViewCashBalance,
   canExportReports = true,
   onRequestOwnerUnlock,
+  syncError = null,
+  onRetrySync,
 }) => {
   const effectiveCanViewSalesTrend = canViewSalesTrend ?? canViewTotalSales;
   const effectiveCanViewCashBalance = canViewCashBalance ?? canViewProfit;
@@ -398,6 +402,26 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       aria-label="Daily Overview"
       className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-lg space-y-4"
     >
+      {syncError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/50 px-3 py-2 text-[11px] text-amber-200"
+        >
+          <span className="min-w-0 flex-1 break-words">
+            <strong className="font-bold text-amber-300">Cloud sync issue:</strong>{' '}
+            {syncError} — totals below may be incomplete until synced.
+          </span>
+          {onRetrySync && (
+            <button
+              type="button"
+              onClick={onRetrySync}
+              className="shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-[10px] font-bold text-amber-100 hover:bg-amber-500/30 cursor-pointer"
+            >
+              Retry Sync
+            </button>
+          )}
+        </div>
+      )}
       {/* Section Header */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5">

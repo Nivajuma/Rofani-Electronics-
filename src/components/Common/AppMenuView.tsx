@@ -164,6 +164,8 @@ export interface AppMenuViewProps {
   storeName?: string;
   activeStoreId?: string;
   lastSyncedTime?: string | null;
+  lastSyncError?: string | null;
+  lastSyncDocCount?: number | null;
   currentUser?: User;
   allUsers?: User[];
   masterPin?: string;
@@ -254,6 +256,8 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   storeName = 'Rofani POS',
   activeStoreId = '',
   lastSyncedTime = null,
+  lastSyncError = null,
+  lastSyncDocCount = null,
   currentUser,
   allUsers = [],
   masterPin = '',
@@ -669,7 +673,9 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     workerIdLabel.length > 12 ? `${workerIdLabel.slice(0, 10)}…` : workerIdLabel;
   const roleLabel = currentUser?.role || 'Staff';
   const lastSyncLabel = lastSyncedTime || 'Not yet';
-  const syncMetaTitle = `Store: ${resolvedStoreIdLabel} • Worker: ${workerIdLabel}/${roleLabel} • Last Sync: ${lastSyncLabel} • Queue: ${pendingCount}`;
+  const lastErrLabel = lastSyncError ? lastSyncError : 'none';
+  const lastDocsLabel = typeof lastSyncDocCount === 'number' ? String(lastSyncDocCount) : '—';
+  const syncMetaTitle = `Store: ${resolvedStoreIdLabel} • Worker: ${workerIdLabel}/${roleLabel} • Last Sync: ${lastSyncLabel} • Docs: ${lastDocsLabel} • Queue: ${pendingCount} • Error: ${lastErrLabel}`;
 
   return (
     <div className="w-full min-h-full flex-1 flex flex-col bg-[#0f172a] text-slate-100 pb-28 font-sans">
@@ -995,8 +1001,16 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   className="text-[9.5px] font-mono text-slate-400 truncate mt-0.5 tabular-nums"
                   title={syncMetaTitle}
                 >
-                  Store: {shortStoreId} · {shortWorkerId}/{roleLabel} · Sync: {lastSyncLabel} · Q:{pendingCount}
+                  Store: {shortStoreId} · {shortWorkerId}/{roleLabel} · Sync: {lastSyncLabel} · Docs: {lastDocsLabel} · Q:{pendingCount}
                 </div>
+                {lastSyncError && (
+                  <div
+                    className="text-[9.5px] font-mono text-amber-300 truncate mt-0.5"
+                    title={lastSyncError}
+                  >
+                    Err: {lastSyncError}
+                  </div>
+                )}
               </div>
             </div>
             <button

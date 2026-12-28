@@ -242,6 +242,8 @@ interface ReportsViewProps {
   onAddCustomer?: (customer: Customer) => void;
   onOpenCustomerProfile?: (customerId?: string, customerName?: string) => void;
   onOpenMySales?: () => void;
+  syncError?: string | null;
+  onRetrySync?: () => void;
 }
 
 interface ReportItem {
@@ -267,6 +269,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   auditLogs = [],
   currentUser,
   onBack,
+  syncError = null,
+  onRetrySync,
   onUpdateTransaction,
   onDeleteTransaction,
   activeStoreId,
@@ -2287,6 +2291,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           products={products}
           expenses={expenses}
           cashTransactions={cashTransactions}
+          syncError={syncError}
+          onRetrySync={onRetrySync}
           canViewProfit={canViewProfit}
           canViewTotalSales={
             canViewFullRevenue

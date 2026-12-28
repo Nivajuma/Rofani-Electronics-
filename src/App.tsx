@@ -392,6 +392,7 @@ import {
   markCollectionSynced,
   commitQueuedSyncBatchToCloud,
   resolveLocalStorageScopesForCloud,
+  getSyncDiagnostics,
 } from './lib/cloudSync';
 import {
   PendingStaffInvite,
@@ -1959,6 +1960,8 @@ export default function App() {
   );
   const [showQuotaBanner, setShowQuotaBanner] = useState<boolean>(true);
   const [lastSyncedTime, setLastSyncedTime] = useState<string | null>(null);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+  const [lastSyncDocCount, setLastSyncDocCount] = useState<number | null>(null);
   const [isContactsCacheHydrating, setIsContactsCacheHydrating] = useState<boolean>(false);
 
   useEffect(() => {
@@ -6137,11 +6140,15 @@ export default function App() {
   }, [topLevelCloudListenerStoreId, isNetworkOnlineForListeners, isPageVisibleForListeners]);
 
   // Top-level scoped real-time listener #2 (owner only, paused when hidden/offline):
-  // Strictly today's active sales / delta updates since last cursor (never full collection)
+  // Strictly today's active sales / delta updates since last cursor (owner OR permitted worker)
+  const canListenLiveTodaySales =
+    isShopOwner ||
+    canViewAllSalesPermission(currentUser) ||
+    canViewTodaySalesPermission(currentUser);
   useEffect(() => {
     const storeId = topLevelCloudListenerStoreId;
     if (
-      !isShopOwner ||
+      !canListenLiveTodaySales ||
       !storeId ||
       !isNetworkOnlineForListeners ||
       !isPageVisibleForListeners ||
@@ -6154,12 +6161,16 @@ export default function App() {
     }
 
     const handleScopedQuotaOrWarn = (err: any) => {
+      const errLabel = String(err?.code || err?.message || err || 'read-error').slice(0, 140);
+      setLastSyncError(`live_sales: ${errLabel}`);
       if (isQuotaExceededError(err)) {
         markQuotaExceeded();
         recordAutoSyncFailure('quota', 'Cloud Firestore daily free quota limit reached.');
         setIsCloudQuotaExceeded(true);
         setCloudSyncStatus('quota_exceeded');
         tearDownAllCloudListeners();
+      } else {
+        setCloudSyncStatus('error');
       }
     };
 
@@ -6185,6 +6196,7 @@ export default function App() {
         if (conflicts.length > 0) {
           enqueueSyncConflicts(conflicts, false);
         }
+        setLastSyncError((prev) => (prev && prev.startsWith('live_sales:') ? null : prev));
         setCloudSyncStatus('synced');
         setLastSyncedTime(new Date().toLocaleTimeString());
       },
@@ -6194,7 +6206,7 @@ export default function App() {
     return () => {
       unsubTodaySales();
     };
-  }, [topLevelCloudListenerStoreId, isNetworkOnlineForListeners, isPageVisibleForListeners, isShopOwner]);
+  }, [topLevelCloudListenerStoreId, isNetworkOnlineForListeners, isPageVisibleForListeners, canListenLiveTodaySales]);
 
   // Always hydrate customers & suppliers directly from IndexedDB on screen open (even offline or in daily quota mode)
   useEffect(() => {
@@ -8232,7 +8244,7 @@ export default function App() {
         bypassCooldown?: boolean;
         skipSettingsBundle?: boolean;
       }
-    ): Promise<{ syncedDocsCount: number; skipped: boolean }> => {
+    ): Promise<{ syncedDocsCount: number; skipped: boolean; lastError?: string | null }> => {
       if (getIsQuotaExceeded()) {
         setIsCloudQuotaExceeded(true);
         setCloudSyncStatus('quota_exceeded');
@@ -8400,16 +8412,27 @@ export default function App() {
           enqueueSyncConflicts(deltaConflicts, true);
         }
 
-        setCloudSyncStatus('synced');
+        if (res.lastError) {
+          setLastSyncError(res.lastError);
+          setCloudSyncStatus('error');
+        } else {
+          setLastSyncError(null);
+          setCloudSyncStatus('synced');
+        }
+        setLastSyncDocCount(res.syncedDocsCount);
         setLastSyncedTime(new Date().toLocaleTimeString());
-        return { syncedDocsCount: res.syncedDocsCount, skipped: false };
-      } catch (err) {
+        return { syncedDocsCount: res.syncedDocsCount, skipped: false, lastError: res.lastError || null };
+      } catch (err: any) {
+        const errLabel = String(err?.code || err?.message || err || 'read-error').slice(0, 140);
+        setLastSyncError(errLabel);
         if (isQuotaExceededError(err)) {
           markQuotaExceeded();
           setIsCloudQuotaExceeded(true);
           setCloudSyncStatus('quota_exceeded');
+        } else {
+          setCloudSyncStatus('error');
         }
-        return { syncedDocsCount: 0, skipped: true };
+        return { syncedDocsCount: 0, skipped: true, lastError: errLabel };
       }
     },
     [effectiveCloudStoreId, applySettingsBundleIncremental]
@@ -8769,21 +8792,32 @@ export default function App() {
       }
 
       setLastSyncedTime(new Date().toLocaleTimeString());
-      if (deltaResult.skipped || queueRes.remainingCount > 0) {
+      const diagAfter = getSyncDiagnostics(targetSid);
+      const effectiveError = deltaResult.lastError || diagAfter.lastError || null;
+      setLastSyncError(effectiveError);
+      setLastSyncDocCount(deltaResult.syncedDocsCount);
+      console.info('[Rofani Sync Diagnostic]', {
+        storeId: targetSid,
+        lastError: effectiveError || 'none',
+        lastDocCount: deltaResult.syncedDocsCount,
+        pendingQueueCount: queueRes.remainingCount,
+      });
+      if (deltaResult.skipped || queueRes.remainingCount > 0 || Boolean(effectiveError)) {
         syncHadIssue = true;
       }
       const uploadedText =
         queueRes.syncedCount > 0 ? `Uploaded ${queueRes.syncedCount} pending record(s). ` : '';
       const remainingText =
         queueRes.remainingCount > 0 ? `${queueRes.remainingCount} record(s) still queued. ` : '';
-      const catalogText =
-        reconciledNote ||
-        (deltaResult.syncedDocsCount > 0
-          ? `Pulled ${deltaResult.syncedDocsCount} updated record(s) via delta sync.`
-          : 'Catalog & settings are already up to date.');
+      const catalogText = effectiveError
+        ? `Cloud read error: ${effectiveError}.`
+        : reconciledNote ||
+          (deltaResult.syncedDocsCount > 0
+            ? `Pulled ${deltaResult.syncedDocsCount} updated record(s) via delta sync.`
+            : 'Catalog & settings are already up to date.');
       pushActivityAlert(
-        queueRes.remainingCount > 0 ? 'warning' : 'info',
-        'Store Synced',
+        effectiveError || queueRes.remainingCount > 0 ? 'warning' : 'info',
+        effectiveError ? 'Sync Issue Detected' : 'Store Synced',
         `${uploadedText}${remainingText}${catalogText}`.trim()
       );
       return {
@@ -8791,9 +8825,12 @@ export default function App() {
         remainingCount: queueRes.remainingCount,
         productsCount: deltaResult.syncedDocsCount,
       };
-    } catch {
+    } catch (err: any) {
       syncHadIssue = true;
-      pushActivityAlert('warning', 'Refresh Incomplete', 'Could not reach Cloud right now. Local data is safe.');
+      const errLabel = String(err?.code || err?.message || err || 'sync-failed').slice(0, 140);
+      setLastSyncError(errLabel);
+      setCloudSyncStatus('error');
+      pushActivityAlert('warning', 'Refresh Incomplete', `Cloud sync error: ${errLabel}. Local data is safe.`);
       return { syncedCount: 0, remainingCount: getPendingSyncCount(), productsCount: 0 };
     } finally {
       lastManualSyncFailedRef.current = syncHadIssue;
@@ -17858,6 +17895,8 @@ export default function App() {
           groupBranches={groupBranches}
           onOpenMultiBranch={() => setShowMultiBranchModal(true)}
           onSyncDateRangeFromCloud={handleSyncReportDateRange}
+          syncError={lastSyncError || getSyncDiagnostics(effectiveCloudStoreId || getActiveTenantStoreId()).lastError}
+          onRetrySync={() => void handleManualCloudRefresh({ forceOverrideCooldown: true })}
           currentUser={currentUser}
           navIntent={reportsNavIntent}
           onNavigateToInventory={(filter) => {
@@ -18257,6 +18296,8 @@ export default function App() {
           storeName={displayedStoreName}
           activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
           lastSyncedTime={lastSyncedTime}
+          lastSyncError={lastSyncError || getSyncDiagnostics(effectiveCloudStoreId || getActiveTenantStoreId()).lastError}
+          lastSyncDocCount={lastSyncDocCount}
           currentUser={currentUser}
           allUsers={allUsers}
           masterPin={isShopOwner ? masterPin : ''}

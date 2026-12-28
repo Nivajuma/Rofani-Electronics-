@@ -664,9 +664,12 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
     resolvedStoreIdLabel.length > 14
       ? `${resolvedStoreIdLabel.slice(0, 6)}…${resolvedStoreIdLabel.slice(-4)}`
       : resolvedStoreIdLabel;
+  const workerIdLabel = currentUser?.id || 'guest';
+  const shortWorkerId =
+    workerIdLabel.length > 12 ? `${workerIdLabel.slice(0, 10)}…` : workerIdLabel;
   const roleLabel = currentUser?.role || 'Staff';
   const lastSyncLabel = lastSyncedTime || 'Not yet';
-  const syncMetaTitle = `Store: ${resolvedStoreIdLabel} • Role: ${roleLabel} • Last Sync: ${lastSyncLabel}`;
+  const syncMetaTitle = `Store: ${resolvedStoreIdLabel} • Worker: ${workerIdLabel}/${roleLabel} • Last Sync: ${lastSyncLabel} • Queue: ${pendingCount}`;
 
   return (
     <div className="w-full min-h-full flex-1 flex flex-col bg-[#0f172a] text-slate-100 pb-28 font-sans">
@@ -992,7 +995,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                   className="text-[9.5px] font-mono text-slate-400 truncate mt-0.5 tabular-nums"
                   title={syncMetaTitle}
                 >
-                  Store: {shortStoreId} · Role: {roleLabel} · Sync: {lastSyncLabel}
+                  Store: {shortStoreId} · {shortWorkerId}/{roleLabel} · Sync: {lastSyncLabel} · Q:{pendingCount}
                 </div>
               </div>
             </div>

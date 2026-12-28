@@ -230,10 +230,12 @@ import {
   canEditInventory,
   isShopOwnerRole,
   canViewAllExpensesPermission,
+  canViewOwnExpensesPermission,
   isExpenseRecordedByUser,
   isOwnerOnlyFinancialTab,
   canUserAccessTab,
   canViewOwnSalesPermission,
+  canViewTodaySalesPermission,
   canViewTodayShiftTotalPermission,
   canViewAllSalesPermission,
   canViewFinancialReportsPermission,
@@ -292,6 +294,7 @@ import {
   bulkUploadUsersToCloud,
   saveAuditLogToCloud,
   fetchProductsFromCloud,
+  fetchStoreProductsCountFromCloud,
   fetchTransactionsFromCloud,
   fetchCustomersFromCloud,
   fetchSuppliersFromCloud,
@@ -6874,6 +6877,14 @@ export default function App() {
           reconcileActiveWorkerWithRoster(merged);
         })
         .catch(() => {});
+
+      // Safely reconcile incremental delta updates (items, permitted sales/expenses, staff) on reconnect
+      // without wiping IndexedDB offline queues.
+      void handleSyncDeltaFromCloudRef.current(true, {
+        bypassCooldown: false,
+        skipProducts: !activeMasterPinSyncStoreId,
+        skipSettingsBundle: true,
+      });
     };
 
     const handleVisibilityChange = () => {
@@ -8225,12 +8236,20 @@ export default function App() {
 
       const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
       try {
-        const allowFinancialSync = isShopOwnerRef.current;
+        const activeActor = currentUserRef.current;
+        const allowSalesSync =
+          isShopOwnerRef.current ||
+          canViewAllSalesPermission(activeActor) ||
+          canViewTodaySalesPermission(activeActor);
+        const allowExpensesSync =
+          isShopOwnerRef.current ||
+          canViewAllExpensesPermission(activeActor) ||
+          canViewOwnExpensesPermission(activeActor);
         const res = await syncStoreIncrementalDeltaFromCloud(effectiveCloudStoreId || undefined, {
           force,
           bypassCooldown: extraOpts?.bypassCooldown,
           skipProducts: extraOpts?.skipProducts,
-          skipFinancials: !allowFinancialSync,
+          skipFinancials: !(allowSalesSync || allowExpensesSync),
           skipSettingsBundle: extraOpts?.skipSettingsBundle,
           allowManual: extraOpts?.allowManual,
           localCounts: {
@@ -8272,7 +8291,7 @@ export default function App() {
           deltaConflicts.push(...conflicts);
         }
 
-        if (allowFinancialSync && res.transactions.length > 0) {
+        if (allowSalesSync && res.transactions.length > 0) {
           const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
             recordType: 'transaction',
             localRecords: transactionsRef.current,
@@ -8285,11 +8304,14 @@ export default function App() {
           if (haveTransactionListsChanged(transactionsRef.current, merged)) {
             transactionsRef.current = merged;
             setTransactions(merged);
+            try {
+              saveToIDB(resolveTenantStorageKey('retail_pos_transactions'), merged);
+            } catch {}
           }
           deltaConflicts.push(...conflicts);
         }
 
-        if (allowFinancialSync && res.expenses.length > 0) {
+        if (allowExpensesSync && res.expenses.length > 0) {
           const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
             recordType: 'expense',
             localRecords: expensesRef.current,
@@ -8301,6 +8323,9 @@ export default function App() {
           merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
           expensesRef.current = merged;
           setExpenses(merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_expenses'), merged);
+          } catch {}
           deltaConflicts.push(...conflicts);
         }
 
@@ -8343,6 +8368,9 @@ export default function App() {
     },
     [effectiveCloudStoreId, applySettingsBundleIncremental]
   );
+
+  const handleSyncDeltaFromCloudRef = useRef(handleSyncDeltaFromCloud);
+  handleSyncDeltaFromCloudRef.current = handleSyncDeltaFromCloud;
 
   // On app startup, if a previous quota lock expired (>20m or new UTC/Pacific day), run ONE lightweight
   // document read to verify quota has reset and resume normal delta sync automatically.
@@ -8551,7 +8579,8 @@ export default function App() {
       }
 
       const [deltaResult, pulledProfile, pulledSettingsBundle, freshWorker] = await Promise.all([
-        handleSyncDeltaFromCloud(false, {
+        // force=true bypasses 2h/24h TTL skip guards so Sync Now actually runs incremental delta queries
+        handleSyncDeltaFromCloud(true, {
           bypassCooldown: true,
           skipProducts: skipProductsOnManualSync,
           skipSettingsBundle: true,
@@ -8569,6 +8598,53 @@ export default function App() {
             }).catch(() => null)
           : Promise.resolve(null),
       ]);
+
+      // 1-read cloud count check detects silent catalog drift (e.g. missed items or cursor skew)
+      // and reconciles strictly while preserving all unsynced IndexedDB offline queue entries.
+      let reconciledNote = '';
+      if (hasValidStore && !isClientDemoMode && !isCloudQuotaExceeded && canAttemptCloudRead()) {
+        const beforeCount = productsRef.current.length;
+        const cloudProdCount = await fetchStoreProductsCountFromCloud(targetSid);
+        console.info('[Rofani Sync Check]', {
+          storeId: targetSid,
+          workerId: scopedWorkerId || currentUserRef.current?.id || 'owner',
+          role: currentUserRef.current?.role || 'Staff',
+          localProducts: beforeCount,
+          cloudProducts: cloudProdCount,
+          pendingQueueCount: getPendingSyncCount(),
+          lastSyncedAt: new Date().toISOString(),
+        });
+        if (cloudProdCount !== null && cloudProdCount !== beforeCount) {
+          const rebuiltProducts = await fetchProductsFromCloud(targetSid, {
+            fullRebuild: true,
+            forceRefresh: true,
+            allowManual: true,
+          }).catch(() => [] as Product[]);
+          if (rebuiltProducts.length > 0) {
+            const pendingProdMap = getPendingProductMap();
+            const deletedIds = getDeletedProductIds();
+            const reconciledMap = new Map<string, Product>();
+            for (const p of rebuiltProducts) {
+              if (!deletedIds.has(p.id) || pendingProdMap.has(p.id)) {
+                reconciledMap.set(p.id, p);
+              }
+            }
+            for (const [pendingId, pendingProd] of pendingProdMap.entries()) {
+              reconciledMap.set(pendingId, pendingProd);
+            }
+            const reconciledList = Array.from(reconciledMap.values());
+            if (haveProductListsChanged(productsRef.current, reconciledList)) {
+              productsRef.current = reconciledList;
+              setProducts(reconciledList);
+              void saveAllProductImagesToIndexedDB(reconciledList);
+              try {
+                saveToIDB(resolveTenantStorageKey('retail_pos_products', targetSid), reconciledList);
+              } catch {}
+              reconciledNote = `Reconciled catalog (${beforeCount} → ${reconciledList.length} items). `;
+            }
+          }
+        }
+      }
 
       if (freshWorker && targetSid) {
         const { merged } = mergeRecordsWithConflictDetection<User>({
@@ -8638,9 +8714,10 @@ export default function App() {
       const remainingText =
         queueRes.remainingCount > 0 ? `${queueRes.remainingCount} record(s) still queued. ` : '';
       const catalogText =
-        deltaResult.syncedDocsCount > 0
+        reconciledNote ||
+        (deltaResult.syncedDocsCount > 0
           ? `Pulled ${deltaResult.syncedDocsCount} updated record(s) via delta sync.`
-          : 'Catalog & settings are already up to date.';
+          : 'Catalog & settings are already up to date.');
       pushActivityAlert(
         queueRes.remainingCount > 0 ? 'warning' : 'info',
         'Store Synced',
@@ -20530,9 +20607,9 @@ export default function App() {
                     pendingSyncBadgeCount > 0
                       ? `Retry ${pendingSyncBadgeCount} pending sale(s) and pull updated items`
                       : 'Sync Now — upload pending sales and pull latest delta updates'
-                  }\nStore: ${effectiveCloudStoreId || getActiveTenantStoreId() || 'local'} | Role: ${
-                    currentUser?.role || 'Staff'
-                  } | Last Sync: ${lastSyncedTime || 'Not yet'}`
+                  }\nStore: ${effectiveCloudStoreId || getActiveTenantStoreId() || 'local'} | Worker: ${
+                    currentUser?.id || 'guest'
+                  }/${currentUser?.role || 'Staff'} | Last Sync: ${lastSyncedTime || 'Not yet'} | Queue: ${pendingSyncBadgeCount}`
                 }
               >
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
@@ -21183,9 +21260,9 @@ export default function App() {
                   pendingSyncBadgeCount > 0
                     ? `Retry ${pendingSyncBadgeCount} pending offline sale(s) and pull updated items`
                     : 'Upload pending offline sales and pull incremental delta updates from Cloud'
-                }\nStore: ${effectiveCloudStoreId || getActiveTenantStoreId() || 'local'} | Role: ${
-                  currentUser?.role || 'Staff'
-                } | Last Sync: ${lastSyncedTime || 'Not yet'}`
+                }\nStore: ${effectiveCloudStoreId || getActiveTenantStoreId() || 'local'} | Worker: ${
+                  currentUser?.id || 'guest'
+                }/${currentUser?.role || 'Staff'} | Last Sync: ${lastSyncedTime || 'Not yet'} | Queue: ${pendingSyncBadgeCount}`
               }
               className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition border shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                 pendingSyncBadgeCount > 0

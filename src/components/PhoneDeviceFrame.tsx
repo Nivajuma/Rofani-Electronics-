@@ -107,7 +107,8 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   const isShopOwner = isShopOwnerRole(currentUser);
   const canManageBranches = isShopOwner;
   const resolvedStoreId = activeStoreId || activeBranchStoreId || 'local';
-  const syncMetaTitle = `Store: ${resolvedStoreId} • Role: ${currentUser?.role || 'Staff'} • Last Sync: ${lastSyncedTime || 'Not yet'}`;
+  const resolvedWorkerId = currentUser?.id || 'guest';
+  const syncMetaTitle = `Store: ${resolvedStoreId} • Worker: ${resolvedWorkerId}/${currentUser?.role || 'Staff'} • Last Sync: ${lastSyncedTime || 'Not yet'} • Queue: ${pendingCount}`;
 
   const getFrameDimensions = () => {
     if (phoneModel === 'galaxyS24') {

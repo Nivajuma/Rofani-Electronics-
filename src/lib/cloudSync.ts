@@ -14,12 +14,15 @@ import {
   where,
   orderBy,
   limit,
+  startAfter,
+  getCountFromServer,
   onSnapshot,
   serverTimestamp,
   Timestamp,
   FieldValue,
   Query,
   DocumentData,
+  QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import {
   db,
@@ -2348,6 +2351,33 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
     }
   }
   return finalList;
+}
+
+// 1-read server count check for stores/{storeId}/products so manual Sync Now can detect catalog drift without full scans
+export async function fetchStoreProductsCountFromCloud(storeId?: string): Promise<number | null> {
+  const sid = resolveCloudStoreId(storeId);
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) return null;
+  if (!canAttemptCloudRead({ allowManual: true })) return null;
+  const colRef = getScopedCollectionRef('products', sid);
+  const path = getScopedCollectionPath('products', sid);
+  try {
+    const snap = await withFirestoreTimeout(
+      getCountFromServer(colRef),
+      'checking cloud product count',
+      8000
+    );
+    const count = snap.data().count;
+    recordDevFirestoreRead({
+      collection: path,
+      docsCount: 1,
+      source: 'fetchStoreProductsCountFromCloud',
+      mode: 'bounded',
+    });
+    return typeof count === 'number' && Number.isFinite(count) ? count : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return null;
+  }
 }
 
 // Direct on-demand retrieval of products from Cloud Firestore (uses lastSyncAt incremental delta or 24-hour IndexedDB cache unless fullRebuild)
@@ -10223,32 +10253,54 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
         ? Math.min(fallbackLimit, DELTA_QUERY_SAFETY_LIMIT)
         : DEFAULT_DELTA_FALLBACK_LIMIT;
     const cursorTs = toDeltaCursorTimestamp(cursor);
-    let q: Query<DocumentData>;
-    if (cursorTs) {
-      // Bounded Timestamp range catches every serverTimestamp() write while returning 0 untouched legacy string docs
-      q = query(
-        colRef,
-        where('updatedAt', '>', cursorTs),
-        where('updatedAt', '<', UPDATED_AT_TIMESTAMP_UPPER_BOUND),
-        limit(DELTA_QUERY_SAFETY_LIMIT)
-      );
-    } else if (subCollectionName === 'transactions') {
-      // When no cursor exists, scope to Today instead of an unscoped historical scan
-      const now = new Date();
-      const todayStartIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
-      q = query(colRef, where('date', '>=', todayStartIso), orderBy('date', 'desc'), limit(safeFallback));
-    } else if (subCollectionName === 'expenses') {
-      const now = new Date();
-      const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      q = query(colRef, where('date', '>=', todayYmd), orderBy('date', 'desc'), limit(safeFallback));
-    } else if (orderByField) {
-      q = query(colRef, orderBy(orderByField, 'desc'), limit(safeFallback));
-    } else {
-      q = query(colRef, limit(safeFallback));
-    }
-    const snap = await withFirestoreTimeout(getDocs(q), `syncing ${subCollectionName} updates`, 10000);
     const rawItems: any[] = [];
-    snap.forEach((d) => rawItems.push(normalizeCloudDocTimestamps({ id: d.id, ...d.data() })));
+    if (cursorTs) {
+      // Ordered ascending pagination prevents limit(50) truncation from advancing the cursor past missed docs.
+      const pageSize = options?.allowManual ? 100 : DELTA_QUERY_SAFETY_LIMIT;
+      const maxPages = options?.allowManual ? 10 : 1;
+      let lastSnapDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+      for (let page = 0; page < maxPages; page += 1) {
+        const q: Query<DocumentData> = lastSnapDoc
+          ? query(
+              colRef,
+              where('updatedAt', '>', cursorTs),
+              where('updatedAt', '<', UPDATED_AT_TIMESTAMP_UPPER_BOUND),
+              orderBy('updatedAt', 'asc'),
+              startAfter(lastSnapDoc),
+              limit(pageSize)
+            )
+          : query(
+              colRef,
+              where('updatedAt', '>', cursorTs),
+              where('updatedAt', '<', UPDATED_AT_TIMESTAMP_UPPER_BOUND),
+              orderBy('updatedAt', 'asc'),
+              limit(pageSize)
+            );
+        const snap = await withFirestoreTimeout(getDocs(q), `syncing ${subCollectionName} updates`, 10000);
+        snap.forEach((d) => rawItems.push(normalizeCloudDocTimestamps({ id: d.id, ...d.data() })));
+        if (snap.docs.length < pageSize) break;
+        lastSnapDoc = snap.docs[snap.docs.length - 1] ?? null;
+        if (!lastSnapDoc) break;
+      }
+    } else {
+      let q: Query<DocumentData>;
+      if (subCollectionName === 'transactions') {
+        // When no cursor exists, scope to Today instead of an unscoped historical scan
+        const now = new Date();
+        const todayStartIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+        q = query(colRef, where('date', '>=', todayStartIso), orderBy('date', 'desc'), limit(safeFallback));
+      } else if (subCollectionName === 'expenses') {
+        const now = new Date();
+        const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        q = query(colRef, where('date', '>=', todayYmd), orderBy('date', 'desc'), limit(safeFallback));
+      } else if (orderByField) {
+        q = query(colRef, orderBy(orderByField, 'desc'), limit(safeFallback));
+      } else {
+        q = query(colRef, limit(safeFallback));
+      }
+      const snap = await withFirestoreTimeout(getDocs(q), `syncing ${subCollectionName} updates`, 10000);
+      snap.forEach((d) => rawItems.push(normalizeCloudDocTimestamps({ id: d.id, ...d.data() })));
+    }
     recordDevFirestoreRead({
       collection: path,
       docsCount: rawItems.length,
@@ -10274,13 +10326,15 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
     markFetchedThisSession(storeId, subCollectionName);
     markLocalCachePresent(storeId, subCollectionName);
     markCollectionSynced(storeId, subCollectionName);
+    // Leave a 2-minute overlap when zero docs returned so minor clock skew never skips in-flight writes.
+    const safeEmptyCursorIso = new Date(Date.now() - 2 * 60 * 1000).toISOString();
     recordDeltaCursor(
       storeId,
       subCollectionName,
-      items.length > 0 ? (items as any[]) : new Date().toISOString()
+      items.length > 0 ? (items as any[]) : safeEmptyCursorIso
     );
     if (subCollectionName === 'products') {
-      recordLastCatalogSync(storeId, items.length > 0 ? (items as unknown as Product[]) : new Date().toISOString());
+      recordLastCatalogSync(storeId, items.length > 0 ? (items as unknown as Product[]) : safeEmptyCursorIso);
     }
     return { items, succeeded: true };
   } catch (error) {

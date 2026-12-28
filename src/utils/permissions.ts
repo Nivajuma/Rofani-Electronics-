@@ -68,7 +68,10 @@ export const DEFAULT_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canRecordSupplierPayments: false,
   canBulkImportProducts: false,
   canQuickRestock: false,
+  canPerformStockCounts: false,
+  canViewAllStockLogs: false,
   canApplyDiscounts: false,
+  requireReferenceForDigitalSales: false,
 };
 
 export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
@@ -99,7 +102,10 @@ export const ADMIN_FINANCIAL_PERMISSIONS: WorkerFinancialPermissions = {
   canRecordSupplierPayments: true,
   canBulkImportProducts: true,
   canQuickRestock: true,
+  canPerformStockCounts: true,
+  canViewAllStockLogs: true,
   canApplyDiscounts: true,
+  requireReferenceForDigitalSales: false,
 };
 
 export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinition[] = [
@@ -123,6 +129,13 @@ export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinit
     label: 'Today Shift Total (Cash / M-Pesa)',
     description: 'Worker sees their own cash/M-Pesa total for today to balance the till (default: ON).',
     defaultValue: true,
+  },
+  {
+    key: 'requireReferenceForDigitalSales',
+    group: 'financial_reports',
+    label: 'Require Reference No. for Bank/Mobile Sales',
+    description: 'Block checkout until a Reference / Receipt No. is entered for Bank, Cheque, or Mobile / M-Pesa sales (default: OFF).',
+    defaultValue: false,
   },
   {
     key: 'canViewAllReports',
@@ -286,6 +299,20 @@ export const WORKER_FINANCIAL_PERMISSION_DEFINITIONS: FinancialPermissionDefinit
     defaultValue: false,
   },
   {
+    key: 'canPerformStockCounts',
+    group: 'suppliers_import',
+    label: 'Perform Stock Counts',
+    description: 'Allow opening Stock Count / Physical Count mode and submitting counted quantities.',
+    defaultValue: false,
+  },
+  {
+    key: 'canViewAllStockLogs',
+    group: 'suppliers_import',
+    label: 'View All Workers Stock Logs',
+    description: 'View stock count, restock, adjustment, and return logs submitted by all workers in this store.',
+    defaultValue: false,
+  },
+  {
     key: 'canApplyDiscounts',
     group: 'suppliers_import',
     label: 'Apply Discounts at Checkout',
@@ -336,7 +363,10 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canRecordSupplierPayments: false,
       canBulkImportProducts: false,
       canQuickRestock: false,
+      canPerformStockCounts: false,
+      canViewAllStockLogs: false,
       canApplyDiscounts: false,
+      requireReferenceForDigitalSales: false,
     },
   },
   {
@@ -371,7 +401,10 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canRecordSupplierPayments: false,
       canBulkImportProducts: false,
       canQuickRestock: false,
+      canPerformStockCounts: false,
+      canViewAllStockLogs: false,
       canApplyDiscounts: false,
+      requireReferenceForDigitalSales: false,
     },
   },
   {
@@ -406,7 +439,10 @@ export const FINANCIAL_ROLE_PRESETS: FinancialRolePreset[] = [
       canRecordSupplierPayments: false,
       canBulkImportProducts: false,
       canQuickRestock: false,
+      canPerformStockCounts: false,
+      canViewAllStockLogs: false,
       canApplyDiscounts: false,
+      requireReferenceForDigitalSales: false,
     },
   },
 ];
@@ -2039,9 +2075,23 @@ export function getWorkerFinancialPermissions(user?: User | null): WorkerFinanci
       'canQuickRestock',
       typeof user.canQuickRestock === 'boolean' ? user.canQuickRestock : false
     ),
+    canPerformStockCounts: pickBool(
+      'canPerformStockCounts',
+      typeof user.canPerformStockCounts === 'boolean' ? user.canPerformStockCounts : false
+    ),
+    canViewAllStockLogs: pickBool(
+      'canViewAllStockLogs',
+      typeof user.canViewAllStockLogs === 'boolean' ? user.canViewAllStockLogs : false
+    ),
     canApplyDiscounts: pickBool(
       'canApplyDiscounts',
       typeof user.canApplyDiscounts === 'boolean' ? user.canApplyDiscounts : false
+    ),
+    requireReferenceForDigitalSales: pickBool(
+      'requireReferenceForDigitalSales',
+      typeof user.requireReferenceForDigitalSales === 'boolean'
+        ? user.requireReferenceForDigitalSales
+        : false
     ),
   };
 }
@@ -2094,6 +2144,17 @@ export function canViewTodaySalesPermission(user?: User | null): boolean {
 export function canViewTodayShiftTotalPermission(user?: User | null): boolean {
   if (!user) return false;
   return getWorkerFinancialPermissions(user).canViewTodayShiftTotal;
+}
+
+export function requiresReferenceForDigitalSalesPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (typeof user.financialPermissions?.requireReferenceForDigitalSales === 'boolean') {
+    return user.financialPermissions.requireReferenceForDigitalSales;
+  }
+  if (typeof user.requireReferenceForDigitalSales === 'boolean') {
+    return user.requireReferenceForDigitalSales;
+  }
+  return false;
 }
 
 export function canViewPreviousSalesPermission(user?: User | null): boolean {
@@ -2226,6 +2287,24 @@ export function canQuickRestockPermission(user?: User | null): boolean {
     return user.financialPermissions.canQuickRestock;
   }
   return Boolean(user.canQuickRestock);
+}
+
+export function canPerformStockCountsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canPerformStockCounts === 'boolean') {
+    return user.financialPermissions.canPerformStockCounts;
+  }
+  return Boolean(user.canPerformStockCounts);
+}
+
+export function canViewAllStockLogsPermission(user?: User | null): boolean {
+  if (!user) return false;
+  if (isShopOwnerRole(user)) return true;
+  if (typeof user.financialPermissions?.canViewAllStockLogs === 'boolean') {
+    return user.financialPermissions.canViewAllStockLogs;
+  }
+  return Boolean(user.canViewAllStockLogs);
 }
 
 export function canApplyDiscountsPermission(user?: User | null): boolean {
@@ -3097,7 +3176,7 @@ export type CanonicalPermissionGroupId =
   | 'stock_suppliers';
 
 export type CanonicalPermissionKey =
-  // Sales & History (11)
+  // Sales & History (12)
   | 'canViewOwnSales'
   | 'canViewTodaySales'
   | 'canViewTodayShiftTotal'
@@ -3109,6 +3188,7 @@ export type CanonicalPermissionKey =
   | 'canViewCreditCustomers'
   | 'canViewAccountBalance'
   | 'canPreviewReceipt'
+  | 'requireReferenceForDigitalSales'
   // Pricing & Margins (7)
   | 'canViewBuyingPrices'
   | 'canViewProfitAndMargins'
@@ -3122,7 +3202,7 @@ export type CanonicalPermissionKey =
   | 'canViewOwnExpenses'
   | 'canViewAllExpenses'
   | 'canEditOrDeleteExpenses'
-  // Stock & Suppliers (9)
+  // Stock & Suppliers (11)
   | 'canViewSupplierBills'
   | 'canDeleteSupplierBills'
   | 'canViewSupplierBalances'
@@ -3130,6 +3210,8 @@ export type CanonicalPermissionKey =
   | 'canRecordSupplierPayments'
   | 'canBulkImportProducts'
   | 'canQuickRestock'
+  | 'canPerformStockCounts'
+  | 'canViewAllStockLogs'
   | 'canReturnStocks'
   | 'canGenerateBarcode';
 
@@ -3232,6 +3314,13 @@ export const CANONICAL_PERMISSION_GROUPS: CanonicalPermissionGroup[] = [
         label: 'Can preview receipt',
         description: 'Preview, print, and share customer receipts.',
         defaultValue: true,
+      },
+      {
+        key: 'requireReferenceForDigitalSales',
+        group: 'sales_history',
+        label: 'Require Reference No. for Bank/Mobile Sales',
+        description: 'Block checkout until a Reference / Receipt No. is entered for Bank, Cheque, or Mobile / M-Pesa sales.',
+        defaultValue: false,
       },
     ],
   },
@@ -3381,6 +3470,20 @@ export const CANONICAL_PERMISSION_GROUPS: CanonicalPermissionGroup[] = [
         defaultValue: false,
       },
       {
+        key: 'canPerformStockCounts',
+        group: 'stock_suppliers',
+        label: 'Perform Stock Counts',
+        description: 'Allow opening Stock Count / Physical Count mode and submitting counted quantities.',
+        defaultValue: false,
+      },
+      {
+        key: 'canViewAllStockLogs',
+        group: 'stock_suppliers',
+        label: 'View All Workers Stock Logs',
+        description: 'View stock count, restock, adjustment, and return logs submitted by all workers in this store.',
+        defaultValue: false,
+      },
+      {
         key: 'canReturnStocks',
         group: 'stock_suppliers',
         label: 'Can return stocks',
@@ -3431,8 +3534,11 @@ export const DEFAULT_EMPTY_CANONICAL_PERMISSIONS: CanonicalPermissionsMap = {
   canRecordSupplierPayments: false,
   canBulkImportProducts: false,
   canQuickRestock: false,
+  canPerformStockCounts: false,
+  canViewAllStockLogs: false,
   canReturnStocks: false,
   canGenerateBarcode: false,
+  requireReferenceForDigitalSales: false,
 };
 
 export interface CanonicalRolePreset {
@@ -3549,6 +3655,7 @@ export function getCanonicalPermissionsForUser(user?: User | null): CanonicalPer
     canViewCreditCustomers: Boolean(fp.canViewCreditCustomers),
     canViewAccountBalance: Boolean(fp.canViewAccountBalance),
     canPreviewReceipt: Boolean(perms.canPreviewReceipt),
+    requireReferenceForDigitalSales: Boolean(fp.requireReferenceForDigitalSales),
     // Pricing & Margins
     canViewBuyingPrices: Boolean(fp.canViewBuyingPrices),
     canViewProfitAndMargins: Boolean(fp.canViewProfitAndMargins),
@@ -3570,6 +3677,8 @@ export function getCanonicalPermissionsForUser(user?: User | null): CanonicalPer
     canRecordSupplierPayments: Boolean(fp.canRecordSupplierPayments),
     canBulkImportProducts: Boolean(fp.canBulkImportProducts),
     canQuickRestock: Boolean(fp.canQuickRestock),
+    canPerformStockCounts: Boolean(fp.canPerformStockCounts),
+    canViewAllStockLogs: Boolean(fp.canViewAllStockLogs),
     canReturnStocks: Boolean(perms.canReturnStocks),
     canGenerateBarcode: Boolean(perms.canGenerateBarcode),
   };
@@ -3620,7 +3729,10 @@ export function applyCanonicalPermissionUpdate(
     canRecordSupplierPayments: next.canRecordSupplierPayments,
     canBulkImportProducts: next.canBulkImportProducts,
     canQuickRestock: next.canQuickRestock,
+    canPerformStockCounts: next.canPerformStockCounts,
+    canViewAllStockLogs: next.canViewAllStockLogs,
     canApplyDiscounts: next.canApplyDiscounts,
+    requireReferenceForDigitalSales: next.requireReferenceForDigitalSales,
   };
 
   const baseLegacy = getWorkerPermissions(user);
@@ -3643,6 +3755,9 @@ export function applyCanonicalPermissionUpdate(
       next.canViewProfitAndMargins ||
       next.canViewBankAndTillStatement ||
       next.canViewWagesAndCommissions,
+    ...(typeof patch.canPerformStockCounts === 'boolean'
+      ? { canCountUpdateStockBalance: next.canPerformStockCounts }
+      : {}),
     ...(typeof patch.canViewSupplierBills === 'boolean'
       ? { canViewManageSupplies: next.canViewSupplierBills }
       : {}),
@@ -3671,7 +3786,10 @@ export function applyCanonicalPermissionUpdate(
     canRecordSupplierPayments: next.canRecordSupplierPayments,
     canBulkImportProducts: next.canBulkImportProducts,
     canQuickRestock: next.canQuickRestock,
+    canPerformStockCounts: next.canPerformStockCounts,
+    canViewAllStockLogs: next.canViewAllStockLogs,
     canApplyDiscounts: next.canApplyDiscounts,
+    requireReferenceForDigitalSales: next.requireReferenceForDigitalSales,
     updatedAt: new Date().toISOString(),
   };
 }

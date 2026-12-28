@@ -44,6 +44,7 @@ export interface PendingSyncItem {
     | 'offer'
     | 'stock_count_audit'
     | 'stock_audit_log'
+    | 'stock_log'
     | 'bad_stock'
     | 'purchase_order'
     | 'purchase_return'

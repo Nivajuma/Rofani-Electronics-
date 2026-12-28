@@ -212,6 +212,53 @@ service cloud.firestore {
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
     }
 
+    function isValidStockLog(data, logId, storeId) {
+      return data.keys().hasAll([
+          'id',
+          'timestamp',
+          'workerId',
+          'workerName',
+          'itemId',
+          'itemName',
+          'action',
+          'previousQty',
+          'newQty',
+          'difference',
+          'note'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'storeId',
+          'timestamp',
+          'workerId',
+          'workerName',
+          'itemId',
+          'itemName',
+          'action',
+          'previousQty',
+          'newQty',
+          'difference',
+          'note'
+        ])
+        && isValidId(data.id)
+        && data.id == logId
+        && (!('storeId' in data) || data.storeId == storeId)
+        && data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64
+        && data.workerId is string && data.workerId.size() >= 1 && data.workerId.size() <= 128
+        && data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 160
+        && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 240
+        && data.action in ['Stock Count', 'Quick Restock', 'Return', 'Adjustment']
+        && data.previousQty is number
+        && data.newQty is number
+        && data.difference is number
+        && data.note is string && data.note.size() <= 500
+        && (
+          data.note.size() >= 3
+          || (data.action == 'Stock Count' && data.difference == 0)
+        );
+    }
+
     function isValidFeatureRequest(data) {
       return data.keys().hasAll([
           'id',
@@ -678,6 +725,16 @@ service cloud.firestore {
         allow create: if hasStoreOperationalAccess(storeId)
           && isValidId(logId)
           && isValidStockAuditLog(incoming(), logId, storeId);
+        allow update, delete: if false;
+      }
+
+      // Append-only worker stock logs (Stock Count, Quick Restock, Return, Adjustment)
+      match /stockLogs/{logId} {
+        allow get: if hasStoreOperationalAccess(storeId) && isValidId(logId);
+        allow list: if canListStoreSubcollection(storeId);
+        allow create: if hasStoreOperationalAccess(storeId)
+          && isValidId(logId)
+          && isValidStockLog(incoming(), logId, storeId);
         allow update, delete: if false;
       }
 

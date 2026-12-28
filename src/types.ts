@@ -131,7 +131,10 @@ export interface WorkerFinancialPermissions {
   canRecordSupplierPayments: boolean;   // default: false — Record Payment - Out / Save Payment Out
   canBulkImportProducts: boolean;       // default: false — Spreadsheet & Bulk Product Importer
   canQuickRestock: boolean;             // default: false — + Stock button, quick restock while selling & stock adjustments
+  canPerformStockCounts: boolean;       // default: false — open Stock Count / Physical Count mode & submit counted quantities
+  canViewAllStockLogs: boolean;         // default: false — view stock count, restock, adjustment & return logs from all workers
   canApplyDiscounts: boolean;           // default: false — item or cart discounts & markdowns on the Sell screen
+  requireReferenceForDigitalSales: boolean; // default: false — require Reference / Receipt No. for Bank/Cheque/Mobile sales
 }
 
 export interface User {
@@ -170,7 +173,10 @@ export interface User {
   canRecordSupplierPayments?: boolean;
   canBulkImportProducts?: boolean;
   canQuickRestock?: boolean;
+  canPerformStockCounts?: boolean;
+  canViewAllStockLogs?: boolean;
   canApplyDiscounts?: boolean;
+  requireReferenceForDigitalSales?: boolean;
   commissionRate?: number; // percentage e.g. 5 for 5%
   commissionType?: CommissionType; // 'percentage' | 'tiered' | 'fixed_per_sale' | 'profit_share'
   fixedCommissionPerSale?: number; // e.g. KSh 50 per sale
@@ -783,6 +789,23 @@ export interface StockAuditLog {
   usedOwnerPin: boolean;
   deviceId: string;
   createdAt: string; // ISO string for offline queue safety
+}
+
+export type StockLogAction = 'Stock Count' | 'Quick Restock' | 'Return' | 'Adjustment';
+
+export interface StockLogEntry {
+  id: string;
+  storeId?: string;
+  timestamp: string; // ISO string date & time for offline queue safety
+  workerId: string;
+  workerName: string;
+  itemId: string;
+  itemName: string;
+  action: StockLogAction;
+  previousQty: number;
+  newQty: number;
+  difference: number;
+  note: string;
 }
 
 export type BadStockReason =

@@ -79,6 +79,7 @@ import {
   PurchaseOrder,
   CustomerReturnRecord,
   PurchaseReturnRecord,
+  StockLogEntry,
 } from '../../types';
 import { computeProductMovementMap } from '../../utils/productHistory';
 import { DEFAULT_BUSINESS_TYPE, getCombinedBusinessTypeExperience } from '../../utils/businessTypes';
@@ -92,6 +93,8 @@ import {
   canEditCostPrices,
   canBulkImportProductsPermission,
   canQuickRestockPermission,
+  canPerformStockCountsPermission,
+  canViewAllStockLogsPermission,
   isShopOwnerRole,
 } from '../../utils/permissions';
 import { SpreadsheetImportModal } from './SpreadsheetImportModal';
@@ -104,6 +107,7 @@ import { ItemAuditMiniPage } from './ItemAuditMiniPage';
 import { OffersManagerPanel } from './OffersManagerPanel';
 import { PhysicalStockCountView } from './PhysicalStockCountView';
 import { BadStockPanel } from './BadStockPanel';
+import { StockLogsView } from './StockLogsView';
 import {
   detectDuplicateProducts,
   deduplicateProducts,
@@ -209,6 +213,8 @@ interface InventoryViewProps {
   stockAudits?: StockCountAudit[];
   stockAuditLogs?: StockAuditLog[];
   onRecordStockAuditLog?: (entry: StockAuditLog) => void;
+  stockLogs?: StockLogEntry[];
+  onRecordStockLog?: (entry: StockLogEntry) => void;
   onApplyStockAdjustment?: (updatedProducts: Product[], audit: StockCountAudit) => void;
   badStockRecords?: BadStockRecord[];
   onAddBadStock?: (record: Omit<BadStockRecord, 'id'>) => void;
@@ -269,6 +275,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   stockAudits = [],
   stockAuditLogs = [],
   onRecordStockAuditLog,
+  stockLogs = [],
+  onRecordStockLog,
   onApplyStockAdjustment,
   badStockRecords = [],
   onAddBadStock,
@@ -301,7 +309,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const canSellBelowCost = shopFeatures.allowSellBelowBuyingPrice;
   const canViewStockQty = hasWorkerPermission(currentUser, 'canViewStockBalance');
   const canManageOffers = hasWorkerPermission(currentUser, 'canCreateOffers');
-  const canDoStockCounts = hasWorkerPermission(currentUser, 'canCountUpdateStockBalance');
   const canRecordBadStock = hasWorkerPermission(currentUser, 'canAddBadStock');
   const isShopOwner = Boolean(currentUser && isShopOwnerRole(currentUser));
   const [ownerPinUnlocked, setOwnerPinUnlocked] = useState(false);
@@ -322,6 +329,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const canQuickRestock = Boolean(
     effectiveOwnerUnlocked || canQuickRestockPermission(currentUser)
   );
+  const canDoStockCounts = Boolean(
+    effectiveOwnerUnlocked || canPerformStockCountsPermission(currentUser)
+  );
+  const canViewAllStockLogs = Boolean(
+    effectiveOwnerUnlocked || canViewAllStockLogsPermission(currentUser)
+  );
+  const canOpenStockLogsTab = Boolean(canViewAllStockLogs || canDoStockCounts);
   const requestOwnerPinForInventoryAction = (action: () => void) => {
     setPendingInventoryPinAction(() => action);
     setInventoryPinInput('');
@@ -352,7 +366,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     }
     setInventoryPinError('Invalid Owner PIN. Please try again.');
   };
-  const [activeInventoryTab, setActiveInventoryTab] = useState<'stock' | 'offers' | 'stock_counts' | 'bad_stock'>('stock');
+  const [activeInventoryTab, setActiveInventoryTab] = useState<'stock' | 'offers' | 'stock_counts' | 'stock_logs' | 'bad_stock'>('stock');
   const [showExpiringOnly, setShowExpiringOnly] = useState(false);
 
   useEffect(() => {
@@ -360,6 +374,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       setShowExpiringOnly(false);
     }
   }, [showExpiryUI, showExpiringOnly]);
+
+  useEffect(() => {
+    if (activeInventoryTab === 'stock_counts' && !canDoStockCounts) {
+      setActiveInventoryTab('stock');
+    } else if (activeInventoryTab === 'stock_logs' && !canOpenStockLogsTab) {
+      setActiveInventoryTab('stock');
+    }
+  }, [activeInventoryTab, canDoStockCounts, canOpenStockLogsTab]);
 
   const expiringSummary = React.useMemo(() => {
     let expired = 0;
@@ -675,6 +697,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     };
     if (onRecordStockAuditLog) {
       onRecordStockAuditLog(auditEntry);
+    }
+    if (onRecordStockLog) {
+      onRecordStockLog({
+        id: `sl-qr-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        storeId: activeStoreId,
+        timestamp: nowIso,
+        workerId: currentUser?.id || 'unknown',
+        workerName: currentUser?.name || 'Staff',
+        itemId: existing.id,
+        itemName: existing.name,
+        action: 'Quick Restock',
+        previousQty: beforeQty,
+        newQty: afterQty,
+        difference: addedQuantity,
+        note: cleanNote,
+      });
     }
 
     // Also record restock / adjustment in restock records if prop available (skipAuditLog avoids duplicate entry)
@@ -3007,15 +3045,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   return (
     <div dir={dir} className="max-w-7xl mx-auto w-full px-1.5 sm:px-6 lg:px-8 py-2 sm:py-5 space-y-3 flex-1 flex flex-col min-h-full pb-24 lg:pb-6">
-      {/* Top 4-Tab Stock & Inventory Switcher */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-1.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5 shadow-md">
+      {/* Top Stock & Inventory Tab Switcher */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-1.5 flex flex-wrap gap-1.5 shadow-md">
         {(
           [
             { key: 'stock', label: 'My Stock', count: products.length },
             { key: 'offers', label: 'Offers', count: offers.filter((o) => o.active).length },
-            { key: 'stock_counts', label: 'Stock Counts', count: stockAudits.length },
+            ...(canDoStockCounts
+              ? [{ key: 'stock_counts' as const, label: 'Stock Counts', count: stockAudits.length }]
+              : []),
+            ...(canOpenStockLogsTab
+              ? [
+                  {
+                    key: 'stock_logs' as const,
+                    label: 'Stock Logs',
+                    count: canViewAllStockLogs
+                      ? stockLogs.length
+                      : stockLogs.filter((l) => l.workerId === currentUser?.id).length,
+                  },
+                ]
+              : []),
             { key: 'bad_stock', label: 'Bad / Damaged Stock', count: badStockRecords.length },
-          ] as const
+          ] as Array<{ key: 'stock' | 'offers' | 'stock_counts' | 'stock_logs' | 'bad_stock'; label: string; count: number }>
         ).map((tab) => {
           const isActive = activeInventoryTab === tab.key;
           return (
@@ -3023,7 +3074,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               key={tab.key}
               type="button"
               onClick={() => setActiveInventoryTab(tab.key)}
-              className={`px-3 py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`flex-1 min-w-[120px] px-3 py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 cursor-pointer ${
                 isActive
                   ? 'bg-sky-600 text-white shadow-sm'
                   : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
@@ -6288,7 +6339,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         />
       )}
 
-      {activeInventoryTab === 'stock_counts' && (
+      {activeInventoryTab === 'stock_counts' && canDoStockCounts && (
         <PhysicalStockCountView
           products={products}
           currentUser={currentUser}
@@ -6296,6 +6347,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           canPerformStockCount={canDoStockCounts}
           canViewStockQty={canViewStockQty}
           onApplyStockAdjustment={(updated, audit) => onApplyStockAdjustment?.(updated, audit)}
+        />
+      )}
+
+      {activeInventoryTab === 'stock_logs' && canOpenStockLogsTab && (
+        <StockLogsView
+          logs={stockLogs}
+          allUsers={allUsers}
+          currentUser={currentUser}
+          activeStoreId={activeStoreId}
+          canViewAllStockLogs={canViewAllStockLogs}
         />
       )}
 

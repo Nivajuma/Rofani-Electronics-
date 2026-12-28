@@ -631,6 +631,38 @@
         "deviceId",
         "createdAt"
       ]
+    },
+    "StockLog": {
+      "title": "StockLog",
+      "description": "Append-only worker stock count, quick restock, return, and adjustment log entry isolated per store",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "workerId": { "type": "string", "maxLength": 128 },
+        "workerName": { "type": "string", "maxLength": 160 },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "itemName": { "type": "string", "maxLength": 240 },
+        "action": { "type": "string", "enum": ["Stock Count", "Quick Restock", "Return", "Adjustment"] },
+        "previousQty": { "type": "number" },
+        "newQty": { "type": "number" },
+        "difference": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 }
+      },
+      "required": [
+        "id",
+        "timestamp",
+        "workerId",
+        "workerName",
+        "itemId",
+        "itemName",
+        "action",
+        "previousQty",
+        "newQty",
+        "difference",
+        "note"
+      ]
     }
   },
   "firestore": {
@@ -745,6 +777,10 @@
     "/stores/{storeId}/stockAuditLogs/{logId}": {
       "schema": { "$ref": "#/entities/StockAuditLog" },
       "description": "Append-only tenant-isolated stock movement audit trail for quick restocks and stock adjustments"
+    },
+    "/stores/{storeId}/stockLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StockLog" },
+      "description": "Append-only tenant-isolated stock count, quick restock, return, and adjustment log entries with worker attribution"
     },
     "/stores/{storeId}/bad_stock/{recordId}": {
       "schema": { "$ref": "#/entities/BadStockRecord" },

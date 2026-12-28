@@ -86,7 +86,13 @@ import { KraTotComplianceCenter } from '../Reports/KraTotComplianceCenter';
 import { HomepageSummaryStrip } from './HomepageSummaryStrip';
 import { isAutoSmsEnabled, setAutoSmsEnabled, sendTransactionSummarySms } from '../../utils/smsService';
 import { computeProductsPerformance, ProductPerformanceInfo } from '../../utils/salesPerformance';
-import { canApplyDiscountsPermission, canViewProfitAndMarginsPermission, hasWorkerPermission, isShopOwnerRole } from '../../utils/permissions';
+import {
+  canApplyDiscountsPermission,
+  canViewProfitAndMarginsPermission,
+  hasWorkerPermission,
+  isShopOwnerRole,
+  requiresReferenceForDigitalSalesPermission,
+} from '../../utils/permissions';
 import { resolveActiveCheckoutSeller } from '../../utils/seller';
 import { isContactPickerSupported, pickFromDevicePhonebook, parseContactFile } from '../../utils/phoneContacts';
 import { useNetworkStatus } from '../../utils/offlineSync';
@@ -3817,10 +3823,15 @@ export const POSView: React.FC<POSViewProps> = ({
     }
   }, [belowCostCartItems.length, belowCostOverrideAuthorizedBy]);
 
+  const requireDigitalPaymentRef = Boolean(
+    requiresReferenceForDigitalSalesPermission(currentUser)
+  );
   const requiresPaymentReference = (method: PaymentMethod): boolean =>
+    requireDigitalPaymentRef &&
     ['Bank', 'bank_transfer', 'cheque', 'mpesa', 'upi'].includes(String(method || ''));
 
   const missingReferencePaymentMethods = React.useMemo(() => {
+    if (!requireDigitalPaymentRef) return [];
     const missing = new Set<string>();
     paymentEntries.forEach((p) => {
       if (!requiresPaymentReference(p.method)) return;
@@ -3833,7 +3844,7 @@ export const POSView: React.FC<POSViewProps> = ({
       }
     });
     return Array.from(missing);
-  }, [paymentEntries, applyDepositAmount, grandTotal]);
+  }, [requireDigitalPaymentRef, paymentEntries, applyDepositAmount, grandTotal]);
 
   const hasMissingPaymentReference = missingReferencePaymentMethods.length > 0;
 
@@ -7206,28 +7217,36 @@ export const POSView: React.FC<POSViewProps> = ({
                         !String(p.reference || '').trim();
                       return (
                         <div className="space-y-1">
-                          {isRefRequired && (
-                            <label
-                              className={`text-[10px] font-bold flex items-center justify-between ${
-                                isRefMissing ? 'text-amber-300' : 'text-emerald-400'
-                              }`}
-                            >
-                              <span>Reference / Receipt No. *</span>
+                          <label
+                            className={`text-[10px] font-bold flex items-center justify-between ${
+                              isRefMissing
+                                ? 'text-amber-300'
+                                : isRefRequired
+                                ? 'text-emerald-400'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            <span>
+                              {isRefRequired
+                                ? 'Reference / Receipt No. *'
+                                : 'Reference / Receipt No. (Optional)'}
+                            </span>
+                            {isRefRequired && (
                               <span>{isRefMissing ? 'Required to complete sale' : 'Added'}</span>
-                            </label>
-                          )}
+                            )}
+                          </label>
                           <input
                             type="text"
                             required={isRefRequired}
                             aria-invalid={isRefMissing}
                             placeholder={
                               p.method === 'Bank' || p.method === 'bank_transfer'
-                                ? 'Bank Name / Reference No. (e.g. Equity, KCB, Co-op, PesaLink)'
+                                ? `Bank Name / Reference No. (${isRefRequired ? 'Required' : 'Optional'})`
                                 : p.method === 'cheque'
-                                ? 'Cheque No. / Bank Name (Required)'
+                                ? `Cheque No. / Bank Name (${isRefRequired ? 'Required' : 'Optional'})`
                                 : p.method === 'mpesa'
-                                ? 'M-Pesa / Mobile Receipt Code (Required)'
-                                : `Reference / M-Pesa Code / Auth # for ${p.method.toUpperCase()}`
+                                ? `M-Pesa / Mobile Receipt Code (${isRefRequired ? 'Required' : 'Optional'})`
+                                : `Reference / M-Pesa Code / Auth # (${isRefRequired ? 'Required' : 'Optional'})`
                             }
                             value={p.reference || ''}
                             onChange={(e) => updatePaymentRow(idx, 'reference', e.target.value)}

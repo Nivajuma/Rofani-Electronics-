@@ -101,7 +101,9 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
   const [showConfirmApplyModal, setShowConfirmApplyModal] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState<{ type: 'success' | 'warning'; message: string } | null>(null);
   const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
+  const [confirmVarianceNote, setConfirmVarianceNote] = useState<string>('');
   const fileImportInputRef = useRef<HTMLInputElement>(null);
+  const VARIANCE_NOTE_CHIPS = ['Shelf recount', 'Damaged items', 'Shrinkage', 'Unlogged delivery', 'Data entry fix'] as const;
 
   const [scanNotification, setScanNotification] = useState<{
     productName: string;
@@ -422,7 +424,14 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
   const totalVarianceCount = countedAuditItems.reduce((sum, item) => sum + Math.abs(item.variance), 0);
   const totalVarianceCost = Math.round(countedAuditItems.reduce((sum, item) => sum + item.varianceCost, 0));
 
+  const hasVariance = totalVarianceCount > 0;
+  const effectiveAuditNote = (confirmVarianceNote || auditNotes || '').trim();
+  const isConfirmBlockedByNote = hasVariance && effectiveAuditNote.length < 3;
+
   const executeCommitAudit = () => {
+    if (!canPerformStockCount) return;
+    if (isConfirmBlockedByNote) return;
+
     const updatedProducts = products.map((p) => {
       const counted = counts[p.id];
       if (counted !== null && counted !== undefined) {
@@ -445,11 +454,12 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
       totalVarianceCount,
       totalVarianceCost,
       status: 'Completed',
-      notes: auditNotes || 'Routine physical inventory audit',
+      notes: effectiveAuditNote || 'Routine physical inventory audit',
     };
 
     onApplyStockAdjustment(updatedProducts, auditRecord);
     setShowConfirmApplyModal(false);
+    setConfirmVarianceNote('');
     setStatusFeedback({
       type: 'success',
       message: `Physical stock counts applied for ${itemsToRecord.length} item(s). Audit saved to store history.`,
@@ -498,7 +508,10 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
           {activeSubView === 'sheet' && canPerformStockCount && (
             <button
               type="button"
-              onClick={() => setShowConfirmApplyModal(true)}
+              onClick={() => {
+                setConfirmVarianceNote((auditNotes || '').trim());
+                setShowConfirmApplyModal(true);
+              }}
               disabled={countedAuditItems.length === 0}
               className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold px-4 py-2 rounded-xl text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-600/20 cursor-pointer"
             >
@@ -976,6 +989,43 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
                 </strong>
               </div>
             </div>
+            <div className="space-y-2">
+              <label className="block text-[11px] font-bold text-slate-300">
+                Count Note / Reason {hasVariance ? <span className="text-rose-400">* (Required for variance)</span> : <span className="text-slate-500">(Optional)</span>}
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {VARIANCE_NOTE_CHIPS.map((chip) => {
+                  const isActive = confirmVarianceNote.trim() === chip;
+                  return (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => setConfirmVarianceNote(chip)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                        isActive
+                          ? 'bg-sky-600 border-sky-500 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                      }`}
+                    >
+                      {chip}
+                    </button>
+                  );
+                })}
+              </div>
+              <textarea
+                rows={2}
+                value={confirmVarianceNote}
+                onChange={(e) => setConfirmVarianceNote(e.target.value)}
+                maxLength={500}
+                placeholder={hasVariance ? 'Explain the stock count variance (min 3 characters)...' : 'Optional note for this stock count...'}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+              />
+              {isConfirmBlockedByNote && (
+                <p className="text-[11px] text-amber-400 font-semibold">
+                  Enter a reason (at least 3 characters) to apply stock count variance.
+                </p>
+              )}
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -987,7 +1037,8 @@ export const PhysicalStockCountView: React.FC<PhysicalStockCountViewProps> = ({
               <button
                 type="button"
                 onClick={executeCommitAudit}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer"
+                disabled={isConfirmBlockedByNote || !canPerformStockCount}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-extrabold cursor-pointer"
               >
                 Confirm &amp; Update Stock
               </button>

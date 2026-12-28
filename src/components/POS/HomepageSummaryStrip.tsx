@@ -48,6 +48,12 @@ interface HomepageSummaryStripProps {
   cashTransactions?: CashTransaction[];
   canViewProfit: boolean;
   canViewTotalSales?: boolean;
+  canViewCashInHand?: boolean;
+  canViewToPay?: boolean;
+  canViewToReceive?: boolean;
+  canViewStockIn?: boolean;
+  canViewExpenses?: boolean;
+  canViewOrders?: boolean;
   isShopOwner?: boolean;
   onCardClick?: (cardKey: HomepageSummaryCardKey) => void;
 }
@@ -81,7 +87,13 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
   purchaseOrders = [],
   cashTransactions = [],
   canViewProfit,
-  canViewTotalSales = true,
+  canViewTotalSales = false,
+  canViewCashInHand = false,
+  canViewToPay = false,
+  canViewToReceive = false,
+  canViewStockIn = false,
+  canViewExpenses = false,
+  canViewOrders = false,
   isShopOwner = false,
   onCardClick,
 }) => {
@@ -171,7 +183,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
   }, [transactions, customers, suppliers, expenses, restockRecords, onlineOrders, purchaseOrders, cashTransactions]);
 
   const visibleCards = [
-    isShopOwner && toggles.cashInHand && {
+    (isShopOwner || canViewCashInHand) && toggles.cashInHand && {
       key: 'cashInHand',
       label: 'Cash in Hand',
       value: formatMoney(metrics.cashInHand),
@@ -180,7 +192,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: 'text-emerald-400',
       border: 'border-emerald-500/25',
     },
-    toggles.toReceiveCredit && {
+    (isShopOwner || canViewToReceive) && toggles.toReceiveCredit && {
       key: 'toReceiveCredit',
       label: 'To Receive',
       value: formatMoney(metrics.toReceiveCredit),
@@ -189,7 +201,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: 'text-amber-400',
       border: 'border-amber-500/25',
     },
-    toggles.toPay && {
+    (isShopOwner || canViewToPay) && toggles.toPay && {
       key: 'toPay',
       label: 'To Pay',
       value: formatMoney(metrics.toPaySuppliers),
@@ -198,18 +210,16 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: 'text-rose-400',
       border: 'border-rose-500/25',
     },
-    isShopOwner && toggles.todaysSales && {
+    (isShopOwner || canViewTotalSales) && toggles.todaysSales && {
       key: 'todaysSales',
       label: "Today's Sales",
-      value: canViewTotalSales ? formatMoney(metrics.todaysSales) : 'Hidden',
-      sub: canViewTotalSales
-        ? `${metrics.todaysSalesCount} ${metrics.todaysSalesCount === 1 ? 'receipt' : 'receipts'}`
-        : 'Restricted role',
+      value: formatMoney(metrics.todaysSales),
+      sub: `${metrics.todaysSalesCount} ${metrics.todaysSalesCount === 1 ? 'receipt' : 'receipts'}`,
       icon: TrendingUp,
-      accent: canViewTotalSales ? 'text-sky-400' : 'text-slate-400',
-      border: canViewTotalSales ? 'border-sky-500/25' : 'border-slate-700',
+      accent: 'text-sky-400',
+      border: 'border-sky-500/25',
     },
-    toggles.todaysStockIn && {
+    (isShopOwner || canViewStockIn) && toggles.todaysStockIn && {
       key: 'todaysStockIn',
       label: "Today's Stock-In",
       value: formatMoney(metrics.todaysStockInValue),
@@ -218,7 +228,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: 'text-indigo-400',
       border: 'border-indigo-500/25',
     },
-    isShopOwner && toggles.todaysProfit && canViewProfit && {
+    (isShopOwner || canViewProfit) && toggles.todaysProfit && canViewProfit && {
       key: 'todaysProfit',
       label: "Today's Profit",
       value: formatMoney(metrics.todaysProfit),
@@ -227,7 +237,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: metrics.todaysProfit >= 0 ? 'text-emerald-400' : 'text-rose-400',
       border: metrics.todaysProfit >= 0 ? 'border-emerald-500/25' : 'border-rose-500/25',
     },
-    isShopOwner && toggles.expenses && {
+    (isShopOwner || canViewExpenses) && toggles.expenses && {
       key: 'expenses',
       label: 'Expenses',
       value: formatMoney(metrics.todaysExpenses),
@@ -236,7 +246,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
       accent: 'text-rose-400',
       border: 'border-rose-500/25',
     },
-    toggles.orders && {
+    (isShopOwner || canViewOrders) && toggles.orders && {
       key: 'orders',
       label: 'Orders',
       value: `${metrics.totalPendingOrders}`,

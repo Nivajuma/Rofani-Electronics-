@@ -163,6 +163,7 @@ export interface AppMenuViewProps {
   lowStockCount: number;
   storeName?: string;
   activeStoreId?: string;
+  lastSyncedTime?: string | null;
   currentUser?: User;
   allUsers?: User[];
   masterPin?: string;
@@ -252,6 +253,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   lowStockCount,
   storeName = 'Rofani POS',
   activeStoreId = '',
+  lastSyncedTime = null,
   currentUser,
   allUsers = [],
   masterPin = '',
@@ -657,6 +659,15 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
       ? 'bg-sky-400 animate-pulse'
       : 'bg-emerald-400';
 
+  const resolvedStoreIdLabel = activeStoreId || 'local';
+  const shortStoreId =
+    resolvedStoreIdLabel.length > 14
+      ? `${resolvedStoreIdLabel.slice(0, 6)}…${resolvedStoreIdLabel.slice(-4)}`
+      : resolvedStoreIdLabel;
+  const roleLabel = currentUser?.role || 'Staff';
+  const lastSyncLabel = lastSyncedTime || 'Not yet';
+  const syncMetaTitle = `Store: ${resolvedStoreIdLabel} • Role: ${roleLabel} • Last Sync: ${lastSyncLabel}`;
+
   return (
     <div className="w-full min-h-full flex-1 flex flex-col bg-[#0f172a] text-slate-100 pb-28 font-sans">
       {/* 1. Single Compact Top Mobile Header (skipped when PhoneDeviceFrame renders it above) */}
@@ -693,7 +704,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
                     : 'bg-[#1e293b] hover:bg-slate-800 border-slate-700/80 text-sky-300 hover:text-white'
                 }`}
-                title="Force-pull latest catalog, settings & photos and retry pending offline sales"
+                title={`Force-pull latest catalog, settings & photos and retry pending offline sales\n${syncMetaTitle}`}
               >
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncBusy ? 'animate-spin text-emerald-400' : ''}`} />
                 <span>
@@ -976,6 +987,12 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
                     : !isOnline
                     ? 'Offline — queued sales saved locally'
                     : 'Pull catalog, settings & photos + retry queue'}
+                </div>
+                <div
+                  className="text-[9.5px] font-mono text-slate-400 truncate mt-0.5 tabular-nums"
+                  title={syncMetaTitle}
+                >
+                  Store: {shortStoreId} · Role: {roleLabel} · Sync: {lastSyncLabel}
                 </div>
               </div>
             </div>

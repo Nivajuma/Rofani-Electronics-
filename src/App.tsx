@@ -8530,14 +8530,27 @@ export default function App() {
       const hasValidStore = Boolean(targetSid && targetSid !== UNAUTHENTICATED_SCOPE_ID);
 
       // Strict quota-safe Sync Now:
-      // 1) Push pending offline queue first
-      // 2) Pull incremental DELTA updates only (where updatedAt > cursor) — never re-download all 762+ products
+      // 1) Push pending offline queue first (never clears IndexedDB pending sales)
+      // 2) Pull incremental DELTA updates (updatedAt > lastSyncAt cursor) and refresh active worker permissions
       const queueRes = await syncPendingQueueToCloud({ manual: true });
-      const skipProductsOnManualSync =
-        !hasValidStore ||
-        (productsRef.current.length > 0 &&
-          isStoreChannelCacheFresh('products', targetSid, CATALOG_DELTA_CACHE_TTL_MS));
-      const [deltaResult, pulledProfile, pulledSettingsBundle] = await Promise.all([
+      const skipProductsOnManualSync = !hasValidStore;
+
+      const activePinForRefresh = getStaffPinSession();
+      const targetWorkerId = (activePinForRefresh?.workerId || currentUserRef.current?.id || '').trim();
+      const targetWorkerEmail = (currentUserRef.current?.email || firebaseUser?.email || '').trim().toLowerCase();
+      const shouldRefreshWorkerPerms =
+        hasValidStore &&
+        !isClientDemoMode &&
+        !isCloudQuotaExceeded &&
+        canAttemptCloudRead() &&
+        Boolean((targetWorkerId && targetWorkerId !== 'usr-guest') || targetWorkerEmail);
+      const scopedWorkerId = targetWorkerId && targetWorkerId !== 'usr-guest' ? targetWorkerId : null;
+      const scopedWorkerEmail = targetWorkerEmail || null;
+      if (shouldRefreshWorkerPerms) {
+        invalidateSessionWorkerCache(targetSid, scopedWorkerId, scopedWorkerEmail);
+      }
+
+      const [deltaResult, pulledProfile, pulledSettingsBundle, freshWorker] = await Promise.all([
         handleSyncDeltaFromCloud(false, {
           bypassCooldown: true,
           skipProducts: skipProductsOnManualSync,
@@ -8550,7 +8563,29 @@ export default function App() {
         hasValidStore
           ? fetchStoreSettingsBundleFromCloud(targetSid, { forceRefresh: false, allowManual: true }).catch(() => null)
           : Promise.resolve(null),
+        shouldRefreshWorkerPerms
+          ? fetchSingleWorkerFromCloud(targetSid, scopedWorkerId, scopedWorkerEmail, {
+              forceRefresh: true,
+            }).catch(() => null)
+          : Promise.resolve(null),
       ]);
+
+      if (freshWorker && targetSid) {
+        const { merged } = mergeRecordsWithConflictDetection<User>({
+          recordType: 'user',
+          localRecords: allUsersRef.current,
+          incomingRecords: [freshWorker],
+          pendingMap: getPendingRecordMap<User>('user'),
+          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+          sourceLabel: 'Manual Sync Permission Refresh',
+        });
+        if (haveUserListsChanged(allUsersRef.current, merged)) {
+          allUsersRef.current = merged;
+          setAllUsers(merged);
+          cacheTenantArrayLocally('retail_pos_users', targetSid, merged, 'users');
+        }
+        reconcileActiveWorkerWithRoster(merged);
+      }
 
       if (pulledSettingsBundle && targetSid) {
         applySettingsBundleIncremental(pulledSettingsBundle, targetSid);
@@ -8630,6 +8665,10 @@ export default function App() {
     handleSyncDeltaFromCloud,
     syncPendingQueueToCloud,
     applySettingsBundleIncremental,
+    firebaseUser?.email,
+    isClientDemoMode,
+    isCloudQuotaExceeded,
+    reconcileActiveWorkerWithRoster,
   ]);
 
   // Scoped date-range loader for historical ReportsView presets/custom ranges
@@ -18069,6 +18108,7 @@ export default function App() {
           lowStockCount={lowStockCount}
           storeName={displayedStoreName}
           activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
+          lastSyncedTime={lastSyncedTime}
           currentUser={currentUser}
           allUsers={allUsers}
           masterPin={isShopOwner ? masterPin : ''}
@@ -18607,6 +18647,8 @@ export default function App() {
           hideBottomNav={activeTab === 'pos' && isMobileSearchActive}
           groupBranches={canManageBranches ? groupBranches : []}
           activeBranchStoreId={effectiveCloudStoreId || (isOwnerAccount ? OWNER_PRIMARY_STORE_ID : '')}
+          activeStoreId={effectiveCloudStoreId || getActiveTenantStoreId()}
+          lastSyncedTime={lastSyncedTime}
           onSwitchBranch={canManageBranches ? handleSwitchBranchStore : undefined}
           onOpenMultiBranch={canManageBranches ? () => setShowMultiBranchModal(true) : undefined}
           onManualRefresh={handleManualCloudRefresh}
@@ -20484,9 +20526,13 @@ export default function App() {
                     : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
                 }`}
                 title={
-                  pendingSyncBadgeCount > 0
-                    ? `Retry ${pendingSyncBadgeCount} pending sale(s) and pull updated items`
-                    : 'Sync Now — upload pending sales and pull latest delta updates'
+                  `${
+                    pendingSyncBadgeCount > 0
+                      ? `Retry ${pendingSyncBadgeCount} pending sale(s) and pull updated items`
+                      : 'Sync Now — upload pending sales and pull latest delta updates'
+                  }\nStore: ${effectiveCloudStoreId || getActiveTenantStoreId() || 'local'} | Role: ${
+                    currentUser?.role || 'Staff'
+                  } | Last Sync: ${lastSyncedTime || 'Not yet'}`
                 }
               >
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
@@ -21133,9 +21179,13 @@ export default function App() {
               onClick={() => void handleManualCloudRefresh()}
               disabled={isManualRefreshing || manualSyncCooldownSec > 0}
               title={
-                pendingSyncBadgeCount > 0
-                  ? `Retry ${pendingSyncBadgeCount} pending offline sale(s) and pull updated items`
-                  : 'Upload pending offline sales and pull incremental delta updates from Cloud'
+                `${
+                  pendingSyncBadgeCount > 0
+                    ? `Retry ${pendingSyncBadgeCount} pending offline sale(s) and pull updated items`
+                    : 'Upload pending offline sales and pull incremental delta updates from Cloud'
+                }\nStore: ${effectiveCloudStoreId || getActiveTenantStoreId() || 'local'} | Role: ${
+                  currentUser?.role || 'Staff'
+                } | Last Sync: ${lastSyncedTime || 'Not yet'}`
               }
               className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition border shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                 pendingSyncBadgeCount > 0

@@ -56,6 +56,8 @@ interface PhoneDeviceFrameProps {
   topUpdateBanner?: React.ReactNode;
   groupBranches?: StoreSubscriptionProfile[];
   activeBranchStoreId?: string;
+  activeStoreId?: string;
+  lastSyncedTime?: string | null;
   onSwitchBranch?: (targetStoreId: string) => void;
   onOpenMultiBranch?: () => void;
   onManualRefresh?: () => Promise<any> | void;
@@ -90,6 +92,8 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   topUpdateBanner,
   groupBranches = [],
   activeBranchStoreId,
+  activeStoreId,
+  lastSyncedTime = null,
   onSwitchBranch,
   onOpenMultiBranch,
   onManualRefresh,
@@ -102,6 +106,8 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
   const isLandscape = phoneOrientation === 'landscape';
   const isShopOwner = isShopOwnerRole(currentUser);
   const canManageBranches = isShopOwner;
+  const resolvedStoreId = activeStoreId || activeBranchStoreId || 'local';
+  const syncMetaTitle = `Store: ${resolvedStoreId} • Role: ${currentUser?.role || 'Staff'} • Last Sync: ${lastSyncedTime || 'Not yet'}`;
 
   const getFrameDimensions = () => {
     if (phoneModel === 'galaxyS24') {
@@ -284,11 +290,11 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
                       ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
                       : 'bg-slate-800 hover:bg-slate-700 border-slate-700/80 text-sky-300 hover:text-white'
                   }`}
-                  title={
+                  title={`${
                     pendingCount > 0
                       ? `Sync ${pendingCount} queued offline record(s) and pull latest catalog, settings & photos`
                       : 'Pull latest catalog, settings & photos from Cloud and sync offline queue'
-                  }
+                  }\n${syncMetaTitle}`}
                   aria-label={pendingCount > 0 ? `Sync Queue (${pendingCount})` : 'Sync Now'}
                 >
                   <RefreshCw className={`w-3 h-3 shrink-0 ${isManualRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
@@ -321,7 +327,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
                     }
                   }}
                   className="h-6 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-[10px] font-bold text-slate-200 hover:text-white transition inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer"
-                  title={
+                  title={`${
                     cloudSyncStatus === 'quota_exceeded'
                       ? 'Firestore Daily Quota Reached: Serving from Local Cache Mode'
                       : cloudSyncStatus === 'offline'
@@ -331,7 +337,7 @@ export const PhoneDeviceFrame: React.FC<PhoneDeviceFrameProps> = ({
                       : isShopOwner
                       ? 'Live Cloud Sync & Multi-Device Share'
                       : 'Cloud Sync Status — tap to Sync Now'
-                  }
+                  }\n${syncMetaTitle}`}
                   aria-label="Cloud Sync Status"
                 >
                   <Cloud

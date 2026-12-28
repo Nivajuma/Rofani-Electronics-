@@ -88,7 +88,14 @@ import { isAutoSmsEnabled, setAutoSmsEnabled, sendTransactionSummarySms } from '
 import { computeProductsPerformance, ProductPerformanceInfo } from '../../utils/salesPerformance';
 import {
   canApplyDiscountsPermission,
+  canViewAllExpensesPermission,
+  canViewAllSalesPermission,
+  canViewBankAndTillStatementPermission,
+  canViewBuyingPricesPermission,
+  canViewCreditCustomersPermission,
   canViewProfitAndMarginsPermission,
+  canViewSupplierBalancesPermission,
+  canViewSupplierBillsPermission,
   hasWorkerPermission,
   isShopOwnerRole,
   requiresReferenceForDigitalSalesPermission,
@@ -417,6 +424,38 @@ export const POSView: React.FC<POSViewProps> = ({
   const canGiveUnlimitedDiscounts = Boolean(
     isShopOwner || ownerPinUnlocked || hasWorkerPermission(currentUser, 'canGiveUnlimitedDiscounts')
   );
+  const canAddCatalogItem = Boolean(
+    isShopOwner || ownerPinUnlocked || hasWorkerPermission(currentUser, 'canAddNewProducts')
+  );
+  const canUseAiReceiptScan = Boolean(isShopOwner || ownerPinUnlocked);
+  const canViewSmsLogs = Boolean(isShopOwner || ownerPinUnlocked);
+  const canUseWholesalePricing = Boolean(
+    isShopOwner || ownerPinUnlocked || canViewBuyingPricesPermission(currentUser)
+  );
+  const canSummaryCashInHand = Boolean(
+    isShopOwner || ownerPinUnlocked || canViewBankAndTillStatementPermission(currentUser)
+  );
+  const canSummaryToPay = Boolean(
+    isShopOwner || ownerPinUnlocked || canViewSupplierBalancesPermission(currentUser)
+  );
+  const canSummaryToReceive = Boolean(
+    isShopOwner || ownerPinUnlocked || canViewCreditCustomersPermission(currentUser)
+  );
+  const canSummaryStockIn = Boolean(
+    isShopOwner ||
+      ownerPinUnlocked ||
+      hasWorkerPermission(currentUser, 'canAddStockIn') ||
+      canViewSupplierBillsPermission(currentUser)
+  );
+  const canSummaryExpenses = Boolean(
+    isShopOwner || ownerPinUnlocked || canViewAllExpensesPermission(currentUser)
+  );
+  const canSummaryOrders = Boolean(
+    isShopOwner || ownerPinUnlocked || hasWorkerPermission(currentUser, 'canManageCustomerOrders')
+  );
+  const canSummaryAllSales = Boolean(
+    isShopOwner || ownerPinUnlocked || canViewAllSalesPermission(currentUser)
+  );
 
   const [kraTaxModeSetting, setKraTaxModeSetting] = useState<'none' | 'tot' | 'vat'>(() =>
     safeGetJSON<'none' | 'tot' | 'vat'>('rofani_settings_tax_mode', 'none')
@@ -560,7 +599,14 @@ export const POSView: React.FC<POSViewProps> = ({
     initialSavedDraftRef.current?.priceMode === 'wholesale' ? 'wholesale' : 'retail'
   );
 
+  useEffect(() => {
+    if (priceMode === 'wholesale' && !canUseWholesalePricing) {
+      setPriceMode('retail');
+    }
+  }, [priceMode, canUseWholesalePricing]);
+
   const handleSwitchPriceMode = (nextMode: 'retail' | 'wholesale') => {
+    if (nextMode === 'wholesale' && !canUseWholesalePricing) return;
     setPriceMode(nextMode);
     setCart((prev) => {
       const merged: CartItem[] = [];
@@ -4367,16 +4413,18 @@ export const POSView: React.FC<POSViewProps> = ({
             </button>
           )}
 
-          <button
-            id="btn-pos-ai-scan-cart"
-            type="button"
-            onClick={() => setShowAiReceiptScanner(true)}
-            className="bg-purple-950/80 hover:bg-purple-900 border border-purple-700/80 text-purple-300 font-bold px-2 py-1 rounded-lg text-xs transition flex items-center gap-1 shadow-sm cursor-pointer"
-            title="Scan items with AI"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span className="hidden sm:inline">AI Add</span>
-          </button>
+          {canUseAiReceiptScan && (
+            <button
+              id="btn-pos-ai-scan-cart"
+              type="button"
+              onClick={() => setShowAiReceiptScanner(true)}
+              className="bg-purple-950/80 hover:bg-purple-900 border border-purple-700/80 text-purple-300 font-bold px-2 py-1 rounded-lg text-xs transition flex items-center gap-1 shadow-sm cursor-pointer"
+              title="Scan items with AI"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+              <span className="hidden sm:inline">AI Add</span>
+            </button>
+          )}
 
           <span className="bg-sky-950 border border-sky-800 text-sky-300 text-xs px-2 py-1 rounded-lg font-mono font-bold">
             {cart.reduce((sum, item) => sum + item.quantity, 0)}
@@ -4405,17 +4453,19 @@ export const POSView: React.FC<POSViewProps> = ({
                   <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
                   <span>New Sale (Reset)</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowTopRightMenu(false);
-                    setShowAiReceiptScanner(true);
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-slate-800 rounded-lg text-slate-200 flex items-center gap-2 cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                  <span>AI Camera Scan</span>
-                </button>
+                {canUseAiReceiptScan && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTopRightMenu(false);
+                      setShowAiReceiptScanner(true);
+                    }}
+                    className="w-full text-left px-3 py-2 hover:bg-slate-800 rounded-lg text-slate-200 flex items-center gap-2 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                    <span>AI Camera Scan</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -4485,14 +4535,16 @@ export const POSView: React.FC<POSViewProps> = ({
               <p className="text-[11px] text-slate-500">Scan QR code, tap products, or use AI camera scan to build receipt</p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowAiReceiptScanner(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-xs font-extrabold shadow-md shadow-purple-600/25 transition cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-pulse" />
-                <span>AI Scan & Auto-Add Items</span>
-              </button>
+              {canUseAiReceiptScan && (
+                <button
+                  type="button"
+                  onClick={() => setShowAiReceiptScanner(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-xs font-extrabold shadow-md shadow-purple-600/25 transition cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-pulse" />
+                  <span>AI Scan & Auto-Add Items</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -5634,7 +5686,13 @@ export const POSView: React.FC<POSViewProps> = ({
           purchaseOrders={purchaseOrders}
           cashTransactions={cashTransactions}
           canViewProfit={canViewCostAndProfit}
-          canViewTotalSales={canViewTotalSales}
+          canViewTotalSales={canSummaryAllSales || canViewTotalSales}
+          canViewCashInHand={canSummaryCashInHand}
+          canViewToPay={canSummaryToPay}
+          canViewToReceive={canSummaryToReceive}
+          canViewStockIn={canSummaryStockIn}
+          canViewExpenses={canSummaryExpenses}
+          canViewOrders={canSummaryOrders}
           isShopOwner={isShopOwner}
           onCardClick={onSummaryCardDrillDown}
         />
@@ -5796,8 +5854,8 @@ export const POSView: React.FC<POSViewProps> = ({
                   <span>New Sale</span>
                 </button>
 
-                {/* Compact Quick Add Item Button */}
-                {onSaveProduct && (
+                {/* Compact Quick Add Item Button (requires Add New Products or Owner/Admin) */}
+                {onSaveProduct && canAddCatalogItem && (
                   <button
                     id="btn-pos-quick-add-item"
                     type="button"
@@ -5810,48 +5868,52 @@ export const POSView: React.FC<POSViewProps> = ({
                   </button>
                 )}
 
-                {/* AI Camera Scan to Receipt Button */}
-                <button
-                  id="btn-pos-ai-scan-receipt"
-                  type="button"
-                  onClick={() => setShowAiReceiptScanner(true)}
-                  className="bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                  title="AI Visual Scanner: Point camera at counter items or order sheet to automatically add to receipt"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                  <span className="sm:hidden">AI Scan</span>
-                  <span className="hidden sm:inline">AI Scan to Receipt</span>
-                </button>
+                {/* AI Camera Scan to Receipt Button (Admin/Owner only) */}
+                {canUseAiReceiptScan && (
+                  <button
+                    id="btn-pos-ai-scan-receipt"
+                    type="button"
+                    onClick={() => setShowAiReceiptScanner(true)}
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    title="AI Visual Scanner: Point camera at counter items or order sheet to automatically add to receipt"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="sm:hidden">AI Scan</span>
+                    <span className="hidden sm:inline">AI Scan to Receipt</span>
+                  </button>
+                )}
 
-                {/* Retail / Wholesale Price Tier Toggle */}
-                <div
-                  className="inline-flex items-center bg-slate-950 p-0.5 rounded-xl border border-slate-700/80 shrink-0"
-                  role="group"
-                  aria-label="Pricing mode"
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchPriceMode('retail')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
-                      priceMode === 'retail'
-                        ? 'bg-sky-600 text-white shadow-sm'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
+                {/* Retail / Wholesale Price Tier Toggle (Wholesale restricted unless allowed) */}
+                {canUseWholesalePricing && (
+                  <div
+                    className="inline-flex items-center bg-slate-950 p-0.5 rounded-xl border border-slate-700/80 shrink-0"
+                    role="group"
+                    aria-label="Pricing mode"
                   >
-                    Retail
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchPriceMode('wholesale')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
-                      priceMode === 'wholesale'
-                        ? 'bg-amber-500 text-slate-950 shadow-sm'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Wholesale
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchPriceMode('retail')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                        priceMode === 'retail'
+                          ? 'bg-sky-600 text-white shadow-sm'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Retail
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchPriceMode('wholesale')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                        priceMode === 'wholesale'
+                          ? 'bg-amber-500 text-slate-950 shadow-sm'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Wholesale
+                    </button>
+                  </div>
+                )}
 
                 {/* Scan QR Code (Tablet/Desktop) */}
                 {enableBarcode && (
@@ -5866,16 +5928,18 @@ export const POSView: React.FC<POSViewProps> = ({
                   </button>
                 )}
 
-                {/* Transaction SMS Logs Button */}
-                <button
-                  id="btn-pos-view-sms-logs"
-                  onClick={() => setShowSmsLogsModal(true)}
-                  className="bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-800 text-indigo-300 font-bold px-2.5 py-1.5 rounded-xl text-xs transition flex items-center gap-1 shrink-0 shadow-sm cursor-pointer whitespace-nowrap"
-                  title="View Automated Transaction Summary SMS Delivery Logs"
-                >
-                  <Smartphone className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                  <span className="hidden sm:inline">SMS Logs</span>
-                </button>
+                {/* Transaction SMS Logs Button (Admin/Owner only) */}
+                {canViewSmsLogs && (
+                  <button
+                    id="btn-pos-view-sms-logs"
+                    onClick={() => setShowSmsLogsModal(true)}
+                    className="bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-800 text-indigo-300 font-bold px-2.5 py-1.5 rounded-xl text-xs transition flex items-center gap-1 shrink-0 shadow-sm cursor-pointer whitespace-nowrap"
+                    title="View Automated Transaction Summary SMS Delivery Logs"
+                  >
+                    <Smartphone className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                    <span className="hidden sm:inline">SMS Logs</span>
+                  </button>
+                )}
               </div>
 
               {/* Grid / List View Toggle */}

@@ -10547,22 +10547,22 @@ export async function syncStoreIncrementalDeltaFromCloud(
       getDeltaCursor(sid, 'products') ||
       (hasLocalProducts ? options?.fallbackCursors?.products : null) ||
       (localProductsArr.length > 0 ? computeMaxUpdatedAtIso(localProductsArr) : null) ||
-      (hasLocalProducts ? new Date().toISOString() : null);
+      null;
     const txCursor =
       getDeltaCursor(sid, 'transactions') ||
       (hasLocalTransactions ? options?.fallbackCursors?.transactions : null) ||
       (localTransactionsArr.length > 0 ? computeMaxUpdatedAtIso(localTransactionsArr) : null) ||
-      (hasLocalTransactions ? new Date().toISOString() : null);
+      null;
     const expCursor =
       getDeltaCursor(sid, 'expenses') ||
       (hasLocalExpenses ? options?.fallbackCursors?.expenses : null) ||
       (localExpensesArr.length > 0 ? computeMaxUpdatedAtIso(localExpensesArr) : null) ||
-      (hasLocalExpenses ? new Date().toISOString() : null);
+      null;
     const usrCursor =
       getDeltaCursor(sid, 'users') ||
       (hasLocalUsers ? options?.fallbackCursors?.users : null) ||
       (localUsersArr.length > 0 ? computeMaxUpdatedAtIso(localUsersArr) : null) ||
-      (hasLocalUsers ? new Date().toISOString() : null);
+      null;
     const cashCursor =
       getDeltaCursor(sid, 'cash_transactions') ||
       (hasLocalCash ? options?.fallbackCursors?.cashTransactions : null) ||

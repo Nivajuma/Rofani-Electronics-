@@ -6487,10 +6487,25 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-      } else if (isShopOwner && (activeTab === 'reports' || activeTab === 'cashmanagement')) {
+      } else if (activeTab === 'reports' || activeTab === 'cashmanagement') {
+        const actor = currentUserRef.current;
+        const canLoadSales =
+          isShopOwner ||
+          canViewAllSalesPermission(actor) ||
+          canViewTodaySalesPermission(actor);
+        const canLoadExpenses =
+          isShopOwner ||
+          canViewAllExpensesPermission(actor) ||
+          canViewOwnExpensesPermission(actor);
+        const canLoadCash =
+          isShopOwner ||
+          canViewBankAndTillStatementPermission(actor) ||
+          canLoadSales ||
+          canLoadExpenses;
         // Note: Today's active sales stream live via subscribeToLiveTodaySales.
         // Historical reports & ranges (7D/14D/30D) load strictly on-demand inside ReportsView via handleSyncReportDateRange.
         if (
+          canLoadSales &&
           activeTab === 'cashmanagement' &&
           !hasLocalCacheMarker(storeId, 'transactions') &&
           !hasFetchedThisSession(storeId, 'transactions') &&
@@ -6522,6 +6537,7 @@ export default function App() {
             .catch(handleQuotaOrWarn);
         }
         if (
+          canLoadCash &&
           !hasLocalCacheMarker(storeId, 'cash_transactions') &&
           !hasFetchedThisSession(storeId, 'cash_transactions') &&
           !isStoreChannelCacheFresh('cash_transactions', storeId, TWO_HOURS_CACHE_TTL_MS)
@@ -6534,6 +6550,7 @@ export default function App() {
             .catch(handleQuotaOrWarn);
         }
         if (
+          canLoadExpenses &&
           activeTab === 'cashmanagement' &&
           !hasLocalCacheMarker(storeId, 'expenses') &&
           !hasFetchedThisSession(storeId, 'expenses') &&
@@ -6559,8 +6576,15 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-      } else if (isShopOwner && activeTab === 'cashinhand') {
+      } else if (activeTab === 'cashinhand') {
+        const actor = currentUserRef.current;
+        const canLoadCash =
+          isShopOwner ||
+          canViewBankAndTillStatementPermission(actor) ||
+          canViewAllSalesPermission(actor) ||
+          canViewTodaySalesPermission(actor);
         if (
+          canLoadCash &&
           !hasLocalCacheMarker(storeId, 'cash_transactions') &&
           !hasFetchedThisSession(storeId, 'cash_transactions') &&
           !isStoreChannelCacheFresh('cash_transactions', storeId, TWO_HOURS_CACHE_TTL_MS)
@@ -6589,8 +6613,14 @@ export default function App() {
             })
             .catch(handleQuotaOrWarn);
         }
-      } else if (isShopOwner && activeTab === 'expenses') {
+      } else if (activeTab === 'expenses') {
+        const actor = currentUserRef.current;
+        const canLoadExpenses =
+          isShopOwner ||
+          canViewAllExpensesPermission(actor) ||
+          canViewOwnExpensesPermission(actor);
         if (
+          canLoadExpenses &&
           !hasLocalCacheMarker(storeId, 'expenses') &&
           !hasFetchedThisSession(storeId, 'expenses') &&
           !isStoreChannelCacheFresh('expenses', storeId, TWO_HOURS_CACHE_TTL_MS)
@@ -7791,7 +7821,21 @@ export default function App() {
       const pullFetchOpts = isFullRebuild
         ? { forceRefresh: true, fullRebuild: true, bypassQuotaLock: true }
         : { forceRefresh: false, fullRebuild: false, bypassQuotaLock: false };
-      const allowFinancialPull = isShopOwnerRef.current;
+      const activePullActor = currentUserRef.current;
+      const allowSalesPull =
+        isShopOwnerRef.current ||
+        canViewAllSalesPermission(activePullActor) ||
+        canViewTodaySalesPermission(activePullActor);
+      const allowExpensesPull =
+        isShopOwnerRef.current ||
+        canViewAllExpensesPermission(activePullActor) ||
+        canViewOwnExpensesPermission(activePullActor);
+      const allowCashPull =
+        isShopOwnerRef.current ||
+        canViewBankAndTillStatementPermission(activePullActor) ||
+        allowSalesPull ||
+        allowExpensesPull;
+      const allowOwnerOnlyPull = isShopOwnerRef.current;
       const [
         cloudProducts,
         cloudSales,
@@ -7809,7 +7853,7 @@ export default function App() {
         pulledClosedYears,
       ] = await Promise.all([
         trackFetch('products', fetchProductsFromCloud(targetPullStoreId, productPullOpts)),
-        allowFinancialPull
+        allowSalesPull
           ? trackFetch(
               'transactions',
               fetchTransactionsFromCloud(targetPullStoreId, pullFetchOpts)
@@ -7817,7 +7861,7 @@ export default function App() {
           : Promise.resolve([] as Transaction[]),
         trackFetch('customers', fetchCustomersFromCloud(targetPullStoreId, pullFetchOpts)),
         trackFetch('suppliers', fetchSuppliersFromCloud(targetPullStoreId, pullFetchOpts)),
-        allowFinancialPull
+        allowExpensesPull
           ? trackFetch('expenses', fetchExpensesFromCloud(targetPullStoreId, pullFetchOpts))
           : Promise.resolve([] as Expense[]),
         trackFetch('users', fetchUsersFromCloud(targetPullStoreId, pullFetchOpts)),
@@ -7843,13 +7887,13 @@ export default function App() {
               return null;
             })
           : Promise.resolve(null),
-        isFullRebuild && allowFinancialPull
+        isFullRebuild && allowCashPull
           ? fetchCashTransactionsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
               if (isQuotaExceededError(err)) quotaErrorHit = true;
               return null;
             })
           : Promise.resolve(null),
-        isFullRebuild && allowFinancialPull
+        isFullRebuild && allowOwnerOnlyPull
           ? fetchBankAccountsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
               if (isQuotaExceededError(err)) quotaErrorHit = true;
               return null;
@@ -7861,7 +7905,7 @@ export default function App() {
               return null;
             })
           : Promise.resolve(null),
-        isFullRebuild && allowFinancialPull
+        isFullRebuild && allowOwnerOnlyPull
           ? fetchClosedFinancialYearsFromCloud(targetPullStoreId, pullFetchOpts).catch((err) => {
               if (isQuotaExceededError(err)) quotaErrorHit = true;
               return null;
@@ -8866,16 +8910,28 @@ export default function App() {
       endIso: string,
       options?: { forceRefresh?: boolean; workerId?: string; includeExpenses?: boolean }
     ): Promise<{ salesCount: number; expensesCount: number }> => {
-      if (!isShopOwnerRef.current) {
+      const activeRangeActor = currentUserRef.current;
+      const allowRangeSales =
+        isShopOwnerRef.current ||
+        canViewAllSalesPermission(activeRangeActor) ||
+        canViewTodaySalesPermission(activeRangeActor);
+      const allowRangeExpenses =
+        isShopOwnerRef.current ||
+        canViewAllExpensesPermission(activeRangeActor) ||
+        canViewOwnExpensesPermission(activeRangeActor);
+      if (!allowRangeSales && !allowRangeExpenses) {
         return { salesCount: 0, expensesCount: 0 };
       }
       const sid = effectiveCloudStoreId || undefined;
       if (!canAttemptCloudRead()) {
         return { salesCount: 0, expensesCount: 0 };
       }
-      const includeExpenses = options?.includeExpenses !== false;
-      const cleanWorkerId = (options?.workerId || '').trim();
-      const flightKey = `${sid || 'local'}::${startIso.slice(0, 10)}::${endIso.slice(0, 10)}::${cleanWorkerId || '*'}::${includeExpenses ? 'exp' : 'tx'}`;
+      const includeExpenses = options?.includeExpenses !== false && allowRangeExpenses;
+      const scopedWorkerId =
+        !isShopOwnerRef.current && !canViewAllSalesPermission(activeRangeActor)
+          ? (activeRangeActor?.id || '').trim()
+          : (options?.workerId || '').trim();
+      const flightKey = `${sid || 'local'}::${startIso.slice(0, 10)}::${endIso.slice(0, 10)}::${scopedWorkerId || '*'}::${includeExpenses ? 'exp' : 'tx'}`;
       if (!options?.forceRefresh) {
         const existing = inFlightReportRangeRef.current.get(flightKey);
         if (existing) return existing;
@@ -8885,11 +8941,13 @@ export default function App() {
         try {
           const txOpts = {
             ...(options?.forceRefresh ? { forceRefresh: true } : {}),
-            ...(cleanWorkerId ? { workerId: cleanWorkerId } : {}),
+            ...(scopedWorkerId ? { workerId: scopedWorkerId } : {}),
           };
           const expOpts = options?.forceRefresh ? { forceRefresh: true } : undefined;
           const [rangeSales, rangeExpenses] = await Promise.all([
-            fetchTransactionsByDateRangeFromCloud(sid, startIso, endIso, txOpts),
+            allowRangeSales
+              ? fetchTransactionsByDateRangeFromCloud(sid, startIso, endIso, txOpts)
+              : Promise.resolve([] as Transaction[]),
             includeExpenses
               ? fetchExpensesByDateRangeFromCloud(sid, startIso, endIso, expOpts)
               : Promise.resolve([] as Expense[]),
@@ -8928,14 +8986,19 @@ export default function App() {
           if (rangeConflicts.length > 0) {
             enqueueSyncConflicts(rangeConflicts, false);
           }
+          setLastSyncError((prev) => (prev && prev.startsWith('report_range:') ? null : prev));
           setCloudSyncStatus('synced');
           setLastSyncedTime(new Date().toLocaleTimeString());
           return { salesCount: rangeSales.length, expensesCount: rangeExpenses.length };
-        } catch (err) {
+        } catch (err: any) {
+          const errLabel = String(err?.code || err?.message || err || 'read-error').slice(0, 140);
+          setLastSyncError(`report_range: ${errLabel}`);
           if (isQuotaExceededError(err)) {
             markQuotaExceeded();
             setIsCloudQuotaExceeded(true);
             setCloudSyncStatus('quota_exceeded');
+          } else {
+            setCloudSyncStatus('error');
           }
           return { salesCount: 0, expensesCount: 0 };
         }
@@ -18080,6 +18143,9 @@ export default function App() {
           onOpenCategoryManager={() => setShowCategoryManagerModal(true)}
           onOpenExpenseCategoryManager={() => setShowExpenseCategoryManagerModal(true)}
           lastSyncedTime={lastSyncedTime}
+          lastSyncError={lastSyncError || getSyncDiagnostics(effectiveCloudStoreId || getActiveTenantStoreId()).lastError}
+          lastSyncDocCount={lastSyncDocCount}
+          pendingQueueCount={pendingQueueCount}
           onCloudSyncSuccess={() => {
             setCloudSyncStatus('synced');
             setLastSyncedTime(new Date().toLocaleTimeString());

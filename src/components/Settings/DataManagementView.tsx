@@ -178,6 +178,9 @@ interface DataManagementViewProps {
   onOpenCategoryManager?: () => void;
   onOpenExpenseCategoryManager?: () => void;
   lastSyncedTime?: string | null;
+  lastSyncError?: string | null;
+  lastSyncDocCount?: number | null;
+  pendingQueueCount?: number;
   onCloudSyncSuccess?: () => void;
   onCloudSyncError?: () => void;
   storeKraPin?: string;
@@ -295,6 +298,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onOpenCategoryManager,
   onOpenExpenseCategoryManager,
   lastSyncedTime = null,
+  lastSyncError = null,
+  lastSyncDocCount = null,
+  pendingQueueCount = 0,
   onCloudSyncSuccess,
   onCloudSyncError,
   storeKraPin,
@@ -1460,6 +1466,15 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               <p className="text-xs text-slate-400 mt-0.5">
                 Push all {products.length} products, sales, customers, suppliers, and expenses into Cloud Firestore or safely pull updates with pre-pull snapshot protection.
               </p>
+              <div className="mt-1.5 text-[10px] font-mono text-slate-400 break-all leading-relaxed">
+                Store: {activeStoreId ? (activeStoreId.length > 14 ? `${activeStoreId.slice(0, 12)}…` : activeStoreId) : '—'}
+                {' · '}Docs: {typeof lastSyncDocCount === 'number' ? lastSyncDocCount : '—'}
+                {' · '}Q:{pendingQueueCount}
+                {' · '}Err:{' '}
+                <span className={lastSyncError ? 'text-amber-300 font-semibold' : 'text-emerald-400'}>
+                  {lastSyncError || 'none'}
+                </span>
+              </div>
             </div>
           </div>
 

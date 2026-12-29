@@ -8508,7 +8508,8 @@ export default function App() {
           }
           setIsCloudQuotaExceeded(false);
           setCloudSyncStatus('synced');
-          void handleSyncDeltaFromCloud(false, { skipProducts: !storeId });
+          // Do not fire an automatic collection-wide delta wave on midnight quota reset;
+          // normal foreground reopen / manual Sync Now will run incremental delta reads safely.
         } else if (res.stillQuotaExceeded) {
           setIsCloudQuotaExceeded(true);
           setCloudSyncStatus('quota_exceeded');
@@ -8742,34 +8743,9 @@ export default function App() {
           lastSyncedAt: new Date().toISOString(),
         });
         if (cloudProdCount !== null && cloudProdCount !== beforeCount) {
-          const rebuiltProducts = await fetchProductsFromCloud(targetSid, {
-            fullRebuild: true,
-            forceRefresh: true,
-            allowManual: true,
-          }).catch(() => [] as Product[]);
-          if (rebuiltProducts.length > 0) {
-            const pendingProdMap = getPendingProductMap();
-            const deletedIds = getDeletedProductIds();
-            const reconciledMap = new Map<string, Product>();
-            for (const p of rebuiltProducts) {
-              if (!deletedIds.has(p.id) || pendingProdMap.has(p.id)) {
-                reconciledMap.set(p.id, p);
-              }
-            }
-            for (const [pendingId, pendingProd] of pendingProdMap.entries()) {
-              reconciledMap.set(pendingId, pendingProd);
-            }
-            const reconciledList = Array.from(reconciledMap.values());
-            if (haveProductListsChanged(productsRef.current, reconciledList)) {
-              productsRef.current = reconciledList;
-              setProducts(reconciledList);
-              void saveAllProductImagesToIndexedDB(reconciledList);
-              try {
-                saveToIDB(resolveTenantStorageKey('retail_pos_products', targetSid), reconciledList);
-              } catch {}
-              reconciledNote = `Reconciled catalog (${beforeCount} → ${reconciledList.length} items). `;
-            }
-          }
+          // Never auto-trigger a 1,500-doc full-collection scan on Sync Now; keep IndexedDB cache-first
+          // and surface the drift so the owner can choose an explicit Full Re-Sync in Settings if desired.
+          reconciledNote = `Catalog count mismatch detected (local ${beforeCount} vs cloud ${cloudProdCount}). Use Settings → Full Re-Sync only if needed. `;
         }
       }
 

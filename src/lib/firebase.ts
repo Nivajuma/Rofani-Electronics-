@@ -816,9 +816,7 @@ function isParsedQuotaLockExpired(parsed: any): boolean {
   if (!parsed || typeof parsed !== 'object') return true;
   const lockedAt = Number(parsed.quotaLockedAt ?? parsed.reachedAt ?? 0);
   if (!Number.isFinite(lockedAt) || lockedAt <= 0) return true;
-  const utcDate = typeof parsed.utcDate === 'string' ? parsed.utcDate : '';
   const pacificDate = typeof parsed.pacificDate === 'string' ? parsed.pacificDate : '';
-  if (utcDate && utcDate !== getCurrentUtcDateKey()) return true;
   if (pacificDate && pacificDate !== getCurrentPacificDateKey()) return true;
   if (Date.now() - lockedAt >= QUOTA_LOCK_TTL_MS) return true;
   return false;

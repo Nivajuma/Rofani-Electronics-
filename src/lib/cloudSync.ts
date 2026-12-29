@@ -2276,15 +2276,20 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
     const lastSyncIso =
       persistedCursor || computeMaxUpdatedAtIso(cachedLocal as any[]);
 
-    // Never re-download all 800+ products if we already hold a cached catalog but somehow lack a cursor yet
-    if (!lastSyncIso && subCollectionName === 'products' && cachedLocal.length > 0) {
-      const nowIso = new Date().toISOString();
-      recordLastCatalogSync(sid, nowIso);
-      recordDeltaCursor(sid, 'products', nowIso);
-      markFetchedThisSession(sid, 'products');
-      markLocalCachePresent(sid, 'products');
-      markCollectionSynced(sid, 'products');
-      setMemoryCachedCollection(sid, 'products', cachedLocal);
+    // Never re-download an entire collection (products, customers, expenses, etc.)
+    // when local IndexedDB cache already exists but somehow lacks a persisted cursor yet.
+    if (!lastSyncIso) {
+      const safeSeedIso = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+      if (subCollectionName === 'products') {
+        recordLastCatalogSync(sid, safeSeedIso);
+      }
+      recordDeltaCursor(sid, subCollectionName, safeSeedIso);
+      markFetchedThisSession(sid, subCollectionName);
+      markLocalCachePresent(sid, subCollectionName);
+      markCollectionSynced(sid, subCollectionName);
+      if (cachedLocal.length > 0) {
+        setMemoryCachedCollection(sid, subCollectionName, cachedLocal);
+      }
       return cachedLocal;
     }
 
@@ -2336,8 +2341,7 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
       : options?.limitCount ?? 500
     : isBoundedLogCollection
     ? Math.max(1, Math.min(options?.limitCount ?? DEFAULT_DELTA_FALLBACK_LIMIT, DEFAULT_DELTA_FALLBACK_LIMIT))
-    : options?.limitCount ??
-      (subCollectionName === 'products' ? 1000 : DEFAULT_DELTA_FALLBACK_LIMIT);
+    : Math.max(1, Math.min(options?.limitCount ?? DEFAULT_DELTA_FALLBACK_LIMIT, subCollectionName === 'products' ? 250 : DEFAULT_DELTA_FALLBACK_LIMIT));
   let loaded: T[];
   try {
     loaded = await fetchCollectionWithFallback<T>(
@@ -6235,12 +6239,19 @@ export async function hydrateStoreCatalogForPinSession(
       : fetchStoreProfileDocumentDirect(sid, timeoutMs).catch(() => cachedProfile),
     isProductsFreshForPin
       ? Promise.resolve([] as Product[])
-      : hasCachedProducts && prodCursor
-      ? fetchCollectionDeltaSince<Product>('products', sid, prodCursor, DELTA_QUERY_SAFETY_LIMIT).catch(() => [] as Product[])
+      : hasCachedProducts
+      ? fetchCollectionDeltaSince<Product>(
+          'products',
+          sid,
+          prodCursor || new Date(Date.now() - 2 * 60 * 1000).toISOString(),
+          DELTA_QUERY_SAFETY_LIMIT,
+          undefined,
+          { requireCursor: true }
+        ).catch(() => [] as Product[])
       : fetchCollectionWithFallback<Product>(
           `stores/${sid}/products`,
           'caching store product catalog for staff terminal',
-          { limitCount: 1000, allowUnauthenticated: true, timeoutMs }
+          { limitCount: DEFAULT_DELTA_FALLBACK_LIMIT, allowUnauthenticated: true, timeoutMs }
         ).catch(() => [] as Product[]),
     hasCachedSettings
       ? Promise.resolve([] as any[])
@@ -6267,6 +6278,10 @@ export async function hydrateStoreCatalogForPinSession(
       : cachedProducts;
   if (products.length > 0) {
     cacheTenantArrayLocally('retail_pos_products', sid, products, 'products');
+  } else if (!hasCachedProducts) {
+    markLocalCachePresent(sid, 'products');
+    recordLastCatalogSync(sid, new Date(Date.now() - 2 * 60 * 1000).toISOString());
+    recordDeltaCursor(sid, 'products', new Date(Date.now() - 2 * 60 * 1000).toISOString());
   }
 
   const offers =
@@ -8302,10 +8317,19 @@ export async function migrateLegacyRootCollectionsToOwnerStoreIfNeeded(
   } catch {}
 
   try {
+    // Check IndexedDB first (0 Firestore reads) before probing any legacy collections
+    const localCachedProducts = await loadCachedCollectionArray<Product>('retail_pos_products', userId).catch(() => []);
+    if (localCachedProducts.length > 0) {
+      try {
+        localStorage.setItem(migrationFlagKey, '1');
+      } catch {}
+      return false;
+    }
+
     const [existingProfile, scopedProducts, scopedSales] = await Promise.all([
       fetchStoreProfile(userId).catch(() => null),
-      fetchProductsFromCloud(userId).catch(() => []),
-      fetchTransactionsFromCloud(userId).catch(() => []),
+      fetchProductsFromCloud(userId, { limitCount: 1 }).catch(() => []),
+      fetchTransactionsFromCloud(userId, { limitCount: 1 }).catch(() => []),
     ]);
 
     if (existingProfile?.skipLegacySeed) {
@@ -8320,6 +8344,19 @@ export async function migrateLegacyRootCollectionsToOwnerStoreIfNeeded(
         localStorage.setItem(migrationFlagKey, '1');
       } catch {}
       return false; // stores/{userId} is already populated
+    }
+
+    // 1-doc existence probe before ever scanning legacy root collections (saves ~1,700 reads on empty stores)
+    const [probeLegacyProd, probeLegacySales] = await Promise.all([
+      fetchCollectionWithFallback<Product>('products', 'probing root products', { limitCount: 1 }).catch(() => []),
+      fetchCollectionWithFallback<Transaction>('transactions', 'probing root sales', { limitCount: 1 }).catch(() => []),
+    ]);
+    if (probeLegacyProd.length === 0 && probeLegacySales.length === 0) {
+      try {
+        localStorage.setItem(migrationBackoffKey, String(Date.now() + 24 * 60 * 60 * 1000));
+        localStorage.setItem(migrationFlagKey, '1');
+      } catch {}
+      return false;
     }
 
     // 1. Read original root Firestore collections and store_settings documents
@@ -8920,19 +8957,24 @@ export async function fetchMultiBranchCombinedAnalytics(
 
       if (!isActive && canQueryCloud) {
         const fetchOpts: CloudFetchOptions = {
-          forceRefresh: options?.forceRefresh,
+          forceRefresh: false,
           maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
           limitCount: DEFAULT_TRANSACTIONS_FETCH_LIMIT,
         };
+        const catalogFetchOpts: CloudFetchOptions = {
+          forceRefresh: false,
+          maxAgeMs: CATALOG_DELTA_CACHE_TTL_MS,
+          limitCount: DEFAULT_DELTA_FALLBACK_LIMIT,
+        };
         const [cloudProds, cloudSales, cloudExps, cloudUsers] = await Promise.all([
-          fetchProductsFromCloud(sid, fetchOpts).catch(() => []),
+          fetchProductsFromCloud(sid, catalogFetchOpts).catch(() => []),
           options?.startDateIso && options?.endDateIso
             ? fetchTransactionsByDateRangeFromCloud(sid, options.startDateIso, options.endDateIso, fetchOpts).catch(() => [])
             : fetchTransactionsFromCloud(sid, fetchOpts).catch(() => []),
           options?.startDateIso && options?.endDateIso
             ? fetchExpensesByDateRangeFromCloud(sid, options.startDateIso, options.endDateIso, fetchOpts).catch(() => [])
             : fetchExpensesFromCloud(sid, fetchOpts).catch(() => []),
-          fetchUsersFromCloud(sid, fetchOpts).catch(() => []),
+          fetchUsersFromCloud(sid, catalogFetchOpts).catch(() => []),
         ]);
         if (cloudProds.length > 0) prods = cloudProds;
         if (cloudSales.length > 0) sales = cloudSales;
@@ -10293,7 +10335,7 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
   cursor: string | null,
   fallbackLimit?: number,
   orderByField?: string,
-  options?: { bypassBackoff?: boolean; allowManual?: boolean }
+  options?: { bypassBackoff?: boolean; allowManual?: boolean; requireCursor?: boolean }
 ): Promise<{ items: T[]; succeeded: boolean; error?: string }> {
   if (!options?.bypassBackoff && isCollectionInErrorBackoff(storeId, subCollectionName)) {
     const entry = getBackoffEntry(storeId, subCollectionName);
@@ -10311,11 +10353,22 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
         ? Math.min(fallbackLimit, DELTA_QUERY_SAFETY_LIMIT)
         : DEFAULT_DELTA_FALLBACK_LIMIT;
     const cursorTs = toDeltaCursorTimestamp(cursor);
+    if (!cursorTs && options?.requireCursor) {
+      // Cache already exists locally — never fall back to an unfiltered collection scan.
+      const seedIso = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+      recordDeltaCursor(storeId, subCollectionName, seedIso);
+      if (subCollectionName === 'products') {
+        recordLastCatalogSync(storeId, seedIso);
+      }
+      markLocalCachePresent(storeId, subCollectionName);
+      return { items: [], succeeded: true };
+    }
     const rawItems: any[] = [];
     if (cursorTs) {
       // Ordered ascending pagination prevents limit(50) truncation from advancing the cursor past missed docs.
-      const pageSize = options?.allowManual ? 100 : DELTA_QUERY_SAFETY_LIMIT;
-      const maxPages = options?.allowManual ? 10 : 1;
+      // Strictly capped to 50 × 3 = 150 changed docs max per collection per sync.
+      const pageSize = DELTA_QUERY_SAFETY_LIMIT;
+      const maxPages = options?.allowManual ? 3 : 1;
       let lastSnapDoc: QueryDocumentSnapshot<DocumentData> | null = null;
       for (let page = 0; page < maxPages; page += 1) {
         const q: Query<DocumentData> = lastSnapDoc
@@ -10412,7 +10465,7 @@ async function fetchCollectionDeltaSince<T extends { id: string }>(
   cursor: string | null,
   fallbackLimit?: number,
   orderByField?: string,
-  options?: { bypassBackoff?: boolean; allowManual?: boolean }
+  options?: { bypassBackoff?: boolean; allowManual?: boolean; requireCursor?: boolean }
 ): Promise<T[]> {
   const result = await fetchCollectionDeltaSinceWithStatus<T>(
     subCollectionName,
@@ -10542,37 +10595,38 @@ export async function syncStoreIncrementalDeltaFromCloud(
       hasLocalCacheMarker(sid, 'bankAccounts') ||
       Boolean(getDeltaCursor(sid, 'bankAccounts'));
 
+    const safeSeedIso = new Date(Date.now() - 2 * 60 * 1000).toISOString();
     const prodCursor =
       getLastCatalogSync(sid) ||
       getDeltaCursor(sid, 'products') ||
       (hasLocalProducts ? options?.fallbackCursors?.products : null) ||
       (localProductsArr.length > 0 ? computeMaxUpdatedAtIso(localProductsArr) : null) ||
-      null;
+      (hasLocalProducts ? safeSeedIso : null);
     const txCursor =
       getDeltaCursor(sid, 'transactions') ||
       (hasLocalTransactions ? options?.fallbackCursors?.transactions : null) ||
       (localTransactionsArr.length > 0 ? computeMaxUpdatedAtIso(localTransactionsArr) : null) ||
-      null;
+      (hasLocalTransactions ? safeSeedIso : null);
     const expCursor =
       getDeltaCursor(sid, 'expenses') ||
       (hasLocalExpenses ? options?.fallbackCursors?.expenses : null) ||
       (localExpensesArr.length > 0 ? computeMaxUpdatedAtIso(localExpensesArr) : null) ||
-      null;
+      (hasLocalExpenses ? safeSeedIso : null);
     const usrCursor =
       getDeltaCursor(sid, 'users') ||
       (hasLocalUsers ? options?.fallbackCursors?.users : null) ||
       (localUsersArr.length > 0 ? computeMaxUpdatedAtIso(localUsersArr) : null) ||
-      null;
+      (hasLocalUsers ? safeSeedIso : null);
     const cashCursor =
       getDeltaCursor(sid, 'cash_transactions') ||
       (hasLocalCash ? options?.fallbackCursors?.cashTransactions : null) ||
       (localCashArr.length > 0 ? computeMaxUpdatedAtIso(localCashArr as any[]) : null) ||
-      null;
+      (hasLocalCash ? safeSeedIso : null);
     const bankCursor =
       getDeltaCursor(sid, 'bankAccounts') ||
       (hasLocalBanks ? options?.fallbackCursors?.bankAccounts : null) ||
       (localBanksArr.length > 0 ? computeMaxUpdatedAtIso(localBanksArr as any[]) : null) ||
-      null;
+      (hasLocalBanks ? safeSeedIso : null);
 
     const skipProductsForFreshCache =
       Boolean(options?.skipProducts) ||
@@ -10583,20 +10637,20 @@ export async function syncStoreIncrementalDeltaFromCloud(
     const [productsRes, transactionsRes, expensesRes, usersRes, cashRes, banksRes, settingsBundle] = await Promise.all([
       skipProductsForFreshCache
         ? Promise.resolve({ items: [] as Product[], succeeded: true, error: undefined as string | undefined })
-        : fetchCollectionDeltaSinceWithStatus<Product>('products', sid, prodCursor, DELTA_QUERY_SAFETY_LIMIT, undefined, deltaOpts),
+        : fetchCollectionDeltaSinceWithStatus<Product>('products', sid, prodCursor, DELTA_QUERY_SAFETY_LIMIT, undefined, { ...deltaOpts, requireCursor: hasLocalProducts }),
       options?.skipFinancials
         ? Promise.resolve({ items: [] as Transaction[], succeeded: true, error: undefined as string | undefined })
-        : fetchCollectionDeltaSinceWithStatus<Transaction>('transactions', sid, txCursor, LIVE_TRANSACTIONS_QUERY_LIMIT, 'date', deltaOpts),
+        : fetchCollectionDeltaSinceWithStatus<Transaction>('transactions', sid, txCursor, LIVE_TRANSACTIONS_QUERY_LIMIT, 'date', { ...deltaOpts, requireCursor: hasLocalTransactions }),
       options?.skipFinancials
         ? Promise.resolve({ items: [] as Expense[], succeeded: true, error: undefined as string | undefined })
-        : fetchCollectionDeltaSinceWithStatus<Expense>('expenses', sid, expCursor, DEFAULT_EXPENSES_FETCH_LIMIT, 'date', deltaOpts),
-      fetchCollectionDeltaSinceWithStatus<User>('users', sid, usrCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, deltaOpts),
+        : fetchCollectionDeltaSinceWithStatus<Expense>('expenses', sid, expCursor, DEFAULT_EXPENSES_FETCH_LIMIT, 'date', { ...deltaOpts, requireCursor: hasLocalExpenses }),
+      fetchCollectionDeltaSinceWithStatus<User>('users', sid, usrCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, { ...deltaOpts, requireCursor: hasLocalUsers }),
       options?.skipCashTransactions || options?.skipFinancials
         ? Promise.resolve({ items: [] as CashTransaction[], succeeded: true, error: undefined as string | undefined })
-        : fetchCollectionDeltaSinceWithStatus<CashTransaction>('cash_transactions', sid, cashCursor, DEFAULT_DELTA_FALLBACK_LIMIT, 'date', deltaOpts),
+        : fetchCollectionDeltaSinceWithStatus<CashTransaction>('cash_transactions', sid, cashCursor, DEFAULT_DELTA_FALLBACK_LIMIT, 'date', { ...deltaOpts, requireCursor: hasLocalCash }),
       options?.skipBankAccounts || options?.skipFinancials
         ? Promise.resolve({ items: [] as BankAccount[], succeeded: true, error: undefined as string | undefined })
-        : fetchCollectionDeltaSinceWithStatus<BankAccount>('bankAccounts', sid, bankCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, deltaOpts),
+        : fetchCollectionDeltaSinceWithStatus<BankAccount>('bankAccounts', sid, bankCursor, DEFAULT_DELTA_FALLBACK_LIMIT, undefined, { ...deltaOpts, requireCursor: hasLocalBanks }),
       options?.skipSettingsBundle ||
       hasFetchedThisSession(sid, 'settings_bundle') ||
       isCollectionCacheFresh(sid, 'settings_bundle', DEFAULT_SETTINGS_CACHE_TTL_MS)

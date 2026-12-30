@@ -104,7 +104,7 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
     const todayKey = getTodayIsoPrefix();
     const todayTx = transactions.filter((t) => getTransactionLocalDateKey(t) === todayKey);
 
-    const todaysSales = todayTx.reduce((s, t) => s + (t.grandTotal || 0), 0);
+    const todaysSales = todayTx.reduce((s, t) => s + (Number(t.grandTotal ?? t.total ?? 0) || 0), 0);
     const todaysSalesCount = todayTx.length;
 
     let todayCashCollected = 0;
@@ -121,8 +121,8 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
         }
       }
       (tx.items || []).forEach((it) => {
-        const cost = Number(it.product?.costPrice) || 0;
-        const qty = (it.quantity || 0) + (it.freeQuantity || 0);
+        const cost = Number(it.product?.costPrice ?? it.product?.buyingPrice ?? 0) || 0;
+        const qty = (Number(it.quantity || 0)) + (Number(it.freeQuantity || 0));
         todaysCogs += cost * qty;
       });
     });

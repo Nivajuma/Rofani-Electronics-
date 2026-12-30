@@ -8384,6 +8384,8 @@ export default function App() {
           if (haveTransactionListsChanged(transactionsRef.current, merged)) {
             transactionsRef.current = merged;
             setTransactions(merged);
+            safeSetJSON('retail_pos_transactions', merged);
+            safeSetJSON('pos_store_sales', merged);
             try {
               saveToIDB(resolveTenantStorageKey('retail_pos_transactions'), merged);
             } catch {}
@@ -8403,6 +8405,7 @@ export default function App() {
           merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
           expensesRef.current = merged;
           setExpenses(merged);
+          safeSetJSON('retail_pos_expenses', merged);
           try {
             saveToIDB(resolveTenantStorageKey('retail_pos_expenses'), merged);
           } catch {}
@@ -8414,6 +8417,7 @@ export default function App() {
           if (haveIdTimestampListsChanged(cashTransactionsRef.current, finalCash)) {
             cashTransactionsRef.current = finalCash;
             setCashTransactions(finalCash);
+            safeSetJSON('retail_pos_cash_transactions', finalCash);
             try {
               saveToIDB(resolveTenantStorageKey('retail_pos_cash_transactions'), finalCash);
             } catch {}
@@ -8696,7 +8700,35 @@ export default function App() {
         invalidateSessionWorkerCache(targetSid, scopedWorkerId, scopedWorkerEmail);
       }
 
-      const [deltaResult, pulledProfile, pulledSettingsBundle, freshWorker] = await Promise.all([
+      const manualActor = currentUserRef.current;
+      const allowManualSales =
+        isShopOwnerRef.current ||
+        canViewAllSalesPermission(manualActor) ||
+        canViewTodaySalesPermission(manualActor);
+      const allowManualExpenses =
+        isShopOwnerRef.current ||
+        canViewAllExpensesPermission(manualActor) ||
+        canViewOwnExpensesPermission(manualActor);
+      const allowManualCash =
+        isShopOwnerRef.current ||
+        canViewBankAndTillStatementPermission(manualActor) ||
+        allowManualSales ||
+        allowManualExpenses;
+      const todayYmd = getLocalDateString();
+      const manualTxWorkerScope =
+        !isShopOwnerRef.current && !canViewAllSalesPermission(manualActor)
+          ? (manualActor?.id || '').trim()
+          : undefined;
+
+      const [
+        deltaResult,
+        pulledProfile,
+        pulledSettingsBundle,
+        freshWorker,
+        todaySalesReconciled,
+        todayExpensesReconciled,
+        reconciledCashTx,
+      ] = await Promise.all([
         // force=true bypasses 2h/24h TTL skip guards so Sync Now actually runs incremental delta queries
         handleSyncDeltaFromCloud(true, {
           bypassCooldown: true,
@@ -8715,7 +8747,86 @@ export default function App() {
               forceRefresh: true,
             }).catch(() => null)
           : Promise.resolve(null),
+        // Strictly bounded today-only reconciliation (max 50 docs) catches earlier today receipts even if updatedAt cursor jumped ahead.
+        hasValidStore && allowManualSales && !isClientDemoMode && !isCloudQuotaExceeded && canAttemptCloudRead({ allowManual: true })
+          ? fetchTransactionsByDateRangeFromCloud(targetSid, todayYmd, todayYmd, {
+              forceRefresh: true,
+              limitCount: 50,
+              allowManual: true,
+              ...(manualTxWorkerScope ? { workerId: manualTxWorkerScope } : {}),
+            }).catch(() => [] as Transaction[])
+          : Promise.resolve([] as Transaction[]),
+        hasValidStore && allowManualExpenses && !isClientDemoMode && !isCloudQuotaExceeded && canAttemptCloudRead({ allowManual: true })
+          ? fetchExpensesByDateRangeFromCloud(targetSid, todayYmd, todayYmd, {
+              forceRefresh: true,
+              limitCount: 50,
+              allowManual: true,
+            }).catch(() => [] as Expense[])
+          : Promise.resolve([] as Expense[]),
+        hasValidStore && allowManualCash && !isClientDemoMode && !isCloudQuotaExceeded && canAttemptCloudRead({ allowManual: true })
+          ? fetchCashTransactionsFromCloud(targetSid, {
+              forceRefresh: true,
+              allowManual: true,
+            }).catch(() => [] as CashTransaction[])
+          : Promise.resolve([] as CashTransaction[]),
       ]);
+
+      // Merge reconciled today's sales, expenses, and cash_transactions WITHOUT dropping prior receipts or offline queues
+      if (allowManualSales && todaySalesReconciled.length > 0) {
+        const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+          recordType: 'transaction',
+          localRecords: transactionsRef.current,
+          incomingRecords: todaySalesReconciled,
+          pendingMap: getPendingRecordMap<Transaction>('sale'),
+          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+          sourceLabel: 'Sync Now Today Reconciliation',
+        });
+        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+          transactionsRef.current = merged;
+          setTransactions(merged);
+          safeSetJSON('retail_pos_transactions', merged);
+          safeSetJSON('pos_store_sales', merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_transactions', targetSid), merged);
+            saveToIDB(resolveTenantStorageKey('pos_store_sales', targetSid), merged);
+          } catch {}
+        }
+        if (conflicts.length > 0) {
+          enqueueSyncConflicts(conflicts, false);
+        }
+      }
+      if (allowManualExpenses && todayExpensesReconciled.length > 0) {
+        const { merged, conflicts } = mergeRecordsWithConflictDetection<Expense>({
+          recordType: 'expense',
+          localRecords: expensesRef.current,
+          incomingRecords: todayExpensesReconciled,
+          pendingMap: getPendingRecordMap<Expense>('expense'),
+          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+          sourceLabel: 'Sync Now Today Reconciliation',
+        });
+        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        expensesRef.current = merged;
+        setExpenses(merged);
+        safeSetJSON('retail_pos_expenses', merged);
+        try {
+          saveToIDB(resolveTenantStorageKey('retail_pos_expenses', targetSid), merged);
+        } catch {}
+        if (conflicts.length > 0) {
+          enqueueSyncConflicts(conflicts, false);
+        }
+      }
+      if (allowManualCash && reconciledCashTx.length > 0) {
+        const finalCash = mergeByTimestampList(cashTransactionsRef.current, reconciledCashTx, 'date');
+        if (haveIdTimestampListsChanged(cashTransactionsRef.current, finalCash)) {
+          cashTransactionsRef.current = finalCash;
+          setCashTransactions(finalCash);
+          safeSetJSON('retail_pos_cash_transactions', finalCash);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_cash_transactions', targetSid), finalCash);
+          } catch {}
+        }
+      }
 
       // 1-read cloud count check detects silent catalog drift (e.g. missed items or cursor skew)
       // and reconciles strictly while preserving all unsynced IndexedDB offline queue entries.
@@ -8811,15 +8922,25 @@ export default function App() {
         }
       }
 
+      const reconciledExtraCount =
+        (allowManualSales ? todaySalesReconciled.length : 0) +
+        (allowManualExpenses ? todayExpensesReconciled.length : 0) +
+        (allowManualCash ? reconciledCashTx.length : 0);
+      const totalSyncedDocs = Math.max(deltaResult.syncedDocsCount, deltaResult.syncedDocsCount + reconciledExtraCount);
+
       setLastSyncedTime(new Date().toLocaleTimeString());
       const diagAfter = getSyncDiagnostics(targetSid);
       const effectiveError = deltaResult.lastError || diagAfter.lastError || null;
       setLastSyncError(effectiveError);
-      setLastSyncDocCount(deltaResult.syncedDocsCount);
+      setLastSyncDocCount(totalSyncedDocs);
       console.info('[Rofani Sync Diagnostic]', {
         storeId: targetSid,
         lastError: effectiveError || 'none',
-        lastDocCount: deltaResult.syncedDocsCount,
+        lastDocCount: totalSyncedDocs,
+        deltaDocs: deltaResult.syncedDocsCount,
+        todaySalesReconciled: todaySalesReconciled.length,
+        todayExpensesReconciled: todayExpensesReconciled.length,
+        cashReconciled: reconciledCashTx.length,
         pendingQueueCount: queueRes.remainingCount,
       });
       if (deltaResult.skipped || queueRes.remainingCount > 0 || Boolean(effectiveError)) {
@@ -8832,8 +8953,8 @@ export default function App() {
       const catalogText = effectiveError
         ? `Cloud read error: ${effectiveError}.`
         : reconciledNote ||
-          (deltaResult.syncedDocsCount > 0
-            ? `Pulled ${deltaResult.syncedDocsCount} updated record(s) via delta sync.`
+          (totalSyncedDocs > 0
+            ? `Pulled ${totalSyncedDocs} updated/reconciled record(s).`
             : 'Catalog & settings are already up to date.');
       pushActivityAlert(
         effectiveError || queueRes.remainingCount > 0 ? 'warning' : 'info',
@@ -8843,7 +8964,7 @@ export default function App() {
       return {
         syncedCount: queueRes.syncedCount,
         remainingCount: queueRes.remainingCount,
-        productsCount: deltaResult.syncedDocsCount,
+        productsCount: totalSyncedDocs,
       };
     } catch (err: any) {
       syncHadIssue = true;
@@ -8942,6 +9063,11 @@ export default function App() {
             if (haveTransactionListsChanged(transactionsRef.current, merged)) {
               transactionsRef.current = merged;
               setTransactions(merged);
+              safeSetJSON('retail_pos_transactions', merged);
+              safeSetJSON('pos_store_sales', merged);
+              try {
+                saveToIDB(resolveTenantStorageKey('retail_pos_transactions', sid), merged);
+              } catch {}
             }
             rangeConflicts.push(...conflicts);
           }
@@ -8957,6 +9083,10 @@ export default function App() {
             merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
             expensesRef.current = merged;
             setExpenses(merged);
+            safeSetJSON('retail_pos_expenses', merged);
+            try {
+              saveToIDB(resolveTenantStorageKey('retail_pos_expenses', sid), merged);
+            } catch {}
             rangeConflicts.push(...conflicts);
           }
           if (rangeConflicts.length > 0) {

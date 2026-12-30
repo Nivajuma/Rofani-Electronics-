@@ -138,13 +138,15 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       let txCogs = 0;
       let txUnits = 0;
       (tx.items || []).forEach((it) => {
-        const unitCost = it.product?.costPrice ?? it.product?.buyingPrice ?? 0;
-        const qty = it.quantity || 0;
-        txCogs += unitCost * qty;
+        const unitCost = Number(it.product?.costPrice ?? it.product?.buyingPrice ?? 0) || 0;
+        const qty = Number(it.quantity || 0);
+        const freeQty = Number(it.freeQuantity || 0);
+        txCogs += unitCost * (qty + freeQty);
         txUnits += qty;
       });
+      const txTotal = Number(tx.grandTotal ?? tx.total ?? 0) || 0;
       txByDay.set(key, {
-        sales: prev.sales + (tx.grandTotal || 0),
+        sales: prev.sales + txTotal,
         cogs: prev.cogs + txCogs,
         units: prev.units + txUnits,
         txCount: prev.txCount + 1,
@@ -259,6 +261,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       periodAvgDailySales,
       peakDay,
       currentCashBalance: cashInHandSummary.currentCashBalance,
+      totalCashInflows: cashInHandSummary.totalCashInflows,
       bankTransfersTotal: cashInHandSummary.bankTransfersTotal,
     };
   }, [transactions, products, expenses, cashTransactions, trendWindowDays]);
@@ -806,6 +809,11 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
                 {analytics.currentCashBalance < 0 ? '-' : ''}
                 {formatMoney(Math.abs(analytics.currentCashBalance), { showDecimals: true })}
               </p>
+              {analytics.currentCashBalance < 0 && analytics.totalCashInflows === 0 && (
+                <p className="text-[10px] text-amber-300 mt-0.5">
+                  No cash inflows loaded yet — tap Sync Now to reconcile.
+                </p>
+              )}
             </div>
           </div>
           <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 group-hover:text-emerald-300 shrink-0 whitespace-nowrap">

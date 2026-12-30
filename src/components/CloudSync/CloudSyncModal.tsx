@@ -43,6 +43,9 @@ import {
   getLastCatalogSync,
   getStoreCacheSummary,
   syncStoreIncrementalDeltaFromCloud,
+  getRepairResyncCooldownInfo,
+  RepairResyncProgress,
+  RepairResyncResult,
 } from '../../lib/cloudSync';
 import {
   FIREBASE_UPGRADE_URL,
@@ -109,6 +112,7 @@ interface CloudSyncModalProps {
     expensesCount?: number;
     usersCount?: number;
   } | void>;
+  onRepairResync?: (onProgress?: (progress: RepairResyncProgress) => void) => Promise<RepairResyncResult>;
   onSyncDelta?: () => Promise<{ syncedDocsCount?: number; skipped?: boolean } | void>;
   onRetryCloudSyncCheck?: () => Promise<{
     ok: boolean;
@@ -149,6 +153,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   onSyncError,
   onPullFromCloud,
   onFullResync,
+  onRepairResync,
   onSyncDelta,
   onRetryCloudSyncCheck,
   onEmergencyRestore,
@@ -695,6 +700,54 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     } finally {
       setUploadProgress(null);
       setIsPulling(false);
+    }
+  };
+
+  const [isRepairingModal, setIsRepairingModal] = useState(false);
+  const [confirmModalRepair, setConfirmModalRepair] = useState(false);
+  const [modalRepairBump, setModalRepairBump] = useState(0);
+  const modalRepairCooldown = React.useMemo(
+    () => getRepairResyncCooldownInfo(activeStoreId || undefined),
+    [activeStoreId, modalRepairBump]
+  );
+
+  const handleModalRepairResync = async () => {
+    if (!onRepairResync || isRepairingModal) return;
+    setConfirmModalRepair(false);
+    setIsRepairingModal(true);
+    setSyncFeedback(null);
+    setUploadProgress({ label: 'Running batched Repair / Full Resync (offline queue safe)...', percent: 4 });
+    try {
+      const res = await onRepairResync((prog) => {
+        setUploadProgress({ label: prog.label, percent: prog.percent });
+      });
+      setModalRepairBump((n) => n + 1);
+      if (res.rateLimited) {
+        setSyncFeedback({
+          type: 'warning',
+          title: 'Repair Already Run Recently',
+          details: `Rate-limited to protect quota. Next run available in ~${res.cooldownInfo.remainingHours}h.`,
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      } else {
+        setSyncFeedback({
+          type: res.errors.length > 0 && res.totalDocsRead === 0 ? 'error' : res.errors.length > 0 ? 'warning' : 'success',
+          title: res.errors.length > 0 ? 'Repair Finished with Warning' : 'Repair / Full Resync Complete',
+          details: `Synced ${res.counts.products} items, ${res.counts.transactions} sales (30d), ${res.counts.expenses} expenses & ${res.counts.cashTransactions} cash entries (${res.totalDocsRead} reads). Offline queue untouched.${res.errors.length > 0 ? ` (${res.errors[0]})` : ''}`,
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      }
+      if (res.totalDocsRead > 0 && onSyncCatalogComplete) onSyncCatalogComplete();
+    } catch (err: any) {
+      setSyncFeedback({
+        type: 'error',
+        title: 'Repair Failed',
+        details: err?.message || 'Could not complete batched repair. Offline queue remains safe.',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+    } finally {
+      setUploadProgress(null);
+      setIsRepairingModal(false);
     }
   };
 
@@ -1617,11 +1670,52 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <span>{isPulling ? 'Syncing...' : 'Pull Updates'}</span>
                 </button>
               )}
+              {onRepairResync && !confirmModalRepair && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmModalRepair(true)}
+                  disabled={isPulling || isUploading || isSyncingDelta || isRepairingModal || modalRepairCooldown.isOnCooldown}
+                  className="px-2.5 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-95 text-emerald-300 font-bold text-xs rounded-xl border border-emerald-500/40 shadow-md transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                  title={
+                    modalRepairCooldown.isOnCooldown
+                      ? `Already repaired today. Next allowed in ~${modalRepairCooldown.remainingHours}h.`
+                      : 'One-time batched repair for Cash-in-Hand, 30-day sales history & stock counts (keeps offline queue intact).'
+                  }
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>
+                    {isRepairingModal
+                      ? 'Repairing...'
+                      : modalRepairCooldown.isOnCooldown
+                      ? `Repaired (${modalRepairCooldown.remainingHours}h)`
+                      : 'Repair / Full Resync (Once)'}
+                  </span>
+                </button>
+              )}
+              {onRepairResync && confirmModalRepair && (
+                <div className="flex items-center gap-1.5 bg-emerald-950/70 border border-emerald-500/50 rounded-xl px-2 py-1">
+                  <span className="text-[10px] font-bold text-emerald-200 whitespace-nowrap">Run batched repair?</span>
+                  <button
+                    type="button"
+                    onClick={handleModalRepairResync}
+                    className="px-2 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[10px] rounded-lg cursor-pointer"
+                  >
+                    Run Once
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmModalRepair(false)}
+                    className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10px] rounded-lg cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
               {onFullResync && !confirmFullResync && (
                 <button
                   type="button"
                   onClick={() => setConfirmFullResync(true)}
-                  disabled={isPulling || isUploading || isSyncingDelta}
+                  disabled={isPulling || isUploading || isSyncingDelta || isRepairingModal}
                   className="px-2.5 py-2 bg-amber-500/15 hover:bg-amber-500/25 active:scale-95 text-amber-300 font-bold text-xs rounded-xl border border-amber-500/40 shadow-md transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
                   title="Re-downloads the entire catalog from Firestore (uses more reads). Only use when items appear out of sync."
                 >

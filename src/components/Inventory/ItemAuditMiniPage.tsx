@@ -127,7 +127,7 @@ export const ItemAuditMiniPage: React.FC<ItemAuditMiniPageProps> = ({
   React.useEffect(() => {
     let cancelled = false;
     if (typeof navigator !== 'undefined' && navigator.onLine && product?.id && activeStoreId) {
-      fetchStockAuditLogsForProductFromCloud(product.id, activeStoreId, 100)
+      fetchStockAuditLogsForProductFromCloud(product.id, activeStoreId, 40)
         .then((logs) => {
           if (!cancelled && logs.length > 0) setCloudAuditLogs(logs);
         })

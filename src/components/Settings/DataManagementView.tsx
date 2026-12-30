@@ -109,6 +109,9 @@ import {
   getLastCatalogSync,
   fetchProductsFromCloud,
   fetchTransactionsFromCloud,
+  getRepairResyncCooldownInfo,
+  RepairResyncProgress,
+  RepairResyncResult,
   isLegacyRofaniStoreBrand,
 } from '../../lib/cloudSync';
 import {
@@ -166,6 +169,7 @@ interface DataManagementViewProps {
   onTriggerSync?: (options?: { manual?: boolean }) => Promise<any> | void;
   onPullFromCloud?: () => Promise<any>;
   onFullResync?: () => Promise<any>;
+  onRepairResync?: (onProgress?: (progress: RepairResyncProgress) => void) => Promise<RepairResyncResult>;
   onEmergencyRestore?: (sourceKey?: string) => Promise<boolean> | boolean;
   deviceFormat?: 'computer' | 'phone';
   onChangeDeviceFormat?: (format: 'computer' | 'phone') => void;
@@ -281,6 +285,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   onTriggerSync,
   onPullFromCloud,
   onFullResync,
+  onRepairResync,
   deviceFormat = 'computer',
   onChangeDeviceFormat,
   requirePinOnStartup = true,
@@ -638,6 +643,71 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
 
   const [isPullingData, setIsPullingData] = useState(false);
   const [confirmFullResync, setConfirmFullResync] = useState(false);
+  const [confirmRepairResync, setConfirmRepairResync] = useState(false);
+  const [isRepairingResync, setIsRepairingResync] = useState(false);
+  const [repairCooldownBump, setRepairCooldownBump] = useState(0);
+  const repairCooldown = useMemo(
+    () => getRepairResyncCooldownInfo(activeStoreId || undefined),
+    [activeStoreId, repairCooldownBump]
+  );
+
+  const handleRepairResyncFromCloud = async () => {
+    if (!onRepairResync) return;
+    if (!getIsOnline()) {
+      setCloudSyncFeedback({
+        type: 'error',
+        title: 'Repair Did Not Run — Device Offline',
+        details: 'Reconnect to Wi-Fi/mobile data before running Repair / Full Resync (Once).',
+        timestamp: new Date().toLocaleTimeString(),
+      });
+      setConfirmRepairResync(false);
+      return;
+    }
+    setConfirmRepairResync(false);
+    setIsRepairingResync(true);
+    setErrorMessage(null);
+    setCloudSyncFeedback(null);
+    setUploadProgress({ label: 'Starting batched Repair / Full Resync (keeps offline queue safe)...', percent: 4 });
+    try {
+      const res = await onRepairResync((prog) => {
+        setUploadProgress({ label: prog.label, percent: prog.percent });
+      });
+      setRepairCooldownBump((n) => n + 1);
+      const nowTime = new Date().toLocaleTimeString();
+      if (res.rateLimited) {
+        setCloudSyncFeedback({
+          type: 'warning',
+          title: 'Repair Already Run Recently',
+          details: `Rate-limited to protect quota. Next run available in ~${res.cooldownInfo.remainingHours}h.`,
+          timestamp: nowTime,
+        });
+      } else if (res.errors.length > 0 && res.totalDocsRead === 0) {
+        setCloudSyncFeedback({
+          type: 'error',
+          title: 'Repair Incomplete',
+          details: res.errors[0],
+          timestamp: nowTime,
+        });
+        if (onCloudSyncError) onCloudSyncError();
+      } else {
+        const msg = `Batched repair synced ${res.counts.products} items, ${res.counts.transactions} sales (30d), ${res.counts.expenses} expenses & ${res.counts.cashTransactions} cash entries (${res.totalDocsRead} reads). Offline queue untouched.`;
+        setCloudSyncFeedback({
+          type: res.errors.length > 0 ? 'warning' : 'success',
+          title: res.errors.length > 0 ? 'Repair Partially Completed' : 'Repair / Full Resync Complete',
+          details: res.errors.length > 0 ? `${msg} Note: ${res.errors[0]}` : msg,
+          timestamp: nowTime,
+        });
+        triggerNotify(msg);
+        if (onCloudSyncSuccess) onCloudSyncSuccess();
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Repair / Full Resync failed. Local records and offline queue remain safe.');
+      if (onCloudSyncError) onCloudSyncError();
+    } finally {
+      setUploadProgress(null);
+      setIsRepairingResync(false);
+    }
+  };
 
   const handleFullResyncDataFromCloud = async () => {
     if (!onFullResync) return;
@@ -1489,11 +1559,55 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               <Download className={`w-4 h-4 ${isPullingData ? 'animate-spin' : ''}`} />
               <span>{isPullingData ? 'Syncing Updates...' : 'Pull Updates (Delta)'}</span>
             </button>
+            {onRepairResync && !confirmRepairResync && (
+              <button
+                type="button"
+                onClick={() => setConfirmRepairResync(true)}
+                disabled={isPullingData || isCloudSyncing || isRepairingResync || repairCooldown.isOnCooldown}
+                className="px-3.5 py-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-95 text-emerald-300 font-bold rounded-xl text-xs flex items-center gap-1.5 border border-emerald-500/40 shadow-md transition shrink-0 disabled:opacity-50 cursor-pointer"
+                title={
+                  repairCooldown.isOnCooldown
+                    ? `Already repaired today. Next allowed in ~${repairCooldown.remainingHours}h.`
+                    : 'One-time batched repair for Cash-in-Hand, 30-day sales history & stock quantities (never wipes offline queue).'
+                }
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>
+                  {isRepairingResync
+                    ? 'Repairing...'
+                    : repairCooldown.isOnCooldown
+                    ? `Repaired (${repairCooldown.remainingHours}h)`
+                    : 'Repair / Full Resync (Once)'}
+                </span>
+              </button>
+            )}
+            {onRepairResync && confirmRepairResync && (
+              <div className="flex items-center gap-1.5 bg-emerald-950/70 border border-emerald-500/50 rounded-xl px-2.5 py-1.5">
+                <span className="text-[10px] font-bold text-emerald-200 whitespace-nowrap">
+                  Batched repair (keeps queue)?
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRepairResyncFromCloud}
+                  disabled={isRepairingResync}
+                  className="px-2 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[10px] rounded-lg cursor-pointer"
+                >
+                  Run Once
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRepairResync(false)}
+                  className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10px] rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
             {onFullResync && !confirmFullResync && (
               <button
                 type="button"
                 onClick={() => setConfirmFullResync(true)}
-                disabled={isPullingData || isCloudSyncing}
+                disabled={isPullingData || isCloudSyncing || isRepairingResync}
                 className="px-3.5 py-2.5 bg-amber-500/15 hover:bg-amber-500/25 active:scale-95 text-amber-300 font-bold rounded-xl text-xs flex items-center gap-1.5 border border-amber-500/40 shadow-md transition shrink-0 disabled:opacity-50 cursor-pointer"
                 title="Re-downloads the entire catalog from Firestore (uses more reads). Use only if items look out of sync."
               >

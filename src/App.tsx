@@ -357,6 +357,10 @@ import {
   deleteBadStockRecordFromCloud,
   saveExpenseCategoriesToCloud,
   syncStoreIncrementalDeltaFromCloud,
+  runBatchedStoreRepairResync,
+  getRepairResyncCooldownInfo,
+  RepairResyncProgress,
+  RepairResyncResult,
   fetchTransactionsByDateRangeFromCloud,
   fetchExpensesByDateRangeFromCloud,
   invalidateStoreSyncCache,
@@ -6351,7 +6355,9 @@ export default function App() {
     };
   }, [activeTab, effectiveCloudStoreId]);
 
-  // One-time get() on page open (activeTab) with strict 2-hour IndexedDB/local cache + lastCatalogSync incremental delta
+  // One-time get() on page open (activeTab) with strict IndexedDB/local cache + in-flight deduplication
+  // Ensures switching views (Home, Dashboard, Items, Reports) triggers ZERO Firestore reads once cached/hydrated.
+  const inFlightPageOpenChannelsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const storeId = topLevelCloudListenerStoreId;
     if (!storeId || !isNetworkOnlineForListeners || getIsQuotaExceeded() || !isIdbProductsHydrated) {
@@ -6363,6 +6369,14 @@ export default function App() {
     if (!canAttemptCloudRead()) {
       return;
     }
+    const guardPageOpenChannel = (channel: string, run: () => Promise<any>) => {
+      const flightKey = `${storeId}::${channel}`;
+      if (inFlightPageOpenChannelsRef.current.has(flightKey)) return;
+      inFlightPageOpenChannelsRef.current.add(flightKey);
+      void run().finally(() => {
+        inFlightPageOpenChannelsRef.current.delete(flightKey);
+      });
+    };
 
     let cancelled = false;
 
@@ -6390,35 +6404,37 @@ export default function App() {
         const freshProducts = await isProductsCacheFreshAsync(storeId, CATALOG_DELTA_CACHE_TTL_MS);
         const hasInMemoryCatalog = productsRef.current.length > 0;
         if (!isBlankMode && !alreadyFetchedProductsThisSession && !freshProducts && !hasInMemoryCatalog && !cancelled) {
-          fetchProductsFromCloud(storeId)
-            .then((cloudProducts) => {
-              if (cancelled || !cloudProducts || cloudProducts.length === 0) return;
-              const deletedIds = getDeletedProductIds();
-              const pendingMap = getPendingProductMap();
-              const { merged, conflicts } = mergeRecordsWithConflictDetection<Product>({
-                recordType: 'product',
-                localRecords: productsRef.current,
-                incomingRecords: cloudProducts,
-                deletedIds,
-                pendingMap,
-                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-                sourceLabel: 'Incremental Catalog Sync',
-              });
-              void saveAllProductImagesToIndexedDB(merged);
-              recordLastCatalogSync(storeId, merged);
-              if (haveProductListsChanged(productsRef.current, merged)) {
-                productsRef.current = merged;
-                setProducts(merged);
-                try {
-                  saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
-                } catch {}
-              }
-              if (conflicts.length > 0) {
-                enqueueSyncConflicts(conflicts, true);
-              }
-              setLastSyncedTime(new Date().toLocaleTimeString());
-            })
-            .catch(handleQuotaOrWarn);
+          guardPageOpenChannel('products', () =>
+            fetchProductsFromCloud(storeId)
+              .then((cloudProducts) => {
+                if (cancelled || !cloudProducts || cloudProducts.length === 0) return;
+                const deletedIds = getDeletedProductIds();
+                const pendingMap = getPendingProductMap();
+                const { merged, conflicts } = mergeRecordsWithConflictDetection<Product>({
+                  recordType: 'product',
+                  localRecords: productsRef.current,
+                  incomingRecords: cloudProducts,
+                  deletedIds,
+                  pendingMap,
+                  resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                  sourceLabel: 'Incremental Catalog Sync',
+                });
+                void saveAllProductImagesToIndexedDB(merged);
+                recordLastCatalogSync(storeId, merged);
+                if (haveProductListsChanged(productsRef.current, merged)) {
+                  productsRef.current = merged;
+                  setProducts(merged);
+                  try {
+                    saveToIDB(resolveTenantStorageKey('retail_pos_products'), merged);
+                  } catch {}
+                }
+                if (conflicts.length > 0) {
+                  enqueueSyncConflicts(conflicts, true);
+                }
+                setLastSyncedTime(new Date().toLocaleTimeString());
+              })
+              .catch(handleQuotaOrWarn)
+          );
         }
 
         if (
@@ -6538,16 +6554,19 @@ export default function App() {
         }
         if (
           canLoadCash &&
+          cashTransactionsRef.current.length === 0 &&
           !hasLocalCacheMarker(storeId, 'cash_transactions') &&
           !hasFetchedThisSession(storeId, 'cash_transactions') &&
           !isStoreChannelCacheFresh('cash_transactions', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
-          fetchCashTransactionsFromCloud(storeId)
-            .then((cloudCash) => {
-              if (cancelled || !cloudCash || cloudCash.length === 0) return;
-              setCashTransactions((prev) => mergeByTimestampList(prev, cloudCash, 'date'));
-            })
-            .catch(handleQuotaOrWarn);
+          guardPageOpenChannel('cash_transactions', () =>
+            fetchCashTransactionsFromCloud(storeId)
+              .then((cloudCash) => {
+                if (cancelled || !cloudCash || cloudCash.length === 0) return;
+                setCashTransactions((prev) => mergeByTimestampList(prev, cloudCash, 'date'));
+              })
+              .catch(handleQuotaOrWarn)
+          );
         }
         if (
           canLoadExpenses &&
@@ -6585,18 +6604,21 @@ export default function App() {
           canViewTodaySalesPermission(actor);
         if (
           canLoadCash &&
+          cashTransactionsRef.current.length === 0 &&
           !hasLocalCacheMarker(storeId, 'cash_transactions') &&
           !hasFetchedThisSession(storeId, 'cash_transactions') &&
           !isStoreChannelCacheFresh('cash_transactions', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
-          fetchCashTransactionsFromCloud(storeId)
-            .then((cloudCash) => {
-              if (cancelled) return;
-              if (cloudCash && cloudCash.length > 0) {
-                setCashTransactions((prev) => mergeByTimestampList(prev, cloudCash, 'date'));
-              }
-            })
-            .catch(handleQuotaOrWarn);
+          guardPageOpenChannel('cash_transactions', () =>
+            fetchCashTransactionsFromCloud(storeId)
+              .then((cloudCash) => {
+                if (cancelled) return;
+                if (cloudCash && cloudCash.length > 0) {
+                  setCashTransactions((prev) => mergeByTimestampList(prev, cloudCash, 'date'));
+                }
+              })
+              .catch(handleQuotaOrWarn)
+          );
         }
       } else if (isShopOwner && activeTab === 'bankaccounts') {
         if (
@@ -6932,9 +6954,9 @@ export default function App() {
         })
         .catch(() => {});
 
-      // Safely reconcile incremental delta updates (items, permitted sales/expenses, staff) on reconnect
+      // Respect 2-hour cache TTL on app resume / visibilitychange to prevent repeated 6-collection read waves
       // without wiping IndexedDB offline queues.
-      void handleSyncDeltaFromCloudRef.current(true, {
+      void handleSyncDeltaFromCloudRef.current(false, {
         bypassCooldown: false,
         skipProducts: !activeMasterPinSyncStoreId,
         skipSettingsBundle: true,
@@ -8288,7 +8310,7 @@ export default function App() {
         bypassCooldown?: boolean;
         skipSettingsBundle?: boolean;
       }
-    ): Promise<{ syncedDocsCount: number; skipped: boolean; lastError?: string | null }> => {
+    ): Promise<{ syncedDocsCount: number; skipped: boolean; lastError?: string | null; channelErrors?: string[] }> => {
       if (getIsQuotaExceeded()) {
         setIsCloudQuotaExceeded(true);
         setCloudSyncStatus('quota_exceeded');
@@ -8388,6 +8410,7 @@ export default function App() {
             safeSetJSON('pos_store_sales', merged);
             try {
               saveToIDB(resolveTenantStorageKey('retail_pos_transactions'), merged);
+              saveToIDB(resolveTenantStorageKey('pos_store_sales'), merged);
             } catch {}
           }
           deltaConflicts.push(...conflicts);
@@ -8469,7 +8492,12 @@ export default function App() {
         }
         setLastSyncDocCount(res.syncedDocsCount);
         setLastSyncedTime(new Date().toLocaleTimeString());
-        return { syncedDocsCount: res.syncedDocsCount, skipped: false, lastError: res.lastError || null };
+        return {
+          syncedDocsCount: res.syncedDocsCount,
+          skipped: false,
+          lastError: res.lastError || null,
+          channelErrors: res.channelErrors || [],
+        };
       } catch (err: any) {
         const errLabel = String(err?.code || err?.message || err || 'read-error').slice(0, 140);
         setLastSyncError(errLabel);
@@ -8720,14 +8748,12 @@ export default function App() {
           ? (manualActor?.id || '').trim()
           : undefined;
 
+      // Run strictly incremental delta sync FIRST (no double-reading transactions/expenses/cash on every Sync Now tap)
       const [
         deltaResult,
         pulledProfile,
         pulledSettingsBundle,
         freshWorker,
-        todaySalesReconciled,
-        todayExpensesReconciled,
-        reconciledCashTx,
       ] = await Promise.all([
         // force=true bypasses 2h/24h TTL skip guards so Sync Now actually runs incremental delta queries
         handleSyncDeltaFromCloud(true, {
@@ -8747,8 +8773,34 @@ export default function App() {
               forceRefresh: true,
             }).catch(() => null)
           : Promise.resolve(null),
-        // Strictly bounded today-only reconciliation (max 50 docs) catches earlier today receipts even if updatedAt cursor jumped ahead.
-        hasValidStore && allowManualSales && !isClientDemoMode && !isCloudQuotaExceeded && canAttemptCloudRead({ allowManual: true })
+      ]);
+
+      // Only run bounded today-only reconciliation (max 50 docs) if delta errored for that channel or local cache is empty.
+      const deltaErrs = deltaResult.channelErrors || [];
+      const needTodaySalesFallback =
+        hasValidStore &&
+        allowManualSales &&
+        !isClientDemoMode &&
+        !isCloudQuotaExceeded &&
+        canAttemptCloudRead({ allowManual: true }) &&
+        (deltaErrs.some((e) => e.startsWith('transactions:')) || transactionsRef.current.length === 0);
+      const needTodayExpensesFallback =
+        hasValidStore &&
+        allowManualExpenses &&
+        !isClientDemoMode &&
+        !isCloudQuotaExceeded &&
+        canAttemptCloudRead({ allowManual: true }) &&
+        (deltaErrs.some((e) => e.startsWith('expenses:')) || expensesRef.current.length === 0);
+      const needCashFallback =
+        hasValidStore &&
+        allowManualCash &&
+        !isClientDemoMode &&
+        !isCloudQuotaExceeded &&
+        canAttemptCloudRead({ allowManual: true }) &&
+        (deltaErrs.some((e) => e.startsWith('cash_transactions:')) || cashTransactionsRef.current.length === 0);
+
+      const [todaySalesReconciled, todayExpensesReconciled, reconciledCashTx] = await Promise.all([
+        needTodaySalesFallback
           ? fetchTransactionsByDateRangeFromCloud(targetSid, todayYmd, todayYmd, {
               forceRefresh: true,
               limitCount: 50,
@@ -8756,16 +8808,16 @@ export default function App() {
               ...(manualTxWorkerScope ? { workerId: manualTxWorkerScope } : {}),
             }).catch(() => [] as Transaction[])
           : Promise.resolve([] as Transaction[]),
-        hasValidStore && allowManualExpenses && !isClientDemoMode && !isCloudQuotaExceeded && canAttemptCloudRead({ allowManual: true })
+        needTodayExpensesFallback
           ? fetchExpensesByDateRangeFromCloud(targetSid, todayYmd, todayYmd, {
               forceRefresh: true,
               limitCount: 50,
               allowManual: true,
             }).catch(() => [] as Expense[])
           : Promise.resolve([] as Expense[]),
-        hasValidStore && allowManualCash && !isClientDemoMode && !isCloudQuotaExceeded && canAttemptCloudRead({ allowManual: true })
+        needCashFallback
           ? fetchCashTransactionsFromCloud(targetSid, {
-              forceRefresh: true,
+              forceRefresh: false,
               allowManual: true,
             }).catch(() => [] as CashTransaction[])
           : Promise.resolve([] as CashTransaction[]),
@@ -9067,6 +9119,7 @@ export default function App() {
               safeSetJSON('pos_store_sales', merged);
               try {
                 saveToIDB(resolveTenantStorageKey('retail_pos_transactions', sid), merged);
+                saveToIDB(resolveTenantStorageKey('pos_store_sales', sid), merged);
               } catch {}
             }
             rangeConflicts.push(...conflicts);
@@ -9116,6 +9169,156 @@ export default function App() {
       return task;
     },
     [effectiveCloudStoreId]
+  );
+
+  // One-time, rate-limited (24h cooldown) batched repair for historical Cash-in-Hand, 14-day sales average, and stock totals.
+  // NEVER touches or clears IndexedDB offline queues (pendingSyncQueue).
+  const repairResyncInFlightRef = useRef(false);
+  const handleRepairFullResync = useCallback(
+    async (onProgress?: (progress: RepairResyncProgress) => void): Promise<RepairResyncResult> => {
+      const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
+      if (repairResyncInFlightRef.current) {
+        return {
+          products: [],
+          transactions: [],
+          expenses: [],
+          cashTransactions: [],
+          totalDocsRead: 0,
+          counts: { products: 0, transactions: 0, expenses: 0, cashTransactions: 0 },
+          errors: ['Repair / Full Resync is already running.'],
+          cooldownInfo: getRepairResyncCooldownInfo(targetSid),
+        };
+      }
+      repairResyncInFlightRef.current = true;
+      setCloudSyncStatus('syncing');
+      try {
+        const actor = currentUserRef.current;
+        const allowSales =
+          isShopOwnerRef.current ||
+          canViewAllSalesPermission(actor) ||
+          canViewTodaySalesPermission(actor);
+        const allowExpenses =
+          isShopOwnerRef.current ||
+          canViewAllExpensesPermission(actor) ||
+          canViewOwnExpensesPermission(actor);
+        const allowCash =
+          isShopOwnerRef.current ||
+          canViewBankAndTillStatementPermission(actor) ||
+          allowSales ||
+          allowExpenses;
+        const workerScope =
+          !isShopOwnerRef.current && !canViewAllSalesPermission(actor)
+            ? (actor?.id || '').trim() || undefined
+            : undefined;
+
+        const res = await runBatchedStoreRepairResync(targetSid, {
+          allowProducts: true,
+          allowSales,
+          allowExpenses,
+          allowCash,
+          salesDaysBack: 30,
+          workerId: workerScope,
+          onProgress,
+        });
+
+        if (res.products.length > 0) {
+          const { merged } = mergeRecordsWithConflictDetection<Product>({
+            recordType: 'product',
+            localRecords: productsRef.current,
+            incomingRecords: res.products,
+            deletedIds: getDeletedProductIds(),
+            pendingMap: getPendingProductMap(),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Batched Repair / Full Resync',
+          });
+          void saveAllProductImagesToIndexedDB(merged);
+          productsRef.current = merged;
+          setProducts(merged);
+          safeSetJSON('retail_pos_products', merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_products', targetSid), merged);
+          } catch {}
+        }
+
+        if (allowSales && res.transactions.length > 0) {
+          const { merged } = mergeRecordsWithConflictDetection<Transaction>({
+            recordType: 'transaction',
+            localRecords: transactionsRef.current,
+            incomingRecords: res.transactions,
+            pendingMap: getPendingRecordMap<Transaction>('sale'),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Batched Repair / Full Resync',
+          });
+          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          transactionsRef.current = merged;
+          setTransactions(merged);
+          safeSetJSON('retail_pos_transactions', merged);
+          safeSetJSON('pos_store_sales', merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_transactions', targetSid), merged);
+            saveToIDB(resolveTenantStorageKey('pos_store_sales', targetSid), merged);
+          } catch {}
+        }
+
+        if (allowExpenses && res.expenses.length > 0) {
+          const { merged } = mergeRecordsWithConflictDetection<Expense>({
+            recordType: 'expense',
+            localRecords: expensesRef.current,
+            incomingRecords: res.expenses,
+            pendingMap: getPendingRecordMap<Expense>('expense'),
+            resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+            sourceLabel: 'Batched Repair / Full Resync',
+          });
+          merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          expensesRef.current = merged;
+          setExpenses(merged);
+          safeSetJSON('retail_pos_expenses', merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_expenses', targetSid), merged);
+          } catch {}
+        }
+
+        if (allowCash && res.cashTransactions.length > 0) {
+          const mergedCash = mergeByTimestampList(cashTransactionsRef.current, res.cashTransactions, 'date');
+          cashTransactionsRef.current = mergedCash;
+          setCashTransactions(mergedCash);
+          safeSetJSON('retail_pos_cash_transactions', mergedCash);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_cash_transactions', targetSid), mergedCash);
+          } catch {}
+        }
+
+        const firstErr = res.errors[0] || null;
+        setLastSyncError(firstErr);
+        setLastSyncDocCount(res.totalDocsRead);
+        setLastSyncedTime(new Date().toLocaleTimeString());
+        setCloudSyncStatus(res.rateLimited ? 'synced' : firstErr ? 'error' : 'synced');
+
+        if (res.rateLimited) {
+          pushActivityAlert(
+            'info',
+            'Repair Already Run',
+            `Next Repair / Full Resync allowed in ~${res.cooldownInfo.remainingHours}h.`
+          );
+        } else if (firstErr && res.totalDocsRead === 0) {
+          pushActivityAlert(
+            'warning',
+            'Repair Incomplete',
+            `${firstErr}. Local data and offline queues remain safe.`
+          );
+        } else {
+          pushActivityAlert(
+            firstErr ? 'warning' : 'info',
+            firstErr ? 'Repair Partially Completed' : 'Repair / Full Resync Done',
+            `Synced ${res.counts.products} items, ${res.counts.transactions} sales (30d), ${res.counts.expenses} expenses & ${res.counts.cashTransactions} cash entries. Offline queue untouched.`
+          );
+        }
+        return res;
+      } finally {
+        repairResyncInFlightRef.current = false;
+      }
+    },
+    [effectiveCloudStoreId, pushActivityAlert]
   );
 
   // Resolve a timestamp-tie sync conflict chosen in the Conflict Resolution Assistant modal
@@ -18223,6 +18426,7 @@ export default function App() {
           onTriggerSync={syncPendingQueueToCloud}
           onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
           onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
+          onRepairResync={handleRepairFullResync}
           onEmergencyRestore={handleRestoreEmergencyBackup}
           deviceFormat={deviceFormat}
           onChangeDeviceFormat={setDeviceFormat}
@@ -18374,6 +18578,7 @@ export default function App() {
         <AppMenuView
           onSelectTab={(tab) => setActiveTab(tab as any)}
           onOpenCloudSync={isShopOwner ? () => setShowCloudSyncModal(true) : undefined}
+          onRepairResync={handleRepairFullResync}
           onOpenStoreManager={canManageBranches ? () => setShowStoreManagerModal(true) : undefined}
           onOpenMultiBranch={canManageBranches ? () => setShowMultiBranchModal(true) : undefined}
           isMultiBranch={Boolean(storeProfile?.isMultiBranch || groupBranches.length > 1)}
@@ -19125,6 +19330,7 @@ export default function App() {
           }
           onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
           onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
+          onRepairResync={handleRepairFullResync}
           onSyncDelta={() => handleSyncDeltaFromCloud(true, { allowManual: true })}
           onRetryCloudSyncCheck={handleRetryQuotaCloudCheck}
           onEmergencyRestore={handleRestoreEmergencyBackup}
@@ -21871,6 +22077,7 @@ export default function App() {
         }
         onPullFromCloud={() => handlePullFromCloud({ fullRebuild: false })}
         onFullResync={() => handlePullFromCloud({ fullRebuild: true })}
+        onRepairResync={handleRepairFullResync}
         onSyncDelta={() => handleSyncDeltaFromCloud(true, { allowManual: true })}
         onRetryCloudSyncCheck={handleRetryQuotaCloudCheck}
         onEmergencyRestore={handleRestoreEmergencyBackup}

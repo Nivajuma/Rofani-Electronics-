@@ -811,7 +811,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
               </p>
               {analytics.currentCashBalance < 0 && analytics.totalCashInflows === 0 && (
                 <p className="text-[10px] text-amber-300 mt-0.5">
-                  No cash inflows loaded yet — tap Sync Now to reconcile.
+                  Historical cash inflows missing — run Menu → Repair / Full Resync (Once).
                 </p>
               )}
             </div>

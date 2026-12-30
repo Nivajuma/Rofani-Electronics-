@@ -121,19 +121,24 @@ export const StockLogsView: React.FC<StockLogsViewProps> = ({
     (canViewAllStockLogs && selectedWorkerId !== 'all') ||
     selectedAction !== 'All';
 
+  const [hasMoreLogs, setHasMoreLogs] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+
   const handleRefreshFromCloud = async () => {
     if (isRefreshing) return;
     setIsRefreshing(true);
     try {
+      const pageSize = 40;
       const fetched = await fetchStockLogsFromCloud(
         activeStoreId,
         canViewAllStockLogs
-          ? { maxItems: 150 }
+          ? { maxItems: pageSize, allowManual: true }
           : currentUser?.id
-          ? { workerId: currentUser.id, maxItems: 150 }
-          : { maxItems: 50 }
+          ? { workerId: currentUser.id, maxItems: pageSize, allowManual: true }
+          : { maxItems: pageSize, allowManual: true }
       );
       setRemoteLogs(fetched);
+      setHasMoreLogs(canViewAllStockLogs && fetched.length >= pageSize);
       if (onMergeRemoteLogs && fetched.length > 0) {
         onMergeRemoteLogs(fetched);
       }
@@ -142,6 +147,31 @@ export const StockLogsView: React.FC<StockLogsViewProps> = ({
       );
     } finally {
       setIsRefreshing(false);
+    }
+  };
+
+  const handleLoadOlderLogs = async () => {
+    if (isLoadingMore || !canViewAllStockLogs) return;
+    const oldest = remoteLogs[remoteLogs.length - 1]?.timestamp;
+    if (!oldest) return;
+    setIsLoadingMore(true);
+    try {
+      const pageSize = 40;
+      const older = await fetchStockLogsFromCloud(activeStoreId, {
+        maxItems: pageSize,
+        beforeTimestamp: oldest,
+        allowManual: true,
+      });
+      setRemoteLogs((prev) => {
+        const seen = new Set(prev.map((l) => l.id));
+        return [...prev, ...older.filter((l) => !seen.has(l.id))];
+      });
+      setHasMoreLogs(older.length >= pageSize);
+      if (onMergeRemoteLogs && older.length > 0) {
+        onMergeRemoteLogs(older);
+      }
+    } finally {
+      setIsLoadingMore(false);
     }
   };
 
@@ -390,6 +420,18 @@ export const StockLogsView: React.FC<StockLogsViewProps> = ({
                 );
               })}
             </div>
+            {hasMoreLogs && (
+              <div className="p-3 border-t border-slate-800 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => void handleLoadOlderLogs()}
+                  disabled={isLoadingMore}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {isLoadingMore ? 'Loading older logs...' : 'Load older logs (40)'}
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

@@ -709,6 +709,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   // Load older historical sales & expenses strictly on demand when opening a report or switching past-date range
+  const selectedReportNeedsExpensesDep = selectedReport
+    ? REPORT_IDS_REQUIRING_EXPENSES.has(selectedReport.id)
+    : false;
   React.useEffect(() => {
     if (!selectedReport) return;
     if (
@@ -727,7 +730,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (!isOwnerOrAdmin && !ownerProfitUnlocked) return;
 
     const { startIso, endIso } = getSelectedRangeIso();
-    const includeExpenses = REPORT_IDS_REQUIRING_EXPENSES.has(selectedReport.id);
+    const includeExpenses = selectedReportNeedsExpensesDep;
     if (
       hasCoveredReportDateRangeInSession(activeStoreId, startIso, endIso, {
         workerId: scopedReportWorkerId,
@@ -765,6 +768,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     };
   }, [
     selectedReport?.id,
+    selectedReportNeedsExpensesDep,
     datePreset,
     customStartDate,
     customEndDate,

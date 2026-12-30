@@ -15,6 +15,7 @@ import {
   orderBy,
   limit,
   startAfter,
+  documentId,
   getCountFromServer,
   onSnapshot,
   serverTimestamp,
@@ -173,6 +174,13 @@ const SESSION_WORKER_CACHE_TTL_MS = 30 * 60 * 1000;
 const SESSION_WORKER_NULL_TTL_MS = 5 * 60 * 1000;
 const COVERED_REPORT_RANGES_PREFIX = 'rofani_covered_ranges_v1_';
 const LOCAL_CACHE_PRESENT_PREFIX = 'rofani_local_cache_ready_v1_';
+const LIVE_TODAY_SALES_CURSOR_PREFIX = 'rofani_live_today_cursor_v1_';
+const REPAIR_RESYNC_STORAGE_PREFIX = 'rofani_repair_resync_at_v1_';
+export const REPAIR_RESYNC_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24h cooldown for Repair / Full Resync (Once)
+
+const inFlightCollectionFetchMap = new Map<string, Promise<any[]>>();
+const inFlightStockAuditLogsMap = new Map<string, Promise<StockAuditLog[]>>();
+const stockAuditLogsSessionCache = new Map<string, StockAuditLog[]>();
 const IDB_LOCAL_CACHE_MARKER_PREFIX = 'rofani_idb_local_cache_ready_v1_';
 const COLLECTION_ERROR_BACKOFF_PREFIX = 'rofani_col_err_backoff_v1_';
 const LEGACY_MIGRATION_BACKOFF_PREFIX = 'rofani_legacy_migration_backoff_v1_';
@@ -2265,6 +2273,13 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
     return cachedLocal;
   }
 
+  const flightKey = `${sid}::${subCollectionName}::${options?.fullRebuild ? 'full' : options?.forceRefresh ? 'force' : 'normal'}`;
+  const existingFlight = inFlightCollectionFetchMap.get(flightKey);
+  if (existingFlight) {
+    return existingFlight as Promise<T[]>;
+  }
+
+  const runFetch = async (): Promise<T[]> => {
   // Incremental delta sync (`updatedAt > lastSyncAt`):
   // When local cache OR a persisted lastSyncAt cursor already exists, NEVER run a full-collection getDocs()
   // unless options.fullRebuild is explicitly requested!
@@ -2402,6 +2417,13 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
     }
   }
   return finalList;
+  };
+
+  const promise = runFetch().finally(() => {
+    inFlightCollectionFetchMap.delete(flightKey);
+  });
+  inFlightCollectionFetchMap.set(flightKey, promise);
+  return promise;
 }
 
 // 1-read server count check for stores/{storeId}/products so manual Sync Now can detect catalog drift without full scans
@@ -3407,7 +3429,7 @@ export async function fetchTransactionsFromCloud(
       getScopedCollectionPath('sales', sid),
       'fetching sales stream from Cloud Firestore',
       {
-        limitCount: effectiveLimit ?? DEFAULT_TRANSACTIONS_FETCH_LIMIT,
+        limitCount: Math.min(effectiveLimit ?? DEFAULT_DELTA_FALLBACK_LIMIT, 50),
         orderByField: 'date',
         bypassQuotaLock: options?.bypassQuotaLock,
         forceRefresh: options?.fullRebuild || options?.forceRefresh,
@@ -3494,6 +3516,7 @@ export function subscribeToLiveTodaySales(
   const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const hubPrefix = `live_today_sales::${sid}::`;
   const hubKey = `${hubPrefix}${todayKey}`;
+  const persistedCursorKey = getModePrefixedCloudKey(`${LIVE_TODAY_SALES_CURSOR_PREFIX}${todayKey}_`, sid);
 
   // Midnight rollover guard: detach any stale previous-day live sales listener for this store
   for (const [existingKey, existingEntry] of Array.from(sharedListenerHub.entries())) {
@@ -3509,9 +3532,18 @@ export function subscribeToLiveTodaySales(
   let entry = sharedListenerHub.get(hubKey) as SharedListenerEntry<Transaction[]> | undefined;
   if (!entry) {
     const colRef = getScopedCollectionRef('transactions', sid);
-    const deltaCursor = liveTodaySalesCursorMap.get(hubKey) || null;
+    let deltaCursor = liveTodaySalesCursorMap.get(hubKey) || null;
+    if (!deltaCursor) {
+      try {
+        const stored = typeof window !== 'undefined' && window.localStorage?.getItem(persistedCursorKey);
+        if (stored && Number.isFinite(Date.parse(stored))) {
+          deltaCursor = stored;
+          liveTodaySalesCursorMap.set(hubKey, stored);
+        }
+      } catch {}
+    }
     const deltaCursorTs = toDeltaCursorTimestamp(deltaCursor);
-    // On reconnects within the same day, stream lightweight updatedAt > lastCursor deltas (bounded Timestamp range so legacy string docs are never re-read)
+    // On reloads/reconnects within the same day, stream lightweight updatedAt > lastCursor deltas (bounded Timestamp range so legacy string docs are never re-read)
     const todayQuery = deltaCursorTs
       ? query(
           colRef,
@@ -3552,6 +3584,11 @@ export function subscribeToLiveTodaySales(
         const prevCursor = liveTodaySalesCursorMap.get(hubKey);
         if (!prevCursor || Date.parse(nextCursor) >= Date.parse(prevCursor)) {
           liveTodaySalesCursorMap.set(hubKey, nextCursor);
+          try {
+            if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(sid)) {
+              window.localStorage.setItem(persistedCursorKey, nextCursor);
+            }
+          } catch {}
         }
         newEntry.hasLastValue = true;
         newEntry.lastValue = normalized;
@@ -9597,36 +9634,52 @@ export async function saveStockAuditLogToCloud(
 export async function fetchStockAuditLogsForProductFromCloud(
   productId: string,
   storeId?: string,
-  maxItems: number = 100
+  maxItems: number = 40
 ): Promise<StockAuditLog[]> {
   if (!productId) return [];
   const sid = resolveCloudStoreId(storeId);
+  const cacheKey = `${sid}::${productId}`;
+  const cached = stockAuditLogsSessionCache.get(cacheKey);
+  if (cached) return cached;
+  if (!canAttemptCloudRead()) return [];
+
+  const existingFlight = inFlightStockAuditLogsMap.get(cacheKey);
+  if (existingFlight) return existingFlight;
+
   const colPath = getScopedCollectionPath('stockAuditLogs', sid);
-  try {
-    const colRef = collection(db, 'stores', sid, 'stockAuditLogs');
-    const q = query(
-      colRef,
-      where('productId', '==', productId),
-      limit(Math.max(1, Math.min(200, maxItems)))
-    );
-    const snap = await withFirestoreTimeout(
-      getDocs(q),
-      `fetching stock audit logs for ${productId}`
-    );
-    recordDevFirestoreRead({
-      collection: colPath,
-      docsCount: snap.size || 1,
-      source: `fetchStockAuditLogsForProductFromCloud (${productId})`,
-      mode: 'bounded',
-    });
-    const logs = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) } as StockAuditLog))
-      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    return logs;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, colPath);
-    return [];
-  }
+  const cappedLimit = Math.max(1, Math.min(50, maxItems));
+  const flight = (async () => {
+    try {
+      const colRef = collection(db, 'stores', sid, 'stockAuditLogs');
+      const q = query(
+        colRef,
+        where('productId', '==', productId),
+        limit(cappedLimit)
+      );
+      const snap = await withFirestoreTimeout(
+        getDocs(q),
+        `fetching stock audit logs for ${productId}`
+      );
+      recordDevFirestoreRead({
+        collection: colPath,
+        docsCount: snap.size || 1,
+        source: `fetchStockAuditLogsForProductFromCloud (${productId})`,
+        mode: 'bounded',
+      });
+      const logs = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) } as StockAuditLog))
+        .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      stockAuditLogsSessionCache.set(cacheKey, logs);
+      return logs;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return [];
+    } finally {
+      inFlightStockAuditLogsMap.delete(cacheKey);
+    }
+  })();
+  inFlightStockAuditLogsMap.set(cacheKey, flight);
+  return flight;
 }
 
 const VALID_STOCK_LOG_ACTIONS: StockLogAction[] = [
@@ -9708,15 +9761,23 @@ export async function saveStockLogToCloud(
  */
 export async function fetchStockLogsFromCloud(
   storeId?: string,
-  options?: { workerId?: string; maxItems?: number }
+  options?: { workerId?: string; maxItems?: number; beforeTimestamp?: string; allowManual?: boolean }
 ): Promise<StockLogEntry[]> {
+  if (!canAttemptCloudRead({ allowManual: options?.allowManual })) return [];
   const sid = resolveCloudStoreId(storeId);
   const colPath = getScopedCollectionPath('stockLogs', sid);
-  const cappedLimit = Math.max(1, Math.min(300, options?.maxItems ?? 150));
+  const cappedLimit = Math.max(1, Math.min(50, options?.maxItems ?? 40));
   try {
     const colRef = collection(db, 'stores', sid, 'stockLogs');
     const q = options?.workerId
       ? query(colRef, where('workerId', '==', options.workerId), limit(cappedLimit))
+      : options?.beforeTimestamp
+      ? query(
+          colRef,
+          where('timestamp', '<', options.beforeTimestamp),
+          orderBy('timestamp', 'desc'),
+          limit(cappedLimit)
+        )
       : query(colRef, orderBy('timestamp', 'desc'), limit(cappedLimit));
     const snap = await withFirestoreTimeout(
       getDocs(q),
@@ -9725,7 +9786,7 @@ export async function fetchStockLogsFromCloud(
     recordDevFirestoreRead({
       collection: colPath,
       docsCount: snap.size || 1,
-      source: options?.workerId ? `fetchStockLogsFromCloud (${options.workerId})` : 'fetchStockLogsFromCloud (all)',
+      source: options?.workerId ? `fetchStockLogsFromCloud (${options.workerId})` : 'fetchStockLogsFromCloud (paged)',
       mode: 'bounded',
     });
     return snap.docs
@@ -10366,9 +10427,9 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
     const rawItems: any[] = [];
     if (cursorTs) {
       // Ordered ascending pagination prevents limit(50) truncation from advancing the cursor past missed docs.
-      // Strictly capped to 50 × 3 = 150 changed docs max per collection per sync.
+      // Strictly capped to 50 × 2 = 100 changed docs max per collection on manual sync (50 auto).
       const pageSize = DELTA_QUERY_SAFETY_LIMIT;
-      const maxPages = options?.allowManual ? 3 : 1;
+      const maxPages = options?.allowManual ? 2 : 1;
       let lastSnapDoc: QueryDocumentSnapshot<DocumentData> | null = null;
       for (let page = 0; page < maxPages; page += 1) {
         const q: Query<DocumentData> = lastSnapDoc
@@ -10702,6 +10763,315 @@ export async function syncStoreIncrementalDeltaFromCloud(
   });
   inFlightDeltaSyncMap.set(sid, promise);
   return promise;
+}
+
+// ---------------- ONE-TIME RATE-LIMITED BATCHED REPAIR / FULL RESYNC ----------------
+
+export interface RepairResyncCooldownInfo {
+  lastRunAtMs: number;
+  isOnCooldown: boolean;
+  remainingMs: number;
+  remainingHours: number;
+  lastSummary: string | null;
+}
+
+export interface RepairResyncProgress {
+  stage: string;
+  label: string;
+  percent: number;
+  docsReadSoFar: number;
+}
+
+export interface RepairResyncResult {
+  products: Product[];
+  transactions: Transaction[];
+  expenses: Expense[];
+  cashTransactions: CashTransaction[];
+  totalDocsRead: number;
+  counts: {
+    products: number;
+    transactions: number;
+    expenses: number;
+    cashTransactions: number;
+  };
+  errors: string[];
+  rateLimited?: boolean;
+  cooldownInfo: RepairResyncCooldownInfo;
+}
+
+function getRepairResyncStorageKey(storeId: string): string {
+  return getModePrefixedCloudKey(REPAIR_RESYNC_STORAGE_PREFIX, storeId);
+}
+
+export function getRepairResyncCooldownInfo(storeId?: string): RepairResyncCooldownInfo {
+  const sid = resolveCloudStoreId(storeId);
+  let lastRunAtMs = 0;
+  let lastSummary: string | null = null;
+  try {
+    const raw =
+      typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem(getRepairResyncStorageKey(sid))
+        : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.timestamp === 'number' && Number.isFinite(parsed.timestamp)) {
+        lastRunAtMs = parsed.timestamp;
+      }
+      if (typeof parsed?.summary === 'string') {
+        lastSummary = parsed.summary;
+      }
+    }
+  } catch {}
+  const elapsed = lastRunAtMs > 0 ? Math.max(0, Date.now() - lastRunAtMs) : Infinity;
+  const remainingMs = lastRunAtMs > 0 && elapsed < REPAIR_RESYNC_COOLDOWN_MS ? REPAIR_RESYNC_COOLDOWN_MS - elapsed : 0;
+  return {
+    lastRunAtMs,
+    isOnCooldown: remainingMs > 0,
+    remainingMs,
+    remainingHours: remainingMs > 0 ? Math.ceil(remainingMs / (60 * 60 * 1000)) : 0,
+    lastSummary,
+  };
+}
+
+function recordRepairResyncCompleted(storeId: string, summary: string): void {
+  const payload = { timestamp: Date.now(), summary };
+  try {
+    const key = getRepairResyncStorageKey(storeId);
+    if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(storeId)) {
+      window.localStorage.setItem(key, JSON.stringify(payload));
+    }
+    saveToIDB(key, payload).catch(() => {});
+  } catch {}
+}
+
+const delayMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * One-time, rate-limited (24h cooldown) batched reconciliation for stores/{storeId}.
+ * Fetches missing historical cash_transactions, expenses, last-30d sales transactions,
+ * and product stock quantities in small 50-doc paginated batches with a 250ms pause between batches.
+ * NEVER clears, modifies, or overwrites any IndexedDB offline sale/product/expense queue.
+ */
+export async function runBatchedStoreRepairResync(
+  storeId?: string,
+  options?: {
+    allowSales?: boolean;
+    allowExpenses?: boolean;
+    allowCash?: boolean;
+    allowProducts?: boolean;
+    salesDaysBack?: number;
+    workerId?: string;
+    onProgress?: (progress: RepairResyncProgress) => void;
+  }
+): Promise<RepairResyncResult> {
+  const sid = resolveCloudStoreId(storeId);
+  const cooldown = getRepairResyncCooldownInfo(sid);
+  if (cooldown.isOnCooldown) {
+    return {
+      products: [],
+      transactions: [],
+      expenses: [],
+      cashTransactions: [],
+      totalDocsRead: 0,
+      counts: { products: 0, transactions: 0, expenses: 0, cashTransactions: 0 },
+      errors: [`Repair already completed recently. Next run available in ~${cooldown.remainingHours}h.`],
+      rateLimited: true,
+      cooldownInfo: cooldown,
+    };
+  }
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) {
+    return {
+      products: [],
+      transactions: [],
+      expenses: [],
+      cashTransactions: [],
+      totalDocsRead: 0,
+      counts: { products: 0, transactions: 0, expenses: 0, cashTransactions: 0 },
+      errors: ['No active cloud store selected.'],
+      cooldownInfo: cooldown,
+    };
+  }
+  if (!canAttemptCloudRead({ allowManual: true })) {
+    return {
+      products: [],
+      transactions: [],
+      expenses: [],
+      cashTransactions: [],
+      totalDocsRead: 0,
+      counts: { products: 0, transactions: 0, expenses: 0, cashTransactions: 0 },
+      errors: ['Device is offline or cloud quota is currently reached. Local cache and queues are untouched.'],
+      cooldownInfo: cooldown,
+    };
+  }
+
+  const BATCH_SIZE = 50;
+  const BATCH_DELAY_MS = 250;
+  const errors: string[] = [];
+  let totalDocsRead = 0;
+
+  const allowProducts = options?.allowProducts !== false;
+  const allowSales = options?.allowSales !== false;
+  const allowExpenses = options?.allowExpenses !== false;
+  const allowCash = options?.allowCash !== false;
+  const salesDaysBack = Math.max(14, Math.min(60, options?.salesDaysBack ?? 30));
+  const salesStartDate = new Date(Date.now() - salesDaysBack * 24 * 60 * 60 * 1000);
+  const salesStartIso = new Date(
+    salesStartDate.getFullYear(),
+    salesStartDate.getMonth(),
+    salesStartDate.getDate(),
+    0,
+    0,
+    0,
+    0
+  ).toISOString();
+  const cleanWorkerId = (options?.workerId || '').trim();
+
+  const report = (stage: string, label: string, percent: number) => {
+    options?.onProgress?.({ stage, label, percent, docsReadSoFar: totalDocsRead });
+  };
+
+  const fetchPagedSubcollection = async <T extends { id: string }>(
+    subcol: string,
+    maxPages: number,
+    basePct: number,
+    spanPct: number,
+    opts?: { orderByField?: string; whereDateMin?: string }
+  ): Promise<{ items: T[]; succeeded: boolean }> => {
+    const colRef = getScopedCollectionRef(subcol, sid);
+    const path = getScopedCollectionPath(subcol, sid);
+    const collected: T[] = [];
+    let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+    try {
+      for (let page = 0; page < maxPages; page += 1) {
+        const pct = Math.min(99, Math.round(basePct + ((page + 1) / Math.max(1, maxPages)) * spanPct));
+        report(subcol, `Repairing ${subcol.replace(/_/g, ' ')} (batch ${page + 1})...`, pct);
+        const constraints: any[] = [];
+        if (opts?.whereDateMin) {
+          constraints.push(where('date', '>=', opts.whereDateMin));
+        }
+        if (opts?.orderByField === '__name__') {
+          constraints.push(orderBy(documentId()));
+        } else if (opts?.orderByField) {
+          constraints.push(orderBy(opts.orderByField, 'desc'));
+        }
+        if (lastDoc) {
+          constraints.push(startAfter(lastDoc));
+        }
+        constraints.push(limit(BATCH_SIZE));
+        const q = query(colRef, ...constraints);
+        const snap = await withFirestoreTimeout(getDocs(q), `repairing ${subcol} batch ${page + 1}`, 12000);
+        snap.forEach((d) => collected.push(normalizeCloudDocTimestamps({ id: d.id, ...d.data() }) as unknown as T));
+        totalDocsRead += snap.size;
+        recordDevFirestoreRead({
+          collection: path,
+          docsCount: snap.size,
+          source: `runBatchedStoreRepairResync(${subcol}:p${page + 1})`,
+          mode: 'bounded',
+        });
+        if (snap.docs.length < BATCH_SIZE) break;
+        lastDoc = snap.docs[snap.docs.length - 1] ?? null;
+        if (!lastDoc) break;
+        await delayMs(BATCH_DELAY_MS);
+      }
+      return { items: collected, succeeded: true };
+    } catch (err: any) {
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
+      }
+      const msg = String(err?.code || err?.message || err || 'read-error').slice(0, 120);
+      errors.push(`${subcol}: ${msg}`);
+      handleFirestoreError(err, OperationType.LIST, path);
+      return { items: collected, succeeded: false };
+    }
+  };
+
+  let cashTransactions: CashTransaction[] = [];
+  if (allowCash) {
+    const res = await fetchPagedSubcollection<CashTransaction>('cash_transactions', 10, 5, 20, {
+      orderByField: 'date',
+    });
+    cashTransactions = res.items;
+    if (res.succeeded) {
+      markLocalCachePresent(sid, 'cash_transactions');
+      markFetchedThisSession(sid, 'cash_transactions');
+      markCollectionSynced(sid, 'cash_transactions');
+      recordDeltaCursor(sid, 'cash_transactions', cashTransactions.length > 0 ? (cashTransactions as any[]) : new Date(Date.now() - 120_000).toISOString());
+    }
+  }
+
+  let expenses: Expense[] = [];
+  if (allowExpenses) {
+    const res = await fetchPagedSubcollection<Expense>('expenses', 8, 25, 20, {
+      orderByField: 'date',
+    });
+    expenses = normalizeExpensesList(res.items);
+    if (res.succeeded) {
+      markLocalCachePresent(sid, 'expenses');
+      markFetchedThisSession(sid, 'expenses');
+      markCollectionSynced(sid, 'expenses');
+      recordDeltaCursor(sid, 'expenses', expenses.length > 0 ? (expenses as any[]) : new Date(Date.now() - 120_000).toISOString());
+    }
+  }
+
+  let transactions: Transaction[] = [];
+  if (allowSales) {
+    const res = await fetchPagedSubcollection<any>('transactions', 12, 45, 25, {
+      orderByField: 'date',
+      whereDateMin: salesStartIso,
+    });
+    const hydrated = res.items.map((d) => hydrateSnapshotTransactionDoc(d.id, d, sid));
+    const normalized = normalizeTransactionsList(hydrated);
+    transactions = cleanWorkerId
+      ? normalized.filter((tx) => {
+          const ownerId = String(tx.workerId || tx.cashierId || tx.salesRepId || (tx as any).soldById || '').trim();
+          return ownerId === cleanWorkerId;
+        })
+      : normalized;
+    if (res.succeeded) {
+      markLocalCachePresent(sid, 'transactions');
+      markFetchedThisSession(sid, 'transactions');
+      markCollectionSynced(sid, 'transactions');
+      recordDeltaCursor(sid, 'transactions', transactions.length > 0 ? (transactions as any[]) : new Date(Date.now() - 120_000).toISOString());
+    }
+  }
+
+  let products: Product[] = [];
+  if (allowProducts) {
+    const res = await fetchPagedSubcollection<Product>('products', 24, 70, 28, {
+      orderByField: '__name__',
+    });
+    products = normalizeProductsList(res.items);
+    if (res.succeeded) {
+      markLocalCachePresent(sid, 'products');
+      markFetchedThisSession(sid, 'products');
+      markCollectionSynced(sid, 'products');
+      const cursorSource = products.length > 0 ? (products as any[]) : new Date(Date.now() - 120_000).toISOString();
+      recordDeltaCursor(sid, 'products', cursorSource);
+      recordLastCatalogSync(sid, cursorSource as any);
+    }
+  }
+
+  const summary = `${products.length} items, ${transactions.length} sales, ${expenses.length} expenses, ${cashTransactions.length} cash entries`;
+  if (totalDocsRead > 0 || errors.length === 0) {
+    recordRepairResyncCompleted(sid, summary);
+  }
+  report('done', `Repair complete: ${summary}`, 100);
+
+  return {
+    products,
+    transactions,
+    expenses,
+    cashTransactions,
+    totalDocsRead,
+    counts: {
+      products: products.length,
+      transactions: transactions.length,
+      expenses: expenses.length,
+      cashTransactions: cashTransactions.length,
+    },
+    errors,
+    cooldownInfo: getRepairResyncCooldownInfo(sid),
+  };
 }
 
 const ISOLATED_STORE_SUBCOLLECTIONS = [

@@ -247,7 +247,7 @@ export const ItemHistoryModal: React.FC<ItemHistoryModalProps> = ({
 
         // One-time non-realtime fetch of append-only audit logs for this item (no onSnapshot listener)
         if (typeof navigator !== 'undefined' && navigator.onLine && product?.id) {
-          fetchStockAuditLogsForProductFromCloud(product.id, activeStoreId || tenantScope, 100)
+          fetchStockAuditLogsForProductFromCloud(product.id, activeStoreId || tenantScope, 40)
             .then((cloudLogs) => {
               if (!cancelled && cloudLogs.length > 0) {
                 setCachedStockAuditLogs((prev) => {

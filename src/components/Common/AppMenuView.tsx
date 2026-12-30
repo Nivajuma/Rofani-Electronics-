@@ -101,7 +101,13 @@ import {
   Transaction,
   User,
 } from '../../types';
-import { generateStoreReferralCode, syncAllWorkersToCloudAccess } from '../../lib/cloudSync';
+import {
+  generateStoreReferralCode,
+  syncAllWorkersToCloudAccess,
+  getRepairResyncCooldownInfo,
+  RepairResyncProgress,
+  RepairResyncResult,
+} from '../../lib/cloudSync';
 import {
   buildWorkerInviteUrl,
   buildWorkerInviteWhatsAppHref,
@@ -143,6 +149,7 @@ export interface AppMenuViewProps {
   onSelectTab: (tab: TabKey) => void;
   onBack?: () => void;
   onOpenCloudSync?: () => void;
+  onRepairResync?: (onProgress?: (progress: RepairResyncProgress) => void) => Promise<RepairResyncResult>;
   onOpenStoreManager?: () => void;
   onOpenInstallModal?: () => void;
   onOpenEmailBackup?: () => void;
@@ -251,6 +258,7 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   onOpenBarcodePrinter,
   onTriggerSync,
   onManualRefresh,
+  onRepairResync,
   isManualRefreshing = false,
   lowStockCount,
   storeName = 'Rofani POS',
@@ -677,6 +685,39 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
   const lastDocsLabel = typeof lastSyncDocCount === 'number' ? String(lastSyncDocCount) : '—';
   const syncMetaTitle = `Store: ${resolvedStoreIdLabel} • Worker: ${workerIdLabel}/${roleLabel} • Last Sync: ${lastSyncLabel} • Docs: ${lastDocsLabel} • Queue: ${pendingCount} • Error: ${lastErrLabel}`;
 
+  const [isRepairRunning, setIsRepairRunning] = useState(false);
+  const [confirmMenuRepair, setConfirmMenuRepair] = useState(false);
+  const [repairLabel, setRepairLabel] = useState<string | null>(null);
+  const [repairBump, setRepairBump] = useState(0);
+  const repairCooldown = React.useMemo(
+    () => getRepairResyncCooldownInfo(activeStoreId || undefined),
+    [activeStoreId, repairBump]
+  );
+
+  const handleRunMenuRepair = async () => {
+    if (!onRepairResync || isRepairRunning) return;
+    setConfirmMenuRepair(false);
+    setIsRepairRunning(true);
+    setRepairLabel('Starting batched repair...');
+    try {
+      const res = await onRepairResync((prog) => {
+        setRepairLabel(`${prog.label} (${prog.percent}%)`);
+      });
+      setRepairBump((n) => n + 1);
+      if (res.rateLimited) {
+        setRepairLabel(`Cooldown active (~${res.cooldownInfo.remainingHours}h left)`);
+      } else {
+        setRepairLabel(
+          `Done: ${res.counts.products} items · ${res.counts.transactions} sales · ${res.counts.cashTransactions} cash`
+        );
+      }
+    } catch {
+      setRepairLabel('Repair failed — offline queue untouched.');
+    } finally {
+      setIsRepairRunning(false);
+    }
+  };
+
   return (
     <div className="w-full min-h-full flex-1 flex flex-col bg-[#0f172a] text-slate-100 pb-28 font-sans">
       {/* 1. Single Compact Top Mobile Header (skipped when PhoneDeviceFrame renders it above) */}
@@ -1030,6 +1071,54 @@ export const AppMenuView: React.FC<AppMenuViewProps> = ({
               </span>
             </button>
           </div>
+
+          {onRepairResync && (
+            <div className="bg-[#0f172a]/85 border border-emerald-500/30 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] text-emerald-300 font-bold uppercase tracking-wide">
+                  Missing History / Cash-in-Hand Fix
+                </div>
+                <div className="text-[10px] text-slate-400 truncate">
+                  {repairLabel
+                    ? repairLabel
+                    : repairCooldown.isOnCooldown
+                    ? `Repaired recently • next allowed in ~${repairCooldown.remainingHours}h`
+                    : 'Batched 50-doc sync (keeps offline queue safe)'}
+                </div>
+              </div>
+              {!confirmMenuRepair ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmMenuRepair(true)}
+                  disabled={isRepairRunning || repairCooldown.isOnCooldown || isSyncBusy}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-bold text-[10px] shrink-0 whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                >
+                  {isRepairRunning
+                    ? 'Repairing...'
+                    : repairCooldown.isOnCooldown
+                    ? `Wait ${repairCooldown.remainingHours}h`
+                    : 'Repair / Full Resync (Once)'}
+                </button>
+              ) : (
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleRunMenuRepair()}
+                    className="px-2 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-[10px] cursor-pointer"
+                  >
+                    Run
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmMenuRepair(false)}
+                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10px] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {isShopOwner && (
             <div className="bg-[#0f172a]/85 border border-slate-700/70 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5">

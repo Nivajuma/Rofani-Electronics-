@@ -6193,7 +6193,12 @@ export default function App() {
     }
 
     const handleScopedQuotaOrWarn = (err: any) => {
-      const errLabel = String(err?.code || err?.message || err || 'read-error').slice(0, 140);
+      const errCode = String(err?.code || '').trim();
+      const errMsg = String(err?.message || err || 'read-error').trim();
+      const errLabel = (errCode && !errMsg.includes(errCode) ? `${errCode}: ${errMsg}` : errMsg).slice(0, 180);
+      const isPermErr = /permission-denied|insufficient|missing or insufficient/i.test(
+        `${errCode} ${errMsg}`
+      );
       setLastSyncError(`live_sales: ${errLabel}`);
       if (isQuotaExceededError(err)) {
         markQuotaExceeded();
@@ -6203,6 +6208,13 @@ export default function App() {
         tearDownAllCloudListeners();
       } else {
         setCloudSyncStatus('error');
+        if (isPermErr) {
+          pushActivityAlert(
+            'danger',
+            'Firestore Permission Error (Live Sales)',
+            `Cannot read stores/${storeId}/sales: ${errLabel}`
+          );
+        }
       }
     };
 
@@ -6224,6 +6236,10 @@ export default function App() {
           setTransactions(merged);
           safeSetJSON('retail_pos_transactions', merged);
           safeSetJSON('pos_store_sales', merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_transactions', storeId), merged).catch(() => {});
+            saveToIDB(resolveTenantStorageKey('pos_store_sales', storeId), merged).catch(() => {});
+          } catch {}
         }
         if (conflicts.length > 0) {
           enqueueSyncConflicts(conflicts, false);
@@ -11826,10 +11842,15 @@ export default function App() {
             console.warn('[Sale Cloud Sync Notice] Sale kept in offline queue after cloud write failure:', err);
           }
           // Surface the actual Firestore write error in the UI instead of swallowing it.
+          const isPermWriteErr = /permission-denied|insufficient|missing or insufficient/i.test(
+            `${errCode} ${errMsg}`
+          );
           pushActivityAlert(
-            'warning',
-            'Sale Saved Locally — Cloud Upload Failed',
-            `Sale #${stampedTx.receiptNumber} is safe in the offline queue, but uploading to the cloud failed: ${displayErr.slice(0, 120)}`
+            isPermWriteErr ? 'danger' : 'warning',
+            isPermWriteErr
+              ? 'Firestore Permission Error — Sale Kept Offline'
+              : 'Sale Saved Locally — Cloud Upload Failed',
+            `Sale #${stampedTx.receiptNumber} (${`stores/${meta.storeId || 'unknown'}/sales/${stampedTx.id}`}) is safe in the offline queue, but upload failed: ${displayErr.slice(0, 140)}`
           );
           addSyncHistoryEntry({
             operation: 'realtime_sale',

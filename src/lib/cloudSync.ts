@@ -3377,26 +3377,27 @@ export async function commitSaleToCloudBatch(
 
   try {
     const txRef = getScopedDocRef('transactions', stampedTx.id, sid);
-    if (soldProductsList.length === 0) {
-      await withFirestoreTimeout(setDoc(txRef, sdkTxPayload, { merge: true }), 'committing sale');
-    } else {
-      const batch = writeBatch(db);
-      batch.set(txRef, sdkTxPayload, { merge: true });
-      for (const prod of soldProductsList) {
-        const prodRef = getScopedDocRef('products', prod.id, sid);
-        batch.set(
-          prodRef,
-          {
-            id: prod.id,
-            stockQuantity: Number(prod.stockQuantity),
-            ...(prod.storeId ? { storeId: prod.storeId } : { storeId: sid }),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
-      await withFirestoreTimeout(batch.commit(), 'committing sale and sold item stock updates');
+    const saleRef = getScopedDocRef('sales', stampedTx.id, sid);
+    // Single atomic batch writes deterministic doc ID to both canonical `transactions`
+    // (preserves Load More Old Sales (40) & history) and `stores/{sid}/sales/{saleId}`
+    // (drives real-time Today-only listener on admin phone).
+    const batch = writeBatch(db);
+    batch.set(txRef, sdkTxPayload, { merge: true });
+    batch.set(saleRef, sdkTxPayload, { merge: true });
+    for (const prod of soldProductsList) {
+      const prodRef = getScopedDocRef('products', prod.id, sid);
+      batch.set(
+        prodRef,
+        {
+          id: prod.id,
+          stockQuantity: Number(prod.stockQuantity),
+          ...(prod.storeId ? { storeId: prod.storeId } : { storeId: sid }),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     }
+    await withFirestoreTimeout(batch.commit(), 'committing sale and sold item stock updates');
     syncLocalCaches();
   } catch (error) {
     if (
@@ -3410,6 +3411,12 @@ export async function commitSaleToCloudBatch(
           {
             type: 'set',
             collectionPath: `stores/${sid}/transactions`,
+            docId: stampedTx.id,
+            data: cleanedTx,
+          },
+          {
+            type: 'set',
+            collectionPath: `stores/${sid}/sales`,
             docId: stampedTx.id,
             data: cleanedTx,
           },
@@ -3756,13 +3763,11 @@ export function subscribeToTransactions(
   });
 }
 
-const inFlightTodaySalesFetchMap = new Map<string, Promise<Transaction[]>>();
-const lastTodaySalesOneShotAtMap = new Map<string, number>();
-
 /**
- * Replaced heavy real-time onSnapshot listener on /transactions with a single-flight,
- * 60s-cooldown, bounded one-time getDocs query strictly for Today + Yesterday sales.
- * Eliminates real-time reconnect bursts and keeps historical sales strictly manual.
+ * Real-time Today-only listener on `stores/{storeId}/sales` (single-field EAT `saleDate == todayYmd`,
+ * capped at `limit(50)`, zero historical reads, zero composite index required).
+ * Shares ONE Firestore `onSnapshot` per store/day via `sharedListenerHub` so newly recorded worker
+ * sales appear immediately on the admin phone's Sale Report Today without manual refresh.
  */
 export function subscribeToLiveTodaySales(
   storeId: string | undefined,
@@ -3779,43 +3784,85 @@ export function subscribeToLiveTodaySales(
     return () => {};
   }
 
-  const nowMs = Date.now();
-  const lastAt = lastTodaySalesOneShotAtMap.get(sid) || 0;
-  if (lastAt > 0 && nowMs - lastAt < DELTA_SYNC_COOLDOWN_MS) {
-    return () => {};
+  const todayEatYmd = getEatDateString();
+  const hubKey = `live_today_sales::${sid}::${todayEatYmd}`;
+  const path = getScopedCollectionPath('sales', sid);
+
+  let entry = sharedListenerHub.get(hubKey) as SharedListenerEntry<Transaction[]> | undefined;
+  if (!entry) {
+    const colRef = getScopedCollectionRef('sales', sid);
+    const q = query(colRef, where('saleDate', '==', todayEatYmd), limit(50));
+
+    const newEntry: SharedListenerEntry<Transaction[]> = {
+      unsubscribeFirestore: () => {},
+      listeners: new Set(),
+      errorListeners: new Set(),
+      hasLastValue: false,
+      lastValue: undefined,
+    };
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const docs: Transaction[] = [];
+        snap.forEach((d) => {
+          docs.push(hydrateSnapshotTransactionDoc(d.id, d.data() as any, sid));
+        });
+        recordDevFirestoreRead({
+          collection: path,
+          docsCount: docs.length,
+          source: 'subscribeToLiveTodaySales:onSnapshot',
+          mode: 'delta',
+        });
+        const normalized = normalizeTransactionsList(docs);
+        normalized.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        markFirestoreConnectionVerified();
+        newEntry.hasLastValue = true;
+        newEntry.lastValue = normalized;
+        newEntry.listeners.forEach((cb) => {
+          try {
+            cb(normalized);
+          } catch {}
+        });
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, path);
+        if (isQuotaExceededError(err)) {
+          markQuotaExceeded();
+          tearDownAllCloudListeners();
+        }
+        newEntry.errorListeners.forEach((ecb) => {
+          try {
+            ecb(err);
+          } catch {}
+        });
+      }
+    );
+
+    newEntry.unsubscribeFirestore = unsub;
+    sharedListenerHub.set(hubKey, newEntry);
+    entry = newEntry;
   }
 
-  let cancelled = false;
-  let flight = inFlightTodaySalesFetchMap.get(sid);
-  if (!flight) {
-    lastTodaySalesOneShotAtMap.set(sid, nowMs);
-    flight = fetchTodayAndYesterdaySalesFromCloud(sid, {
-      forceRefresh: false,
-      limitCount: 50,
-    }).finally(() => {
-      inFlightTodaySalesFetchMap.delete(sid);
-    });
-    inFlightTodaySalesFetchMap.set(sid, flight);
+  entry.listeners.add(onUpdate);
+  if (onError) entry.errorListeners.add(onError);
+  if (entry.hasLastValue && entry.lastValue && entry.lastValue.length > 0) {
+    try {
+      onUpdate(entry.lastValue);
+    } catch {}
   }
-
-  flight
-    .then((docs) => {
-      if (cancelled) return;
-      if (docs && docs.length > 0) {
-        onUpdate(docs);
-      }
-    })
-    .catch((err) => {
-      if (cancelled) return;
-      if (isQuotaExceededError(err)) {
-        markQuotaExceeded();
-        tearDownAllCloudListeners();
-      }
-      if (onError) onError(err);
-    });
 
   return () => {
-    cancelled = true;
+    const current = sharedListenerHub.get(hubKey);
+    if (!current) return;
+    current.listeners.delete(onUpdate);
+    if (onError) current.errorListeners.delete(onError);
+    if (current.listeners.size === 0) {
+      try {
+        current.unsubscribeFirestore();
+      } catch {}
+      sharedListenerHub.delete(hubKey);
+    }
   };
 }
 
@@ -3956,13 +4003,19 @@ export async function fetchTransactionsByDateRangeFromCloud(
 }
 
 export async function saveTransactionToCloud(tx: Transaction, storeId?: string): Promise<void> {
-  // Enforce strictly 1 sale = 1 Firestore write (canonical stores/{sid}/transactions/{txId} only).
+  // Atomic upsert to both canonical stores/{sid}/transactions/{txId} and stores/{sid}/sales/{txId}
+  // using deterministic doc ID `tx.id`.
   const sid = resolveCloudStoreId(storeId || tx.storeId);
-  const path = `${getScopedCollectionPath('transactions', sid)}/${tx.id}`;
+  const path = `${getScopedCollectionPath('sales', sid)}/${tx.id}`;
   const nowIso = new Date().toISOString();
+  const stampedSaleDate =
+    tx.saleDate && /^\d{4}-\d{2}-\d{2}$/.test(tx.saleDate.trim())
+      ? tx.saleDate.trim()
+      : getEatDateString(tx.date || tx.timestamp || nowIso);
   const stampedTx: Transaction = {
     ...tx,
     storeId: tx.storeId || sid,
+    saleDate: stampedSaleDate,
     workerId: tx.workerId || tx.cashierId || tx.salesRepId,
     workerName: tx.workerName || tx.cashierName || tx.salesRepName,
     createdAt: tx.createdAt || tx.date || nowIso,
@@ -3977,8 +4030,11 @@ export async function saveTransactionToCloud(tx: Transaction, storeId?: string):
     syncedAt: nowIso,
   };
   try {
+    const batch = writeBatch(db);
+    batch.set(getScopedDocRef('transactions', stampedTx.id, sid), sdkPayload, { merge: true });
+    batch.set(getScopedDocRef('sales', stampedTx.id, sid), sdkPayload, { merge: true });
     await withFirestoreTimeout(
-      setDoc(getScopedDocRef('transactions', stampedTx.id, sid), sdkPayload, { merge: true }),
+      batch.commit(),
       `saving sale ${stampedTx.receiptNumber || stampedTx.id}`
     );
     upsertCachedCollectionItem(sid, 'transactions', stampedTx);
@@ -3995,6 +4051,12 @@ export async function saveTransactionToCloud(tx: Transaction, storeId?: string):
             {
               type: 'set',
               collectionPath: `stores/${sid}/transactions`,
+              docId: stampedTx.id,
+              data: cleaned,
+            },
+            {
+              type: 'set',
+              collectionPath: `stores/${sid}/sales`,
               docId: stampedTx.id,
               data: cleaned,
             },
@@ -11689,6 +11751,17 @@ export async function commitQueuedSyncBatchToCloud(
         payload = cleanForFirestore(stamped);
         cacheChannel = 'transactions';
         cacheValue = stamped;
+        // Mirror queued sale into stores/{sid}/sales/{saleId} inside the same batch
+        // so real-time Today-only listeners on admin devices receive it immediately.
+        const salesMirrorKey = `stores/${sid}/sales::${docId}`;
+        const existingMirror = opsByDocKey.get(salesMirrorKey);
+        opsByDocKey.set(salesMirrorKey, {
+          op: { type: 'set', collectionPath: `stores/${sid}/sales`, docId, data: payload },
+          queueIds: existingMirror ? [...existingMirror.queueIds, item.id] : [item.id],
+          storeId: sid,
+          cacheChannel: 'transactions',
+          cacheValue: stamped,
+        });
         break;
       }
       case 'product': {

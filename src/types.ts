@@ -1281,6 +1281,11 @@ export interface StoreSubscriptionProfile {
   backupScheduleTime?: string;
   lastAutoBackupDate?: string;
   dismissedBackupBannerDate?: string;
+  cashBalanceSummary?: {
+    balance: number;
+    asOfTimestamp: number;
+    updatedAt: string;
+  };
   isMultiBranch?: boolean;
   businessGroupId?: string;
   businessGroupName?: string;

@@ -132,7 +132,7 @@ const DEFAULT_FIRESTORE_BATCH_SDK_TIMEOUT_MS = 10000;
 const DEFAULT_FIRESTORE_READ_TIMEOUT_MS = 20000;
 
 export const TWO_HOURS_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours cache window
-export const CATALOG_DELTA_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours cache window for already-cached catalogs (delta-only after)
+export const CATALOG_DELTA_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days local cache window for products (manual Sync Now still checks delta)
 export const ONE_HOUR_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour legacy window alias
 export const DEFAULT_COLLECTION_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
 export const DEFAULT_SETTINGS_CACHE_TTL_MS = TWO_HOURS_CACHE_TTL_MS; // 2 hours
@@ -145,7 +145,7 @@ export const DEFAULT_EXPENSES_FETCH_LIMIT = 50;
 export const DEFAULT_CUSTOMERS_SUPPLIERS_FETCH_LIMIT = 50;
 export const DEFAULT_DELTA_FALLBACK_LIMIT = 50;
 export const DELTA_QUERY_SAFETY_LIMIT = 50;
-export const DELTA_SYNC_COOLDOWN_MS = 30 * 1000; // 30s cooldown to prevent double-tap / reopen read spikes
+export const DELTA_SYNC_COOLDOWN_MS = 60 * 1000; // 60s cooldown to prevent double-tap / tab-switch / reopen read spikes
 
 // Upper bound for Timestamp-typed `updatedAt` delta range queries.
 // Firestore orders Timestamp < String, so bounding with `< TIMESTAMP_UPPER_BOUND` catches every
@@ -2256,6 +2256,17 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
     return cachedLocal;
   }
   if (
+    subCollectionName === 'products' &&
+    !options?.forceRefresh &&
+    !options?.fullRebuild &&
+    cachedLocal.length > 0
+  ) {
+    // Strictly serve cached products from IndexedDB/memory on app open (0 Firestore reads).
+    setMemoryCachedCollection(sid, subCollectionName, cachedLocal);
+    markLocalCachePresent(sid, subCollectionName);
+    return cachedLocal;
+  }
+  if (
     !options?.forceRefresh &&
     !options?.fullRebuild &&
     ((isFreshInStorage &&
@@ -2349,6 +2360,10 @@ async function fetchCachedStoreCollection<T extends { id: string }>(
   const isBoundedLogCollection =
     subCollectionName === 'transactions' ||
     subCollectionName === 'expenses' ||
+    subCollectionName === 'cash_transactions' ||
+    subCollectionName === 'alerts' ||
+    subCollectionName === 'customers' ||
+    subCollectionName === 'suppliers' ||
     subCollectionName === 'restock_records';
   const effectiveLimit = options?.fullRebuild
     ? subCollectionName === 'products'
@@ -3403,6 +3418,217 @@ export async function commitSaleToCloudBatch(
   }
 }
 
+export function getYesterdayAndTodayRangeIso(nowInput?: Date): {
+  yesterdayStartIso: string;
+  todayEndIso: string;
+  yesterdayYmd: string;
+  todayYmd: string;
+} {
+  const now = nowInput ? new Date(nowInput.getTime()) : new Date();
+  const yesterdayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
+  const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return {
+    yesterdayStartIso: yesterdayStart.toISOString(),
+    todayEndIso: todayEnd.toISOString(),
+    yesterdayYmd: fmt(yesterdayStart),
+    todayYmd: fmt(now),
+  };
+}
+
+export async function fetchTodayAndYesterdaySalesFromCloud(
+  storeId?: string,
+  options?: {
+    forceRefresh?: boolean;
+    limitCount?: number;
+    bypassQuotaLock?: boolean;
+    allowManual?: boolean;
+    workerId?: string;
+  }
+): Promise<Transaction[]> {
+  const sid = resolveCloudStoreId(storeId);
+  const { yesterdayStartIso, todayEndIso, yesterdayYmd, todayYmd } = getYesterdayAndTodayRangeIso();
+  const channel = `today_yesterday_tx_${todayYmd}`;
+  const cachedLocal = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
+  const cleanWorkerId = (options?.workerId || '').trim();
+  const filterByWorker = (items: Transaction[]) => {
+    if (!cleanWorkerId) return items;
+    return items.filter((tx) => {
+      const txOwnerId = String(
+        tx.workerId || tx.cashierId || tx.salesRepId || (tx as any).soldById || ''
+      ).trim();
+      return txOwnerId === cleanWorkerId;
+    });
+  };
+  const filterLocal = (items: Transaction[]) =>
+    filterByWorker(
+      items.filter((tx) => {
+        const txKey = getTransactionLocalDateKey(tx);
+        if (txKey && /^\d{4}-\d{2}-\d{2}$/.test(txKey)) {
+          return txKey >= yesterdayYmd && txKey <= todayYmd;
+        }
+        const ms = Date.parse(tx.date);
+        return (
+          Number.isFinite(ms) &&
+          ms >= Date.parse(yesterdayStartIso) &&
+          ms <= Date.parse(todayEndIso)
+        );
+      })
+    ).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+  if (!canAttemptCloudRead({ bypassQuotaLock: options?.bypassQuotaLock, allowManual: options?.allowManual })) {
+    return filterLocal(cachedLocal);
+  }
+  if (
+    !options?.forceRefresh &&
+    (hasFetchedThisSession(sid, channel) ||
+      isCollectionCacheFresh(sid, channel, TWO_HOURS_CACHE_TTL_MS))
+  ) {
+    return filterLocal(cachedLocal);
+  }
+
+  const colRef = getScopedCollectionRef('transactions', sid);
+  const path = getScopedCollectionPath('transactions', sid);
+  const boundedLimit = Math.max(10, Math.min(options?.limitCount ?? 60, 60));
+  const q = query(
+    colRef,
+    where('date', '>=', yesterdayStartIso),
+    where('date', '<=', todayEndIso),
+    orderBy('date', 'desc'),
+    limit(boundedLimit)
+  );
+
+  if (!options?.forceRefresh) {
+    try {
+      const cacheSnap = await getDocsFromCache(q);
+      if (!cacheSnap.empty) {
+        const cachedDocs: Transaction[] = [];
+        cacheSnap.forEach((d) => {
+          cachedDocs.push(hydrateSnapshotTransactionDoc(d.id, d.data() as any, sid));
+        });
+        recordDevFirestoreRead({
+          collection: path,
+          docsCount: cachedDocs.length,
+          source: 'fetchTodayAndYesterdaySalesFromCloud:cache',
+          mode: 'cache',
+        });
+        const normalized = normalizeTransactionsList(cachedDocs);
+        normalized.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        markFetchedThisSession(sid, channel);
+        return filterByWorker(normalized);
+      }
+    } catch {
+      // Cache miss -> query server below
+    }
+  }
+
+  try {
+    const snap = await withFirestoreTimeout(getDocs(q), 'fetching today and yesterday sales', 10000);
+    const fetched: Transaction[] = [];
+    snap.forEach((d) => {
+      fetched.push(hydrateSnapshotTransactionDoc(d.id, d.data() as any, sid));
+    });
+    recordDevFirestoreRead({
+      collection: path,
+      docsCount: fetched.length,
+      source: 'fetchTodayAndYesterdaySalesFromCloud',
+      mode: 'bounded',
+    });
+    const normalized = normalizeTransactionsList(fetched);
+    normalized.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    markFirestoreConnectionVerified();
+    markFetchedThisSession(sid, channel);
+    markLocalCachePresent(sid, 'transactions');
+    markCollectionSynced(sid, channel);
+    return filterByWorker(normalized);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return normalizeTransactionsList(filterLocal(cachedLocal));
+  }
+}
+
+export async function fetchOlderSalesPageFromCloud(
+  storeId: string | undefined,
+  options: {
+    beforeDateIso: string;
+    limitCount?: number;
+    workerId?: string;
+    allowManual?: boolean;
+    bypassQuotaLock?: boolean;
+  }
+): Promise<{
+  items: Transaction[];
+  hasMore: boolean;
+  oldestDate: string | null;
+  error?: string | null;
+}> {
+  const sid = resolveCloudStoreId(storeId);
+  if (!canAttemptCloudRead({ allowManual: options.allowManual ?? true, bypassQuotaLock: options.bypassQuotaLock })) {
+    return {
+      items: [],
+      hasMore: true,
+      oldestDate: options.beforeDateIso || null,
+      error: 'Cloud read paused (offline or quota-capped).',
+    };
+  }
+  const safeBeforeMs = Date.parse(options.beforeDateIso);
+  const cutoffIso = Number.isFinite(safeBeforeMs)
+    ? new Date(safeBeforeMs).toISOString()
+    : getYesterdayAndTodayRangeIso().yesterdayStartIso;
+  const pageSize = Math.max(10, Math.min(options.limitCount ?? 40, 50));
+  const cleanWorkerId = (options.workerId || '').trim();
+  const colRef = getScopedCollectionRef('transactions', sid);
+  const path = getScopedCollectionPath('transactions', sid);
+
+  try {
+    const q = query(
+      colRef,
+      where('date', '<', cutoffIso),
+      orderBy('date', 'desc'),
+      limit(pageSize)
+    );
+    const snap = await withFirestoreTimeout(getDocs(q), 'loading older sales page', 12000);
+    const rawDocs: Transaction[] = [];
+    snap.forEach((d) => {
+      rawDocs.push(hydrateSnapshotTransactionDoc(d.id, d.data() as any, sid));
+    });
+    recordDevFirestoreRead({
+      collection: path,
+      docsCount: rawDocs.length,
+      source: 'fetchOlderSalesPageFromCloud',
+      mode: 'bounded',
+    });
+    const normalized = normalizeTransactionsList(rawDocs).sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
+    const filtered = cleanWorkerId
+      ? normalized.filter((tx) => {
+          const txOwnerId = String(
+            tx.workerId || tx.cashierId || tx.salesRepId || (tx as any).soldById || ''
+          ).trim();
+          return txOwnerId === cleanWorkerId;
+        })
+      : normalized;
+    const oldestDoc = normalized.length > 0 ? normalized[normalized.length - 1] : null;
+    markFirestoreConnectionVerified();
+    return {
+      items: filtered,
+      hasMore: snap.docs.length >= pageSize,
+      oldestDate: oldestDoc?.date || null,
+      error: null,
+    };
+  } catch (error: any) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return {
+      items: [],
+      hasMore: false,
+      oldestDate: null,
+      error: String(error?.code || error?.message || 'Unable to load older sales').slice(0, 140),
+    };
+  }
+}
+
 export async function fetchTransactionsFromCloud(
   storeId?: string,
   options?: CloudFetchOptions
@@ -3410,17 +3636,26 @@ export async function fetchTransactionsFromCloud(
   const sid = resolveCloudStoreId(storeId);
   const cachedLocal = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
   const effectiveLimit = options?.fullHistory ? undefined : (options?.limitCount ?? DEFAULT_TRANSACTIONS_FETCH_LIMIT);
-  const loaded = await fetchCachedStoreCollection<Transaction>(
-    'transactions',
-    'retail_pos_transactions',
-    'fetching sales transactions from Cloud Firestore',
-    sid,
-    {
-      ...options,
-      orderByField: 'date',
-      limitCount: effectiveLimit,
-    }
-  );
+  // On normal app-open/cold loads, only fetch Today + Yesterday instead of scanning full sales history.
+  const loaded =
+    !options?.fullRebuild && !options?.fullHistory
+      ? await fetchTodayAndYesterdaySalesFromCloud(sid, {
+          forceRefresh: options?.forceRefresh,
+          limitCount: Math.min(effectiveLimit ?? 60, 60),
+          bypassQuotaLock: options?.bypassQuotaLock,
+          allowManual: options?.allowManual,
+        })
+      : await fetchCachedStoreCollection<Transaction>(
+          'transactions',
+          'retail_pos_transactions',
+          'fetching sales transactions from Cloud Firestore',
+          sid,
+          {
+            ...options,
+            orderByField: 'date',
+            limitCount: effectiveLimit,
+          }
+        );
 
   let salesSubcolLoaded: Transaction[] = [];
   // Only query the legacy `sales` subcollection during an explicit Full Re-Sync to avoid doubling reads
@@ -3495,6 +3730,14 @@ export function subscribeToTransactions(
   });
 }
 
+const inFlightTodaySalesFetchMap = new Map<string, Promise<Transaction[]>>();
+const lastTodaySalesOneShotAtMap = new Map<string, number>();
+
+/**
+ * Replaced heavy real-time onSnapshot listener on /transactions with a single-flight,
+ * 60s-cooldown, bounded one-time getDocs query strictly for Today + Yesterday sales.
+ * Eliminates real-time reconnect bursts and keeps historical sales strictly manual.
+ */
 export function subscribeToLiveTodaySales(
   storeId: string | undefined,
   onUpdate: (todaySales: Transaction[]) => void,
@@ -3510,121 +3753,43 @@ export function subscribeToLiveTodaySales(
     return () => {};
   }
 
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const hubPrefix = `live_today_sales::${sid}::`;
-  const hubKey = `${hubPrefix}${todayKey}`;
-  const persistedCursorKey = getModePrefixedCloudKey(`${LIVE_TODAY_SALES_CURSOR_PREFIX}${todayKey}_`, sid);
-
-  // Midnight rollover guard: detach any stale previous-day live sales listener for this store
-  for (const [existingKey, existingEntry] of Array.from(sharedListenerHub.entries())) {
-    if (existingKey.startsWith(hubPrefix) && existingKey !== hubKey) {
-      try {
-        existingEntry.unsubscribeFirestore();
-      } catch {}
-      sharedListenerHub.delete(existingKey);
-      liveTodaySalesCursorMap.delete(existingKey);
-    }
+  const nowMs = Date.now();
+  const lastAt = lastTodaySalesOneShotAtMap.get(sid) || 0;
+  if (lastAt > 0 && nowMs - lastAt < DELTA_SYNC_COOLDOWN_MS) {
+    return () => {};
   }
 
-  let entry = sharedListenerHub.get(hubKey) as SharedListenerEntry<Transaction[]> | undefined;
-  if (!entry) {
-    const colRef = getScopedCollectionRef('transactions', sid);
-    let deltaCursor = liveTodaySalesCursorMap.get(hubKey) || null;
-    if (!deltaCursor) {
-      try {
-        const stored = typeof window !== 'undefined' && window.localStorage?.getItem(persistedCursorKey);
-        if (stored && Number.isFinite(Date.parse(stored))) {
-          deltaCursor = stored;
-          liveTodaySalesCursorMap.set(hubKey, stored);
-        }
-      } catch {}
-    }
-    const deltaCursorTs = toDeltaCursorTimestamp(deltaCursor);
-    // On reloads/reconnects within the same day, stream lightweight updatedAt > lastCursor deltas (bounded Timestamp range so legacy string docs are never re-read)
-    const todayQuery = deltaCursorTs
-      ? query(
-          colRef,
-          where('updatedAt', '>', deltaCursorTs),
-          where('updatedAt', '<', UPDATED_AT_TIMESTAMP_UPPER_BOUND),
-          limit(LIVE_TODAY_SALES_LIMIT)
-        )
-      : query(
-          colRef,
-          where('date', '>=', todayStart.toISOString()),
-          where('date', '<=', todayEnd.toISOString()),
-          orderBy('date', 'desc'),
-          limit(LIVE_TODAY_SALES_LIMIT)
-        );
-    const newEntry: SharedListenerEntry<Transaction[]> = {
-      unsubscribeFirestore: () => {},
-      listeners: new Set(),
-      errorListeners: new Set(),
-      hasLastValue: false,
-      lastValue: undefined,
-    };
-    newEntry.unsubscribeFirestore = onSnapshot(
-      todayQuery,
-      (snapshot) => {
-        const docs: Transaction[] = [];
-        snapshot.forEach((docSnap) => {
-          docs.push(hydrateSnapshotTransactionDoc(docSnap.id, docSnap.data() as any, sid));
-        });
-        recordDevFirestoreRead({
-          collection: `stores/${sid}/transactions`,
-          docsCount: snapshot.docChanges ? snapshot.docChanges().length || docs.length : docs.length,
-          source: deltaCursorTs ? 'onSnapshot:subscribeToLiveTodaySales(delta)' : 'onSnapshot:subscribeToLiveTodaySales(today)',
-          mode: 'snapshot',
-        });
-        const normalized = normalizeTransactionsList(docs);
-        normalized.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        const nextCursor = computeMaxUpdatedAtIso(normalized as any[]) || new Date().toISOString();
-        const prevCursor = liveTodaySalesCursorMap.get(hubKey);
-        if (!prevCursor || Date.parse(nextCursor) >= Date.parse(prevCursor)) {
-          liveTodaySalesCursorMap.set(hubKey, nextCursor);
-          try {
-            if (typeof window !== 'undefined' && window.localStorage && !isUnauthenticatedScope(sid)) {
-              window.localStorage.setItem(persistedCursorKey, nextCursor);
-            }
-          } catch {}
-        }
-        newEntry.hasLastValue = true;
-        newEntry.lastValue = normalized;
-        markFirestoreConnectionVerified();
-        newEntry.listeners.forEach((cb) => cb(normalized));
-      },
-      (err) => {
-        if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
-          tearDownAllCloudListeners();
-        }
-        handleFirestoreError(err, OperationType.LIST, `stores/${sid}/transactions`);
-        newEntry.errorListeners.forEach((cb) => cb(err));
+  let cancelled = false;
+  let flight = inFlightTodaySalesFetchMap.get(sid);
+  if (!flight) {
+    lastTodaySalesOneShotAtMap.set(sid, nowMs);
+    flight = fetchTodayAndYesterdaySalesFromCloud(sid, {
+      forceRefresh: false,
+      limitCount: 50,
+    }).finally(() => {
+      inFlightTodaySalesFetchMap.delete(sid);
+    });
+    inFlightTodaySalesFetchMap.set(sid, flight);
+  }
+
+  flight
+    .then((docs) => {
+      if (cancelled) return;
+      if (docs && docs.length > 0) {
+        onUpdate(docs);
       }
-    );
-    sharedListenerHub.set(hubKey, newEntry);
-    entry = newEntry;
-  }
-
-  entry.listeners.add(onUpdate);
-  if (onError) entry.errorListeners.add(onError);
-  if (entry.hasLastValue && entry.lastValue) {
-    onUpdate(entry.lastValue);
-  }
+    })
+    .catch((err) => {
+      if (cancelled) return;
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
+        tearDownAllCloudListeners();
+      }
+      if (onError) onError(err);
+    });
 
   return () => {
-    const current = sharedListenerHub.get(hubKey);
-    if (!current) return;
-    current.listeners.delete(onUpdate);
-    if (onError) current.errorListeners.delete(onError);
-    if (current.listeners.size === 0) {
-      try {
-        current.unsubscribeFirestore();
-      } catch {}
-      sharedListenerHub.delete(hubKey);
-    }
+    cancelled = true;
   };
 }
 
@@ -7112,7 +7277,10 @@ export function subscribeToStoreProfile(
   };
 }
 
-// Single-document real-time listener strictly for the active stores/{storeId} summary document
+const inFlightStoreSummaryFetchMap = new Map<string, Promise<StoreSubscriptionProfile | null>>();
+const lastStoreSummaryOneShotAtMap = new Map<string, number>();
+
+// Single-flight, cooldown-guarded one-time summary read for stores/{storeId} (no persistent onSnapshot reconnect bursts)
 export function subscribeToLiveStoreSummaryDoc(
   storeId: string,
   onUpdate: (profile: StoreSubscriptionProfile) => void,
@@ -7126,72 +7294,63 @@ export function subscribeToLiveStoreSummaryDoc(
     return () => {};
   }
 
-  const hubKey = `live_store_summary::${sid}`;
-  let entry = sharedListenerHub.get(hubKey) as SharedListenerEntry<StoreSubscriptionProfile> | undefined;
-  if (!entry) {
-    const docRef = doc(db, 'stores', sid);
-    const newEntry: SharedListenerEntry<StoreSubscriptionProfile> = {
-      unsubscribeFirestore: () => {},
-      listeners: new Set(),
-      errorListeners: new Set(),
-      hasLastValue: false,
-      lastValue: undefined,
-    };
-    newEntry.unsubscribeFirestore = onSnapshot(
-      docRef,
-      (snap) => {
-        if (!snap.exists()) return;
-        recordDevFirestoreRead({
-          collection: `stores/${sid}`,
-          docsCount: 1,
-          source: 'onSnapshot:subscribeToLiveStoreSummaryDoc',
-          mode: 'snapshot',
-        });
-        const normalized = normalizeStoreProfileRecord({ id: snap.id, ...(snap.data() as any) });
-        if (!normalized) return;
-        const localCached = readLocalCachedStoreProfile(sid);
-        const merged = localCached ? mergeStoreProfilesNonEmpty(localCached, normalized) : normalized;
-        writeLocalCachedStoreProfile(sid, merged);
-        storeProfileMemoryCache.set(sid, { profile: merged, fetchedAt: Date.now() });
-        markFirestoreConnectionVerified();
-        markFetchedThisSession(sid, 'store_profile');
-        markLocalCachePresent(sid, 'store_profile');
-        markCollectionSynced(sid, 'store_profile');
-        newEntry.hasLastValue = true;
-        newEntry.lastValue = merged;
-        newEntry.listeners.forEach((cb) => cb(merged));
-      },
-      (err) => {
-        if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
-          tearDownAllCloudListeners();
-        }
-        handleFirestoreError(err, OperationType.GET, `stores/${sid}`);
-        newEntry.errorListeners.forEach((cb) => cb(err));
-      }
-    );
-    sharedListenerHub.set(hubKey, newEntry);
-    entry = newEntry;
+  const nowMs = Date.now();
+  const lastAt = lastStoreSummaryOneShotAtMap.get(sid) || 0;
+  if (lastAt > 0 && nowMs - lastAt < DELTA_SYNC_COOLDOWN_MS) {
+    return () => {};
   }
 
-  entry.listeners.add(onUpdate);
-  if (onError) entry.errorListeners.add(onError);
-  if (entry.hasLastValue && entry.lastValue) {
-    onUpdate(entry.lastValue);
+  let cancelled = false;
+  let flight = inFlightStoreSummaryFetchMap.get(sid);
+  if (!flight) {
+    lastStoreSummaryOneShotAtMap.set(sid, nowMs);
+    flight = fetchStoreProfile(sid, { forceRefresh: false }).finally(() => {
+      inFlightStoreSummaryFetchMap.delete(sid);
+    });
+    inFlightStoreSummaryFetchMap.set(sid, flight);
   }
+
+  flight
+    .then((profile) => {
+      if (cancelled || !profile) return;
+      onUpdate(profile);
+    })
+    .catch((err) => {
+      if (cancelled) return;
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded();
+        tearDownAllCloudListeners();
+      }
+      if (onError) onError(err);
+    });
 
   return () => {
-    const current = sharedListenerHub.get(hubKey);
-    if (!current) return;
-    current.listeners.delete(onUpdate);
-    if (onError) current.errorListeners.delete(onError);
-    if (current.listeners.size === 0) {
-      try {
-        current.unsubscribeFirestore();
-      } catch {}
-      sharedListenerHub.delete(hubKey);
-    }
+    cancelled = true;
   };
+}
+
+export async function saveCashBalanceSummaryToStoreDoc(
+  storeId: string,
+  summary: { balance: number; asOfTimestamp: number; updatedAt: string }
+): Promise<void> {
+  const sid = (storeId || '').trim();
+  if (!sid || isUnauthenticatedScope(sid) || isClientDemoScope(sid)) return;
+  if (!Number.isFinite(summary.balance) || !Number.isFinite(summary.asOfTimestamp)) return;
+  try {
+    await withFirestoreTimeout(
+      updateDoc(doc(db, 'stores', sid), {
+        cashBalanceSummary: {
+          balance: Math.round(summary.balance * 100) / 100,
+          asOfTimestamp: summary.asOfTimestamp,
+          updatedAt: summary.updatedAt,
+        },
+      }),
+      'saving cash balance summary',
+      8000
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `stores/${sid}`);
+  }
 }
 
 export const STANDARD_FREE_TRIAL_DAYS = 7;
@@ -10002,13 +10161,14 @@ export async function fetchCashTransactionsFromCloud(
     return localCash;
   }
 
-  const fetchOpts: CloudFetchOptions = {
+  const fetchOpts: CloudFetchOptions & { orderByField?: string } = {
     forceRefresh: options?.forceRefresh,
     fullRebuild: options?.fullRebuild,
     bypassQuotaLock: options?.bypassQuotaLock,
     allowManual: options?.allowManual,
     maxAgeMs: DEFAULT_COLLECTION_CACHE_TTL_MS,
     limitCount: DEFAULT_DELTA_FALLBACK_LIMIT,
+    orderByField: 'date',
   };
 
   const rows = await fetchCachedStoreCollection<CashTransaction>(
@@ -10457,10 +10617,9 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
     } else {
       let q: Query<DocumentData>;
       if (subCollectionName === 'transactions') {
-        // When no cursor exists, scope to Today instead of an unscoped historical scan
-        const now = new Date();
-        const todayStartIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
-        q = query(colRef, where('date', '>=', todayStartIso), orderBy('date', 'desc'), limit(safeFallback));
+        // When no cursor exists, scope to Today + Yesterday instead of an unscoped historical scan
+        const { yesterdayStartIso } = getYesterdayAndTodayRangeIso();
+        q = query(colRef, where('date', '>=', yesterdayStartIso), orderBy('date', 'desc'), limit(safeFallback));
       } else if (subCollectionName === 'expenses') {
         const now = new Date();
         const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -10691,6 +10850,7 @@ export async function syncStoreIncrementalDeltaFromCloud(
 
     const skipProductsForFreshCache =
       Boolean(options?.skipProducts) ||
+      (!options?.force && !options?.allowManual && hasLocalProducts) ||
       (!options?.force && hasLocalProducts && isCollectionCacheFresh(sid, 'products', CATALOG_DELTA_CACHE_TTL_MS));
 
     // Manual Sync Now bypasses stale 30-min error backoff so transient permission/network glitches self-heal.

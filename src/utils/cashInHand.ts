@@ -1,4 +1,5 @@
 import { CashTransaction, Expense, Transaction } from '../types';
+import { getActiveTenantStoreId } from './tenantScope';
 
 export interface CashInHandMovement {
   id: string;
@@ -30,6 +31,51 @@ export interface CashInHandSummary {
   bankTransfersTotal: number;
   adjustmentsNet: number;
   movements: CashInHandMovement[];
+  baselineBalance?: number;
+  baselineAsOfTimestamp?: number;
+}
+
+export interface CashBalanceSummarySnapshot {
+  balance: number;
+  asOfTimestamp: number;
+  updatedAt: string;
+}
+
+const CASH_BALANCE_SUMMARY_PREFIX = 'rofani_cash_balance_summary_v1_';
+
+export function loadCachedCashBalanceSummary(storeId?: string | null): CashBalanceSummarySnapshot | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const key = `${CASH_BALANCE_SUMMARY_PREFIX}${(storeId || 'default').trim()}`;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.balance === 'number' &&
+      Number.isFinite(parsed.balance) &&
+      typeof parsed.asOfTimestamp === 'number' &&
+      Number.isFinite(parsed.asOfTimestamp)
+    ) {
+      return {
+        balance: parsed.balance,
+        asOfTimestamp: parsed.asOfTimestamp,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date(parsed.asOfTimestamp).toISOString(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCashBalanceSummary(storeId: string | null | undefined, snapshot: CashBalanceSummarySnapshot): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (!Number.isFinite(snapshot.balance) || !Number.isFinite(snapshot.asOfTimestamp)) return;
+    const key = `${CASH_BALANCE_SUMMARY_PREFIX}${(storeId || 'default').trim()}`;
+    window.localStorage.setItem(key, JSON.stringify(snapshot));
+  } catch {}
 }
 
 const safeNumber = (val: unknown): number => {
@@ -100,8 +146,19 @@ export function computeCashInHandSummary(params: {
   transactions: Transaction[];
   expenses: Expense[];
   cashTransactions: CashTransaction[];
+  storeId?: string | null;
+  summaryBaseline?: CashBalanceSummarySnapshot | null;
 }): CashInHandSummary {
-  const { transactions = [], expenses = [], cashTransactions = [] } = params;
+  const { transactions = [], expenses = [], cashTransactions = [], storeId } = params;
+  const resolvedBaseline =
+    params.summaryBaseline === undefined
+      ? loadCachedCashBalanceSummary(storeId || getActiveTenantStoreId())
+      : params.summaryBaseline;
+  const baselineCutoffMs =
+    resolvedBaseline && Number.isFinite(resolvedBaseline.balance) && Number.isFinite(resolvedBaseline.asOfTimestamp)
+      ? resolvedBaseline.asOfTimestamp
+      : 0;
+  const hasValidBaseline = baselineCutoffMs > 0;
 
   const movements: CashInHandMovement[] = [];
   let cashSalesTotal = 0;
@@ -224,9 +281,26 @@ export function computeCashInHandSummary(params: {
     return String(b.id).localeCompare(String(a.id));
   });
 
-  const totalCashInflows = cashSalesTotal + manualCashInTotal;
-  const totalCashOutflows = cashExpensesTotal + manualCashOutTotal;
-  const currentCashBalance = totalCashInflows - totalCashOutflows;
+  let deltaInflows = 0;
+  let deltaOutflows = 0;
+  if (hasValidBaseline) {
+    movements.forEach((m) => {
+      if (m.timestamp > baselineCutoffMs) {
+        if (m.direction === 'in') deltaInflows += m.amount;
+        else deltaOutflows += m.amount;
+      }
+    });
+  }
+
+  const totalCashInflows = hasValidBaseline
+    ? (resolvedBaseline!.balance >= 0 ? resolvedBaseline!.balance : 0) + deltaInflows
+    : cashSalesTotal + manualCashInTotal;
+  const totalCashOutflows = hasValidBaseline
+    ? (resolvedBaseline!.balance < 0 ? Math.abs(resolvedBaseline!.balance) : 0) + deltaOutflows
+    : cashExpensesTotal + manualCashOutTotal;
+  const currentCashBalance = hasValidBaseline
+    ? resolvedBaseline!.balance + deltaInflows - deltaOutflows
+    : totalCashInflows - totalCashOutflows;
 
   return {
     currentCashBalance,
@@ -239,5 +313,11 @@ export function computeCashInHandSummary(params: {
     bankTransfersTotal,
     adjustmentsNet,
     movements,
+    ...(hasValidBaseline
+      ? {
+          baselineBalance: resolvedBaseline!.balance,
+          baselineAsOfTimestamp: baselineCutoffMs,
+        }
+      : {}),
   };
 }

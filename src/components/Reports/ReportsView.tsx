@@ -227,6 +227,9 @@ interface ReportsViewProps {
     endIso: string,
     options?: { forceRefresh?: boolean; workerId?: string; includeExpenses?: boolean }
   ) => Promise<{ salesCount: number; expensesCount: number }>;
+  onLoadMoreSales?: (
+    beforeDateIso?: string
+  ) => Promise<{ addedCount: number; hasMore: boolean; oldestDate: string | null; error?: string | null }>;
   navIntent?: {
     nonce: number;
     reportId?: string;
@@ -285,6 +288,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   groupBranches = [],
   onOpenMultiBranch,
   onSyncDateRangeFromCloud,
+  onLoadMoreSales,
   navIntent,
   onNavigateToInventory,
   onNavigateToCashbook,
@@ -566,6 +570,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [multiBranchReport, setMultiBranchReport] = useState<MultiBranchCombinedReport | null>(null);
   const [isLoadingMultiBranch, setIsLoadingMultiBranch] = useState(false);
   const [isSyncingRange, setIsSyncingRange] = useState(false);
+  const [isLoadingMoreSales, setIsLoadingMoreSales] = useState(false);
+  const [hasMoreOldSales, setHasMoreOldSales] = useState(true);
+  const [oldestSalesCursorIso, setOldestSalesCursorIso] = useState<string | null>(null);
 
   // Drill-down Interactive States (z-[60] to sit above z-50 parent modals)
   const [selectedProductAudit, setSelectedProductAudit] = useState<Product | null>(null);
@@ -708,76 +715,66 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
   };
 
-  // Load older historical sales & expenses strictly on demand when opening a report or switching past-date range
-  const selectedReportNeedsExpensesDep = selectedReport
-    ? REPORT_IDS_REQUIRING_EXPENSES.has(selectedReport.id)
-    : false;
-  React.useEffect(() => {
-    if (!selectedReport) return;
-    if (
-      selectedReport.id === 'workers_wages_commissions' ||
-      selectedReport.id === 'multi_branch_combined' ||
-      selectedReport.id === 'kra_etims_report'
-    ) {
+  const handleLoadMoreOldSales = async () => {
+    if (isLoadingMoreSales || !onLoadMoreSales) return;
+    if (getIsQuotaExceeded() || !canAttemptCloudRead({ allowManual: true })) {
+      triggerToast('Local Cache Mode: cloud loading is paused while offline or quota-capped.');
       return;
     }
-    // Today's sales already stream live via subscribeToLiveTodaySales; skip redundant Firestore reads
-    if (datePreset === 'today') return;
-    if (datePreset === 'custom' && (!customStartDate || !customEndDate || customStartDate > customEndDate)) {
-      return;
+    setIsLoadingMoreSales(true);
+    try {
+      const oldestLocalIso = (() => {
+        let minMs = Infinity;
+        let oldest: string | undefined;
+        for (const tx of rawTransactions || []) {
+          const ms = Date.parse(tx?.date || '');
+          if (Number.isFinite(ms) && ms < minMs) {
+            minMs = ms;
+            oldest = tx.date;
+          }
+        }
+        if (oldestSalesCursorIso) {
+          const cursorMs = Date.parse(oldestSalesCursorIso);
+          if (Number.isFinite(cursorMs) && cursorMs < minMs) {
+            return oldestSalesCursorIso;
+          }
+        }
+        return oldest;
+      })();
+      const res = await onLoadMoreSales(oldestLocalIso);
+      if (res.error) {
+        triggerToast(res.error);
+        return;
+      }
+      setHasMoreOldSales(res.hasMore);
+      if (res.oldestDate) {
+        setOldestSalesCursorIso(res.oldestDate);
+      }
+      if (res.addedCount > 0) {
+        const oldestStr = res.oldestDate ? new Date(res.oldestDate).toLocaleDateString() : 'earlier';
+        triggerToast(`Loaded ${res.addedCount} older sale(s) (back to ${oldestStr}).`);
+      } else if (!res.hasMore) {
+        triggerToast('All older sales have been loaded.');
+      } else {
+        triggerToast('No additional sales found in that page.');
+      }
+    } catch {
+      triggerToast('Could not load older sales. Showing local cache.');
+    } finally {
+      setIsLoadingMoreSales(false);
     }
-    if (getIsQuotaExceeded() || !canAttemptCloudRead()) return;
-    if (!isOwnerOrAdmin && !ownerProfitUnlocked) return;
+  };
 
-    const { startIso, endIso } = getSelectedRangeIso();
-    const includeExpenses = selectedReportNeedsExpensesDep;
-    if (
-      hasCoveredReportDateRangeInSession(activeStoreId, startIso, endIso, {
-        workerId: scopedReportWorkerId,
-        includeExpenses,
-      })
-    ) {
-      return;
+  // Historical sales never auto-load on app open or preset/report switching (prevents read bursts).
+  // Today + Yesterday load on open; older sales load strictly when the user clicks "Load More Old Sales" or "Sync Range".
+  const oldestLoadedSaleLabel = useMemo(() => {
+    let minMs = Infinity;
+    for (const tx of rawTransactions || []) {
+      const ms = Date.parse(tx?.date || '');
+      if (Number.isFinite(ms) && ms < minMs) minMs = ms;
     }
-    const rangeKey = `${activeStoreId || 'local'}::${startIso}::${endIso}::${scopedReportWorkerId || '*'}::${includeExpenses ? 'exp' : 'tx'}`;
-    if (lastAutoSyncedRangeKeyRef.current === rangeKey) return;
-    lastAutoSyncedRangeKeyRef.current = rangeKey;
-
-    let cancelled = false;
-    setIsSyncingRange(true);
-    const task = onSyncDateRangeFromCloud
-      ? onSyncDateRangeFromCloud(startIso, endIso, {
-          workerId: scopedReportWorkerId,
-          includeExpenses,
-        })
-      : Promise.all([
-          fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso, {
-            workerId: scopedReportWorkerId,
-          }),
-          includeExpenses
-            ? fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso)
-            : Promise.resolve([] as Expense[]),
-        ]);
-    Promise.resolve(task)
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setIsSyncingRange(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    selectedReport?.id,
-    selectedReportNeedsExpensesDep,
-    datePreset,
-    customStartDate,
-    customEndDate,
-    activeStoreId,
-    onSyncDateRangeFromCloud,
-    isOwnerOrAdmin,
-    ownerProfitUnlocked,
-    scopedReportWorkerId,
-  ]);
+    return Number.isFinite(minMs) ? new Date(minMs).toLocaleDateString() : null;
+  }, [rawTransactions]);
 
   const loadMultiBranchReport = async () => {
     if (!groupBranches || groupBranches.length === 0) return;
@@ -2537,6 +2534,36 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     );
                   })}
                 </div>
+
+                {canUsePastDatePresets && onLoadMoreSales && (datePreset !== 'today' || (rawTransactions?.length || 0) > 0) && (
+                  <div className="print:hidden flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[10px] text-slate-500">
+                      {oldestLoadedSaleLabel
+                        ? `Local history back to ${oldestLoadedSaleLabel}`
+                        : 'Showing Today & Yesterday sales'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreOldSales}
+                      disabled={isLoadingMoreSales || !hasMoreOldSales}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition"
+                      title="Load the next 40 older sales from Cloud Firestore without auto-loading history"
+                    >
+                      {isLoadingMoreSales ? (
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3" />
+                      )}
+                      <span>
+                        {isLoadingMoreSales
+                          ? 'Loading...'
+                          : !hasMoreOldSales
+                          ? 'All Old Sales Loaded'
+                          : 'Load More Old Sales (40)'}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 {(datePreset === 'custom' || (selectedReport.id === 'sale_report' && !canUsePastDatePresets)) && (
                   <div className="grid grid-cols-2 gap-2 pt-1">

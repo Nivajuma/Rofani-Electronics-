@@ -256,6 +256,7 @@ import {
 } from './utils/auditLogger';
 import { AccessRestrictedView } from './components/Auth/AccessRestrictedView';
 import { getEffectiveBranchStatus, isMasterOwnerStore } from './utils/branchLicensing';
+import { computeCashInHandSummary, saveCashBalanceSummary } from './utils/cashInHand';
 import {
   getScopedSettingKey,
   hydrateUnifiedStoreSettingsFromIDB,
@@ -296,6 +297,8 @@ import {
   fetchProductsFromCloud,
   fetchStoreProductsCountFromCloud,
   fetchTransactionsFromCloud,
+  fetchTodayAndYesterdaySalesFromCloud,
+  fetchOlderSalesPageFromCloud,
   fetchCustomersFromCloud,
   fetchSuppliersFromCloud,
   fetchExpensesFromCloud,
@@ -387,7 +390,9 @@ import {
   tearDownAllCloudListeners,
   subscribeToLiveTodaySales,
   subscribeToLiveStoreSummaryDoc,
+  saveCashBalanceSummaryToStoreDoc,
   recordLastCatalogSync,
+  getLastCatalogSync,
   isProductsCacheFreshAsync,
   isStoreChannelCacheFresh,
   hydrateSyncMetaFromIDB,
@@ -3499,6 +3504,20 @@ export default function App() {
         setProductsState(finalProds);
         safeSetJSON('retail_pos_products', finalProds);
       }
+      if (finalProds.length > 0) {
+        const hydrationCloudScope =
+          effectiveCloudStoreId ||
+          (activeScope === OWNER_PRIMARY_STORE_ID && firebaseUser?.uid ? firebaseUser.uid : activeScope);
+        if (hydrationCloudScope && hydrationCloudScope !== '__unauthenticated__') {
+          markLocalCachePresent(hydrationCloudScope, 'products');
+          if (!getLastCatalogSync(hydrationCloudScope)) {
+            const seedProdCursor =
+              computeMaxUpdatedAtIso(finalProds as any[]) ||
+              new Date(Date.now() - 2 * 60 * 1000).toISOString();
+            recordLastCatalogSync(hydrationCloudScope, seedProdCursor);
+          }
+        }
+      }
 
       // 2. Transactions / Sales
       const pendingSalesMap = getPendingRecordMap<Transaction>('sale');
@@ -6118,6 +6137,15 @@ export default function App() {
           safeSetJSON('retail_pos_master_pin', cleanPin);
           safeSetJSON('rofani_app_pin', cleanPin);
         }
+        if (
+          liveProf.cashBalanceSummary &&
+          typeof liveProf.cashBalanceSummary.balance === 'number' &&
+          Number.isFinite(liveProf.cashBalanceSummary.balance) &&
+          typeof liveProf.cashBalanceSummary.asOfTimestamp === 'number' &&
+          Number.isFinite(liveProf.cashBalanceSummary.asOfTimestamp)
+        ) {
+          saveCashBalanceSummary(storeId, liveProf.cashBalanceSummary);
+        }
         if (Array.isArray(liveProf.workers) && liveProf.workers.length > 0) {
           const { merged: mergedWorkers } = mergeRecordsWithConflictDetection<User>({
             recordType: 'user',
@@ -6443,20 +6471,22 @@ export default function App() {
           !hasFetchedThisSession(storeId, 'inventory_ledgers') &&
           !isStoreChannelCacheFresh('offers', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
-          fetchInventoryLedgersFromCloud(storeId)
-            .then(({ offers: cloudOffers, stockAudits: cloudAudits, badStockRecords: cloudBadStock }) => {
-              if (cancelled) return;
-              if (cloudOffers && cloudOffers.length > 0) {
-                setOffers((prev) => mergeByTimestampList(prev, cloudOffers, 'updatedAt'));
-              }
-              if (cloudAudits && cloudAudits.length > 0) {
-                setStockAudits((prev) => mergeByTimestampList(prev, cloudAudits, 'auditDate'));
-              }
-              if (cloudBadStock && cloudBadStock.length > 0) {
-                setBadStockRecords((prev) => mergeByTimestampList(prev, cloudBadStock, 'date'));
-              }
-            })
-            .catch(handleQuotaOrWarn);
+          guardPageOpenChannel('inventory_ledgers', () =>
+            fetchInventoryLedgersFromCloud(storeId)
+              .then(({ offers: cloudOffers, stockAudits: cloudAudits, badStockRecords: cloudBadStock }) => {
+                if (cancelled) return;
+                if (cloudOffers && cloudOffers.length > 0) {
+                  setOffers((prev) => mergeByTimestampList(prev, cloudOffers, 'updatedAt'));
+                }
+                if (cloudAudits && cloudAudits.length > 0) {
+                  setStockAudits((prev) => mergeByTimestampList(prev, cloudAudits, 'auditDate'));
+                }
+                if (cloudBadStock && cloudBadStock.length > 0) {
+                  setBadStockRecords((prev) => mergeByTimestampList(prev, cloudBadStock, 'date'));
+                }
+              })
+              .catch(handleQuotaOrWarn)
+          );
         }
       } else if (activeTab === 'purchasing') {
         if (
@@ -6464,44 +6494,48 @@ export default function App() {
           !hasFetchedThisSession(storeId, 'purchase_ledgers') &&
           !isStoreChannelCacheFresh('purchase_orders', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
-          fetchPurchaseLedgersFromCloud(storeId)
-            .then(({ purchaseOrders: cloudOrders, purchaseReturns: cloudReturns }) => {
-              if (cancelled) return;
-              if (cloudOrders && cloudOrders.length > 0) {
-                setPurchaseOrders((prev) => mergeByTimestampList(prev, cloudOrders, 'updatedAt'));
-              }
-              if (cloudReturns && cloudReturns.length > 0) {
-                setPurchaseReturns((prev) => mergeByTimestampList(prev, cloudReturns, 'updatedAt'));
-              }
-            })
-            .catch(handleQuotaOrWarn);
+          guardPageOpenChannel('purchase_ledgers', () =>
+            fetchPurchaseLedgersFromCloud(storeId)
+              .then(({ purchaseOrders: cloudOrders, purchaseReturns: cloudReturns }) => {
+                if (cancelled) return;
+                if (cloudOrders && cloudOrders.length > 0) {
+                  setPurchaseOrders((prev) => mergeByTimestampList(prev, cloudOrders, 'updatedAt'));
+                }
+                if (cloudReturns && cloudReturns.length > 0) {
+                  setPurchaseReturns((prev) => mergeByTimestampList(prev, cloudReturns, 'updatedAt'));
+                }
+              })
+              .catch(handleQuotaOrWarn)
+          );
         }
         if (
           !hasFetchedThisSession(storeId, 'suppliers') &&
           !hasLocalCacheMarker(storeId, 'suppliers') &&
           !isStoreChannelCacheFresh('suppliers', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
-          fetchSuppliersFromCloud(storeId)
-            .then((cloudSuppliers) => {
-              if (cancelled || !cloudSuppliers || cloudSuppliers.length === 0) return;
-              const { merged } = mergeRecordsWithConflictDetection<Supplier>({
-                recordType: 'supplier',
-                localRecords: suppliersRef.current,
-                incomingRecords: cloudSuppliers,
-                pendingMap: getPendingRecordMap<Supplier>('supplier'),
-                resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-                sourceLabel: 'Page-Open Suppliers Sync',
-              });
-              if (merged.length > 0 && merged.length >= suppliersRef.current.length) {
-                suppliersRef.current = merged;
-                setSuppliers(merged);
-                safeSetJSON('retail_pos_suppliers', merged);
-                for (const scope of resolveLocalStorageScopesForCloud(storeId)) {
-                  saveToIDB(resolveTenantStorageKey('retail_pos_suppliers', scope), merged).catch(() => {});
+          guardPageOpenChannel('suppliers', () =>
+            fetchSuppliersFromCloud(storeId)
+              .then((cloudSuppliers) => {
+                if (cancelled || !cloudSuppliers || cloudSuppliers.length === 0) return;
+                const { merged } = mergeRecordsWithConflictDetection<Supplier>({
+                  recordType: 'supplier',
+                  localRecords: suppliersRef.current,
+                  incomingRecords: cloudSuppliers,
+                  pendingMap: getPendingRecordMap<Supplier>('supplier'),
+                  resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                  sourceLabel: 'Page-Open Suppliers Sync',
+                });
+                if (merged.length > 0 && merged.length >= suppliersRef.current.length) {
+                  suppliersRef.current = merged;
+                  setSuppliers(merged);
+                  safeSetJSON('retail_pos_suppliers', merged);
+                  for (const scope of resolveLocalStorageScopesForCloud(storeId)) {
+                    saveToIDB(resolveTenantStorageKey('retail_pos_suppliers', scope), merged).catch(() => {});
+                  }
                 }
-              }
-            })
-            .catch(handleQuotaOrWarn);
+              })
+              .catch(handleQuotaOrWarn)
+          );
         }
       } else if (activeTab === 'reports' || activeTab === 'cashmanagement') {
         const actor = currentUserRef.current;
@@ -6527,7 +6561,7 @@ export default function App() {
           !hasFetchedThisSession(storeId, 'transactions') &&
           !isStoreChannelCacheFresh('transactions', storeId, TWO_HOURS_CACHE_TTL_MS)
         ) {
-          fetchTransactionsFromCloud(storeId)
+          fetchTodayAndYesterdaySalesFromCloud(storeId)
             .then((cloudSales) => {
               if (cancelled || !cloudSales || cloudSales.length === 0) return;
               const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
@@ -8301,6 +8335,8 @@ export default function App() {
     []
   );
 
+  const isSyncingMutexRef = useRef<boolean>(false);
+
   const handleSyncDeltaFromCloud = useCallback(
     async (
       force = false,
@@ -8311,6 +8347,9 @@ export default function App() {
         skipSettingsBundle?: boolean;
       }
     ): Promise<{ syncedDocsCount: number; skipped: boolean; lastError?: string | null; channelErrors?: string[] }> => {
+      if (isSyncingMutexRef.current) {
+        return { syncedDocsCount: 0, skipped: true };
+      }
       if (getIsQuotaExceeded()) {
         setIsCloudQuotaExceeded(true);
         setCloudSyncStatus('quota_exceeded');
@@ -8324,6 +8363,7 @@ export default function App() {
         return { syncedDocsCount: 0, skipped: true };
       }
 
+      isSyncingMutexRef.current = true;
       const targetSid = effectiveCloudStoreId || getActiveTenantStoreId();
       try {
         const activeActor = currentUserRef.current;
@@ -8509,6 +8549,8 @@ export default function App() {
           setCloudSyncStatus('error');
         }
         return { syncedDocsCount: 0, skipped: true, lastError: errLabel };
+      } finally {
+        isSyncingMutexRef.current = false;
       }
     },
     [effectiveCloudStoreId, applySettingsBundleIncremental]
@@ -8612,7 +8654,7 @@ export default function App() {
     };
   }, [effectiveCloudStoreId, handleSyncDeltaFromCloud, pushActivityAlert]);
 
-  const MANUAL_SYNC_COOLDOWN_MS = 5000;
+  const MANUAL_SYNC_COOLDOWN_MS = 60 * 1000;
   const lastManualRefreshAtRef = useRef<number>(0);
   const lastManualSyncFailedRef = useRef<boolean>(false);
   const pullInFlightRef = useRef<boolean>(false);
@@ -8631,7 +8673,7 @@ export default function App() {
   }, [manualSyncCooldownSec]);
 
   const handleManualCloudRefresh = useCallback(async (options?: { forceOverrideCooldown?: boolean }) => {
-    if (isManualRefreshing) return;
+    if (isManualRefreshing || pullInFlightRef.current || isSyncingMutexRef.current) return;
     const nowMs = Date.now();
     const elapsedMs = nowMs - lastManualRefreshAtRef.current;
     const bypassCooldown = Boolean(options?.forceOverrideCooldown || lastManualSyncFailedRef.current);
@@ -8692,6 +8734,7 @@ export default function App() {
     let syncHadIssue = false;
     lastManualRefreshAtRef.current = nowMs;
     setManualSyncCooldownSec(Math.ceil(MANUAL_SYNC_COOLDOWN_MS / 1000));
+    pullInFlightRef.current = true;
     setIsManualRefreshing(true);
     try {
       const activePinSession = getStaffPinSession();
@@ -8934,6 +8977,15 @@ export default function App() {
       }
 
       if (pulledProfile && targetSid) {
+        if (
+          pulledProfile.cashBalanceSummary &&
+          typeof pulledProfile.cashBalanceSummary.balance === 'number' &&
+          Number.isFinite(pulledProfile.cashBalanceSummary.balance) &&
+          typeof pulledProfile.cashBalanceSummary.asOfTimestamp === 'number' &&
+          Number.isFinite(pulledProfile.cashBalanceSummary.asOfTimestamp)
+        ) {
+          saveCashBalanceSummary(targetSid, pulledProfile.cashBalanceSummary);
+        }
         const existingRef = storeProfileRef.current;
         const nextProfile =
           existingRef && existingRef.id === pulledProfile.id
@@ -9035,6 +9087,7 @@ export default function App() {
         lastManualRefreshAtRef.current = Date.now();
         setManualSyncCooldownSec(Math.ceil(MANUAL_SYNC_COOLDOWN_MS / 1000));
       }
+      pullInFlightRef.current = false;
       setIsManualRefreshing(false);
     }
   }, [
@@ -9171,6 +9224,98 @@ export default function App() {
     [effectiveCloudStoreId]
   );
 
+  // Manual paginated loader for older historical sales (40 docs/tap) — never auto-loads on app open.
+  const handleLoadMoreOlderSales = useCallback(
+    async (
+      beforeDateIso?: string
+    ): Promise<{ addedCount: number; hasMore: boolean; oldestDate: string | null; error?: string | null }> => {
+      const activeActor = currentUserRef.current;
+      const allowSales =
+        isShopOwnerRef.current ||
+        canViewAllSalesPermission(activeActor) ||
+        canViewTodaySalesPermission(activeActor);
+      if (!allowSales) {
+        return { addedCount: 0, hasMore: false, oldestDate: null, error: 'Permission required to view older sales.' };
+      }
+      const sid = effectiveCloudStoreId || undefined;
+      if (!canAttemptCloudRead({ allowManual: true })) {
+        return { addedCount: 0, hasMore: true, oldestDate: beforeDateIso || null, error: 'Cloud read paused (offline or quota-capped).' };
+      }
+      const scopedWorkerId =
+        !isShopOwnerRef.current && !canViewAllSalesPermission(activeActor)
+          ? (activeActor?.id || '').trim()
+          : undefined;
+      let cursorIso = beforeDateIso;
+      if (!cursorIso) {
+        const local = transactionsRef.current || [];
+        let minMs = Infinity;
+        for (const tx of local) {
+          const ms = Date.parse(tx?.date || '');
+          if (Number.isFinite(ms) && ms < minMs) {
+            minMs = ms;
+            cursorIso = tx.date;
+          }
+        }
+      }
+      if (!cursorIso) {
+        const y = new Date();
+        y.setDate(y.getDate() - 1);
+        y.setHours(0, 0, 0, 0);
+        cursorIso = y.toISOString();
+      }
+
+      const prevCount = transactionsRef.current.length;
+      const pageRes = await fetchOlderSalesPageFromCloud(sid, {
+        beforeDateIso: cursorIso,
+        limitCount: 40,
+        workerId: scopedWorkerId,
+        allowManual: true,
+      });
+      if (pageRes.error) {
+        return { addedCount: 0, hasMore: pageRes.hasMore, oldestDate: pageRes.oldestDate, error: pageRes.error };
+      }
+      if (pageRes.items.length > 0) {
+        const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+          recordType: 'transaction',
+          localRecords: transactionsRef.current,
+          incomingRecords: pageRes.items,
+          pendingMap: getPendingRecordMap<Transaction>('sale'),
+          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+          sourceLabel: 'Load More Old Sales',
+        });
+        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+          transactionsRef.current = merged;
+          setTransactions(merged);
+          safeSetJSON('retail_pos_transactions', merged);
+          safeSetJSON('pos_store_sales', merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_transactions', sid), merged);
+            saveToIDB(resolveTenantStorageKey('pos_store_sales', sid), merged);
+          } catch {}
+        }
+        if (conflicts.length > 0) {
+          enqueueSyncConflicts(conflicts, false);
+        }
+        setLastSyncedTime(new Date().toLocaleTimeString());
+        const addedCount = Math.max(0, merged.length - prevCount);
+        return {
+          addedCount,
+          hasMore: pageRes.hasMore,
+          oldestDate: pageRes.oldestDate,
+          error: null,
+        };
+      }
+      return {
+        addedCount: 0,
+        hasMore: false,
+        oldestDate: pageRes.oldestDate,
+        error: null,
+      };
+    },
+    [effectiveCloudStoreId]
+  );
+
   // One-time, rate-limited (24h cooldown) batched repair for historical Cash-in-Hand, 14-day sales average, and stock totals.
   // NEVER touches or clears IndexedDB offline queues (pendingSyncQueue).
   const repairResyncInFlightRef = useRef(false);
@@ -9286,6 +9431,30 @@ export default function App() {
           try {
             saveToIDB(resolveTenantStorageKey('retail_pos_cash_transactions', targetSid), mergedCash);
           } catch {}
+        }
+
+        // Persist a compact verified Cash-in-Hand summary balance locally (and to stores/{storeId} for owners)
+        // so normal startups read 1 summary doc instead of scanning all historical sales & expenses.
+        if (!res.rateLimited && allowCash) {
+          const verifiedSummary = computeCashInHandSummary({
+            transactions: transactionsRef.current,
+            expenses: expensesRef.current,
+            cashTransactions: cashTransactionsRef.current,
+            summaryBaseline: null,
+          });
+          const latestAsOfMs = Math.max(
+            Date.now(),
+            verifiedSummary.movements[0]?.timestamp || 0
+          );
+          const summarySnapshot = {
+            balance: Math.round(verifiedSummary.currentCashBalance * 100) / 100,
+            asOfTimestamp: latestAsOfMs,
+            updatedAt: new Date(latestAsOfMs).toISOString(),
+          };
+          saveCashBalanceSummary(targetSid, summarySnapshot);
+          if (isShopOwnerRef.current && targetSid && targetSid !== UNAUTHENTICATED_SCOPE_ID) {
+            void saveCashBalanceSummaryToStoreDoc(targetSid, summarySnapshot);
+          }
         }
 
         const firstErr = res.errors[0] || null;
@@ -18267,6 +18436,7 @@ export default function App() {
           groupBranches={groupBranches}
           onOpenMultiBranch={() => setShowMultiBranchModal(true)}
           onSyncDateRangeFromCloud={handleSyncReportDateRange}
+          onLoadMoreSales={handleLoadMoreOlderSales}
           syncError={lastSyncError || getSyncDiagnostics(effectiveCloudStoreId || getActiveTenantStoreId()).lastError}
           onRetrySync={() => void handleManualCloudRefresh({ forceOverrideCooldown: true })}
           currentUser={currentUser}

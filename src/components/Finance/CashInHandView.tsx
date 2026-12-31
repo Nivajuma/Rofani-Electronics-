@@ -146,8 +146,9 @@ export const CashInHandView: React.FC<CashInHandViewProps> = ({
         transactions,
         expenses,
         cashTransactions,
+        storeId: activeStoreId,
       }),
-    [transactions, expenses, cashTransactions]
+    [transactions, expenses, cashTransactions, activeStoreId]
   );
 
   const filteredMovements = useMemo(() => {

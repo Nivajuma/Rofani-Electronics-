@@ -96,7 +96,18 @@ const parseTimestamp = (dateInput: string | number | undefined): number => {
 
 export const isPhysicalCashMethod = (method?: string | null): boolean => {
   const m = String(method || '').trim().toLowerCase();
-  if (!m) return true;
+  if (!m) return false;
+  if (
+    m.includes('mpesa') ||
+    m.includes('m-pesa') ||
+    m.includes('bank') ||
+    m.includes('credit') ||
+    m.includes('cheque') ||
+    m.includes('card') ||
+    m.includes('wallet')
+  ) {
+    return false;
+  }
   return m === 'cash' || m.includes('drawer') || m.includes('till_cash');
 };
 
@@ -321,3 +332,34 @@ export function computeCashInHandSummary(params: {
       : {}),
   };
 }
+
+/**
+ * Single shared Cash in Hand formula used by both Dashboard and Reports.
+ * Formula: Opening Cash + Cash Sales - Cash Expenses - Cash Removed.
+ * - Defaults Opening Cash to 0 when empty/missing (never stock value).
+ * - Excludes stock purchases and entries where paymentMethod is missing or not Cash (M-Pesa, Bank, Credit, Cheque, Card, Wallet).
+ * - Always passes summaryBaseline: null so a stale localStorage balance snapshot cannot diverge between Dashboard and Reports.
+ */
+export function getCashInHand(params: {
+  openingCash?: number | string | null;
+  transactions?: Transaction[];
+  expenses?: Expense[];
+  cashTransactions?: CashTransaction[];
+}): number {
+  const rawOpening = params.openingCash;
+  const openingCash =
+    rawOpening === null || rawOpening === undefined || rawOpening === ''
+      ? 0
+      : safeNumber(rawOpening);
+
+  const summary = computeCashInHandSummary({
+    transactions: params.transactions ?? [],
+    expenses: params.expenses ?? [],
+    cashTransactions: params.cashTransactions ?? [],
+    summaryBaseline: null,
+  });
+
+  const cashRemoved = summary.manualCashOutTotal - summary.manualCashInTotal;
+  return openingCash + summary.cashSalesTotal - summary.cashExpensesTotal - cashRemoved;
+}
+

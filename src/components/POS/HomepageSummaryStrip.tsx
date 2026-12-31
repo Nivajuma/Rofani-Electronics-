@@ -24,7 +24,7 @@ import {
 import { HomepageSummaryCardToggles } from '../../utils/shopProtectionSettings';
 import { useCurrency } from '../../utils/currency';
 import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
-import { computeCashInHandSummary } from '../../utils/cashInHand';
+import { getCashInHand } from '../../utils/cashInHand';
 
 export type HomepageSummaryCardKey =
   | 'cashInHand'
@@ -107,19 +107,8 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
     const todaysSales = todayTx.reduce((s, t) => s + (Number(t.grandTotal ?? t.total ?? 0) || 0), 0);
     const todaysSalesCount = todayTx.length;
 
-    let todayCashCollected = 0;
     let todaysCogs = 0;
     todayTx.forEach((tx) => {
-      if (tx.payments && tx.payments.length > 0) {
-        tx.payments.forEach((p) => {
-          if (p.method === 'cash') todayCashCollected += p.amount || 0;
-        });
-      } else {
-        const pm = String((tx as any).paymentMethod || 'cash').toLowerCase();
-        if (pm === 'cash' || pm === 'wallet') {
-          todayCashCollected += tx.amountPaid || 0;
-        }
-      }
       (tx.items || []).forEach((it) => {
         const cost = Number(it.product?.costPrice ?? it.product?.buyingPrice ?? 0) || 0;
         const qty = (Number(it.quantity || 0)) + (Number(it.freeQuantity || 0));
@@ -130,12 +119,12 @@ export const HomepageSummaryStrip: React.FC<HomepageSummaryStripProps> = ({
     const todayExp = expenses.filter((e) => isToday(e.date, todayKey));
     const todaysExpenses = todayExp.reduce((s, e) => s + (e.amount || 0), 0);
 
-    const cashInHandSummary = computeCashInHandSummary({
+    const cashInHand = getCashInHand({
+      openingCash: 0,
       transactions,
       expenses,
       cashTransactions,
     });
-    const cashInHand = cashInHandSummary.currentCashBalance;
 
     const toReceiveCredit = customers.reduce(
       (s, c) => s + Math.max(0, c.currentBalanceDue || 0),

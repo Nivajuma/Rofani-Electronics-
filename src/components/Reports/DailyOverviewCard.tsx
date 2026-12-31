@@ -24,7 +24,7 @@ import {
 import { Transaction, Product, Expense, CashTransaction } from '../../types';
 import { useCurrency } from '../../utils/currency';
 import { getTransactionLocalDateKey } from '../../utils/dateHelpers';
-import { computeCashInHandSummary } from '../../utils/cashInHand';
+import { computeCashInHandSummary, getCashInHand } from '../../utils/cashInHand';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -240,6 +240,13 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       transactions,
       expenses,
       cashTransactions,
+      summaryBaseline: null,
+    });
+    const currentCashBalance = getCashInHand({
+      openingCash: 0,
+      transactions,
+      expenses,
+      cashTransactions,
     });
 
     return {
@@ -260,7 +267,7 @@ export const DailyOverviewCard: React.FC<DailyOverviewCardProps> = ({
       periodTotalSales,
       periodAvgDailySales,
       peakDay,
-      currentCashBalance: cashInHandSummary.currentCashBalance,
+      currentCashBalance,
       totalCashInflows: cashInHandSummary.totalCashInflows,
       bankTransfersTotal: cashInHandSummary.bankTransfersTotal,
     };

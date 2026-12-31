@@ -247,12 +247,32 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   const [aiIdentifyError, setAiIdentifyError] = useState<string | null>(null);
   const [aiCooldownSeconds, setAiCooldownSeconds] = useState<number>(0);
   const aiScanInFlightRef = useRef<boolean>(false);
+  const aiScanAbortControllerRef = useRef<AbortController | null>(null);
+  const aiScanCancelledRef = useRef<boolean>(false);
+  const aiScanRunIdRef = useRef<number>(0);
+  const isModalMountedRef = useRef<boolean>(true);
   const lastAiScanTapRef = useRef<number>(0);
   const lastFailedScanRef = useRef<{
     visionImageDataUrl: string;
     thumbnailDataUrl: string;
     sourceFileName?: string;
   } | null>(null);
+
+  const abortActiveAiScan = (reason: 'user' | 'close' | 'unmount' = 'user') => {
+    aiScanCancelledRef.current = true;
+    aiScanRunIdRef.current += 1;
+    const ctrl = aiScanAbortControllerRef.current;
+    aiScanAbortControllerRef.current = null;
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch {}
+    }
+    aiScanInFlightRef.current = false;
+    if (isModalMountedRef.current && reason !== 'unmount') {
+      setIsAiIdentifying(false);
+    }
+  };
 
   const [aiToastDismissed, setAiToastDismissed] = useState(false);
   const [aiRestockQty, setAiRestockQty] = useState('');
@@ -369,6 +389,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   const skipDraftSyncOnOpenRef = useRef<boolean>(false);
 
   const handleExplicitClose = () => {
+    abortActiveAiScan('close');
     if (draftStorageKey) {
       safeRemove(draftStorageKey);
     }
@@ -577,7 +598,16 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   };
 
   useEffect(() => {
+    isModalMountedRef.current = true;
+    return () => {
+      isModalMountedRef.current = false;
+      abortActiveAiScan('unmount');
+    };
+  }, []);
+
+  useEffect(() => {
     if (!isOpen) {
+      abortActiveAiScan('close');
       stopLiveCamera();
     }
   }, [isOpen]);
@@ -724,10 +754,22 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     sourceFileName?: string
   ) => {
     const now = Date.now();
-    if (!visionImageDataUrl || aiScanInFlightRef.current || aiCooldownSeconds > 0) return;
+    if (!visionImageDataUrl) return;
+    if (aiScanInFlightRef.current) {
+      setAiToastDismissed(false);
+      setAiIdentifyError('Scan already in progress. Please wait or tap Cancel Scan.');
+      return;
+    }
+    if (aiCooldownSeconds > 0) {
+      setAiToastDismissed(false);
+      setAiIdentifyError(`Please wait ${aiCooldownSeconds}s before scanning again.`);
+      return;
+    }
     if (now - lastAiScanTapRef.current < 800) return;
 
     lastAiScanTapRef.current = now;
+    const runId = ++aiScanRunIdRef.current;
+    aiScanCancelledRef.current = false;
     setAiIdentifyError(null);
     setAiToastDismissed(false);
     setAiIdentifyResult(null);
@@ -749,6 +791,14 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
     aiScanInFlightRef.current = true;
     setIsAiIdentifying(true);
 
+    const controller = new AbortController();
+    aiScanAbortControllerRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 45000);
+
     try {
       const storeCategories = Array.from(
         new Set([
@@ -757,8 +807,6 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         ])
       );
 
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 45000);
       let response: Response;
       try {
         response = await fetch('/api/ai/identify-product', {
@@ -788,11 +836,18 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         window.clearTimeout(timeoutId);
       }
 
+      if (!isModalMountedRef.current || aiScanCancelledRef.current || aiScanRunIdRef.current !== runId) {
+        return;
+      }
+
       const parsed = await parseAiHttpResponse<any>(
         response,
         'Could not scan receipt/photo with AI. Ensure clear lighting or fill in the item fields manually.',
         RATE_LIMIT_SCANNER_MESSAGE
       );
+      if (!isModalMountedRef.current || aiScanCancelledRef.current || aiScanRunIdRef.current !== runId) {
+        return;
+      }
       if (!parsed.ok || !parsed.data) {
         if (parsed.isRateLimited) {
           setAiCooldownSeconds(5);
@@ -805,8 +860,11 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
       const data = parsed.data;
       lastFailedScanRef.current = null;
 
-      // Merge tenant-scoped IndexedDB cached products with in-memory products (zero Firestore reads)
+      // Merge tenant-scoped IndexedDB cached products with in-memory products (0 Firestore reads)
       const idbProducts = await loadCachedProductsFromIDB(activeStoreId);
+      if (!isModalMountedRef.current || aiScanCancelledRef.current || aiScanRunIdRef.current !== runId) {
+        return;
+      }
       const catalogPoolMap = new Map<string, Product>();
       for (const p of Array.isArray(products) ? products : []) {
         if (p?.id) catalogPoolMap.set(p.id, p);
@@ -960,6 +1018,15 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
         selectedLineIndex: 0,
       });
     } catch (err: any) {
+      // User cancelled, closed camera/modal, or unmounted — stop cleanly with no error or retry prompt.
+      if (
+        !isModalMountedRef.current ||
+        aiScanCancelledRef.current ||
+        aiScanRunIdRef.current !== runId ||
+        (err?.name === 'AbortError' && !timedOut)
+      ) {
+        return;
+      }
       const msg = String(err?.message || '');
       const hitRateLimit = isRateLimitTextOrStatus(undefined, msg);
       if (hitRateLimit) {
@@ -972,7 +1039,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
           ? 'Connection lost while scanning receipt. Reconnect and tap Retry, or enter details manually.'
           : hitRateLimit
           ? RATE_LIMIT_SCANNER_MESSAGE
-          : err?.name === 'AbortError'
+          : err?.name === 'AbortError' && timedOut
           ? 'AI receipt scan timed out. Tap Retry or enter item details manually.'
           : formatFriendlyAiError(
               err,
@@ -982,13 +1049,24 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
             )
       );
     } finally {
-      aiScanInFlightRef.current = false;
-      setIsAiIdentifying(false);
+      window.clearTimeout(timeoutId);
+      if (aiScanAbortControllerRef.current === controller) {
+        aiScanAbortControllerRef.current = null;
+        aiScanInFlightRef.current = false;
+        if (isModalMountedRef.current) {
+          setIsAiIdentifying(false);
+        }
+      }
     }
   };
 
   const handleRetryFailedAiScan = () => {
-    if (aiScanInFlightRef.current || isAiIdentifying || aiCooldownSeconds > 0) return;
+    if (aiScanInFlightRef.current || isAiIdentifying) {
+      setAiToastDismissed(false);
+      setAiIdentifyError('Scan already in progress. Please wait or tap Cancel Scan.');
+      return;
+    }
+    if (aiCooldownSeconds > 0) return;
     const last = lastFailedScanRef.current;
     if (!last) return;
     runModalAiScanFromDataUrl(last.visionImageDataUrl, last.thumbnailDataUrl, last.sourceFileName);
@@ -1141,6 +1219,7 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
   };
 
   const handleClearPhotoAndMemory = () => {
+    abortActiveAiScan('user');
     if (galleryInputRef.current) galleryInputRef.current.value = '';
     if (photoCameraInputRef.current) photoCameraInputRef.current.value = '';
     setEditingProduct((prev) => (prev ? { ...prev, imageUrl: '' } : null));
@@ -1987,9 +2066,18 @@ export const AddEditProductModal: React.FC<AddEditProductModalProps> = ({
                 </div>
 
                 {isAiIdentifying && (
-                  <div className="bg-blue-950/60 border border-blue-500/40 rounded-xl px-3 py-2.5 text-xs text-blue-200 flex items-center gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
-                    <span className="font-semibold">Scanning item with AI...</span>
+                  <div className="bg-blue-950/60 border border-blue-500/40 rounded-xl px-3 py-2.5 text-xs text-blue-200 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+                      <span className="font-semibold">Scanning item with AI (local cache check, 0 Firestore reads)...</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => abortActiveAiScan('user')}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-bold text-[11px] shrink-0 cursor-pointer transition"
+                    >
+                      Cancel Scan
+                    </button>
                   </div>
                 )}
 

@@ -1,13 +1,62 @@
-export function getLocalDateString(d: Date = new Date()): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+/**
+ * East Africa Time (Africa/Nairobi, UTC+3 — Kenya observes no DST).
+ * Using a fixed UTC+3 offset ensures worker tablets and admin phones always compute
+ * the exact same YYYY-MM-DD key for Today/Yesterday regardless of device timezone.
+ */
+export const EAT_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+function toEatShiftedDate(input: Date | number | string = new Date()): Date | null {
+  const dt = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(dt.getTime())) return null;
+  return new Date(dt.getTime() + EAT_OFFSET_MS);
+}
+
+export function getEatDateString(input: Date | number | string = new Date()): string {
+  const shifted = toEatShiftedDate(input) || new Date(Date.now() + EAT_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(shifted.getUTCDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
 
+export function getYesterdayEatDateString(from: Date = new Date()): string {
+  const shifted = toEatShiftedDate(from) || new Date(Date.now() + EAT_OFFSET_MS);
+  const prev = new Date(
+    Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() - 1)
+  );
+  const year = prev.getUTCFullYear();
+  const month = String(prev.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(prev.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Returns exact UTC ISO start/end boundaries for an EAT calendar day (YYYY-MM-DD).
+ * Example: '2026-12-31' -> 2026-12-30T21:00:00.000Z .. 2026-12-31T20:59:59.999Z.
+ */
+export function getEatDayBoundsIso(ymd: string): { startIso: string; endIso: string } | null {
+  if (!ymd || typeof ymd !== 'string') return null;
+  const trimmed = ymd.trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const [y, m, d] = trimmed.split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const startUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0, 0) - EAT_OFFSET_MS;
+  const endUtcMs = Date.UTC(y, m - 1, d, 23, 59, 59, 999) - EAT_OFFSET_MS;
+  const startDt = new Date(startUtcMs);
+  const endDt = new Date(endUtcMs);
+  if (Number.isNaN(startDt.getTime()) || Number.isNaN(endDt.getTime())) return null;
+  return {
+    startIso: startDt.toISOString(),
+    endIso: endDt.toISOString(),
+  };
+}
+
+export function getLocalDateString(d: Date = new Date()): string {
+  return getEatDateString(d);
+}
+
 export function getYesterdayLocalDateString(from: Date = new Date()): string {
-  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate() - 1);
-  return getLocalDateString(d);
+  return getYesterdayEatDateString(from);
 }
 
 export function parseLocalYmd(ymd?: string | null): Date | null {
@@ -62,7 +111,7 @@ export function getTransactionLocalDateKey(tx: {
   if (Number.isNaN(d.getTime())) {
     return typeof raw === 'string' ? raw.slice(0, 10) : '';
   }
-  return getLocalDateString(d);
+  return getEatDateString(d);
 }
 
 export function formatTransactionDateDisplay(

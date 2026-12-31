@@ -77,7 +77,13 @@ import {
 import { AppLanguageCode, normalizeLanguageCode } from '../utils/i18n';
 import { StoreCurrencyCode, normalizeCurrencyCode, formatMoney } from '../utils/currency';
 import { normalizeExpenseCategories } from '../utils/expenseCategories';
-import { getTransactionLocalDateKey, parseLocalYmd } from '../utils/dateHelpers';
+import {
+  getEatDateString,
+  getEatDayBoundsIso,
+  getTransactionLocalDateKey,
+  getYesterdayEatDateString,
+  parseLocalYmd,
+} from '../utils/dateHelpers';
 import { normalizeShopFeatures } from '../utils/shopFeatures';
 import {
   normalizeProductsList,
@@ -2766,6 +2772,15 @@ async function commitDocOperationsViaRest(
       const fields: Record<string, any> = {};
       for (const [k, v] of Object.entries(op.data || {})) {
         if (v !== undefined) {
+          // Encode `updatedAt` ISO strings as Firestore Timestamp so Timestamp-based
+          // delta queries (`where('updatedAt', '>', cursorTs)`) always match REST writes.
+          if (k === 'updatedAt' && typeof v === 'string') {
+            const parsedMs = Date.parse(v);
+            if (Number.isFinite(parsedMs)) {
+              fields[k] = { timestampValue: new Date(parsedMs).toISOString() };
+              continue;
+            }
+          }
           fields[k] = encodeFirestoreRestValue(v);
         }
       }
@@ -3311,9 +3326,14 @@ export async function commitSaleToCloudBatch(
   const sid = resolveCloudStoreId(storeId || tx.storeId);
   const nowIso = new Date().toISOString();
   const resolvedSeller = resolveSellerNameFromFields(tx, 'Owner');
+  const stampedSaleDate =
+    tx.saleDate && /^\d{4}-\d{2}-\d{2}$/.test(tx.saleDate.trim())
+      ? tx.saleDate.trim()
+      : getEatDateString(tx.date || tx.timestamp || nowIso);
   const stampedTx: Transaction = {
     ...tx,
     storeId: tx.storeId || sid,
+    saleDate: stampedSaleDate,
     staffId: tx.staffId || tx.workerId || tx.cashierId || tx.salesRepId,
     staffName: tx.staffName || resolvedSeller,
     staffRole: tx.staffRole,
@@ -3425,15 +3445,21 @@ export function getYesterdayAndTodayRangeIso(nowInput?: Date): {
   todayYmd: string;
 } {
   const now = nowInput ? new Date(nowInput.getTime()) : new Date();
-  const yesterdayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
-  const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-  const fmt = (d: Date) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const todayYmd = getEatDateString(now);
+  const yesterdayYmd = getYesterdayEatDateString(now);
+  const yBounds = getEatDayBoundsIso(yesterdayYmd);
+  const tBounds = getEatDayBoundsIso(todayYmd);
+  const yesterdayStartIso =
+    yBounds?.startIso ||
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0).toISOString();
+  const todayEndIso =
+    tBounds?.endIso ||
+    new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
   return {
-    yesterdayStartIso: yesterdayStart.toISOString(),
-    todayEndIso: todayEnd.toISOString(),
-    yesterdayYmd: fmt(yesterdayStart),
-    todayYmd: fmt(now),
+    yesterdayStartIso,
+    todayEndIso,
+    yesterdayYmd,
+    todayYmd,
   };
 }
 
@@ -3803,6 +3829,7 @@ export async function fetchTransactionsByDateRangeFromCloud(
     bypassQuotaLock?: boolean;
     workerId?: string;
     allowManual?: boolean;
+    onError?: (error: unknown) => void;
   }
 ): Promise<Transaction[]> {
   const sid = resolveCloudStoreId(storeId);
@@ -3812,14 +3839,20 @@ export async function fetchTransactionsByDateRangeFromCloud(
   const workerScope = cleanWorkerId || '*';
   const rangeChannel = `range_tx_${startDay}_${endDay}`;
   const cachedLocal = readCachedLocalArray<Transaction>('retail_pos_transactions', sid);
+  const eatStartBounds = getEatDayBoundsIso(startDay);
+  const eatEndBounds = getEatDayBoundsIso(endDay);
   const parsedStartLocal = parseLocalYmd(startIso);
   const parsedEndLocal = parseLocalYmd(endIso);
-  const queryStartIso = parsedStartLocal
-    ? new Date(parsedStartLocal.getFullYear(), parsedStartLocal.getMonth(), parsedStartLocal.getDate(), 0, 0, 0, 0).toISOString()
-    : startIso;
-  const queryEndIso = parsedEndLocal
-    ? new Date(parsedEndLocal.getFullYear(), parsedEndLocal.getMonth(), parsedEndLocal.getDate(), 23, 59, 59, 999).toISOString()
-    : endIso;
+  const queryStartIso =
+    eatStartBounds?.startIso ||
+    (parsedStartLocal
+      ? new Date(parsedStartLocal.getFullYear(), parsedStartLocal.getMonth(), parsedStartLocal.getDate(), 0, 0, 0, 0).toISOString()
+      : startIso);
+  const queryEndIso =
+    eatEndBounds?.endIso ||
+    (parsedEndLocal
+      ? new Date(parsedEndLocal.getFullYear(), parsedEndLocal.getMonth(), parsedEndLocal.getDate(), 23, 59, 59, 999).toISOString()
+      : endIso);
 
   const filterByWorker = (items: Transaction[]) => {
     if (!cleanWorkerId) return items;
@@ -3917,6 +3950,7 @@ export async function fetchTransactionsByDateRangeFromCloud(
     return filterByWorker(normalizedFetched);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+    if (options?.onError) options.onError(error);
     return normalizeTransactionsList(filterLocal(cachedLocal));
   }
 }
@@ -10621,8 +10655,7 @@ async function fetchCollectionDeltaSinceWithStatus<T extends { id: string }>(
         const { yesterdayStartIso } = getYesterdayAndTodayRangeIso();
         q = query(colRef, where('date', '>=', yesterdayStartIso), orderBy('date', 'desc'), limit(safeFallback));
       } else if (subCollectionName === 'expenses') {
-        const now = new Date();
-        const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const todayYmd = getEatDateString();
         q = query(colRef, where('date', '>=', todayYmd), orderBy('date', 'desc'), limit(safeFallback));
       } else if (orderByField) {
         q = query(colRef, orderBy(orderByField, 'desc'), limit(safeFallback));
@@ -11635,9 +11668,14 @@ export async function commitQueuedSyncBatchToCloud(
         collectionPath = `stores/${sid}/transactions`;
         docId = String(d.id);
         const resolvedSeller = resolveSellerNameFromFields(d, 'Owner');
+        const stampedSaleDate =
+          d.saleDate && /^\d{4}-\d{2}-\d{2}$/.test(String(d.saleDate).trim())
+            ? String(d.saleDate).trim()
+            : getEatDateString(d.date || d.timestamp || nowIso);
         const stamped: Transaction = {
           ...d,
           storeId: d.storeId || sid,
+          saleDate: stampedSaleDate,
           staffId: d.staffId || d.workerId || d.cashierId || d.salesRepId,
           staffName: d.staffName || resolvedSeller,
           staffRole: d.staffRole,
@@ -11970,7 +12008,12 @@ export async function commitQueuedSyncBatchToCloud(
       if (entry.op.type === 'delete') {
         singleBatch.delete(ref);
       } else {
-        singleBatch.set(ref, entry.op.data, { merge: true });
+        // Use Firestore serverTimestamp() on updatedAt for SDK writes so Timestamp-typed
+        // delta queries (`where('updatedAt', '>', cursorTs)`) always match queued uploads.
+        const sdkData = entry.cacheChannel
+          ? { ...(entry.op.data || {}), updatedAt: serverTimestamp() }
+          : entry.op.data;
+        singleBatch.set(ref, sdkData, { merge: true });
       }
       await withFirestoreTimeout(
         singleBatch.commit(),
@@ -12054,7 +12097,10 @@ export async function commitQueuedSyncBatchToCloud(
         if (entry.op.type === 'delete') {
           batch.delete(ref);
         } else {
-          batch.set(ref, entry.op.data, { merge: true });
+          const sdkData = entry.cacheChannel
+            ? { ...(entry.op.data || {}), updatedAt: serverTimestamp() }
+            : entry.op.data;
+          batch.set(ref, sdkData, { merge: true });
         }
       }
       await withFirestoreTimeout(

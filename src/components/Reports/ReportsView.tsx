@@ -226,7 +226,7 @@ interface ReportsViewProps {
     startIso: string,
     endIso: string,
     options?: { forceRefresh?: boolean; workerId?: string; includeExpenses?: boolean }
-  ) => Promise<{ salesCount: number; expensesCount: number }>;
+  ) => Promise<{ salesCount: number; expensesCount: number; pushedSalesCount?: number; error?: string | null }>;
   onLoadMoreSales?: (
     beforeDateIso?: string
   ) => Promise<{ addedCount: number; hasMore: boolean; oldestDate: string | null; error?: string | null }>;
@@ -613,28 +613,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const getSelectedRangeIso = (): { startIso: string; endIso: string } => {
     const now = new Date();
-    const toYmd = (d: Date) =>
-      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const todayEat = getLocalDateString(now);
+    const yesterdayEat = getYesterdayLocalDateString(now);
     if (datePreset === 'custom' && customStartDate && customEndDate) {
       return { startIso: customStartDate, endIso: customEndDate };
     }
     if (datePreset === 'yesterday') {
-      const y = new Date(now);
-      y.setDate(now.getDate() - 1);
-      const ymd = toYmd(y);
-      return { startIso: ymd, endIso: ymd };
+      return { startIso: yesterdayEat, endIso: yesterdayEat };
     }
     if (datePreset === 'week') {
-      const w = new Date(now);
-      w.setDate(now.getDate() - 7);
-      return { startIso: toYmd(w), endIso: toYmd(now) };
+      const w = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      return { startIso: getLocalDateString(w), endIso: todayEat };
     }
     if (datePreset === 'month') {
-      const mStart = new Date(now.getFullYear(), now.getMonth(), 1);
-      return { startIso: toYmd(mStart), endIso: toYmd(now) };
+      return { startIso: `${todayEat.slice(0, 7)}-01`, endIso: todayEat };
     }
-    const today = toYmd(now);
-    return { startIso: today, endIso: today };
+    return { startIso: todayEat, endIso: todayEat };
   };
 
   const lastAutoSyncedRangeKeyRef = useRef<string>('');
@@ -660,14 +654,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const handleSyncSelectedRange = async () => {
     if (isSyncingRange) return;
-    if (getIsQuotaExceeded() || !canAttemptCloudRead()) {
+    if (getIsQuotaExceeded() || !canAttemptCloudRead({ allowManual: true })) {
       triggerToast('Serving from Local Cache Mode (cloud sync paused while offline or quota-capped).');
       return;
     }
     const nowMs = Date.now();
     const elapsedMs = nowMs - lastManualRangeSyncAtRef.current;
-    if (lastManualRangeSyncAtRef.current > 0 && elapsedMs < 6000) {
-      const waitSec = Math.max(1, Math.ceil((6000 - elapsedMs) / 1000));
+    if (lastManualRangeSyncAtRef.current > 0 && elapsedMs < 4000) {
+      const waitSec = Math.max(1, Math.ceil((4000 - elapsedMs) / 1000));
       triggerToast(`Recently synced — please wait ${waitSec}s before re-syncing this range.`);
       return;
     }
@@ -677,39 +671,58 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     try {
       if (onSyncDateRangeFromCloud) {
         const res = await onSyncDateRangeFromCloud(startIso, endIso, {
-          forceRefresh: false,
+          forceRefresh: true,
           workerId: scopedReportWorkerId,
           includeExpenses: selectedReportNeedsExpenses,
         });
-        triggerToast(
-          selectedReportNeedsExpenses
-            ? `Synced ${res.salesCount} sale(s) & ${res.expensesCount} expense(s) for ${startIso} – ${endIso}.`
-            : `Synced ${res.salesCount} sale(s) for ${startIso} – ${endIso}.`
-        );
+        if (res.error) {
+          triggerToast(`Sync error (${startIso} EAT): ${res.error}`);
+        } else {
+          const pushedNote =
+            res.pushedSalesCount && res.pushedSalesCount > 0
+              ? `Pushed ${res.pushedSalesCount} local sale(s) & `
+              : 'Synced ';
+          triggerToast(
+            selectedReportNeedsExpenses
+              ? `${pushedNote}${res.salesCount} sale(s) & ${res.expensesCount} expense(s) for ${startIso} – ${endIso} EAT.`
+              : `${pushedNote}${res.salesCount} sale(s) for ${startIso} – ${endIso} EAT.`
+          );
+        }
       } else if (isOwnerOrAdmin || ownerProfitUnlocked) {
+        let rangeErr: string | null = null;
         const [s, e] = await Promise.all([
           fetchTransactionsByDateRangeFromCloud(activeStoreId, startIso, endIso, {
-            forceRefresh: false,
-            limitCount: 50,
+            forceRefresh: true,
+            allowManual: true,
+            limitCount: 60,
             workerId: scopedReportWorkerId,
+            onError: (err) => {
+              rangeErr = String((err as any)?.code || (err as any)?.message || err || 'read-error').slice(0, 140);
+            },
           }),
           selectedReportNeedsExpenses
             ? fetchExpensesByDateRangeFromCloud(activeStoreId, startIso, endIso, {
-                forceRefresh: false,
+                forceRefresh: true,
+                allowManual: true,
                 limitCount: 50,
               })
             : Promise.resolve([] as Expense[]),
         ]);
-        triggerToast(
-          selectedReportNeedsExpenses
-            ? `Loaded ${s.length} sale(s) & ${e.length} expense(s) for ${startIso} – ${endIso}.`
-            : `Loaded ${s.length} sale(s) for ${startIso} – ${endIso}.`
-        );
+        if (rangeErr) {
+          triggerToast(`Sync error (${startIso} EAT): ${rangeErr}`);
+        } else {
+          triggerToast(
+            selectedReportNeedsExpenses
+              ? `Loaded ${s.length} sale(s) & ${e.length} expense(s) for ${startIso} – ${endIso} EAT.`
+              : `Loaded ${s.length} sale(s) for ${startIso} – ${endIso} EAT.`
+          );
+        }
       } else {
         triggerToast('Using local cached records for this date range.');
       }
-    } catch {
-      triggerToast('Using local cached records for this date range.');
+    } catch (err: any) {
+      const msg = String(err?.code || err?.message || err || 'Unable to sync range').slice(0, 140);
+      triggerToast(`Sync failed: ${msg}`);
     } finally {
       setIsSyncingRange(false);
     }
@@ -2483,6 +2496,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <>
           {/* Modal Body - 100% Edge-to-Edge */}
           <div dir={dir} className="w-full min-h-0 flex-1 px-3 sm:px-6 py-4 space-y-5 overflow-y-auto text-xs pb-6 print-unlock-overflow">
+            {syncError && (
+              <div className="print:hidden w-full rounded-xl bg-rose-950/90 border border-rose-500/60 text-rose-100 px-3.5 py-2.5 flex items-center justify-between gap-3 text-[11px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span className="truncate font-semibold">Cloud Sync Error: {syncError}</span>
+                </div>
+                {onRetrySync && (
+                  <button
+                    type="button"
+                    onClick={onRetrySync}
+                    className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-bold text-[10px] shrink-0 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
             {/* Date Filter Presets & Instant Search Bar (hidden for custom self-filtering reports) */}
             {selectedReport.id !== 'workers_wages_commissions' &&
               selectedReport.id !== 'multi_branch_combined' &&

@@ -2261,6 +2261,9 @@ export const POSView: React.FC<POSViewProps> = ({
     // Format: YYYY-MM-DD
     if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
       const clamped = !canBackdateEntries || clean > todayLocal ? todayLocal : clean;
+      if (clamped === todayLocal) {
+        return { isoDate: now.toISOString(), timestamp: now.getTime(), saleDate: todayLocal };
+      }
       const [y, m, d] = clamped.split('-').map(Number);
       const target = new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds());
       return { isoDate: target.toISOString(), timestamp: target.getTime(), saleDate: clamped };

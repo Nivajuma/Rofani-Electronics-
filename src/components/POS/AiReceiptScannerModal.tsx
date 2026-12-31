@@ -33,6 +33,7 @@ import {
   RATE_LIMIT_SCANNER_MESSAGE,
 } from '../../utils/aiErrorHandling';
 import { getSharedAudioContext } from '../../utils/uiFeedback';
+import { loadCachedProductsFromIDB } from '../../utils/receiptMatcher';
 import { findDuplicateProduct } from '../../utils/deduplicate';
 import { useCurrency } from '../../utils/currency';
 
@@ -107,8 +108,38 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scanInFlightRef = useRef(false);
+  const scanAbortControllerRef = useRef<AbortController | null>(null);
+  const scanCancelledRef = useRef(false);
+  const scanRunIdRef = useRef(0);
+  const autoCloseTimerRef = useRef<number | null>(null);
   const lastScanTapRef = useRef(0);
   const isMountedRef = useRef(true);
+
+  const abortActiveScan = () => {
+    scanCancelledRef.current = true;
+    scanRunIdRef.current += 1;
+    if (autoCloseTimerRef.current !== null) {
+      window.clearTimeout(autoCloseTimerRef.current);
+      autoCloseTimerRef.current = null;
+    }
+    const ctrl = scanAbortControllerRef.current;
+    scanAbortControllerRef.current = null;
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch {}
+    }
+    scanInFlightRef.current = false;
+    if (isMountedRef.current) {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleCloseModal = () => {
+    abortActiveScan();
+    stopCamera();
+    onClose();
+  };
 
   useEffect(() => {
     if (cooldownSeconds <= 0) return;
@@ -242,6 +273,7 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
     startCamera();
     return () => {
       isMountedRef.current = false;
+      abortActiveScan();
       stopCamera();
     };
   }, [facingMode]);
@@ -291,13 +323,23 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
     reader.readAsDataURL(file);
   };
 
-  // Call Gemini multimodal vision endpoint to identify items and match catalog
+  // Call Gemini multimodal vision endpoint to identify items and match local catalog (0 Firestore reads/writes)
   const analyzeImageWithAi = async (base64Image: string) => {
     const now = Date.now();
-    if (!base64Image || scanInFlightRef.current || isAnalyzing || cooldownSeconds > 0) return;
+    if (!base64Image) return;
+    if (scanInFlightRef.current || isAnalyzing) {
+      setScanError('Scan already in progress. Please wait or tap Cancel Scan.');
+      return;
+    }
+    if (cooldownSeconds > 0) {
+      setScanError(`Please wait ${cooldownSeconds}s before scanning again.`);
+      return;
+    }
     if (now - lastScanTapRef.current < 800) return;
 
     lastScanTapRef.current = now;
+    const runId = ++scanRunIdRef.current;
+    scanCancelledRef.current = false;
     scanInFlightRef.current = true;
     setIsAnalyzing(true);
     setDetectedItems([]);
@@ -307,13 +349,30 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
     setAddedSuccessMessage(null);
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+    scanAbortControllerRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 30000);
 
     try {
+      // Read ONLY local in-memory + IndexedDB product cache (0 Firestore reads)
+      const idbProducts = await loadCachedProductsFromIDB();
+      if (!isMountedRef.current || scanCancelledRef.current || scanRunIdRef.current !== runId) return;
+      const localPoolMap = new Map<string, Product>();
+      for (const p of products) {
+        if (p?.id) localPoolMap.set(p.id, p);
+      }
+      for (const p of idbProducts) {
+        if (p?.id && !localPoolMap.has(p.id)) localPoolMap.set(p.id, p);
+      }
+      const localCatalog = Array.from(localPoolMap.values());
+
       const payload = {
         imageBase64: base64Image,
         storeCategories: availableCategories,
-        productsCatalog: products.map((p) => ({
+        productsCatalog: localCatalog.map((p) => ({
           id: p.id,
           name: p.name,
           sku: p.sku,
@@ -332,11 +391,14 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
         signal: controller.signal,
       });
 
+      if (!isMountedRef.current || scanCancelledRef.current || scanRunIdRef.current !== runId) return;
+
       const parsed = await parseAiHttpResponse<any>(
         res,
         `Server returned HTTP ${res.status}`,
         RATE_LIMIT_SCANNER_MESSAGE
       );
+      if (!isMountedRef.current || scanCancelledRef.current || scanRunIdRef.current !== runId) return;
       if (!parsed.ok || !parsed.data) {
         if (parsed.isRateLimited) {
           setCooldownSeconds(5);
@@ -348,10 +410,10 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
       const rawMatches: any[] = data.matchedItems || [];
       const rawUnmatched: any[] = data.unmatchedItems || [];
 
-      // 1. Link matched items with existing product catalog
+      // 1. Link matched items with existing local IndexedDB/in-memory product catalog (0 Firestore reads)
       const matchedWithProducts: DetectedItem[] = [];
       rawMatches.forEach((m) => {
-        const prod = products.find((p) => p.id === m.productId);
+        const prod = localCatalog.find((p) => p.id === m.productId);
         if (prod) {
           matchedWithProducts.push({
             product: prod,
@@ -420,8 +482,11 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
         if (newItemsParsed.length === 0) {
           // No new items to review, celebrate and close smoothly
           setAddedSuccessMessage(`Added ${totalQty} item(s) directly to sales receipt! Closing...`);
-          setTimeout(() => {
-            onClose();
+          autoCloseTimerRef.current = window.setTimeout(() => {
+            autoCloseTimerRef.current = null;
+            if (isMountedRef.current) {
+              handleCloseModal();
+            }
           }, 1200);
         } else {
           // There are also NEW items that need adding! Keep modal open and notify
@@ -429,11 +494,19 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
         }
       }
     } catch (err: any) {
+      if (
+        !isMountedRef.current ||
+        scanCancelledRef.current ||
+        scanRunIdRef.current !== runId ||
+        (err?.name === 'AbortError' && !timedOut)
+      ) {
+        return;
+      }
       const msg = String(err?.message || '');
       if (isRateLimitTextOrStatus(undefined, msg)) {
         setCooldownSeconds(5);
         setScanError(RATE_LIMIT_SCANNER_MESSAGE);
-      } else if (err?.name === 'AbortError') {
+      } else if (err?.name === 'AbortError' && timedOut) {
         setScanError('AI receipt scan timed out. Tap Retry or enter items manually.');
       } else {
         setScanError(
@@ -448,8 +521,13 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
       console.warn('AI receipt scan notice:', msg || err);
     } finally {
       window.clearTimeout(timeoutId);
-      scanInFlightRef.current = false;
-      setIsAnalyzing(false);
+      if (scanAbortControllerRef.current === controller) {
+        scanAbortControllerRef.current = null;
+        scanInFlightRef.current = false;
+        if (isMountedRef.current) {
+          setIsAnalyzing(false);
+        }
+      }
     }
   };
 
@@ -732,7 +810,7 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
             )}
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCloseModal}
               className="p-2 hover:bg-slate-800 rounded-xl text-slate-400 hover:text-white transition cursor-pointer"
             >
               <X className="w-5 h-5" />
@@ -806,7 +884,14 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
                 <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-xs flex flex-col items-center justify-center gap-2 text-center p-4">
                   <Loader2 className="w-8 h-8 text-purple-400 animate-spin" />
                   <p className="text-xs font-bold text-white">Gemini AI is reading receipt & items...</p>
-                  <p className="text-[11px] text-slate-400">Extracting names, quantities, prices & detecting new products</p>
+                  <p className="text-[11px] text-slate-400">Checking local cache only (0 Firestore reads)</p>
+                  <button
+                    type="button"
+                    onClick={abortActiveScan}
+                    className="mt-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-bold text-xs cursor-pointer transition"
+                  >
+                    Cancel Scan
+                  </button>
                 </div>
               )}
             </div>
@@ -1455,7 +1540,7 @@ export const AiReceiptScannerModal: React.FC<AiReceiptScannerModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleCloseModal}
                   className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold py-2 px-3 rounded-xl text-xs transition cursor-pointer text-center"
                 >
                   Done / Close

@@ -7446,7 +7446,7 @@ export default function App() {
 
   // Offline and bidirectional cloud sync handler — strictly manual-only (runs once ONLY when user presses Sync)
   const syncPendingQueueToCloud = useCallback(
-    (options?: { manual?: boolean; isReconnect?: boolean }): Promise<SyncRetryResult> => {
+    (options?: { manual?: boolean; isReconnect?: boolean; bypassCooldown?: boolean }): Promise<SyncRetryResult> => {
       if (!options?.manual) {
         return Promise.resolve({
           syncedCount: 0,
@@ -7461,7 +7461,11 @@ export default function App() {
 
       const nowRetryMs = Date.now();
       const sinceLastRetryMs = nowRetryMs - lastQueueRetryAtRef.current;
-      if (lastQueueRetryAtRef.current > 0 && sinceLastRetryMs < MANUAL_RETRY_COOLDOWN_MS) {
+      if (
+        !options?.bypassCooldown &&
+        lastQueueRetryAtRef.current > 0 &&
+        sinceLastRetryMs < MANUAL_RETRY_COOLDOWN_MS
+      ) {
         const waitSec = Math.max(1, Math.ceil((MANUAL_RETRY_COOLDOWN_MS - sinceLastRetryMs) / 1000));
         return Promise.resolve({
           syncedCount: 0,
@@ -9104,14 +9108,14 @@ export default function App() {
 
   // Scoped date-range loader for historical ReportsView presets/custom ranges
   const inFlightReportRangeRef = useRef<
-    Map<string, Promise<{ salesCount: number; expensesCount: number }>>
+    Map<string, Promise<{ salesCount: number; expensesCount: number; pushedSalesCount?: number; error?: string | null }>>
   >(new Map());
   const handleSyncReportDateRange = useCallback(
     async (
       startIso: string,
       endIso: string,
       options?: { forceRefresh?: boolean; workerId?: string; includeExpenses?: boolean }
-    ): Promise<{ salesCount: number; expensesCount: number }> => {
+    ): Promise<{ salesCount: number; expensesCount: number; pushedSalesCount?: number; error?: string | null }> => {
       const activeRangeActor = currentUserRef.current;
       const allowRangeSales =
         isShopOwnerRef.current ||
@@ -9122,38 +9126,91 @@ export default function App() {
         canViewAllExpensesPermission(activeRangeActor) ||
         canViewOwnExpensesPermission(activeRangeActor);
       if (!allowRangeSales && !allowRangeExpenses) {
-        return { salesCount: 0, expensesCount: 0 };
+        return { salesCount: 0, expensesCount: 0, pushedSalesCount: 0, error: null };
       }
       const sid = effectiveCloudStoreId || undefined;
-      if (!canAttemptCloudRead()) {
-        return { salesCount: 0, expensesCount: 0 };
+      if (!canAttemptCloudRead({ allowManual: true })) {
+        return {
+          salesCount: 0,
+          expensesCount: 0,
+          pushedSalesCount: 0,
+          error: getIsQuotaExceeded()
+            ? 'Cloud quota reached — showing local cached records.'
+            : 'Device is offline — showing local cached records.',
+        };
       }
       const includeExpenses = options?.includeExpenses !== false && allowRangeExpenses;
       const scopedWorkerId =
         !isShopOwnerRef.current && !canViewAllSalesPermission(activeRangeActor)
           ? (activeRangeActor?.id || '').trim()
           : (options?.workerId || '').trim();
+      const forcePull = options?.forceRefresh === true;
       const flightKey = `${sid || 'local'}::${startIso.slice(0, 10)}::${endIso.slice(0, 10)}::${scopedWorkerId || '*'}::${includeExpenses ? 'exp' : 'tx'}`;
-      if (!options?.forceRefresh) {
+      if (!forcePull) {
         const existing = inFlightReportRangeRef.current.get(flightKey);
         if (existing) return existing;
       }
 
-      const task = (async (): Promise<{ salesCount: number; expensesCount: number }> => {
+      const task = (async (): Promise<{
+        salesCount: number;
+        expensesCount: number;
+        pushedSalesCount?: number;
+        error?: string | null;
+      }> => {
         try {
+          // 1) Push pending local queued sales FIRST before pulling from Firestore
+          //    so unpushed sales reach the cloud and never get shadowed by a pull.
+          let pushedSalesCount = 0;
+          let pushError: string | null = null;
+          const pendingSalesBeforePull = getPendingSyncQueue().filter((it) => it.type === 'sale');
+          if (pendingSalesBeforePull.length > 0) {
+            const queueRes = await syncPendingQueueToCloud({
+              manual: true,
+              bypassCooldown: true,
+            });
+            pushedSalesCount = queueRes.syncedCount || 0;
+            if (queueRes.errorMessage && queueRes.remainingCount > 0) {
+              pushError = queueRes.errorMessage;
+            }
+          }
+
+          // 2) For Today/Yesterday presets, pull Today + Yesterday in ONE bounded query (EAT bounds).
+          const todayEatYmd = getLocalDateString();
+          const yesterdayEatYmd = getLocalDateString(new Date(Date.now() - 24 * 60 * 60 * 1000));
+          const reqStartDay = startIso.slice(0, 10);
+          const reqEndDay = endIso.slice(0, 10);
+          const effectiveStartDay =
+            reqStartDay === todayEatYmd && reqEndDay === todayEatYmd ? yesterdayEatYmd : startIso;
+          const effectiveEndDay =
+            reqStartDay === todayEatYmd && reqEndDay === todayEatYmd ? todayEatYmd : endIso;
+
+          let rangeReadError: string | null = null;
           const txOpts = {
-            ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+            forceRefresh: forcePull,
+            allowManual: true,
+            limitCount: 60,
             ...(scopedWorkerId ? { workerId: scopedWorkerId } : {}),
+            onError: (err: unknown) => {
+              rangeReadError = String(
+                (err as any)?.code || (err as any)?.message || err || 'read-error'
+              ).slice(0, 160);
+            },
           };
-          const expOpts = options?.forceRefresh ? { forceRefresh: true } : undefined;
+          const expOpts = {
+            forceRefresh: forcePull,
+            allowManual: true,
+            limitCount: 50,
+          };
           const [rangeSales, rangeExpenses] = await Promise.all([
             allowRangeSales
-              ? fetchTransactionsByDateRangeFromCloud(sid, startIso, endIso, txOpts)
+              ? fetchTransactionsByDateRangeFromCloud(sid, effectiveStartDay, effectiveEndDay, txOpts)
               : Promise.resolve([] as Transaction[]),
             includeExpenses
               ? fetchExpensesByDateRangeFromCloud(sid, startIso, endIso, expOpts)
               : Promise.resolve([] as Expense[]),
           ]);
+
+          // 3) Merge incoming Firestore sales while protecting ALL unpushed local queued sales.
           const rangeConflicts: SyncConflict[] = [];
           if (rangeSales.length > 0) {
             const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
@@ -9198,10 +9255,42 @@ export default function App() {
           if (rangeConflicts.length > 0) {
             enqueueSyncConflicts(rangeConflicts, false);
           }
-          setLastSyncError((prev) => (prev && prev.startsWith('report_range:') ? null : prev));
+
+          // Count sales matching the user's exact requested EAT date range for the toast.
+          const visibleSalesCount = rangeSales.filter((tx) => {
+            const txKey = getTransactionLocalDateKey(tx);
+            return Boolean(txKey && txKey >= reqStartDay && txKey <= reqEndDay);
+          }).length;
+
+          const combinedError = rangeReadError || pushError;
+          if (combinedError) {
+            setLastSyncError(`report_range: ${combinedError}`);
+            if (isQuotaExceededError(combinedError)) {
+              markQuotaExceeded();
+              setIsCloudQuotaExceeded(true);
+              setCloudSyncStatus('quota_exceeded');
+            } else {
+              setCloudSyncStatus('error');
+            }
+            return {
+              salesCount: visibleSalesCount,
+              expensesCount: rangeExpenses.length,
+              pushedSalesCount,
+              error: combinedError,
+            };
+          }
+
+          setLastSyncError((prev) =>
+            prev && (prev.startsWith('report_range:') || prev.startsWith('sale_write:')) ? null : prev
+          );
           setCloudSyncStatus('synced');
           setLastSyncedTime(new Date().toLocaleTimeString());
-          return { salesCount: rangeSales.length, expensesCount: rangeExpenses.length };
+          return {
+            salesCount: visibleSalesCount,
+            expensesCount: rangeExpenses.length,
+            pushedSalesCount,
+            error: null,
+          };
         } catch (err: any) {
           const errLabel = String(err?.code || err?.message || err || 'read-error').slice(0, 140);
           setLastSyncError(`report_range: ${errLabel}`);
@@ -9212,7 +9301,7 @@ export default function App() {
           } else {
             setCloudSyncStatus('error');
           }
-          return { salesCount: 0, expensesCount: 0 };
+          return { salesCount: 0, expensesCount: 0, pushedSalesCount: 0, error: errLabel };
         }
       })().finally(() => {
         inFlightReportRangeRef.current.delete(flightKey);
@@ -9221,7 +9310,7 @@ export default function App() {
       inFlightReportRangeRef.current.set(flightKey, task);
       return task;
     },
-    [effectiveCloudStoreId]
+    [effectiveCloudStoreId, syncPendingQueueToCloud]
   );
 
   // Manual paginated loader for older historical sales (40 docs/tap) — never auto-loads on app open.
@@ -11572,9 +11661,14 @@ export default function App() {
       firebaseEmail: firebaseUser?.email || null,
       isOwnerAccount,
     });
+    const stampedSaleDate =
+      tx.saleDate && /^\d{4}-\d{2}-\d{2}$/.test(tx.saleDate.trim())
+        ? tx.saleDate.trim()
+        : getLocalDateString(tx.date ? new Date(tx.date) : new Date());
     const stampedTx: Transaction = {
       ...tx,
       storeId: tx.storeId || meta.storeId,
+      saleDate: stampedSaleDate,
       staffId: seller.staffId,
       staffName: seller.staffName,
       staffRole: seller.staffRole,
@@ -11589,6 +11683,11 @@ export default function App() {
       const updated = [stampedTx, ...prev.filter((t) => t.id !== stampedTx.id)];
       safeSetJSON('retail_pos_transactions', updated);
       safeSetJSON('pos_store_sales', updated);
+      try {
+        const persistSid = stampedTx.storeId || meta.storeId || getActiveTenantStoreId();
+        saveToIDB(resolveTenantStorageKey('retail_pos_transactions', persistSid), updated).catch(() => {});
+        saveToIDB(resolveTenantStorageKey('pos_store_sales', persistSid), updated).catch(() => {});
+      } catch {}
       return updated;
     });
     if (shopControls.alertOnAnySale) {
@@ -11661,24 +11760,49 @@ export default function App() {
     setProducts(stampedUpdatedProducts);
     setCustomers(stampedUpdatedCustomers);
 
-    const isCurrentlyOffline = !canAutoSyncCloud();
     const affectedProducts = stampedUpdatedProducts.filter((p) => soldProductIds.has(p.id));
     const productsToSync = affectedProducts;
 
-    if (isCurrentlyOffline) {
-      // Strictly 1 sale = 1 queued Firestore write (canonical stores/{sid}/transactions/{txId}).
-      // Stock quantities and customer balances update immediately in local storage with zero extra cloud writes.
-      addPendingSyncItem({
+    // 1) ALWAYS persist the completed sale to the IndexedDB offline queue FIRST
+    //    using a deterministic queue ID (`sync:{storeId}:sale:{tx.id}`) so crashes,
+    //    reloads, or network drops can never lose a completed receipt.
+    const queuedSale = addPendingSyncItem(
+      {
         type: 'sale',
         storeId: meta.storeId,
         description: `POS Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
         data: stampedTx,
-      });
+      },
+      { skipAutoSync: true }
+    );
+
+    const canImmediateSaleWrite =
+      !isClientDemoMode &&
+      !getIsQuotaExceeded() &&
+      getIsOnline() &&
+      (typeof navigator === 'undefined' || navigator.onLine) &&
+      (isAuthorizedCloudUser(auth.currentUser) ||
+        Boolean(getStaffPinSession()?.storeId && auth.currentUser));
+
+    if (!canImmediateSaleWrite) {
+      if (getIsQuotaExceeded()) {
+        setLastSyncError('sale_write: Cloud Firestore daily quota reached. Sale queued safely offline.');
+      } else if (!getIsOnline() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        setLastSyncError('sale_write: Device offline. Sale queued safely for upload.');
+      } else {
+        setLastSyncError('sale_write: Cloud session not signed in. Sale queued safely on this device.');
+      }
     } else {
-      // Real-Time Atomic Cloud Sync via SINGLE writeBatch() (Zero quota waste)
+      // 2) Immediately upsert to canonical Firestore path stores/{storeId}/transactions/{tx.id}
+      //    (deterministic doc ID prevents duplicates) + targeted stock updates for sold items only.
       const customerToUpdate = stampedUpdatedCustomers.find((c) => c.id === stampedTx.customerId);
       commitSaleToCloudBatch(stampedTx, productsToSync, customerToUpdate, meta.storeId)
         .then(() => {
+          removePendingSyncItem(queuedSale.id);
+          clearSyncItemFailures([queuedSale.id]);
+          setLastSyncedTime(new Date().toLocaleTimeString());
+          setCloudSyncStatus('synced');
+          setLastSyncError((prev) => (prev && prev.startsWith('sale_write:') ? null : prev));
           addSyncHistoryEntry({
             operation: 'realtime_sale',
             status: 'success',
@@ -11688,60 +11812,35 @@ export default function App() {
           });
         })
         .catch((err) => {
+          const errCode = String((err as any)?.code || '').trim();
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const displayErr = errCode && !errMsg.includes(errCode) ? `${errCode}: ${errMsg}` : errMsg;
+          setLastSyncError(`sale_write: ${displayErr.slice(0, 180)}`);
           if (isQuotaExceededError(err)) {
             markQuotaExceeded();
             recordAutoSyncFailure('quota', 'Cloud Firestore daily free quota reached.');
             setIsCloudQuotaExceeded(true);
             setCloudSyncStatus('quota_exceeded');
           } else {
-            console.warn('[Sale Cloud Sync Notice] Offline fallback queued:', err);
+            setCloudSyncStatus('error');
+            console.warn('[Sale Cloud Sync Notice] Sale kept in offline queue after cloud write failure:', err);
           }
+          // Surface the actual Firestore write error in the UI instead of swallowing it.
+          pushActivityAlert(
+            'warning',
+            'Sale Saved Locally — Cloud Upload Failed',
+            `Sale #${stampedTx.receiptNumber} is safe in the offline queue, but uploading to the cloud failed: ${displayErr.slice(0, 120)}`
+          );
           addSyncHistoryEntry({
             operation: 'realtime_sale',
             status: 'failed',
             syncedCount: 0,
             failedCount: 1,
-            summary: `Sale #${stampedTx.receiptNumber} queued offline after cloud write failure`,
-            errorDetails: err instanceof Error ? err.message : String(err),
+            summary: `Sale #${stampedTx.receiptNumber} kept in offline queue after cloud write failure`,
+            errorDetails: displayErr,
           });
-          // Graceful offline fallback queue so sale completes smoothly with 0 interruption
-          // Skip background auto-sync immediately after a failed live write to prevent retry loops.
-          const failedFallbackIds: string[] = [];
-          const queuedFailedSale = addPendingSyncItem(
-            {
-              type: 'sale',
-              storeId: meta.storeId,
-              description: `POS Sale #${stampedTx.receiptNumber} (${formatMoney(stampedTx.grandTotal, { currency: activeCurrency })})`,
-              data: stampedTx,
-            },
-            { skipAutoSync: true }
-          );
-          failedFallbackIds.push(queuedFailedSale.id);
-          productsToSync.forEach((p) => {
-            const queuedProd = addPendingSyncItem(
-              {
-                type: 'product',
-                storeId: meta.storeId,
-                description: `Stock Update: ${p.name} (${p.stockQuantity} ${p.unit})`,
-                data: p,
-              },
-              { skipAutoSync: true }
-            );
-            failedFallbackIds.push(queuedProd.id);
-          });
-          if (customerToUpdate) {
-            const queuedCust = addPendingSyncItem(
-              {
-                type: 'customer',
-                storeId: meta.storeId,
-                description: `Customer Update: ${customerToUpdate.name}`,
-                data: customerToUpdate,
-              },
-              { skipAutoSync: true }
-            );
-            failedFallbackIds.push(queuedCust.id);
-          }
-          markSyncItemsFailed(failedFallbackIds);
+          // Keep the sale queued in IndexedDB (never cleared). Do NOT mark permanently skipped
+          // so the next manual "Sync Range" / "Sync Now" immediately retries uploading it.
         });
     }
 

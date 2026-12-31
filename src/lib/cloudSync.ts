@@ -3670,10 +3670,66 @@ export async function getCloudSalesCount(storeId?: string): Promise<number | nul
   }
 }
 
+const SALES_MIRROR_CHECKPOINT_PREFIX = 'rofani_sales_mirror_checkpoint_v1_';
+
+interface SalesMirrorCheckpoint {
+  mirroredIds: string[];
+  total: number;
+  updatedAt: string;
+}
+
+function loadSalesMirrorCheckpoint(storeId: string): SalesMirrorCheckpoint | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(`${SALES_MIRROR_CHECKPOINT_PREFIX}${storeId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.mirroredIds)) {
+      return {
+        mirroredIds: parsed.mirroredIds.filter((id: unknown) => typeof id === 'string' && id.length > 0),
+        total: Number(parsed.total || 0),
+        updatedAt: String(parsed.updatedAt || ''),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSalesMirrorCheckpoint(storeId: string, checkpoint: SalesMirrorCheckpoint): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(
+      `${SALES_MIRROR_CHECKPOINT_PREFIX}${storeId}`,
+      JSON.stringify(checkpoint)
+    );
+  } catch {}
+}
+
+function clearSalesMirrorCheckpoint(storeId: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.removeItem(`${SALES_MIRROR_CHECKPOINT_PREFIX}${storeId}`);
+  } catch {}
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const MIRROR_BATCH_SIZE_DEFAULT = 20;
+const MIRROR_TIMEOUT_MS = 60000;
+const MIRROR_INTER_BATCH_PAUSE_MS = 500;
+const MIRROR_MAX_RETRIES = 3;
+
+const inFlightSalesMirrorMap = new Map<string, Promise<SalesBackfillResult>>();
+
 /**
- * Mirrors local historical sales into `stores/{storeId}/sales/{saleId}` in batches of 40
- * so ALL sales (not just Today) live in Firestore `stores/{storeId}/sales` with EAT `saleDate`
- * and Firestore Timestamp `createdAt`.
+ * Mirrors local historical sales into `stores/{storeId}/sales/{saleId}` in batches of 20
+ * with a 60s commit timeout, 500ms pause between batches, 3 retries per batch, single-flight lock,
+ * REST fallback on transport stalls, and a persisted resume checkpoint so timeouts continue from
+ * the last successful batch instead of restarting at 0.
  */
 export async function mirrorSalesToSalesCollection(
   storeId: string | undefined,
@@ -3685,105 +3741,221 @@ export async function mirrorSalesToSalesCollection(
   }
 ): Promise<SalesBackfillResult> {
   const sid = resolveCloudStoreId(storeId);
-  if (!sales || sales.length === 0) {
-    return { syncedCount: 0, totalCount: 0, error: null, skipped: true };
-  }
-  if (!auth.currentUser || (typeof navigator !== 'undefined' && !navigator.onLine) || getIsQuotaExceeded()) {
-    return { syncedCount: 0, totalCount: sales.length, error: 'Offline or quota-capped — mirror skipped.' };
-  }
+  const existing = inFlightSalesMirrorMap.get(sid);
+  if (existing) return existing;
 
-  // Only mirror when server has fewer docs than local unless forced
-  if (!options?.force) {
-    const cloudCount = await getCloudSalesCount(sid);
-    if (cloudCount !== null && cloudCount >= sales.length) {
-      markSalesMirrorComplete(sid, cloudCount);
-      return { syncedCount: 0, totalCount: cloudCount, error: null, skipped: true };
+  const task = (async (): Promise<SalesBackfillResult> => {
+    const validSales = (sales || []).filter((tx) => Boolean(tx?.id));
+    if (validSales.length === 0) {
+      return { syncedCount: 0, totalCount: 0, error: null, skipped: true };
     }
-  }
+    if (!auth.currentUser || (typeof navigator !== 'undefined' && !navigator.onLine) || getIsQuotaExceeded()) {
+      return { syncedCount: 0, totalCount: validSales.length, error: 'Offline or quota-capped — mirror skipped.' };
+    }
 
-  const batchSize = Math.max(10, Math.min(options?.batchSize ?? 40, 40));
-  const total = sales.length;
-  const nowIso = new Date().toISOString();
-  let mirrored = 0;
+    // Only mirror when server has fewer docs than local unless forced
+    if (!options?.force) {
+      const cloudCount = await getCloudSalesCount(sid);
+      if (cloudCount !== null && cloudCount >= validSales.length) {
+        clearSalesMirrorCheckpoint(sid);
+        markSalesMirrorComplete(sid, cloudCount);
+        return { syncedCount: 0, totalCount: cloudCount, error: null, skipped: true };
+      }
+    } else {
+      clearSalesMirrorCheckpoint(sid);
+    }
 
-  try {
-    for (let i = 0; i < total; i += batchSize) {
-      const chunk = sales.slice(i, i + batchSize);
-      const batch = writeBatch(db);
-      let chunkWrites = 0;
-      for (const tx of chunk) {
-        if (!tx?.id) continue;
-        const saleDate =
-          tx.saleDate && /^\d{4}-\d{2}-\d{2}$/.test(tx.saleDate.trim())
-            ? tx.saleDate.trim()
-            : getEatDateString(tx.date || tx.timestamp || nowIso);
-        const createdIso = tx.createdAt || tx.date || nowIso;
-        const parsedCreatedMs = Date.parse(createdIso);
-        const createdTs = Number.isFinite(parsedCreatedMs)
-          ? Timestamp.fromMillis(parsedCreatedMs)
-          : serverTimestamp();
-        const stamped: Transaction = {
-          ...tx,
-          storeId: tx.storeId || sid,
-          saleDate,
-          workerId: tx.workerId || tx.staffId || tx.cashierId || tx.salesRepId,
-          workerName: tx.workerName || tx.staffName || tx.cashierName || tx.salesRepName,
-          createdAt: createdIso,
-          updatedAt: tx.updatedAt || tx.editedAt || createdIso,
-          syncedAt: nowIso,
-        };
-        const cleaned = cleanForFirestore(stamped);
-        batch.set(
-          getScopedDocRef('sales', tx.id, sid),
-          {
-            ...cleaned,
-            saleDate,
-            createdAt: createdTs,
-            updatedAt: serverTimestamp(),
-            syncedAt: nowIso,
-          },
-          { merge: true }
-        );
-        chunkWrites += 1;
-      }
-      if (chunkWrites > 0) {
-        await withFirestoreTimeout(
-          batch.commit(),
-          `mirroring sales batch ${i + 1}-${Math.min(i + chunk.length, total)}`,
-          15000
-        );
-      }
-      mirrored += chunkWrites;
+    // Deterministic ordering by id so batch boundaries stay stable across resumes
+    const orderedSales = [...validSales].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    const total = orderedSales.length;
+    const batchSize = Math.max(5, Math.min(options?.batchSize ?? MIRROR_BATCH_SIZE_DEFAULT, 20));
+    const nowIso = new Date().toISOString();
+
+    // Resume from last successful batch checkpoint so we never restart from 0
+    const existingCheckpoint = options?.force ? null : loadSalesMirrorCheckpoint(sid);
+    const mirroredIdSet = new Set<string>(existingCheckpoint?.mirroredIds || []);
+    const pendingSales = orderedSales.filter((tx) => !mirroredIdSet.has(tx.id));
+    let mirrored = total - pendingSales.length;
+
+    if (mirrored > 0 && pendingSales.length > 0) {
       options?.onProgress?.({
         phase: 'mirroring',
         loaded: mirrored,
         total,
         batchSize,
-        message: `Syncing old sales to cloud... ${mirrored}/${total}`,
+        message: `Mirroring ${mirrored}/${total} (resuming)...`,
       });
     }
-    markSalesMirrorComplete(sid, mirrored);
-    options?.onProgress?.({
-      phase: 'done',
-      loaded: mirrored,
-      total,
-      batchSize,
-      message: `All ${mirrored}/${total} sales synced to cloud.`,
-    });
-    return { syncedCount: mirrored, totalCount: total, error: null };
-  } catch (error: any) {
-    const path = getScopedCollectionPath('sales', sid);
-    handleFirestoreError(error, OperationType.WRITE, path);
-    const msg = String(error?.code || error?.message || 'Mirror failed').slice(0, 140);
-    options?.onProgress?.({
-      phase: 'error',
-      loaded: mirrored,
-      total,
-      batchSize,
-      message: msg,
-    });
-    return { syncedCount: mirrored, totalCount: total, error: msg };
-  }
+
+    try {
+      for (let i = 0; i < pendingSales.length; i += batchSize) {
+        const chunk = pendingSales.slice(i, i + batchSize);
+        const batchStartLabel = mirrored + 1;
+        const batchEndLabel = Math.min(mirrored + chunk.length, total);
+
+        const preparedDocs = chunk.map((tx) => {
+          const saleDate =
+            tx.saleDate && /^\d{4}-\d{2}-\d{2}$/.test(tx.saleDate.trim())
+              ? tx.saleDate.trim()
+              : getEatDateString(tx.date || tx.timestamp || nowIso);
+          const createdIso = tx.createdAt || tx.date || nowIso;
+          const parsedCreatedMs = Date.parse(createdIso);
+          const createdTs = Number.isFinite(parsedCreatedMs)
+            ? Timestamp.fromMillis(parsedCreatedMs)
+            : serverTimestamp();
+          const stamped: Transaction = {
+            ...tx,
+            storeId: tx.storeId || sid,
+            saleDate,
+            workerId: tx.workerId || tx.staffId || tx.cashierId || tx.salesRepId,
+            workerName: tx.workerName || tx.staffName || tx.cashierName || tx.salesRepName,
+            createdAt: createdIso,
+            updatedAt: tx.updatedAt || tx.editedAt || createdIso,
+            syncedAt: nowIso,
+          };
+          return {
+            docId: tx.id,
+            saleDate,
+            createdTs,
+            cleaned: cleanForFirestore(stamped),
+          };
+        });
+
+        let lastBatchErr: any = null;
+        let batchSucceeded = false;
+
+        for (let attempt = 1; attempt <= MIRROR_MAX_RETRIES; attempt++) {
+          try {
+            const batch = writeBatch(db);
+            for (const item of preparedDocs) {
+              batch.set(
+                getScopedDocRef('sales', item.docId, sid),
+                {
+                  ...item.cleaned,
+                  saleDate: item.saleDate,
+                  createdAt: item.createdTs,
+                  updatedAt: serverTimestamp(),
+                  syncedAt: nowIso,
+                },
+                { merge: true }
+              );
+            }
+
+            await withFirestoreTimeout(
+              batch.commit(),
+              `mirroring sales batch ${batchStartLabel}-${batchEndLabel} (attempt ${attempt}/${MIRROR_MAX_RETRIES})`,
+              MIRROR_TIMEOUT_MS
+            );
+            batchSucceeded = true;
+            break;
+          } catch (err: any) {
+            lastBatchErr = err;
+            const errCode = String(err?.code || '');
+            const isFatalNonRetryable =
+              isQuotaExceededError(err) ||
+              /permission-denied|unauthenticated|invalid-argument/i.test(
+                `${errCode} ${String(err?.message || '')}`
+              );
+
+            if (
+              !isFatalNonRetryable &&
+              isTransportStallError(err) &&
+              (typeof navigator === 'undefined' || navigator.onLine) &&
+              auth.currentUser
+            ) {
+              try {
+                const restOps: RestWriteOperation[] = preparedDocs.map((item) => ({
+                  type: 'set',
+                  collectionPath: `stores/${sid}/sales`,
+                  docId: item.docId,
+                  data: item.cleaned,
+                }));
+                await commitDocOperationsViaRest(
+                  restOps,
+                  `mirroring sales batch ${batchStartLabel}-${batchEndLabel} (REST)`
+                );
+                batchSucceeded = true;
+                break;
+              } catch (restErr: any) {
+                lastBatchErr = restErr;
+              }
+            }
+
+            if (isFatalNonRetryable || attempt >= MIRROR_MAX_RETRIES) {
+              break;
+            }
+            options?.onProgress?.({
+              phase: 'mirroring',
+              loaded: mirrored,
+              total,
+              batchSize,
+              message: `Mirroring ${mirrored}/${total} (retrying ${attempt}/${MIRROR_MAX_RETRIES})...`,
+            });
+            await sleepMs(1000 * attempt);
+          }
+        }
+
+        if (!batchSucceeded) {
+          throw (
+            lastBatchErr ||
+            new Error(
+              `Mirror batch ${batchStartLabel}-${batchEndLabel} failed after ${MIRROR_MAX_RETRIES} retries`
+            )
+          );
+        }
+
+        for (const tx of chunk) {
+          mirroredIdSet.add(tx.id);
+        }
+        mirrored = Math.min(total, mirrored + chunk.length);
+        saveSalesMirrorCheckpoint(sid, {
+          mirroredIds: Array.from(mirroredIdSet),
+          total,
+          updatedAt: new Date().toISOString(),
+        });
+
+        options?.onProgress?.({
+          phase: 'mirroring',
+          loaded: mirrored,
+          total,
+          batchSize,
+          message: `Mirroring ${mirrored}/${total}...`,
+        });
+
+        if (i + batchSize < pendingSales.length) {
+          await sleepMs(MIRROR_INTER_BATCH_PAUSE_MS);
+        }
+      }
+
+      clearSalesMirrorCheckpoint(sid);
+      markSalesMirrorComplete(sid, mirrored);
+      options?.onProgress?.({
+        phase: 'done',
+        loaded: mirrored,
+        total,
+        batchSize,
+        message: `Mirrored ${mirrored}/${total} sales to cloud.`,
+      });
+      return { syncedCount: mirrored, totalCount: total, error: null };
+    } catch (error: any) {
+      const path = getScopedCollectionPath('sales', sid);
+      handleFirestoreError(error, OperationType.WRITE, path);
+      const msg = String(error?.code || error?.message || 'Mirror failed').slice(0, 140);
+      options?.onProgress?.({
+        phase: 'error',
+        loaded: mirrored,
+        total,
+        batchSize,
+        message: `Mirror paused at ${mirrored}/${total} (will resume): ${msg}`,
+      });
+      return { syncedCount: mirrored, totalCount: total, error: msg };
+    }
+  })().finally(() => {
+    inFlightSalesMirrorMap.delete(sid);
+  });
+
+  inFlightSalesMirrorMap.set(sid, task);
+  return task;
 }
 
 /**

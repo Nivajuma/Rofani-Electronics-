@@ -9433,11 +9433,18 @@ export default function App() {
       // Owner: ensure ALL local sales are mirrored to stores/{storeId}/sales first
       if (isShopOwnerRef.current && (opts?.forceMirror || !hasCompletedSalesMirror(sid))) {
         if (transactionsRef.current.length > 0) {
-          await mirrorSalesToSalesCollection(sid, transactionsRef.current, {
-            batchSize: 40,
+          const mirrorRes = await mirrorSalesToSalesCollection(sid, transactionsRef.current, {
+            batchSize: 20,
             force: opts?.forceMirror,
             onProgress: (p) => setSalesBackfillProgress(p),
           });
+          if (mirrorRes.error) {
+            return {
+              syncedCount: mirrorRes.syncedCount,
+              totalCount: mirrorRes.totalCount,
+              error: mirrorRes.error,
+            };
+          }
         }
       }
 
@@ -9472,12 +9479,13 @@ export default function App() {
     (async () => {
       try {
         if (isShopOwnerRef.current && !hasCompletedSalesMirror(sid) && transactionsRef.current.length > 0) {
-          await mirrorSalesToSalesCollection(sid, transactionsRef.current, {
-            batchSize: 40,
+          const mirrorRes = await mirrorSalesToSalesCollection(sid, transactionsRef.current, {
+            batchSize: 20,
             onProgress: (p) => {
               if (!cancelled) setSalesBackfillProgress(p);
             },
           });
+          if (mirrorRes.error || cancelled) return;
         }
 
         const alreadyDone = hasCompletedSalesBackfill(sid);

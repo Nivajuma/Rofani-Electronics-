@@ -66,6 +66,7 @@ import {
   fetchExpensesByDateRangeFromCloud,
   hasCoveredReportDateRangeInSession,
   canAttemptCloudRead,
+  SalesBackfillProgress,
 } from '../../lib/cloudSync';
 import { getIsQuotaExceeded } from '../../lib/firebase';
 import { getEffectiveBranchStatus } from '../../utils/branchLicensing';
@@ -82,6 +83,7 @@ import {
 } from '../../utils/useExportShareLock';
 import { HeaderDownloadButton, DownloadAsModal } from '../Common/DownloadAsModal';
 import {
+  getEatDateString,
   getLocalDateString,
   getYesterdayLocalDateString,
   getTransactionLocalDateKey,
@@ -230,10 +232,12 @@ interface ReportsViewProps {
   onLoadMoreSales?: (
     beforeDateIso?: string
   ) => Promise<{ addedCount: number; hasMore: boolean; oldestDate: string | null; error?: string | null }>;
+  salesBackfillProgress?: SalesBackfillProgress | null;
+  onBackfillAllSales?: (opts?: { forceMirror?: boolean }) => Promise<{ syncedCount: number; totalCount: number; error: string | null }>;
   navIntent?: {
     nonce: number;
     reportId?: string;
-    datePreset?: 'today' | 'yesterday' | 'week' | 'month' | 'custom';
+    datePreset?: 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom';
     metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit';
   } | null;
   onNavigateToInventory?: (filter: 'all' | 'low_stock' | 'out_of_stock') => void;
@@ -289,6 +293,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onOpenMultiBranch,
   onSyncDateRangeFromCloud,
   onLoadMoreSales,
+  salesBackfillProgress = null,
+  onBackfillAllSales,
   navIntent,
   onNavigateToInventory,
   onNavigateToCashbook,
@@ -550,7 +556,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [selectedReport, setSelectedReport] = useState<ReportItem | null>(null);
   const [reportCustomerFilterId, setReportCustomerFilterId] = useState<string | null>(null);
   const [reportCustomerPickerMode, setReportCustomerPickerMode] = useState<'filter' | 'edit_receipt' | null>(null);
-  const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'custom'>('today');
+  const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom'>('today');
   const canUsePastDatePresets = canBrowseSaleReportHistory;
   useEffect(() => {
     if (!canUsePastDatePresets && datePreset !== 'today') {
@@ -611,25 +617,37 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const getSelectedRangeIso = (): { startIso: string; endIso: string } => {
+  const getRangeIsoForPreset = (
+    preset: 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom'
+  ): { startIso: string; endIso: string } => {
     const now = new Date();
-    const todayEat = getLocalDateString(now);
+    const todayEat = getEatDateString(now);
     const yesterdayEat = getYesterdayLocalDateString(now);
-    if (datePreset === 'custom' && customStartDate && customEndDate) {
-      return { startIso: customStartDate, endIso: customEndDate };
+    if (preset === 'all') {
+      return { startIso: '2000-01-01', endIso: todayEat };
     }
-    if (datePreset === 'yesterday') {
+    if (preset === 'custom') {
+      // If start or end is empty, default strictly to Today (EAT).
+      if (customStartDate && customEndDate) {
+        return { startIso: customStartDate, endIso: customEndDate };
+      }
+      return { startIso: todayEat, endIso: todayEat };
+    }
+    if (preset === 'yesterday') {
       return { startIso: yesterdayEat, endIso: yesterdayEat };
     }
-    if (datePreset === 'week') {
-      const w = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      return { startIso: getLocalDateString(w), endIso: todayEat };
+    if (preset === 'week') {
+      const weekStartEat = getEatDateString(new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000));
+      return { startIso: weekStartEat, endIso: todayEat };
     }
-    if (datePreset === 'month') {
+    if (preset === 'month') {
       return { startIso: `${todayEat.slice(0, 7)}-01`, endIso: todayEat };
     }
     return { startIso: todayEat, endIso: todayEat };
   };
+
+  const getSelectedRangeIso = (): { startIso: string; endIso: string } =>
+    getRangeIsoForPreset(datePreset);
 
   const lastAutoSyncedRangeKeyRef = useRef<string>('');
   const lastManualRangeSyncAtRef = useRef<number>(0);
@@ -728,33 +746,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
   };
 
+  const isSalesBackfillRunning = Boolean(
+    salesBackfillProgress &&
+      (salesBackfillProgress.phase === 'counting' ||
+        salesBackfillProgress.phase === 'pulling' ||
+        salesBackfillProgress.phase === 'mirroring')
+  );
+
   const handleLoadMoreOldSales = async () => {
-    if (isLoadingMoreSales || !onLoadMoreSales) return;
+    if (isLoadingMoreSales || isSalesBackfillRunning || !onLoadMoreSales) return;
     if (getIsQuotaExceeded() || !canAttemptCloudRead({ allowManual: true })) {
       triggerToast('Local Cache Mode: cloud loading is paused while offline or quota-capped.');
       return;
     }
     setIsLoadingMoreSales(true);
     try {
-      const oldestLocalIso = (() => {
-        let minMs = Infinity;
-        let oldest: string | undefined;
-        for (const tx of rawTransactions || []) {
-          const ms = Date.parse(tx?.date || '');
-          if (Number.isFinite(ms) && ms < minMs) {
-            minMs = ms;
-            oldest = tx.date;
-          }
-        }
-        if (oldestSalesCursorIso) {
-          const cursorMs = Date.parse(oldestSalesCursorIso);
-          if (Number.isFinite(cursorMs) && cursorMs < minMs) {
-            return oldestSalesCursorIso;
-          }
-        }
-        return oldest;
-      })();
-      const res = await onLoadMoreSales(oldestLocalIso);
+      // Strictly advance Firestore cursor on stores/{storeId}/sales (orderBy createdAt desc, limit 40).
+      // Do NOT pass a local IndexedDB date cutoff.
+      const res = await onLoadMoreSales();
       if (res.error) {
         triggerToast(res.error);
         return;
@@ -765,16 +774,54 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       }
       if (res.addedCount > 0) {
         const oldestStr = res.oldestDate ? new Date(res.oldestDate).toLocaleDateString() : 'earlier';
-        triggerToast(`Loaded ${res.addedCount} older sale(s) (back to ${oldestStr}).`);
+        triggerToast(`Loaded ${res.addedCount} older sale(s) from Firestore (back to ${oldestStr}).`);
       } else if (!res.hasMore) {
-        triggerToast('All older sales have been loaded.');
+        triggerToast('All older sales have been loaded from Firestore.');
       } else {
         triggerToast('No additional sales found in that page.');
       }
     } catch {
-      triggerToast('Could not load older sales. Showing local cache.');
+      triggerToast('Could not load older sales from Firestore.');
     } finally {
       setIsLoadingMoreSales(false);
+    }
+  };
+
+  const handleSelectDatePreset = async (
+    preset: 'today' | 'week' | 'month' | 'all'
+  ) => {
+    setDatePreset(preset);
+    if (getIsQuotaExceeded() || !canAttemptCloudRead({ allowManual: true })) return;
+    if (preset === 'all' && onBackfillAllSales) {
+      if (isSalesBackfillRunning) return;
+      setIsSyncingRange(true);
+      try {
+        const bf = await onBackfillAllSales();
+        if (bf.error) {
+          triggerToast(`Sync error: ${bf.error}`);
+        } else {
+          triggerToast(`Synced ${bf.syncedCount}/${bf.totalCount} sales from Firestore.`);
+        }
+      } finally {
+        setIsSyncingRange(false);
+      }
+      return;
+    }
+    if (onSyncDateRangeFromCloud) {
+      const { startIso, endIso } = getRangeIsoForPreset(preset);
+      setIsSyncingRange(true);
+      try {
+        const res = await onSyncDateRangeFromCloud(startIso, endIso, {
+          forceRefresh: true,
+          workerId: scopedReportWorkerId,
+          includeExpenses: selectedReportNeedsExpenses,
+        });
+        if (res.error) {
+          triggerToast(`Sync error (${startIso} EAT): ${res.error}`);
+        }
+      } finally {
+        setIsSyncingRange(false);
+      }
     }
   };
 
@@ -1175,29 +1222,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (!selectedReport) return null;
 
     const now = new Date();
-    const todayYmd = getLocalDateString(now);
+    const todayYmd = getEatDateString(now);
     const yesterdayYmd = getYesterdayLocalDateString(now);
-    const weekStartObj = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
-    const weekStartYmd = getLocalDateString(weekStartObj);
+    const weekStartYmd = getEatDateString(new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000));
     const currentMonthKey = todayYmd.slice(0, 7);
 
     const isDateInRange = (rawDate?: string): boolean => {
       if (!rawDate) return false;
       const key = String(rawDate).slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+      if (datePreset === 'all') return true;
       if (datePreset === 'today') return key === todayYmd;
       if (datePreset === 'yesterday') return key === yesterdayYmd;
       if (datePreset === 'week') return key >= weekStartYmd && key <= todayYmd;
       if (datePreset === 'month') return key.slice(0, 7) === currentMonthKey;
       if (datePreset === 'custom') {
-        if (customStartDate && customEndDate) {
-          return key >= customStartDate && key <= customEndDate;
+        // Default empty Custom dates to Today (EAT).
+        if (!customStartDate || !customEndDate) {
+          return key === todayYmd;
         }
-        if (customStartDate) return key >= customStartDate;
-        if (customEndDate) return key <= customEndDate;
-        return true;
+        return key >= customStartDate && key <= customEndDate;
       }
-      return true;
+      return key === todayYmd;
     };
 
     const selectedFilterCustomer = reportCustomerFilterId
@@ -2532,14 +2578,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <span>{getIsQuotaExceeded() ? 'Local Cache' : isSyncingRange ? 'Syncing...' : 'Sync Range'}</span>
                   </button>
                 </div>
-                <div className="grid grid-cols-5 gap-1 bg-slate-100 p-1 rounded-xl text-[11px]">
-                  {(['today', 'yesterday', 'week', 'month', 'custom'] as const).map((preset) => {
+                <div className="grid grid-cols-4 gap-1 bg-slate-100 p-1 rounded-xl text-[11px]">
+                  {(['today', 'week', 'month', 'all'] as const).map((preset) => {
                     const isLockedPreset = !canUsePastDatePresets && preset !== 'today';
                     return (
                       <button
                         key={preset}
                         type="button"
-                        disabled={isLockedPreset}
+                        disabled={isLockedPreset || (preset === 'all' && isSalesBackfillRunning)}
                         aria-disabled={isLockedPreset}
                         title={
                           isLockedPreset
@@ -2548,7 +2594,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         }
                         onClick={() => {
                           if (isLockedPreset) return;
-                          setDatePreset(preset);
+                          void handleSelectDatePreset(preset);
                         }}
                         className={`py-1.5 rounded-lg font-semibold capitalize transition text-center inline-flex items-center justify-center gap-1 ${
                           datePreset === preset
@@ -2565,28 +2611,59 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   })}
                 </div>
 
+                {isSalesBackfillRunning && salesBackfillProgress && (
+                  <div className="print:hidden rounded-xl bg-sky-50 border border-sky-200 px-3 py-2 text-[11px] text-sky-900 space-y-1">
+                    <div className="flex items-center justify-between gap-2 font-bold">
+                      <span className="inline-flex items-center gap-1.5 truncate">
+                        <RefreshCw className="w-3 h-3 animate-spin text-sky-600 shrink-0" />
+                        <span className="truncate">{salesBackfillProgress.message}</span>
+                      </span>
+                      {salesBackfillProgress.total > 0 && (
+                        <span className="font-mono shrink-0">
+                          {salesBackfillProgress.loaded}/{salesBackfillProgress.total}
+                        </span>
+                      )}
+                    </div>
+                    {salesBackfillProgress.total > 0 && (
+                      <div className="h-1.5 w-full rounded-full bg-sky-200/70 overflow-hidden">
+                        <div
+                          className="h-full bg-sky-600 transition-all duration-300"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round((salesBackfillProgress.loaded / salesBackfillProgress.total) * 100)
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {canUsePastDatePresets && onLoadMoreSales && (datePreset !== 'today' || (rawTransactions?.length || 0) > 0) && (
                   <div className="print:hidden flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-[10px] text-slate-500">
                       {oldestLoadedSaleLabel
-                        ? `Local history back to ${oldestLoadedSaleLabel}`
+                        ? `Loaded back to ${oldestLoadedSaleLabel} (${rawTransactions?.length || 0} receipts)`
                         : 'Showing Today & Yesterday sales'}
                     </span>
                     <button
                       type="button"
                       onClick={handleLoadMoreOldSales}
-                      disabled={isLoadingMoreSales || !hasMoreOldSales}
+                      disabled={isLoadingMoreSales || isSalesBackfillRunning || !hasMoreOldSales}
                       className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition"
-                      title="Load the next 40 older sales from Cloud Firestore without auto-loading history"
+                      title="Load the next 40 older sales from Firestore stores/{storeId}/sales (orderBy createdAt desc)"
                     >
-                      {isLoadingMoreSales ? (
+                      {isLoadingMoreSales || isSalesBackfillRunning ? (
                         <RefreshCw className="w-3 h-3 animate-spin" />
                       ) : (
                         <ChevronDown className="w-3 h-3" />
                       )}
                       <span>
-                        {isLoadingMoreSales
-                          ? 'Loading...'
+                        {isSalesBackfillRunning && salesBackfillProgress
+                          ? salesBackfillProgress.message
+                          : isLoadingMoreSales
+                          ? 'Loading from Firestore...'
                           : !hasMoreOldSales
                           ? 'All Old Sales Loaded'
                           : 'Load More Old Sales (40)'}
@@ -2595,7 +2672,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                 )}
 
-                {(datePreset === 'custom' || (selectedReport.id === 'sale_report' && !canUsePastDatePresets)) && (
+                {selectedReport.id === 'sale_report' && !canUsePastDatePresets && (
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <div>
                       <span className="text-[10px] text-slate-500 flex items-center gap-1 mb-0.5 font-semibold">

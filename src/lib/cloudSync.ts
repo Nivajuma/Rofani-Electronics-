@@ -3356,9 +3356,14 @@ export async function commitSaleToCloudBatch(
   const soldProductsList = Array.from(soldProductsMap.values());
 
   const cleanedTx = cleanForFirestore(stampedTx);
+  const parsedCreatedMs = Date.parse(stampedTx.createdAt || stampedTx.date || '');
+  const createdTimestampValue = Number.isFinite(parsedCreatedMs)
+    ? Timestamp.fromMillis(parsedCreatedMs)
+    : serverTimestamp();
   const sdkTxPayload = {
     ...cleanedTx,
-    createdAt: tx.createdAt ? cleanedTx.createdAt : serverTimestamp(),
+    saleDate: stampedSaleDate,
+    createdAt: createdTimestampValue,
     updatedAt: serverTimestamp(),
     syncedAt: nowIso,
   };
@@ -3581,10 +3586,216 @@ export async function fetchTodayAndYesterdaySalesFromCloud(
   }
 }
 
+const salesPageCursorMap = new Map<string, QueryDocumentSnapshot<DocumentData> | null>();
+const inFlightSalesBackfillMap = new Map<string, Promise<SalesBackfillResult>>();
+
+export interface SalesBackfillProgress {
+  phase: 'counting' | 'pulling' | 'mirroring' | 'done' | 'error';
+  loaded: number;
+  total: number;
+  batchSize: number;
+  message: string;
+}
+
+export interface SalesBackfillResult {
+  syncedCount: number;
+  totalCount: number;
+  error: string | null;
+  skipped?: boolean;
+}
+
+const SALES_BACKFILL_FLAG_PREFIX = 'rofani_sales_backfill_v1_';
+const SALES_MIRROR_FLAG_PREFIX = 'rofani_sales_mirror_v1_';
+
+export function hasCompletedSalesBackfill(storeId?: string | null): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    const key = `${SALES_BACKFILL_FLAG_PREFIX}${resolveCloudStoreId(storeId || undefined)}`;
+    return Boolean(window.localStorage.getItem(key));
+  } catch {
+    return false;
+  }
+}
+
+export function markSalesBackfillComplete(storeId: string | undefined, totalCount: number, syncedCount: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const key = `${SALES_BACKFILL_FLAG_PREFIX}${resolveCloudStoreId(storeId)}`;
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({ completedAt: new Date().toISOString(), totalCount, syncedCount })
+    );
+  } catch {}
+}
+
+export function hasCompletedSalesMirror(storeId?: string | null): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    const key = `${SALES_MIRROR_FLAG_PREFIX}${resolveCloudStoreId(storeId || undefined)}`;
+    return Boolean(window.localStorage.getItem(key));
+  } catch {
+    return false;
+  }
+}
+
+export function markSalesMirrorComplete(storeId: string | undefined, count: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const key = `${SALES_MIRROR_FLAG_PREFIX}${resolveCloudStoreId(storeId)}`;
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({ completedAt: new Date().toISOString(), count })
+    );
+  } catch {}
+}
+
+export function resetSalesPageCursor(storeId?: string): void {
+  const sid = resolveCloudStoreId(storeId);
+  salesPageCursorMap.delete(sid);
+}
+
+/**
+ * Fetches exact server count of `stores/{storeId}/sales` using Firestore aggregation (1 read unit).
+ */
+export async function getCloudSalesCount(storeId?: string): Promise<number | null> {
+  const sid = resolveCloudStoreId(storeId);
+  if (!canAttemptCloudRead({ allowManual: true })) return null;
+  try {
+    const colRef = getScopedCollectionRef('sales', sid);
+    const snap = await withFirestoreTimeout(getCountFromServer(colRef), 'counting store sales', 8000);
+    return Number(snap.data().count || 0);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, getScopedCollectionPath('sales', sid));
+    return null;
+  }
+}
+
+/**
+ * Mirrors local historical sales into `stores/{storeId}/sales/{saleId}` in batches of 40
+ * so ALL sales (not just Today) live in Firestore `stores/{storeId}/sales` with EAT `saleDate`
+ * and Firestore Timestamp `createdAt`.
+ */
+export async function mirrorSalesToSalesCollection(
+  storeId: string | undefined,
+  sales: Transaction[],
+  options?: {
+    batchSize?: number;
+    onProgress?: (progress: SalesBackfillProgress) => void;
+    force?: boolean;
+  }
+): Promise<SalesBackfillResult> {
+  const sid = resolveCloudStoreId(storeId);
+  if (!sales || sales.length === 0) {
+    return { syncedCount: 0, totalCount: 0, error: null, skipped: true };
+  }
+  if (!auth.currentUser || (typeof navigator !== 'undefined' && !navigator.onLine) || getIsQuotaExceeded()) {
+    return { syncedCount: 0, totalCount: sales.length, error: 'Offline or quota-capped — mirror skipped.' };
+  }
+
+  // Only mirror when server has fewer docs than local unless forced
+  if (!options?.force) {
+    const cloudCount = await getCloudSalesCount(sid);
+    if (cloudCount !== null && cloudCount >= sales.length) {
+      markSalesMirrorComplete(sid, cloudCount);
+      return { syncedCount: 0, totalCount: cloudCount, error: null, skipped: true };
+    }
+  }
+
+  const batchSize = Math.max(10, Math.min(options?.batchSize ?? 40, 40));
+  const total = sales.length;
+  const nowIso = new Date().toISOString();
+  let mirrored = 0;
+
+  try {
+    for (let i = 0; i < total; i += batchSize) {
+      const chunk = sales.slice(i, i + batchSize);
+      const batch = writeBatch(db);
+      let chunkWrites = 0;
+      for (const tx of chunk) {
+        if (!tx?.id) continue;
+        const saleDate =
+          tx.saleDate && /^\d{4}-\d{2}-\d{2}$/.test(tx.saleDate.trim())
+            ? tx.saleDate.trim()
+            : getEatDateString(tx.date || tx.timestamp || nowIso);
+        const createdIso = tx.createdAt || tx.date || nowIso;
+        const parsedCreatedMs = Date.parse(createdIso);
+        const createdTs = Number.isFinite(parsedCreatedMs)
+          ? Timestamp.fromMillis(parsedCreatedMs)
+          : serverTimestamp();
+        const stamped: Transaction = {
+          ...tx,
+          storeId: tx.storeId || sid,
+          saleDate,
+          workerId: tx.workerId || tx.staffId || tx.cashierId || tx.salesRepId,
+          workerName: tx.workerName || tx.staffName || tx.cashierName || tx.salesRepName,
+          createdAt: createdIso,
+          updatedAt: tx.updatedAt || tx.editedAt || createdIso,
+          syncedAt: nowIso,
+        };
+        const cleaned = cleanForFirestore(stamped);
+        batch.set(
+          getScopedDocRef('sales', tx.id, sid),
+          {
+            ...cleaned,
+            saleDate,
+            createdAt: createdTs,
+            updatedAt: serverTimestamp(),
+            syncedAt: nowIso,
+          },
+          { merge: true }
+        );
+        chunkWrites += 1;
+      }
+      if (chunkWrites > 0) {
+        await withFirestoreTimeout(
+          batch.commit(),
+          `mirroring sales batch ${i + 1}-${Math.min(i + chunk.length, total)}`,
+          15000
+        );
+      }
+      mirrored += chunkWrites;
+      options?.onProgress?.({
+        phase: 'mirroring',
+        loaded: mirrored,
+        total,
+        batchSize,
+        message: `Syncing old sales to cloud... ${mirrored}/${total}`,
+      });
+    }
+    markSalesMirrorComplete(sid, mirrored);
+    options?.onProgress?.({
+      phase: 'done',
+      loaded: mirrored,
+      total,
+      batchSize,
+      message: `All ${mirrored}/${total} sales synced to cloud.`,
+    });
+    return { syncedCount: mirrored, totalCount: total, error: null };
+  } catch (error: any) {
+    const path = getScopedCollectionPath('sales', sid);
+    handleFirestoreError(error, OperationType.WRITE, path);
+    const msg = String(error?.code || error?.message || 'Mirror failed').slice(0, 140);
+    options?.onProgress?.({
+      phase: 'error',
+      loaded: mirrored,
+      total,
+      batchSize,
+      message: msg,
+    });
+    return { syncedCount: mirrored, totalCount: total, error: msg };
+  }
+}
+
+/**
+ * Fetches the next page of 40 older sales directly from Firestore `stores/{storeId}/sales`
+ * using `orderBy('createdAt', 'desc'), limit(40)` and a Firestore DocumentSnapshot cursor (`startAfter`).
+ * Never reads from IndexedDB.
+ */
 export async function fetchOlderSalesPageFromCloud(
   storeId: string | undefined,
   options: {
-    beforeDateIso: string;
+    beforeDateIso?: string;
+    resetCursor?: boolean;
     limitCount?: number;
     workerId?: string;
     allowManual?: boolean;
@@ -3605,27 +3816,28 @@ export async function fetchOlderSalesPageFromCloud(
       error: 'Cloud read paused (offline or quota-capped).',
     };
   }
-  const safeBeforeMs = Date.parse(options.beforeDateIso);
-  const cutoffIso = Number.isFinite(safeBeforeMs)
-    ? new Date(safeBeforeMs).toISOString()
-    : getYesterdayAndTodayRangeIso().yesterdayStartIso;
-  const pageSize = Math.max(10, Math.min(options.limitCount ?? 40, 50));
+  const pageSize = Math.max(10, Math.min(options.limitCount ?? 40, 40));
   const cleanWorkerId = (options.workerId || '').trim();
-  const colRef = getScopedCollectionRef('transactions', sid);
-  const path = getScopedCollectionPath('transactions', sid);
+  const colRef = getScopedCollectionRef('sales', sid);
+  const path = getScopedCollectionPath('sales', sid);
+
+  if (options.resetCursor) {
+    salesPageCursorMap.delete(sid);
+  }
+  const cursor = salesPageCursorMap.get(sid) || null;
 
   try {
-    const q = query(
-      colRef,
-      where('date', '<', cutoffIso),
-      orderBy('date', 'desc'),
-      limit(pageSize)
-    );
-    const snap = await withFirestoreTimeout(getDocs(q), 'loading older sales page', 12000);
+    const q = cursor
+      ? query(colRef, orderBy('createdAt', 'desc'), startAfter(cursor), limit(pageSize))
+      : query(colRef, orderBy('createdAt', 'desc'), limit(pageSize));
+    const snap = await withFirestoreTimeout(getDocs(q), 'loading older sales page from Firestore', 12000);
     const rawDocs: Transaction[] = [];
     snap.forEach((d) => {
       rawDocs.push(hydrateSnapshotTransactionDoc(d.id, d.data() as any, sid));
     });
+    if (snap.docs.length > 0) {
+      salesPageCursorMap.set(sid, snap.docs[snap.docs.length - 1]);
+    }
     recordDevFirestoreRead({
       collection: path,
       docsCount: rawDocs.length,
@@ -3660,6 +3872,154 @@ export async function fetchOlderSalesPageFromCloud(
       error: String(error?.code || error?.message || 'Unable to load older sales').slice(0, 140),
     };
   }
+}
+
+/**
+ * First-login / on-demand full sales backfill from Firestore `stores/{storeId}/sales`
+ * in paginated batches of 40 using `orderBy('createdAt', 'desc'), startAfter(cursor), limit(40)`.
+ * Reports progress like "Syncing old sales... 40/224".
+ * Single-flight protected per storeId so duplicate concurrent backfills cannot run.
+ */
+export async function backfillAllSalesFromCloud(
+  storeId: string | undefined,
+  options?: {
+    batchSize?: number;
+    onProgress?: (progress: SalesBackfillProgress) => void;
+    onBatch?: (batchItems: Transaction[], progress: SalesBackfillProgress) => Promise<void> | void;
+    allowManual?: boolean;
+  }
+): Promise<SalesBackfillResult> {
+  const sid = resolveCloudStoreId(storeId);
+  const existing = inFlightSalesBackfillMap.get(sid);
+  if (existing) return existing;
+
+  const task = (async (): Promise<SalesBackfillResult> => {
+    if (!canAttemptCloudRead({ allowManual: options?.allowManual ?? true })) {
+      return {
+        syncedCount: 0,
+        totalCount: 0,
+        error: 'Cloud read paused (offline or quota-capped).',
+      };
+    }
+
+    const batchSize = Math.max(10, Math.min(options?.batchSize ?? 40, 40));
+    const colRef = getScopedCollectionRef('sales', sid);
+    const path = getScopedCollectionPath('sales', sid);
+    let totalCount = 0;
+    let loadedCount = 0;
+
+    try {
+      options?.onProgress?.({
+        phase: 'counting',
+        loaded: 0,
+        total: 0,
+        batchSize,
+        message: 'Checking cloud sales count...',
+      });
+
+      const countSnap = await withFirestoreTimeout(
+        getCountFromServer(colRef),
+        'counting store sales for backfill',
+        8000
+      );
+      totalCount = Number(countSnap.data().count || 0);
+
+      if (totalCount === 0) {
+        markSalesBackfillComplete(sid, 0, 0);
+        options?.onProgress?.({
+          phase: 'done',
+          loaded: 0,
+          total: 0,
+          batchSize,
+          message: 'No cloud sales found yet.',
+        });
+        return { syncedCount: 0, totalCount: 0, error: null };
+      }
+
+      let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+      let page = 0;
+      const maxPages = 50; // Safety ceiling: up to 2,000 sales per backfill run
+
+      while (page < maxPages) {
+        const q = cursor
+          ? query(colRef, orderBy('createdAt', 'desc'), startAfter(cursor), limit(batchSize))
+          : query(colRef, orderBy('createdAt', 'desc'), limit(batchSize));
+
+        const snap = await withFirestoreTimeout(
+          getDocs(q),
+          `backfilling sales batch ${page + 1}`,
+          12000
+        );
+        if (snap.empty) break;
+
+        const batchItems: Transaction[] = [];
+        snap.forEach((d) => {
+          batchItems.push(hydrateSnapshotTransactionDoc(d.id, d.data() as any, sid));
+        });
+        cursor = snap.docs[snap.docs.length - 1];
+        salesPageCursorMap.set(sid, cursor);
+        loadedCount += batchItems.length;
+        const effectiveTotal = Math.max(totalCount, loadedCount);
+
+        recordDevFirestoreRead({
+          collection: path,
+          docsCount: batchItems.length,
+          source: 'backfillAllSalesFromCloud',
+          mode: 'bounded',
+        });
+
+        const progress: SalesBackfillProgress = {
+          phase: 'pulling',
+          loaded: loadedCount,
+          total: effectiveTotal,
+          batchSize,
+          message: `Syncing old sales... ${loadedCount}/${effectiveTotal}`,
+        };
+        options?.onProgress?.(progress);
+        if (options?.onBatch) {
+          await options.onBatch(normalizeTransactionsList(batchItems), progress);
+        }
+
+        if (snap.docs.length < batchSize) break;
+        page += 1;
+      }
+
+      markFirestoreConnectionVerified();
+      markSalesBackfillComplete(sid, Math.max(totalCount, loadedCount), loadedCount);
+      options?.onProgress?.({
+        phase: 'done',
+        loaded: loadedCount,
+        total: Math.max(totalCount, loadedCount),
+        batchSize,
+        message: `Synced ${loadedCount}/${Math.max(totalCount, loadedCount)} sales.`,
+      });
+      return {
+        syncedCount: loadedCount,
+        totalCount: Math.max(totalCount, loadedCount),
+        error: null,
+      };
+    } catch (error: any) {
+      handleFirestoreError(error, OperationType.LIST, path);
+      const errMsg = String(error?.code || error?.message || 'Sales backfill failed').slice(0, 140);
+      options?.onProgress?.({
+        phase: 'error',
+        loaded: loadedCount,
+        total: totalCount,
+        batchSize,
+        message: `Syncing old sales stopped (${loadedCount}/${totalCount}): ${errMsg}`,
+      });
+      return {
+        syncedCount: loadedCount,
+        totalCount,
+        error: errMsg,
+      };
+    }
+  })().finally(() => {
+    inFlightSalesBackfillMap.delete(sid);
+  });
+
+  inFlightSalesBackfillMap.set(sid, task);
+  return task;
 }
 
 export async function fetchTransactionsFromCloud(
@@ -3938,16 +4298,21 @@ export async function fetchTransactionsByDateRangeFromCloud(
     return mem ? filterLocal(mem) : filterLocal(cachedLocal);
   }
 
-  const colRef = getScopedCollectionRef('transactions', sid);
-  const path = getScopedCollectionPath('transactions', sid);
+  // Query canonical `stores/{storeId}/sales` identically on both admin & worker devices using EAT `saleDate`.
+  // For "All" range (startDay <= '2000-01-01'), use `orderBy('createdAt', 'desc'), limit(rangeLimit)`.
+  const colRef = getScopedCollectionRef('sales', sid);
+  const path = getScopedCollectionPath('sales', sid);
+  const isAllRange = !startDay || startDay <= '2000-01-01';
   const rangeLimit = Math.max(10, Math.min(options?.limitCount ?? DEFAULT_TRANSACTIONS_FETCH_LIMIT, 200));
-  const q = query(
-    colRef,
-    where('date', '>=', queryStartIso),
-    where('date', '<=', queryEndIso),
-    orderBy('date', 'desc'),
-    limit(rangeLimit)
-  );
+  const q = isAllRange
+    ? query(colRef, orderBy('createdAt', 'desc'), limit(rangeLimit))
+    : query(
+        colRef,
+        where('saleDate', '>=', startDay),
+        where('saleDate', '<=', endDay),
+        orderBy('saleDate', 'desc'),
+        limit(rangeLimit)
+      );
 
   if (!options?.forceRefresh) {
     try {
@@ -4023,9 +4388,14 @@ export async function saveTransactionToCloud(tx: Transaction, storeId?: string):
     syncedAt: nowIso,
   };
   const cleaned = cleanForFirestore(stampedTx);
+  const parsedCreatedMs = Date.parse(stampedTx.createdAt || stampedTx.date || '');
+  const createdTimestampValue = Number.isFinite(parsedCreatedMs)
+    ? Timestamp.fromMillis(parsedCreatedMs)
+    : serverTimestamp();
   const sdkPayload = {
     ...cleaned,
-    createdAt: tx.createdAt ? cleaned.createdAt : serverTimestamp(),
+    saleDate: stampedSaleDate,
+    createdAt: createdTimestampValue,
     updatedAt: serverTimestamp(),
     syncedAt: nowIso,
   };

@@ -299,6 +299,12 @@ import {
   fetchTransactionsFromCloud,
   fetchTodayAndYesterdaySalesFromCloud,
   fetchOlderSalesPageFromCloud,
+  backfillAllSalesFromCloud,
+  mirrorSalesToSalesCollection,
+  getCloudSalesCount,
+  hasCompletedSalesBackfill,
+  hasCompletedSalesMirror,
+  SalesBackfillProgress,
   fetchCustomersFromCloud,
   fetchSuppliersFromCloud,
   fetchExpensesFromCloud,
@@ -1246,9 +1252,11 @@ export default function App() {
   const [reportsNavIntent, setReportsNavIntent] = useState<{
     nonce: number;
     reportId?: string;
-    datePreset?: 'today' | 'yesterday' | 'week' | 'month' | 'custom';
+    datePreset?: 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom';
     metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit';
   } | null>(null);
+  const [salesBackfillProgress, setSalesBackfillProgress] = useState<SalesBackfillProgress | null>(null);
+  const salesBackfillAttemptedRef = useRef<string>('');
   const [inventoryNavIntent, setInventoryNavIntent] = useState<{
     nonce: number;
     filter: 'all' | 'low_stock' | 'out_of_stock' | 'dead_stock' | 'stock_value' | 'profit_estimate';
@@ -9190,11 +9198,65 @@ export default function App() {
             }
           }
 
-          // 2) For Today/Yesterday presets, pull Today + Yesterday in ONE bounded query (EAT bounds).
+          // 2) Support "All" preset via batched 40/page backfill so users never tap Load More 10 times.
           const todayEatYmd = getLocalDateString();
           const yesterdayEatYmd = getLocalDateString(new Date(Date.now() - 24 * 60 * 60 * 1000));
-          const reqStartDay = startIso.slice(0, 10);
-          const reqEndDay = endIso.slice(0, 10);
+          const reqStartDay = (startIso || '').slice(0, 10);
+          const reqEndDay = (endIso || '').slice(0, 10);
+          const isAllSalesRequest = !reqStartDay || reqStartDay <= '2000-01-01';
+          if (isAllSalesRequest && allowRangeSales) {
+            const bfRes = await backfillAllSalesFromCloud(sid, {
+              batchSize: 40,
+              allowManual: true,
+              onProgress: (p) => setSalesBackfillProgress(p),
+              onBatch: (batchItems) => {
+                if (!batchItems.length) return;
+                const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+                  recordType: 'transaction',
+                  localRecords: transactionsRef.current,
+                  incomingRecords: batchItems,
+                  pendingMap: getPendingRecordMap<Transaction>('sale'),
+                  resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+                  sourceLabel: 'All Sales Firestore Backfill',
+                });
+                merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+                if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+                  transactionsRef.current = merged;
+                  setTransactions(merged);
+                  safeSetJSON('retail_pos_transactions', merged);
+                  safeSetJSON('pos_store_sales', merged);
+                  try {
+                    saveToIDB(resolveTenantStorageKey('retail_pos_transactions', sid), merged);
+                    saveToIDB(resolveTenantStorageKey('pos_store_sales', sid), merged);
+                  } catch {}
+                }
+                if (conflicts.length > 0) {
+                  enqueueSyncConflicts(conflicts, false);
+                }
+              },
+            });
+            setTimeout(() => {
+              setSalesBackfillProgress((cur) => (cur?.phase === 'done' ? null : cur));
+            }, 3500);
+            if (bfRes.error) {
+              setLastSyncError(`report_range: ${bfRes.error}`);
+              return {
+                salesCount: transactionsRef.current.length,
+                expensesCount: 0,
+                pushedSalesCount,
+                error: bfRes.error,
+              };
+            }
+            setCloudSyncStatus('synced');
+            setLastSyncedTime(new Date().toLocaleTimeString());
+            return {
+              salesCount: bfRes.syncedCount || transactionsRef.current.length,
+              expensesCount: 0,
+              pushedSalesCount,
+              error: null,
+            };
+          }
+
           const effectiveStartDay =
             reqStartDay === todayEatYmd && reqEndDay === todayEatYmd ? yesterdayEatYmd : startIso;
           const effectiveEndDay =
@@ -9204,7 +9266,7 @@ export default function App() {
           const txOpts = {
             forceRefresh: forcePull,
             allowManual: true,
-            limitCount: 60,
+            limitCount: 200,
             ...(scopedWorkerId ? { workerId: scopedWorkerId } : {}),
             onError: (err: unknown) => {
               rangeReadError = String(
@@ -9329,10 +9391,129 @@ export default function App() {
     [effectiveCloudStoreId, syncPendingQueueToCloud]
   );
 
-  // Manual paginated loader for older historical sales (40 docs/tap) — never auto-loads on app open.
+  // Batched 40/page Firestore backfill: pulls ALL receipts from stores/{storeId}/sales
+  // into IndexedDB with live "Syncing old sales... 40/224" progress.
+  // Also mirrors owner's local history into stores/{storeId}/sales if cloud has fewer docs.
+  const handleBackfillAllSales = useCallback(
+    async (opts?: { forceMirror?: boolean }): Promise<{ syncedCount: number; totalCount: number; error: string | null }> => {
+      const sid = effectiveCloudStoreId || undefined;
+      if (!sid || isClientDemoMode || isCloudQuotaExceeded || !isCloudSessionAuthenticated(auth.currentUser)) {
+        return { syncedCount: 0, totalCount: 0, error: null };
+      }
+      if (!canAttemptCloudRead({ allowManual: true })) {
+        return { syncedCount: 0, totalCount: 0, error: 'Offline or quota-capped.' };
+      }
+
+      const mergeSalesBatch = (incoming: Transaction[], label: string) => {
+        if (!incoming || incoming.length === 0) return;
+        const { merged, conflicts } = mergeRecordsWithConflictDetection<Transaction>({
+          recordType: 'transaction',
+          localRecords: transactionsRef.current,
+          incomingRecords: incoming,
+          pendingMap: getPendingRecordMap<Transaction>('sale'),
+          resolvedFingerprints: resolvedConflictFingerprintsRef.current,
+          sourceLabel: label,
+        });
+        merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        if (haveTransactionListsChanged(transactionsRef.current, merged)) {
+          transactionsRef.current = merged;
+          setTransactions(merged);
+          safeSetJSON('retail_pos_transactions', merged);
+          safeSetJSON('pos_store_sales', merged);
+          try {
+            saveToIDB(resolveTenantStorageKey('retail_pos_transactions', sid), merged);
+            saveToIDB(resolveTenantStorageKey('pos_store_sales', sid), merged);
+          } catch {}
+        }
+        if (conflicts.length > 0) {
+          enqueueSyncConflicts(conflicts, false);
+        }
+      };
+
+      // Owner: ensure ALL local sales are mirrored to stores/{storeId}/sales first
+      if (isShopOwnerRef.current && (opts?.forceMirror || !hasCompletedSalesMirror(sid))) {
+        if (transactionsRef.current.length > 0) {
+          await mirrorSalesToSalesCollection(sid, transactionsRef.current, {
+            batchSize: 40,
+            force: opts?.forceMirror,
+            onProgress: (p) => setSalesBackfillProgress(p),
+          });
+        }
+      }
+
+      const res = await backfillAllSalesFromCloud(sid, {
+        batchSize: 40,
+        allowManual: true,
+        onProgress: (p) => setSalesBackfillProgress(p),
+        onBatch: (batchItems) => mergeSalesBatch(batchItems, 'First-Login Sales Backfill'),
+      });
+      if (!res.error) {
+        setLastSyncedTime(new Date().toLocaleTimeString());
+        setTimeout(() => {
+          setSalesBackfillProgress((cur) => (cur?.phase === 'done' ? null : cur));
+        }, 3500);
+      }
+      return { syncedCount: res.syncedCount, totalCount: res.totalCount, error: res.error };
+    },
+    [effectiveCloudStoreId, isClientDemoMode, isCloudQuotaExceeded]
+  );
+
+  // Automatic one-time first-login sales backfill (batches of 40) from stores/{storeId}/sales.
+  // Never wipes IndexedDB offline queues and only runs if not yet completed or server count > local count.
+  useEffect(() => {
+    if (!topLevelCloudListenerStoreId || !effectiveCloudStoreId || isClientDemoMode || isCloudQuotaExceeded) return;
+    if (!isCloudSessionAuthenticated(auth.currentUser)) return;
+    const sid = effectiveCloudStoreId;
+    const runKey = `${sid}::${currentUser?.id || 'anon'}::${isShopOwner ? 'owner' : 'worker'}`;
+    if (salesBackfillAttemptedRef.current === runKey) return;
+    salesBackfillAttemptedRef.current = runKey;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        if (isShopOwnerRef.current && !hasCompletedSalesMirror(sid) && transactionsRef.current.length > 0) {
+          await mirrorSalesToSalesCollection(sid, transactionsRef.current, {
+            batchSize: 40,
+            onProgress: (p) => {
+              if (!cancelled) setSalesBackfillProgress(p);
+            },
+          });
+        }
+
+        const alreadyDone = hasCompletedSalesBackfill(sid);
+        const cloudCount = await getCloudSalesCount(sid);
+        if (cancelled) return;
+        const localCount = transactionsRef.current.length;
+        const needsBackfill =
+          !alreadyDone ||
+          (cloudCount !== null && cloudCount > localCount);
+
+        if (needsBackfill && (cloudCount === null || cloudCount > 0)) {
+          await handleBackfillAllSales();
+        }
+      } catch {
+        // Non-blocking — errors surface via salesBackfillProgress / lastSyncError
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    topLevelCloudListenerStoreId,
+    effectiveCloudStoreId,
+    isClientDemoMode,
+    isCloudQuotaExceeded,
+    currentUser?.id,
+    isShopOwner,
+    handleBackfillAllSales,
+  ]);
+
+  // Manual paginated loader for older historical sales (40 docs/tap) directly from Firestore stores/{storeId}/sales
+  // using orderBy('createdAt', 'desc'), limit(40) with DocumentSnapshot cursor (never local IndexedDB).
   const handleLoadMoreOlderSales = useCallback(
     async (
-      beforeDateIso?: string
+      _beforeDateIso?: string
     ): Promise<{ addedCount: number; hasMore: boolean; oldestDate: string | null; error?: string | null }> => {
       const activeActor = currentUserRef.current;
       const allowSales =
@@ -9344,36 +9525,12 @@ export default function App() {
       }
       const sid = effectiveCloudStoreId || undefined;
       if (!canAttemptCloudRead({ allowManual: true })) {
-        return { addedCount: 0, hasMore: true, oldestDate: beforeDateIso || null, error: 'Cloud read paused (offline or quota-capped).' };
-      }
-      const scopedWorkerId =
-        !isShopOwnerRef.current && !canViewAllSalesPermission(activeActor)
-          ? (activeActor?.id || '').trim()
-          : undefined;
-      let cursorIso = beforeDateIso;
-      if (!cursorIso) {
-        const local = transactionsRef.current || [];
-        let minMs = Infinity;
-        for (const tx of local) {
-          const ms = Date.parse(tx?.date || '');
-          if (Number.isFinite(ms) && ms < minMs) {
-            minMs = ms;
-            cursorIso = tx.date;
-          }
-        }
-      }
-      if (!cursorIso) {
-        const y = new Date();
-        y.setDate(y.getDate() - 1);
-        y.setHours(0, 0, 0, 0);
-        cursorIso = y.toISOString();
+        return { addedCount: 0, hasMore: true, oldestDate: null, error: 'Cloud read paused (offline or quota-capped).' };
       }
 
       const prevCount = transactionsRef.current.length;
       const pageRes = await fetchOlderSalesPageFromCloud(sid, {
-        beforeDateIso: cursorIso,
         limitCount: 40,
-        workerId: scopedWorkerId,
         allowManual: true,
       });
       if (pageRes.error) {
@@ -9386,7 +9543,7 @@ export default function App() {
           incomingRecords: pageRes.items,
           pendingMap: getPendingRecordMap<Transaction>('sale'),
           resolvedFingerprints: resolvedConflictFingerprintsRef.current,
-          sourceLabel: 'Load More Old Sales',
+          sourceLabel: 'Load More Old Sales (Firestore)',
         });
         merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
         if (haveTransactionListsChanged(transactionsRef.current, merged)) {
@@ -18147,6 +18304,46 @@ export default function App() {
           </div>
         )}
 
+        {salesBackfillProgress &&
+          (salesBackfillProgress.phase === 'counting' ||
+            salesBackfillProgress.phase === 'pulling' ||
+            salesBackfillProgress.phase === 'mirroring' ||
+            salesBackfillProgress.phase === 'error') && (
+            <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[120] max-w-sm w-[calc(100%-2rem)] bg-slate-900 border border-sky-500/40 text-white rounded-2xl px-4 py-2.5 shadow-2xl flex items-center gap-3">
+              {salesBackfillProgress.phase === 'error' ? (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (
+                <RefreshCw className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold truncate">{salesBackfillProgress.message}</p>
+                {salesBackfillProgress.total > 0 && salesBackfillProgress.phase !== 'error' && (
+                  <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-sky-400 transition-all duration-300"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round((salesBackfillProgress.loaded / salesBackfillProgress.total) * 100)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+              {salesBackfillProgress.phase === 'error' && (
+                <button
+                  type="button"
+                  onClick={() => setSalesBackfillProgress(null)}
+                  className="text-slate-400 hover:text-white shrink-0 cursor-pointer"
+                  aria-label="Dismiss sync status"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
         {activeTab === 'pos' && (
         <POSView
           products={products}
@@ -18557,6 +18754,8 @@ export default function App() {
           onOpenMultiBranch={() => setShowMultiBranchModal(true)}
           onSyncDateRangeFromCloud={handleSyncReportDateRange}
           onLoadMoreSales={handleLoadMoreOlderSales}
+          salesBackfillProgress={salesBackfillProgress}
+          onBackfillAllSales={handleBackfillAllSales}
           syncError={lastSyncError || getSyncDiagnostics(effectiveCloudStoreId || getActiveTenantStoreId()).lastError}
           onRetrySync={() => void handleManualCloudRefresh({ forceOverrideCooldown: true })}
           currentUser={currentUser}

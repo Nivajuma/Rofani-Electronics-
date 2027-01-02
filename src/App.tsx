@@ -18401,9 +18401,9 @@ export default function App() {
         )}
 
         {showSkippedSalesModal && (
-          <div className="fixed inset-0 z-[200] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden text-white max-h-[85vh] flex flex-col">
-              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3">
+          <div className="fixed inset-0 z-[9990] bg-slate-950/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 sm:p-4">
+            <div className="relative z-[9991] w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden text-white max-h-[90dvh] flex flex-col">
+              <div className="shrink-0 px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-900 relative z-[20]">
                 <div className="flex items-center gap-2 min-w-0">
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                   <h3 className="text-sm font-bold truncate">
@@ -18416,20 +18416,20 @@ export default function App() {
                     setShowSkippedSalesModal(false);
                     setSkippedSalesFeedback(null);
                   }}
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  className="min-w-[48px] min-h-[48px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer relative z-[21]"
                   aria-label="Close skipped sales modal"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="p-4 overflow-y-auto space-y-3 flex-1">
+              <div className="p-4 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y space-y-3">
                 <p className="text-xs text-slate-400">
                   These sales failed to upload during mirroring and were skipped so the rest of your history could finish syncing. Retry them individually or strip oversized product images from the cloud copy.
                 </p>
 
                 {skippedSalesFeedback && (
-                  <div className="rounded-xl bg-slate-800 border border-slate-700 px-3 py-2 text-xs text-sky-300 font-semibold">
+                  <div className="rounded-xl bg-slate-800 border border-slate-700 px-3 py-2 text-xs text-sky-300 font-semibold break-words">
                     {skippedSalesFeedback}
                   </div>
                 )}
@@ -18445,56 +18445,26 @@ export default function App() {
                     return (
                       <div
                         key={entry.id}
-                        className="rounded-xl bg-slate-950/90 border border-slate-800 p-3 space-y-2"
+                        className="rounded-xl bg-slate-950/90 border border-slate-800 p-3.5 space-y-3"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold text-white truncate font-mono">
-                              ID: {entry.id}
-                            </p>
-                            <p className="text-[11px] text-slate-400">
-                              {entry.receiptNumber ? `Receipt #${entry.receiptNumber} • ` : ''}
-                              {entry.date ? new Date(entry.date).toLocaleString() : 'Unknown date'}
-                              {typeof entry.total === 'number' && entry.total > 0
-                                ? ` • KSh ${entry.total.toLocaleString()}`
-                                : ''}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = removeSkippedMirrorSale(
-                                effectiveCloudStoreId || undefined,
-                                entry.id
-                              );
-                              setSkippedMirrorSales(next);
-                              setSkippedSalesFeedback(`Dismissed sale ${entry.id}.`);
-                            }}
-                            className="text-[10px] font-semibold text-slate-400 hover:text-rose-300 cursor-pointer shrink-0"
-                          >
-                            Dismiss
-                          </button>
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-xs font-bold text-white break-all font-mono">
+                            ID: {entry.id}
+                          </p>
+                          <p className="text-[11px] text-slate-400">
+                            {entry.receiptNumber ? `Receipt #${entry.receiptNumber} • ` : ''}
+                            {entry.date ? new Date(entry.date).toLocaleString() : 'Unknown date'}
+                            {typeof entry.total === 'number' && entry.total > 0
+                              ? ` • KSh ${entry.total.toLocaleString()}`
+                              : ''}
+                          </p>
                         </div>
 
-                        <p className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded-lg px-2.5 py-1.5 break-words">
+                        <p className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded-lg px-2.5 py-2 break-words">
                           {entry.error}
                         </p>
 
-                        <div className="flex flex-wrap gap-2 pt-0.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              try {
-                                void navigator.clipboard?.writeText(entry.id);
-                                setSkippedSalesFeedback(`Copied ID: ${entry.id}`);
-                              } catch {
-                                setSkippedSalesFeedback(`Sale ID: ${entry.id}`);
-                              }
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Copy ID
-                          </button>
+                        <div className="grid grid-cols-1 gap-2 pt-0.5 relative z-[10]">
                           <button
                             type="button"
                             disabled={isRetrying || !localTx}
@@ -18517,38 +18487,71 @@ export default function App() {
                                 setSkippedSalesFeedback(`Still failed (${entry.id}): ${res.error}`);
                               }
                             }}
-                            className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                            className="w-full min-h-[48px] px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer disabled:opacity-50"
                           >
                             {isRetrying ? 'Retrying...' : 'Strip Images & Retry'}
                           </button>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                try {
+                                  void navigator.clipboard?.writeText(entry.id);
+                                  setSkippedSalesFeedback(`Copied ID: ${entry.id}`);
+                                } catch {
+                                  setSkippedSalesFeedback(`Sale ID: ${entry.id}`);
+                                }
+                              }}
+                              className="w-full min-h-[48px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+                            >
+                              Copy ID
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRetrying || !localTx}
+                              onClick={async () => {
+                                if (!localTx) return;
+                                setRetryingSkippedSaleId(entry.id);
+                                setSkippedSalesFeedback(null);
+                                const res = await retrySingleSkippedSaleToCloud(
+                                  effectiveCloudStoreId || undefined,
+                                  localTx,
+                                  { stripImages: false }
+                                );
+                                setRetryingSkippedSaleId(null);
+                                if (res.ok) {
+                                  setSkippedMirrorSales(
+                                    loadSkippedMirrorSales(effectiveCloudStoreId || undefined)
+                                  );
+                                  setSkippedSalesFeedback(`Uploaded sale ${entry.id}!`);
+                                } else {
+                                  setSkippedSalesFeedback(`Still failed (${entry.id}): ${res.error}`);
+                                }
+                              }}
+                              className="w-full min-h-[48px] px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              Retry Upload
+                            </button>
+                          </div>
+
                           <button
                             type="button"
-                            disabled={isRetrying || !localTx}
-                            onClick={async () => {
-                              if (!localTx) return;
-                              setRetryingSkippedSaleId(entry.id);
-                              setSkippedSalesFeedback(null);
-                              const res = await retrySingleSkippedSaleToCloud(
+                            onClick={() => {
+                              const next = removeSkippedMirrorSale(
                                 effectiveCloudStoreId || undefined,
-                                localTx,
-                                { stripImages: false }
+                                entry.id
                               );
-                              setRetryingSkippedSaleId(null);
-                              if (res.ok) {
-                                setSkippedMirrorSales(
-                                  loadSkippedMirrorSales(effectiveCloudStoreId || undefined)
-                                );
-                                setSkippedSalesFeedback(`Uploaded sale ${entry.id}!`);
-                              } else {
-                                setSkippedSalesFeedback(`Still failed (${entry.id}): ${res.error}`);
-                              }
+                              setSkippedMirrorSales(next);
+                              setSkippedSalesFeedback(`Dismissed sale ${entry.id}.`);
                             }}
-                            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                            className="w-full min-h-[48px] px-3 py-2 text-xs font-medium text-slate-400 hover:text-rose-300 underline underline-offset-4 bg-transparent cursor-pointer"
                           >
-                            Retry Upload
+                            Dismiss this sale
                           </button>
+
                           {!localTx && (
-                            <span className="text-[10px] text-slate-500 self-center">
+                            <span className="text-[11px] text-slate-500 text-center">
                               Not found in local IndexedDB
                             </span>
                           )}
@@ -18560,18 +18563,7 @@ export default function App() {
               </div>
 
               {skippedMirrorSales.length > 0 && (
-                <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearSkippedMirrorSales(effectiveCloudStoreId || undefined);
-                      setSkippedMirrorSales([]);
-                      setSkippedSalesFeedback('Cleared skipped sales list.');
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
-                  >
-                    Clear List
-                  </button>
+                <div className="sticky bottom-0 z-[20] shrink-0 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] bg-slate-900 border-t border-slate-800 flex flex-col gap-1">
                   <button
                     type="button"
                     disabled={Boolean(retryingSkippedSaleId)}
@@ -18600,9 +18592,20 @@ export default function App() {
                       );
                       setSkippedSalesFeedback(`Retry done: ${fixed} uploaded, ${failed} still failing.`);
                     }}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                    className="relative z-[21] w-full min-h-[48px] px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-extrabold cursor-pointer disabled:opacity-50"
                   >
-                    Retry All (Strip Images)
+                    {retryingSkippedSaleId ? 'Retrying...' : 'Retry All (Strip Images)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearSkippedMirrorSales(effectiveCloudStoreId || undefined);
+                      setSkippedMirrorSales([]);
+                      setSkippedSalesFeedback('Cleared skipped sales list.');
+                    }}
+                    className="relative z-[21] w-full min-h-[48px] inline-flex items-center justify-center text-xs font-medium text-slate-400 hover:text-rose-300 underline underline-offset-4 bg-transparent cursor-pointer"
+                  >
+                    Clear List
                   </button>
                 </div>
               )}

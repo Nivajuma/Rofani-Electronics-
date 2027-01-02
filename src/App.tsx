@@ -304,6 +304,11 @@ import {
   getCloudSalesCount,
   hasCompletedSalesBackfill,
   hasCompletedSalesMirror,
+  loadSkippedMirrorSales,
+  clearSkippedMirrorSales,
+  removeSkippedMirrorSale,
+  retrySingleSkippedSaleToCloud,
+  SkippedMirrorSale,
   SalesBackfillProgress,
   fetchCustomersFromCloud,
   fetchSuppliersFromCloud,
@@ -1256,6 +1261,10 @@ export default function App() {
     metricDetail?: 'revenue' | 'profit' | 'discounts' | 'netprofit';
   } | null>(null);
   const [salesBackfillProgress, setSalesBackfillProgress] = useState<SalesBackfillProgress | null>(null);
+  const [skippedMirrorSales, setSkippedMirrorSales] = useState<SkippedMirrorSale[]>([]);
+  const [showSkippedSalesModal, setShowSkippedSalesModal] = useState(false);
+  const [retryingSkippedSaleId, setRetryingSkippedSaleId] = useState<string | null>(null);
+  const [skippedSalesFeedback, setSkippedSalesFeedback] = useState<string | null>(null);
   const salesBackfillAttemptedRef = useRef<string>('');
   const [inventoryNavIntent, setInventoryNavIntent] = useState<{
     nonce: number;
@@ -9437,7 +9446,11 @@ export default function App() {
             batchSize: 20,
             force: opts?.forceMirror,
             onProgress: (p) => setSalesBackfillProgress(p),
+            onSkippedSalesChange: (list) => setSkippedMirrorSales(list),
           });
+          if (Array.isArray(mirrorRes.skippedSales)) {
+            setSkippedMirrorSales(mirrorRes.skippedSales);
+          }
           if (mirrorRes.error) {
             return {
               syncedCount: mirrorRes.syncedCount,
@@ -9478,13 +9491,23 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
+        const initialSkipped = loadSkippedMirrorSales(sid);
+        if (!cancelled && initialSkipped.length > 0) {
+          setSkippedMirrorSales(initialSkipped);
+        }
         if (isShopOwnerRef.current && !hasCompletedSalesMirror(sid) && transactionsRef.current.length > 0) {
           const mirrorRes = await mirrorSalesToSalesCollection(sid, transactionsRef.current, {
             batchSize: 20,
             onProgress: (p) => {
               if (!cancelled) setSalesBackfillProgress(p);
             },
+            onSkippedSalesChange: (list) => {
+              if (!cancelled) setSkippedMirrorSales(list);
+            },
           });
+          if (!cancelled && Array.isArray(mirrorRes.skippedSales)) {
+            setSkippedMirrorSales(mirrorRes.skippedSales);
+          }
           if (mirrorRes.error || cancelled) return;
         }
 
@@ -18316,16 +18339,21 @@ export default function App() {
           (salesBackfillProgress.phase === 'counting' ||
             salesBackfillProgress.phase === 'pulling' ||
             salesBackfillProgress.phase === 'mirroring' ||
-            salesBackfillProgress.phase === 'error') && (
-            <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[120] max-w-sm w-[calc(100%-2rem)] bg-slate-900 border border-sky-500/40 text-white rounded-2xl px-4 py-2.5 shadow-2xl flex items-center gap-3">
+            salesBackfillProgress.phase === 'error' ||
+            (salesBackfillProgress.phase === 'done' && (salesBackfillProgress.skippedCount || 0) > 0)) && (
+            <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[120] max-w-md w-[calc(100%-2rem)] bg-slate-900 border border-sky-500/40 text-white rounded-2xl px-4 py-2.5 shadow-2xl flex items-center gap-3">
               {salesBackfillProgress.phase === 'error' ? (
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (salesBackfillProgress.skippedCount || 0) > 0 && salesBackfillProgress.phase === 'done' ? (
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               ) : (
                 <RefreshCw className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
               )}
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-bold truncate">{salesBackfillProgress.message}</p>
-                {salesBackfillProgress.total > 0 && salesBackfillProgress.phase !== 'error' && (
+                {salesBackfillProgress.total > 0 &&
+                  salesBackfillProgress.phase !== 'error' &&
+                  salesBackfillProgress.phase !== 'done' && (
                   <div className="mt-1 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                     <div
                       className="h-full bg-sky-400 transition-all duration-300"
@@ -18339,7 +18367,16 @@ export default function App() {
                   </div>
                 )}
               </div>
-              {salesBackfillProgress.phase === 'error' && (
+              {skippedMirrorSales.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowSkippedSalesModal(true)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] shrink-0 cursor-pointer transition"
+                >
+                  Show Skipped Sales
+                </button>
+              )}
+              {(salesBackfillProgress.phase === 'error' || salesBackfillProgress.phase === 'done') && (
                 <button
                   type="button"
                   onClick={() => setSalesBackfillProgress(null)}
@@ -18351,6 +18388,227 @@ export default function App() {
               )}
             </div>
           )}
+
+        {!salesBackfillProgress && skippedMirrorSales.length > 0 && isShopOwner && (
+          <button
+            type="button"
+            onClick={() => setShowSkippedSalesModal(true)}
+            className="fixed bottom-20 right-4 z-[119] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold shadow-xl inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>Show Skipped Sales ({skippedMirrorSales.length})</span>
+          </button>
+        )}
+
+        {showSkippedSalesModal && (
+          <div className="fixed inset-0 z-[200] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden text-white max-h-[85vh] flex flex-col">
+              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <h3 className="text-sm font-bold truncate">
+                    Skipped Sales ({skippedMirrorSales.length})
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSkippedSalesModal(false);
+                    setSkippedSalesFeedback(null);
+                  }}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  aria-label="Close skipped sales modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 overflow-y-auto space-y-3 flex-1">
+                <p className="text-xs text-slate-400">
+                  These sales failed to upload during mirroring and were skipped so the rest of your history could finish syncing. Retry them individually or strip oversized product images from the cloud copy.
+                </p>
+
+                {skippedSalesFeedback && (
+                  <div className="rounded-xl bg-slate-800 border border-slate-700 px-3 py-2 text-xs text-sky-300 font-semibold">
+                    {skippedSalesFeedback}
+                  </div>
+                )}
+
+                {skippedMirrorSales.length === 0 ? (
+                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-4 text-center text-xs text-emerald-300 font-semibold">
+                    All skipped sales are cleared.
+                  </div>
+                ) : (
+                  skippedMirrorSales.map((entry) => {
+                    const localTx = transactionsRef.current.find((t) => t.id === entry.id);
+                    const isRetrying = retryingSkippedSaleId === entry.id;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="rounded-xl bg-slate-950/90 border border-slate-800 p-3 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-white truncate font-mono">
+                              ID: {entry.id}
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              {entry.receiptNumber ? `Receipt #${entry.receiptNumber} • ` : ''}
+                              {entry.date ? new Date(entry.date).toLocaleString() : 'Unknown date'}
+                              {typeof entry.total === 'number' && entry.total > 0
+                                ? ` • KSh ${entry.total.toLocaleString()}`
+                                : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = removeSkippedMirrorSale(
+                                effectiveCloudStoreId || undefined,
+                                entry.id
+                              );
+                              setSkippedMirrorSales(next);
+                              setSkippedSalesFeedback(`Dismissed sale ${entry.id}.`);
+                            }}
+                            className="text-[10px] font-semibold text-slate-400 hover:text-rose-300 cursor-pointer shrink-0"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+
+                        <p className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded-lg px-2.5 py-1.5 break-words">
+                          {entry.error}
+                        </p>
+
+                        <div className="flex flex-wrap gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                void navigator.clipboard?.writeText(entry.id);
+                                setSkippedSalesFeedback(`Copied ID: ${entry.id}`);
+                              } catch {
+                                setSkippedSalesFeedback(`Sale ID: ${entry.id}`);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Copy ID
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRetrying || !localTx}
+                            onClick={async () => {
+                              if (!localTx) return;
+                              setRetryingSkippedSaleId(entry.id);
+                              setSkippedSalesFeedback(null);
+                              const res = await retrySingleSkippedSaleToCloud(
+                                effectiveCloudStoreId || undefined,
+                                localTx,
+                                { stripImages: true }
+                              );
+                              setRetryingSkippedSaleId(null);
+                              if (res.ok) {
+                                setSkippedMirrorSales(
+                                  loadSkippedMirrorSales(effectiveCloudStoreId || undefined)
+                                );
+                                setSkippedSalesFeedback(`Fixed & uploaded sale ${entry.id}!`);
+                              } else {
+                                setSkippedSalesFeedback(`Still failed (${entry.id}): ${res.error}`);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {isRetrying ? 'Retrying...' : 'Strip Images & Retry'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRetrying || !localTx}
+                            onClick={async () => {
+                              if (!localTx) return;
+                              setRetryingSkippedSaleId(entry.id);
+                              setSkippedSalesFeedback(null);
+                              const res = await retrySingleSkippedSaleToCloud(
+                                effectiveCloudStoreId || undefined,
+                                localTx,
+                                { stripImages: false }
+                              );
+                              setRetryingSkippedSaleId(null);
+                              if (res.ok) {
+                                setSkippedMirrorSales(
+                                  loadSkippedMirrorSales(effectiveCloudStoreId || undefined)
+                                );
+                                setSkippedSalesFeedback(`Uploaded sale ${entry.id}!`);
+                              } else {
+                                setSkippedSalesFeedback(`Still failed (${entry.id}): ${res.error}`);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Retry Upload
+                          </button>
+                          {!localTx && (
+                            <span className="text-[10px] text-slate-500 self-center">
+                              Not found in local IndexedDB
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {skippedMirrorSales.length > 0 && (
+                <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearSkippedMirrorSales(effectiveCloudStoreId || undefined);
+                      setSkippedMirrorSales([]);
+                      setSkippedSalesFeedback('Cleared skipped sales list.');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
+                  >
+                    Clear List
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(retryingSkippedSaleId)}
+                    onClick={async () => {
+                      setSkippedSalesFeedback('Retrying all skipped sales...');
+                      let fixed = 0;
+                      let failed = 0;
+                      for (const entry of [...skippedMirrorSales]) {
+                        const localTx = transactionsRef.current.find((t) => t.id === entry.id);
+                        if (!localTx) {
+                          failed += 1;
+                          continue;
+                        }
+                        setRetryingSkippedSaleId(entry.id);
+                        const res = await retrySingleSkippedSaleToCloud(
+                          effectiveCloudStoreId || undefined,
+                          localTx,
+                          { stripImages: true }
+                        );
+                        if (res.ok) fixed += 1;
+                        else failed += 1;
+                      }
+                      setRetryingSkippedSaleId(null);
+                      setSkippedMirrorSales(
+                        loadSkippedMirrorSales(effectiveCloudStoreId || undefined)
+                      );
+                      setSkippedSalesFeedback(`Retry done: ${fixed} uploaded, ${failed} still failing.`);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Retry All (Strip Images)
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {activeTab === 'pos' && (
         <POSView
@@ -18764,6 +19022,8 @@ export default function App() {
           onLoadMoreSales={handleLoadMoreOlderSales}
           salesBackfillProgress={salesBackfillProgress}
           onBackfillAllSales={handleBackfillAllSales}
+          skippedMirrorSalesCount={skippedMirrorSales.length}
+          onOpenSkippedSales={() => setShowSkippedSalesModal(true)}
           syncError={lastSyncError || getSyncDiagnostics(effectiveCloudStoreId || getActiveTenantStoreId()).lastError}
           onRetrySync={() => void handleManualCloudRefresh({ forceOverrideCooldown: true })}
           currentUser={currentUser}

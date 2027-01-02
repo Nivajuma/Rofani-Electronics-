@@ -234,6 +234,8 @@ interface ReportsViewProps {
   ) => Promise<{ addedCount: number; hasMore: boolean; oldestDate: string | null; error?: string | null }>;
   salesBackfillProgress?: SalesBackfillProgress | null;
   onBackfillAllSales?: (opts?: { forceMirror?: boolean }) => Promise<{ syncedCount: number; totalCount: number; error: string | null }>;
+  skippedMirrorSalesCount?: number;
+  onOpenSkippedSales?: () => void;
   navIntent?: {
     nonce: number;
     reportId?: string;
@@ -295,6 +297,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onLoadMoreSales,
   salesBackfillProgress = null,
   onBackfillAllSales,
+  skippedMirrorSalesCount = 0,
+  onOpenSkippedSales,
   navIntent,
   onNavigateToInventory,
   onNavigateToCashbook,
@@ -2637,6 +2641,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         />
                       </div>
                     )}
+                  </div>
+                )}
+
+                {skippedMirrorSalesCount > 0 && onOpenSkippedSales && (
+                  <div className="print:hidden rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-[11px] text-amber-900 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold min-w-0 truncate">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span className="truncate">
+                        {skippedMirrorSalesCount} skipped bad sale{skippedMirrorSalesCount === 1 ? '' : 's'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenSkippedSales}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-[10px] shrink-0 cursor-pointer transition"
+                    >
+                      Show Skipped Sales
+                    </button>
                   </div>
                 )}
 

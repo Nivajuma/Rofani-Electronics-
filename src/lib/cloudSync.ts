@@ -3589,12 +3589,23 @@ export async function fetchTodayAndYesterdaySalesFromCloud(
 const salesPageCursorMap = new Map<string, QueryDocumentSnapshot<DocumentData> | null>();
 const inFlightSalesBackfillMap = new Map<string, Promise<SalesBackfillResult>>();
 
+export interface SkippedMirrorSale {
+  id: string;
+  receiptNumber?: string;
+  date?: string;
+  total?: number;
+  error: string;
+  skippedAt: string;
+}
+
 export interface SalesBackfillProgress {
   phase: 'counting' | 'pulling' | 'mirroring' | 'done' | 'error';
   loaded: number;
   total: number;
   batchSize: number;
   message: string;
+  skippedCount?: number;
+  lastSkippedId?: string;
 }
 
 export interface SalesBackfillResult {
@@ -3602,6 +3613,7 @@ export interface SalesBackfillResult {
   totalCount: number;
   error: string | null;
   skipped?: boolean;
+  skippedSales?: SkippedMirrorSale[];
 }
 
 const SALES_BACKFILL_FLAG_PREFIX = 'rofani_sales_backfill_v1_';
@@ -3671,11 +3683,57 @@ export async function getCloudSalesCount(storeId?: string): Promise<number | nul
 }
 
 const SALES_MIRROR_CHECKPOINT_PREFIX = 'rofani_sales_mirror_checkpoint_v1_';
+const SALES_MIRROR_SKIPPED_PREFIX = 'rofani_sales_mirror_skipped_v1_';
 
 interface SalesMirrorCheckpoint {
   mirroredIds: string[];
+  skippedIds?: string[];
   total: number;
   updatedAt: string;
+}
+
+export function loadSkippedMirrorSales(storeId?: string | null): SkippedMirrorSale[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const sid = resolveCloudStoreId(storeId || undefined);
+    const raw = window.localStorage.getItem(`${SALES_MIRROR_SKIPPED_PREFIX}${sid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item: any) => item && typeof item.id === 'string' && item.id.trim().length > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveSkippedMirrorSales(
+  storeId: string | undefined,
+  items: SkippedMirrorSale[]
+): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const sid = resolveCloudStoreId(storeId);
+    window.localStorage.setItem(
+      `${SALES_MIRROR_SKIPPED_PREFIX}${sid}`,
+      JSON.stringify(items)
+    );
+  } catch {}
+}
+
+export function clearSkippedMirrorSales(storeId?: string | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const sid = resolveCloudStoreId(storeId || undefined);
+    window.localStorage.removeItem(`${SALES_MIRROR_SKIPPED_PREFIX}${sid}`);
+  } catch {}
+}
+
+export function removeSkippedMirrorSale(storeId: string | undefined, saleId: string): SkippedMirrorSale[] {
+  const next = loadSkippedMirrorSales(storeId).filter((s) => s.id !== saleId);
+  saveSkippedMirrorSales(storeId, next);
+  return next;
 }
 
 function loadSalesMirrorCheckpoint(storeId: string): SalesMirrorCheckpoint | null {
@@ -3687,6 +3745,9 @@ function loadSalesMirrorCheckpoint(storeId: string): SalesMirrorCheckpoint | nul
     if (parsed && Array.isArray(parsed.mirroredIds)) {
       return {
         mirroredIds: parsed.mirroredIds.filter((id: unknown) => typeof id === 'string' && id.length > 0),
+        skippedIds: Array.isArray(parsed.skippedIds)
+          ? parsed.skippedIds.filter((id: unknown) => typeof id === 'string' && id.length > 0)
+          : [],
         total: Number(parsed.total || 0),
         updatedAt: String(parsed.updatedAt || ''),
       };
@@ -3718,18 +3779,156 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function prepareMirrorSalePayload(tx: Transaction, sid: string, nowIso: string, stripImages = false) {
+  const saleDate =
+    tx.saleDate && /^\d{4}-\d{2}-\d{2}$/.test(tx.saleDate.trim())
+      ? tx.saleDate.trim()
+      : getEatDateString(tx.date || tx.timestamp || nowIso);
+  const createdIso = tx.createdAt || tx.date || nowIso;
+  const parsedCreatedMs = Date.parse(createdIso);
+  const createdTs = Number.isFinite(parsedCreatedMs)
+    ? Timestamp.fromMillis(parsedCreatedMs)
+    : serverTimestamp();
+  const baseTx: Transaction = stripImages
+    ? ({
+        ...tx,
+        items: Array.isArray(tx.items)
+          ? tx.items.map((it: any) => {
+              if (!it || typeof it !== 'object') return it;
+              const cleanedProd =
+                it.product && typeof it.product === 'object'
+                  ? {
+                      ...it.product,
+                      image: undefined,
+                      imageUrl: undefined,
+                      images: undefined,
+                    }
+                  : it.product;
+              return {
+                ...it,
+                image: undefined,
+                imageUrl: undefined,
+                product: cleanedProd,
+              };
+            })
+          : tx.items,
+      } as Transaction)
+    : tx;
+  const stamped: Transaction = {
+    ...baseTx,
+    storeId: tx.storeId || sid,
+    saleDate,
+    workerId: tx.workerId || tx.staffId || tx.cashierId || tx.salesRepId,
+    workerName: tx.workerName || tx.staffName || tx.cashierName || tx.salesRepName,
+    createdAt: createdIso,
+    updatedAt: tx.updatedAt || tx.editedAt || createdIso,
+    syncedAt: nowIso,
+  };
+  return {
+    tx,
+    docId: tx.id,
+    saleDate,
+    createdTs,
+    cleaned: cleanForFirestore(stripLargeBase64Media(stamped)),
+  };
+}
+
+function buildSkippedMirrorEntry(tx: Transaction, err: any): SkippedMirrorSale {
+  const errCode = String(err?.code || '').trim();
+  const errMsg = String(err?.message || err || 'Unknown write error').trim();
+  const combined = errCode && !errMsg.includes(errCode) ? `${errCode}: ${errMsg}` : errMsg;
+  return {
+    id: tx.id,
+    receiptNumber: tx.receiptNumber,
+    date: tx.date,
+    total: Number(tx.grandTotal ?? tx.total ?? (tx as any).totalAmount ?? 0) || 0,
+    error: combined.slice(0, 180),
+    skippedAt: new Date().toISOString(),
+  };
+}
+
 const MIRROR_BATCH_SIZE_DEFAULT = 20;
 const MIRROR_TIMEOUT_MS = 60000;
+const MIRROR_SINGLE_DOC_TIMEOUT_MS = 20000;
 const MIRROR_INTER_BATCH_PAUSE_MS = 500;
-const MIRROR_MAX_RETRIES = 3;
 
 const inFlightSalesMirrorMap = new Map<string, Promise<SalesBackfillResult>>();
 
 /**
+ * Retries uploading a single skipped sale directly to `stores/{storeId}/sales/{saleId}`.
+ * When `stripImages` is true, omits inline product images from the cloud payload only.
+ */
+export async function retrySingleSkippedSaleToCloud(
+  storeId: string | undefined,
+  tx: Transaction,
+  options?: { stripImages?: boolean }
+): Promise<{ ok: boolean; error: string | null }> {
+  const sid = resolveCloudStoreId(storeId || tx.storeId);
+  if (!tx?.id) return { ok: false, error: 'Missing sale ID.' };
+  if (!auth.currentUser || (typeof navigator !== 'undefined' && !navigator.onLine) || getIsQuotaExceeded()) {
+    return { ok: false, error: 'Offline or quota-capped.' };
+  }
+  const nowIso = new Date().toISOString();
+  const item = prepareMirrorSalePayload(tx, sid, nowIso, options?.stripImages === true);
+  try {
+    await withFirestoreTimeout(
+      setDoc(
+        getScopedDocRef('sales', item.docId, sid),
+        {
+          ...item.cleaned,
+          saleDate: item.saleDate,
+          createdAt: item.createdTs,
+          updatedAt: serverTimestamp(),
+          syncedAt: nowIso,
+        },
+        { merge: true }
+      ),
+      `retrying skipped sale ${item.docId}`,
+      MIRROR_SINGLE_DOC_TIMEOUT_MS
+    );
+    removeSkippedMirrorSale(sid, item.docId);
+    return { ok: true, error: null };
+  } catch (err: any) {
+    if (
+      !isQuotaExceededError(err) &&
+      isTransportStallError(err) &&
+      (typeof navigator === 'undefined' || navigator.onLine) &&
+      auth.currentUser
+    ) {
+      try {
+        await commitDocOperationsViaRest(
+          [
+            {
+              type: 'set',
+              collectionPath: `stores/${sid}/sales`,
+              docId: item.docId,
+              data: item.cleaned,
+            },
+          ],
+          `retrying skipped sale ${item.docId} (REST)`
+        );
+        removeSkippedMirrorSale(sid, item.docId);
+        return { ok: true, error: null };
+      } catch (restErr: any) {
+        return {
+          ok: false,
+          error: String(restErr?.code || restErr?.message || 'Retry failed').slice(0, 180),
+        };
+      }
+    }
+    return {
+      ok: false,
+      error: String(err?.code || err?.message || 'Retry failed').slice(0, 180),
+    };
+  }
+}
+
+/**
  * Mirrors local historical sales into `stores/{storeId}/sales/{saleId}` in batches of 20
- * with a 60s commit timeout, 500ms pause between batches, 3 retries per batch, single-flight lock,
- * REST fallback on transport stalls, and a persisted resume checkpoint so timeouts continue from
- * the last successful batch instead of restarting at 0.
+ * with a 60s commit timeout, 500ms pause between batches, single-flight lock, REST fallback
+ * on transport stalls, and per-sale fault isolation: if a batch fails, each sale in that batch
+ * is tried individually so any single bad sale is logged, skipped, and saved to the Skipped Sales
+ * list while mirroring continues cleanly to the final receipt (never stuck at 180/225).
  */
 export async function mirrorSalesToSalesCollection(
   storeId: string | undefined,
@@ -3737,6 +3936,7 @@ export async function mirrorSalesToSalesCollection(
   options?: {
     batchSize?: number;
     onProgress?: (progress: SalesBackfillProgress) => void;
+    onSkippedSalesChange?: (skipped: SkippedMirrorSale[]) => void;
     force?: boolean;
   }
 ): Promise<SalesBackfillResult> {
@@ -3747,10 +3947,15 @@ export async function mirrorSalesToSalesCollection(
   const task = (async (): Promise<SalesBackfillResult> => {
     const validSales = (sales || []).filter((tx) => Boolean(tx?.id));
     if (validSales.length === 0) {
-      return { syncedCount: 0, totalCount: 0, error: null, skipped: true };
+      return { syncedCount: 0, totalCount: 0, error: null, skipped: true, skippedSales: [] };
     }
     if (!auth.currentUser || (typeof navigator !== 'undefined' && !navigator.onLine) || getIsQuotaExceeded()) {
-      return { syncedCount: 0, totalCount: validSales.length, error: 'Offline or quota-capped — mirror skipped.' };
+      return {
+        syncedCount: 0,
+        totalCount: validSales.length,
+        error: 'Offline or quota-capped — mirror skipped.',
+        skippedSales: loadSkippedMirrorSales(sid),
+      };
     }
 
     // Only mirror when server has fewer docs than local unless forced
@@ -3759,10 +3964,17 @@ export async function mirrorSalesToSalesCollection(
       if (cloudCount !== null && cloudCount >= validSales.length) {
         clearSalesMirrorCheckpoint(sid);
         markSalesMirrorComplete(sid, cloudCount);
-        return { syncedCount: 0, totalCount: cloudCount, error: null, skipped: true };
+        return {
+          syncedCount: 0,
+          totalCount: cloudCount,
+          error: null,
+          skipped: true,
+          skippedSales: loadSkippedMirrorSales(sid),
+        };
       }
     } else {
       clearSalesMirrorCheckpoint(sid);
+      clearSkippedMirrorSales(sid);
     }
 
     // Deterministic ordering by id so batch boundaries stay stable across resumes
@@ -3771,184 +3983,268 @@ export async function mirrorSalesToSalesCollection(
     const batchSize = Math.max(5, Math.min(options?.batchSize ?? MIRROR_BATCH_SIZE_DEFAULT, 20));
     const nowIso = new Date().toISOString();
 
-    // Resume from last successful batch checkpoint so we never restart from 0
+    // Resume from last successful checkpoint (skipping both already-mirrored AND previously skipped bad sales)
     const existingCheckpoint = options?.force ? null : loadSalesMirrorCheckpoint(sid);
     const mirroredIdSet = new Set<string>(existingCheckpoint?.mirroredIds || []);
-    const pendingSales = orderedSales.filter((tx) => !mirroredIdSet.has(tx.id));
-    let mirrored = total - pendingSales.length;
+    const skippedIdSet = new Set<string>(existingCheckpoint?.skippedIds || []);
+    const skippedSalesMap = new Map<string, SkippedMirrorSale>();
+    if (!options?.force) {
+      for (const s of loadSkippedMirrorSales(sid)) {
+        skippedSalesMap.set(s.id, s);
+        skippedIdSet.add(s.id);
+      }
+    }
 
-    if (mirrored > 0 && pendingSales.length > 0) {
+    const pendingSales = orderedSales.filter(
+      (tx) => !mirroredIdSet.has(tx.id) && !skippedIdSet.has(tx.id)
+    );
+    let mirrored = mirroredIdSet.size;
+    let processed = Math.min(total, total - pendingSales.length);
+
+    if (processed > 0 && pendingSales.length > 0) {
       options?.onProgress?.({
         phase: 'mirroring',
-        loaded: mirrored,
+        loaded: processed,
         total,
         batchSize,
-        message: `Mirroring ${mirrored}/${total} (resuming)...`,
+        skippedCount: skippedSalesMap.size,
+        message: `Mirroring ${processed}/${total} (resuming)...`,
       });
     }
+
+    const commitSingleItem = async (item: ReturnType<typeof prepareMirrorSalePayload>) => {
+      try {
+        await withFirestoreTimeout(
+          setDoc(
+            getScopedDocRef('sales', item.docId, sid),
+            {
+              ...item.cleaned,
+              saleDate: item.saleDate,
+              createdAt: item.createdTs,
+              updatedAt: serverTimestamp(),
+              syncedAt: nowIso,
+            },
+            { merge: true }
+          ),
+          `mirroring single sale ${item.docId}`,
+          MIRROR_SINGLE_DOC_TIMEOUT_MS
+        );
+      } catch (singleErr: any) {
+        if (
+          !isQuotaExceededError(singleErr) &&
+          isTransportStallError(singleErr) &&
+          (typeof navigator === 'undefined' || navigator.onLine) &&
+          auth.currentUser
+        ) {
+          await commitDocOperationsViaRest(
+            [
+              {
+                type: 'set',
+                collectionPath: `stores/${sid}/sales`,
+                docId: item.docId,
+                data: item.cleaned,
+              },
+            ],
+            `mirroring single sale ${item.docId} (REST)`
+          );
+          return;
+        }
+        throw singleErr;
+      }
+    };
 
     try {
       for (let i = 0; i < pendingSales.length; i += batchSize) {
         const chunk = pendingSales.slice(i, i + batchSize);
-        const batchStartLabel = mirrored + 1;
-        const batchEndLabel = Math.min(mirrored + chunk.length, total);
+        const batchStartLabel = processed + 1;
+        const batchEndLabel = Math.min(processed + chunk.length, total);
+        const preparedDocs = chunk.map((tx) => prepareMirrorSalePayload(tx, sid, nowIso));
 
-        const preparedDocs = chunk.map((tx) => {
-          const saleDate =
-            tx.saleDate && /^\d{4}-\d{2}-\d{2}$/.test(tx.saleDate.trim())
-              ? tx.saleDate.trim()
-              : getEatDateString(tx.date || tx.timestamp || nowIso);
-          const createdIso = tx.createdAt || tx.date || nowIso;
-          const parsedCreatedMs = Date.parse(createdIso);
-          const createdTs = Number.isFinite(parsedCreatedMs)
-            ? Timestamp.fromMillis(parsedCreatedMs)
-            : serverTimestamp();
-          const stamped: Transaction = {
-            ...tx,
-            storeId: tx.storeId || sid,
-            saleDate,
-            workerId: tx.workerId || tx.staffId || tx.cashierId || tx.salesRepId,
-            workerName: tx.workerName || tx.staffName || tx.cashierName || tx.salesRepName,
-            createdAt: createdIso,
-            updatedAt: tx.updatedAt || tx.editedAt || createdIso,
-            syncedAt: nowIso,
-          };
-          return {
-            docId: tx.id,
-            saleDate,
-            createdTs,
-            cleaned: cleanForFirestore(stamped),
-          };
-        });
-
-        let lastBatchErr: any = null;
         let batchSucceeded = false;
+        let batchFatalError: any = null;
 
-        for (let attempt = 1; attempt <= MIRROR_MAX_RETRIES; attempt++) {
-          try {
-            const batch = writeBatch(db);
-            for (const item of preparedDocs) {
-              batch.set(
-                getScopedDocRef('sales', item.docId, sid),
-                {
-                  ...item.cleaned,
-                  saleDate: item.saleDate,
-                  createdAt: item.createdTs,
-                  updatedAt: serverTimestamp(),
-                  syncedAt: nowIso,
-                },
-                { merge: true }
-              );
-            }
-
-            await withFirestoreTimeout(
-              batch.commit(),
-              `mirroring sales batch ${batchStartLabel}-${batchEndLabel} (attempt ${attempt}/${MIRROR_MAX_RETRIES})`,
-              MIRROR_TIMEOUT_MS
+        // 1) Try committing the 20-doc batch once (with REST fallback on transport stall).
+        //    Do NOT retry the same failing batch forever — if it fails, isolate individual sales.
+        try {
+          const batch = writeBatch(db);
+          for (const item of preparedDocs) {
+            batch.set(
+              getScopedDocRef('sales', item.docId, sid),
+              {
+                ...item.cleaned,
+                saleDate: item.saleDate,
+                createdAt: item.createdTs,
+                updatedAt: serverTimestamp(),
+                syncedAt: nowIso,
+              },
+              { merge: true }
             );
-            batchSucceeded = true;
-            break;
-          } catch (err: any) {
-            lastBatchErr = err;
-            const errCode = String(err?.code || '');
-            const isFatalNonRetryable =
-              isQuotaExceededError(err) ||
-              /permission-denied|unauthenticated|invalid-argument/i.test(
-                `${errCode} ${String(err?.message || '')}`
+          }
+
+          await withFirestoreTimeout(
+            batch.commit(),
+            `mirroring sales batch ${batchStartLabel}-${batchEndLabel}`,
+            MIRROR_TIMEOUT_MS
+          );
+          batchSucceeded = true;
+        } catch (err: any) {
+          const errCode = String(err?.code || '');
+          const errMsg = String(err?.message || '');
+          const isAuthOrQuotaStop =
+            isQuotaExceededError(err) ||
+            /permission-denied|unauthenticated/i.test(`${errCode} ${errMsg}`);
+
+          if (isAuthOrQuotaStop) {
+            batchFatalError = err;
+          } else if (
+            isTransportStallError(err) &&
+            (typeof navigator === 'undefined' || navigator.onLine) &&
+            auth.currentUser
+          ) {
+            try {
+              const restOps: RestWriteOperation[] = preparedDocs.map((item) => ({
+                type: 'set',
+                collectionPath: `stores/${sid}/sales`,
+                docId: item.docId,
+                data: item.cleaned,
+              }));
+              await commitDocOperationsViaRest(
+                restOps,
+                `mirroring sales batch ${batchStartLabel}-${batchEndLabel} (REST)`
               );
-
-            if (
-              !isFatalNonRetryable &&
-              isTransportStallError(err) &&
-              (typeof navigator === 'undefined' || navigator.onLine) &&
-              auth.currentUser
-            ) {
-              try {
-                const restOps: RestWriteOperation[] = preparedDocs.map((item) => ({
-                  type: 'set',
-                  collectionPath: `stores/${sid}/sales`,
-                  docId: item.docId,
-                  data: item.cleaned,
-                }));
-                await commitDocOperationsViaRest(
-                  restOps,
-                  `mirroring sales batch ${batchStartLabel}-${batchEndLabel} (REST)`
-                );
-                batchSucceeded = true;
-                break;
-              } catch (restErr: any) {
-                lastBatchErr = restErr;
-              }
+              batchSucceeded = true;
+            } catch (restErr: any) {
+              console.warn(
+                `[mirrorSales] Batch ${batchStartLabel}-${batchEndLabel} failed (SDK + REST); isolating individual sales.`,
+                restErr
+              );
             }
-
-            if (isFatalNonRetryable || attempt >= MIRROR_MAX_RETRIES) {
-              break;
-            }
-            options?.onProgress?.({
-              phase: 'mirroring',
-              loaded: mirrored,
-              total,
-              batchSize,
-              message: `Mirroring ${mirrored}/${total} (retrying ${attempt}/${MIRROR_MAX_RETRIES})...`,
-            });
-            await sleepMs(1000 * attempt);
+          } else {
+            console.warn(
+              `[mirrorSales] Batch ${batchStartLabel}-${batchEndLabel} failed; isolating individual sales.`,
+              err
+            );
           }
         }
 
-        if (!batchSucceeded) {
-          throw (
-            lastBatchErr ||
-            new Error(
-              `Mirror batch ${batchStartLabel}-${batchEndLabel} failed after ${MIRROR_MAX_RETRIES} retries`
-            )
-          );
+        if (batchFatalError) {
+          throw batchFatalError;
         }
 
-        for (const tx of chunk) {
-          mirroredIdSet.add(tx.id);
+        if (batchSucceeded) {
+          for (const item of preparedDocs) {
+            mirroredIdSet.add(item.docId);
+          }
+          mirrored = mirroredIdSet.size;
+          processed = Math.min(total, processed + preparedDocs.length);
+          saveSalesMirrorCheckpoint(sid, {
+            mirroredIds: Array.from(mirroredIdSet),
+            skippedIds: Array.from(skippedIdSet),
+            total,
+            updatedAt: new Date().toISOString(),
+          });
+          options?.onProgress?.({
+            phase: 'mirroring',
+            loaded: processed,
+            total,
+            batchSize,
+            skippedCount: skippedSalesMap.size,
+            message:
+              skippedSalesMap.size > 0
+                ? `Mirroring ${processed}/${total} (${skippedSalesMap.size} skipped)...`
+                : `Mirroring ${processed}/${total}...`,
+          });
+        } else {
+          // 2) Batch failed — save valid sales individually, log & skip any single bad sale, and keep going.
+          for (const item of preparedDocs) {
+            try {
+              await commitSingleItem(item);
+              mirroredIdSet.add(item.docId);
+              mirrored = mirroredIdSet.size;
+              processed = Math.min(total, processed + 1);
+            } catch (singleErr: any) {
+              const sCode = String(singleErr?.code || '');
+              const sMsg = String(singleErr?.message || '');
+              if (
+                isQuotaExceededError(singleErr) ||
+                /permission-denied|unauthenticated/i.test(`${sCode} ${sMsg}`)
+              ) {
+                throw singleErr;
+              }
+              const entry = buildSkippedMirrorEntry(item.tx, singleErr);
+              console.warn(`[mirrorSales] Skipped bad sale (ID: ${entry.id}) — ${entry.error}`);
+              skippedIdSet.add(entry.id);
+              skippedSalesMap.set(entry.id, entry);
+              const nextSkippedList = Array.from(skippedSalesMap.values());
+              saveSkippedMirrorSales(sid, nextSkippedList);
+              options?.onSkippedSalesChange?.(nextSkippedList);
+              processed = Math.min(total, processed + 1);
+              options?.onProgress?.({
+                phase: 'mirroring',
+                loaded: processed,
+                total,
+                batchSize,
+                skippedCount: nextSkippedList.length,
+                lastSkippedId: entry.id,
+                message: `Skipped ${nextSkippedList.length} bad sale${nextSkippedList.length === 1 ? '' : 's'} (ID: ${entry.id}) • ${processed}/${total}`,
+              });
+            }
+            saveSalesMirrorCheckpoint(sid, {
+              mirroredIds: Array.from(mirroredIdSet),
+              skippedIds: Array.from(skippedIdSet),
+              total,
+              updatedAt: new Date().toISOString(),
+            });
+          }
         }
-        mirrored = Math.min(total, mirrored + chunk.length);
-        saveSalesMirrorCheckpoint(sid, {
-          mirroredIds: Array.from(mirroredIdSet),
-          total,
-          updatedAt: new Date().toISOString(),
-        });
-
-        options?.onProgress?.({
-          phase: 'mirroring',
-          loaded: mirrored,
-          total,
-          batchSize,
-          message: `Mirroring ${mirrored}/${total}...`,
-        });
 
         if (i + batchSize < pendingSales.length) {
           await sleepMs(MIRROR_INTER_BATCH_PAUSE_MS);
         }
       }
 
+      const finalSkipped = Array.from(skippedSalesMap.values());
       clearSalesMirrorCheckpoint(sid);
       markSalesMirrorComplete(sid, mirrored);
+      saveSkippedMirrorSales(sid, finalSkipped);
+      options?.onSkippedSalesChange?.(finalSkipped);
       options?.onProgress?.({
         phase: 'done',
-        loaded: mirrored,
+        loaded: processed,
         total,
         batchSize,
-        message: `Mirrored ${mirrored}/${total} sales to cloud.`,
+        skippedCount: finalSkipped.length,
+        lastSkippedId: finalSkipped[finalSkipped.length - 1]?.id,
+        message:
+          finalSkipped.length > 0
+            ? `Mirrored ${mirrored}/${total} • Skipped ${finalSkipped.length} bad sale${finalSkipped.length === 1 ? '' : 's'} (ID: ${finalSkipped[finalSkipped.length - 1].id})`
+            : `Mirrored ${mirrored}/${total} sales to cloud.`,
       });
-      return { syncedCount: mirrored, totalCount: total, error: null };
+      return {
+        syncedCount: mirrored,
+        totalCount: total,
+        error: null,
+        skippedSales: finalSkipped,
+      };
     } catch (error: any) {
       const path = getScopedCollectionPath('sales', sid);
       handleFirestoreError(error, OperationType.WRITE, path);
       const msg = String(error?.code || error?.message || 'Mirror failed').slice(0, 140);
+      const finalSkipped = Array.from(skippedSalesMap.values());
       options?.onProgress?.({
         phase: 'error',
-        loaded: mirrored,
+        loaded: processed,
         total,
         batchSize,
-        message: `Mirror paused at ${mirrored}/${total} (will resume): ${msg}`,
+        skippedCount: finalSkipped.length,
+        message: `Mirror paused at ${processed}/${total} (will resume): ${msg}`,
       });
-      return { syncedCount: mirrored, totalCount: total, error: msg };
+      return {
+        syncedCount: mirrored,
+        totalCount: total,
+        error: msg,
+        skippedSales: finalSkipped,
+      };
     }
   })().finally(() => {
     inFlightSalesMirrorMap.delete(sid);
